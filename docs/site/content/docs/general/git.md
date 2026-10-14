@@ -123,7 +123,7 @@ Anodizer detects the following information from git, all available as template v
 | `{{ IsGitDirty }}` | Whether the working tree has uncommitted changes. A tree whose `git status` cannot be read (a corrupt index, a `safe.directory` refusal) counts as dirty, so the release's dirty-tree check refuses it |
 | `{{ IsGitClean }}` | Inverse of `IsGitDirty` |
 | `{{ GitTreeState }}` | `"clean"` or `"dirty"` |
-| `{{ GitURL }}` | Git remote URL (credentials stripped) |
+| `{{ GitURL }}` | Git remote URL. An `http://` or `https://` remote loses its userinfo (`https://user:token@host/repo.git` becomes `https://host/repo.git`); another scheme keeps a bare username (`ssh://git@host/repo.git`) and has a `user:secret` pair replaced with `<redacted>` |
 | `{{ Version }}` | Semver version (tag without `v` prefix) |
 | `{{ RawVersion }}` | Raw version string before normalization |
 | `{{ Major }}` | Semver major version number |

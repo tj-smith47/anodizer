@@ -377,9 +377,10 @@ pub fn redact_process_env(input: &str) -> String {
 
 /// Strip embedded userinfo (credentials) from any URLs found in `input`.
 ///
-/// For each occurrence of `<scheme>://<userinfo>@<host>...`, the substring
-/// between `://` and the first `@` is replaced with `<redacted>`. Non-URL
-/// text is left untouched, and URLs without a userinfo component are
+/// For each occurrence of `<scheme>://<userinfo>@<host>...`, the userinfo
+/// (the text between `://` and the last `@` before the host) is replaced
+/// with `<redacted>`, so the output still shows that the URL carried one.
+/// Non-URL text is left untouched, and URLs without a userinfo component are
 /// unchanged. Handles `http`, `https`, and any other `<scheme>://` form.
 ///
 /// Use this as a defense-in-depth complement to [`string`] when the secret
@@ -387,7 +388,46 @@ pub fn redact_process_env(input: &str) -> String {
 /// as an env var (e.g. a `git_url` config string the user templated with a
 /// literal `https://user:pass@host`).
 pub fn redact_url_credentials(input: &str) -> String {
-    // Scan the string and rewrite each `<scheme>://<userinfo>@` segment.
+    rewrite_url_userinfo(input, |_, _| "<redacted>@".to_string())
+}
+
+/// Remove the userinfo from every URL in `input`, for a URL that is handed
+/// on as a value (the `GitURL` template variable) rather than printed.
+///
+/// - `http://` and `https://`: the userinfo is dropped entirely, so
+///   `http://user:token@host/repo.git` becomes `http://host/repo.git`.
+/// - any other scheme: a bare username is kept (`ssh://git@host/repo.git`
+///   still names the account the remote logs in as), and a `user:secret`
+///   pair is replaced with `<redacted>`.
+/// - a URL with no userinfo, and text that is not a URL, are unchanged.
+///
+/// ```
+/// use anodizer_core::redact::strip_url_userinfo;
+/// assert_eq!(
+///     strip_url_userinfo("https://user:token@github.com/o/r.git"),
+///     "https://github.com/o/r.git"
+/// );
+/// assert_eq!(
+///     strip_url_userinfo("ssh://git@github.com/o/r.git"),
+///     "ssh://git@github.com/o/r.git"
+/// );
+/// ```
+pub fn strip_url_userinfo(input: &str) -> String {
+    rewrite_url_userinfo(input, |scheme, userinfo| {
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            String::new()
+        } else if userinfo.contains(':') {
+            "<redacted>@".to_string()
+        } else {
+            format!("{userinfo}@")
+        }
+    })
+}
+
+/// Rewrite the userinfo of every `<scheme>://<userinfo>@` segment in
+/// `input` with what `replace(scheme, userinfo)` returns; the returned text
+/// stands in for `<userinfo>@` and sits directly before the host.
+fn rewrite_url_userinfo(input: &str, replace: impl Fn(&str, &str) -> String) -> String {
     // For each `://`, look up to the next path / query / fragment /
     // whitespace boundary; if that authority segment contains an `@`, the
     // text before the LAST `@` is the userinfo (RFC 3986 §3.2.1 allows
@@ -397,6 +437,11 @@ pub fn redact_url_credentials(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(scheme_end) = rest.find("://") {
+        let before = &rest[..scheme_end];
+        let scheme_start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |i| i + 1);
+        let scheme = &before[scheme_start..];
         let after_scheme_start = scheme_end + 3;
         result.push_str(&rest[..after_scheme_start]);
         let after_scheme = &rest[after_scheme_start..];
@@ -405,14 +450,12 @@ pub fn redact_url_credentials(input: &str) -> String {
             .unwrap_or(after_scheme.len());
         let authority = &after_scheme[..terminator];
         if let Some(last_at) = authority.rfind('@') {
-            // userinfo = authority[..last_at], host-start = last_at + 1
-            result.push_str("<redacted>@");
+            result.push_str(&replace(scheme, &authority[..last_at]));
             result.push_str(&authority[last_at + 1..]);
-            rest = &after_scheme[terminator..];
         } else {
             result.push_str(authority);
-            rest = &after_scheme[terminator..];
         }
+        rest = &after_scheme[terminator..];
     }
     result.push_str(rest);
     result
@@ -885,6 +928,67 @@ mod tests {
         // an embedded credential.
         let input = "fetching git@github.com:owner/repo.git";
         assert_eq!(redact_url_credentials(input), input);
+    }
+
+    #[test]
+    fn strip_url_userinfo_drops_the_userinfo_of_an_http_url() {
+        assert_eq!(
+            strip_url_userinfo(
+                "http://gitlab-ci-token:SyYhsAghYFTvMoxw7GAg@gitlab.private.com/platform/base/poc/kink.git"
+            ),
+            "http://gitlab.private.com/platform/base/poc/kink.git"
+        );
+    }
+
+    #[test]
+    fn strip_url_userinfo_drops_the_userinfo_of_an_https_url() {
+        assert_eq!(
+            strip_url_userinfo("https://user:ghp_token@github.com/owner/repo.git"),
+            "https://github.com/owner/repo.git"
+        );
+        assert_eq!(
+            strip_url_userinfo("HTTPS://user:p@ss@github.com/owner/repo.git"),
+            "HTTPS://github.com/owner/repo.git"
+        );
+    }
+
+    #[test]
+    fn strip_url_userinfo_drops_a_bare_username_on_http() {
+        assert_eq!(
+            strip_url_userinfo("http://user@git.example.com/owner/repo.git"),
+            "http://git.example.com/owner/repo.git"
+        );
+    }
+
+    #[test]
+    fn strip_url_userinfo_keeps_a_bare_ssh_username() {
+        let url = "ssh://git@github.com/owner/repo.git";
+        assert_eq!(strip_url_userinfo(url), url);
+    }
+
+    #[test]
+    fn strip_url_userinfo_redacts_a_user_and_secret_on_another_scheme() {
+        assert_eq!(
+            strip_url_userinfo("ssh://git:hunter2@github.com/owner/repo.git"),
+            "ssh://<redacted>@github.com/owner/repo.git"
+        );
+        assert_eq!(
+            strip_url_userinfo("git+ssh://deploy:s3cret@host/repo.git"),
+            "git+ssh://<redacted>@host/repo.git"
+        );
+    }
+
+    #[test]
+    fn strip_url_userinfo_leaves_a_url_without_userinfo_unchanged() {
+        for url in [
+            "https://github.com/owner/repo.git",
+            "http://gitlab.private.com/group/repo.git",
+            "ssh://github.com/owner/repo.git",
+            "git@github.com:owner/repo.git",
+            "",
+        ] {
+            assert_eq!(strip_url_userinfo(url), url);
+        }
     }
 
     #[test]

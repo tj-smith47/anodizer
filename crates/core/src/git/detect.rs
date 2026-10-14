@@ -5,7 +5,7 @@ use super::git_output_in;
 use super::semver::{SemVer, parse_semver_tag};
 use super::status::{is_git_dirty_in, is_git_repo_in};
 use super::tags::get_first_commit_in;
-use crate::redact::redact_url_credentials;
+use crate::redact::strip_url_userinfo;
 
 /// How the tag carried by a [`GitInfo`] was arrived at.
 ///
@@ -186,9 +186,10 @@ pub fn detect_git_info_in(cwd: &Path, tag: &str, skip_validate: bool) -> Result<
             String::new()
         }
     };
-    // Strip credentials from URLs of any scheme
-    // (e.g. https://user:token@github.com/... → https://<redacted>@github.com/...).
-    let remote_url = redact_url_credentials(&remote_url_raw);
+    // `GitURL` is a template value that ends up in labels, package metadata
+    // and release notes, so an http(s) remote loses its userinfo entirely
+    // (https://user:token@github.com/... → https://github.com/...).
+    let remote_url = strip_url_userinfo(&remote_url_raw);
     let summary = git_output_in(
         cwd,
         &[
@@ -346,6 +347,35 @@ mod tests {
         assert_eq!(info.commit, expected_head);
         assert_eq!(info.semver.major, 1);
         assert_eq!(info.first_commit.as_deref(), Some(expected_root.as_str()));
+    }
+
+    #[test]
+    fn an_http_remote_with_a_token_reaches_git_url_without_its_userinfo() {
+        use anodizer_core::test_helpers::git_test_ok;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git_test_ok(dir, &["init", "-q"]);
+        git_test_ok(dir, &["config", "user.email", "t@t.com"]);
+        git_test_ok(dir, &["config", "user.name", "t"]);
+        git_test_ok(
+            dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "http://gitlab-ci-token:SyYhsAghYFTvMoxw7GAg@gitlab.private.com/platform/base/poc/kink.git",
+            ],
+        );
+        std::fs::write(dir.join("a"), "1").unwrap();
+        git_test_ok(dir, &["add", "a"]);
+        git_test_ok(dir, &["commit", "-q", "-m", "c1"]);
+
+        let info = detect_git_info_in(dir, "v0.0.1", false).unwrap();
+        assert_eq!(
+            info.remote_url,
+            "http://gitlab.private.com/platform/base/poc/kink.git"
+        );
     }
 
     /// A rebase or amend leaves the author time behind and moves the
