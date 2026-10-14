@@ -339,27 +339,15 @@ fn render_top_level_cask_inner(
     let depends_directives = build_depends_directives(cask_cfg.dependencies.as_deref());
     let conflicts_directives = super::cask::conflicting_casks(cask_cfg.conflicts.as_deref());
 
-    // Extract hooks
-    let preflight = cask_cfg
-        .hooks
-        .as_ref()
-        .and_then(|h| h.pre.as_ref())
-        .and_then(|p| p.install.as_deref());
-    let postflight = cask_cfg
-        .hooks
-        .as_ref()
-        .and_then(|h| h.post.as_ref())
-        .and_then(|p| p.install.as_deref());
-    let uninstall_preflight = cask_cfg
-        .hooks
-        .as_ref()
-        .and_then(|h| h.pre.as_ref())
-        .and_then(|p| p.uninstall.as_deref());
-    let uninstall_postflight = cask_cfg
-        .hooks
-        .as_ref()
-        .and_then(|h| h.post.as_ref())
-        .and_then(|p| p.uninstall.as_deref());
+    let hooks = super::cask::render_cask_hooks(ctx, log, cask_cfg.hooks.as_ref())?;
+    let [
+        preflight,
+        postflight,
+        uninstall_preflight,
+        uninstall_postflight,
+    ] = hooks
+        .each_ref()
+        .map(|h| h.as_ref().map(super::cask::RenderedCaskHook::flight));
 
     // Extract completions
     let completions_bash = cask_cfg
@@ -464,7 +452,7 @@ fn render_top_level_cask_inner(
     // Final-text chokepoint: a residual `{{ … }}` means a config field escaped
     // rendering — fail strict, warn lenient — before the cask is written or
     // pushed. Ruby `#{}` interpolation is not scanned, so `#{version}` is safe.
-    crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &content)?;
+    super::cask::guard_cask_text(ctx, log, &content)?;
 
     // Emit one extra `.rb` per versioned alt-name (e.g. `myapp@1.2.3.rb`)
     // so users can `brew install myapp@1.2.3` to pin / downgrade.
@@ -477,7 +465,7 @@ fn render_top_level_cask_inner(
             ..super::cask_scope::clone_cask_params(&params)
         };
         let alt_body = generate_cask(&alt_params)?;
-        crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &alt_body)?;
+        super::cask::guard_cask_text(ctx, log, &alt_body)?;
         versioned_files.push((alt.clone(), alt_body));
     }
 

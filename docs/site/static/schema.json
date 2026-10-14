@@ -7314,7 +7314,16 @@
       "type": "object",
       "properties": {
         "install": {
-          "description": "Ruby code for preflight/postflight during install.",
+          "description": "**Deprecated:** use `install_steps`. Ruby code for the `preflight` / `postflight` stanza, which Homebrew deprecated. Templates: allowed. It is still rendered when `install_steps` is set, so it must remain a valid template, but only `install_steps` is written.",
+          "default": null,
+          "deprecated": true,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "install_steps": {
+          "description": "Install steps written into the `preflight_steps` / `postflight_steps` stanza. The body uses Homebrew's declarative install steps (`run`, `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby. Templates: allowed, with `StagedPath` and `AppDir` rendering Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is written in place of `install`.",
           "default": null,
           "type": [
             "string",
@@ -7322,7 +7331,16 @@
           ]
         },
         "uninstall": {
-          "description": "Ruby code for uninstall_preflight/uninstall_postflight.",
+          "description": "**Deprecated:** use `uninstall_steps`. Ruby code for the `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew deprecated. Templates: allowed. It is still rendered when `uninstall_steps` is set, but only `uninstall_steps` is written.",
+          "default": null,
+          "deprecated": true,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uninstall_steps": {
+          "description": "Install steps written into the `uninstall_preflight_steps` / `uninstall_postflight_steps` stanza, in the same form as `install_steps`. When set, it is written in place of `uninstall`.",
           "default": null,
           "type": [
             "string",

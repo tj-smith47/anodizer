@@ -183,8 +183,10 @@ homebrew_casks:
       fish: "completions/myapp.fish"
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/myapp"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/myapp"]
+          end
     generate_completions_from_executable:
       executable: "bin/myapp"
       args: ["completions"]
@@ -206,7 +208,7 @@ homebrew_casks:
 | `dependencies[].name` | `dependencies[].cask` or `dependencies[].formula` | Cask requires the dependency kind |
 | `dependencies[].os`, `dependencies[].type`, `dependencies[].version` | not yet on Cask | Upstream HomebrewCask omits these — see [Homebrew Cask Cookbook depends_on](https://docs.brew.sh/Cask-Cookbook#stanza-depends_on) |
 | `conflicts[]` (string or `{name, because}`) | `conflicts[].cask` | Casks can only conflict with casks; `conflicts[].formula` is deprecated and dropped |
-| `install`, `extra_install`, `post_install`, `test` | `hooks.pre.install`, `hooks.post.install` (preflight / postflight) + `generate_completions_from_executable` | Formula install/test blocks map to Cask's Ruby DSL hooks |
+| `install`, `extra_install`, `post_install`, `test` | `hooks.pre.install_steps`, `hooks.post.install_steps` (preflight_steps / postflight_steps) + `generate_completions_from_executable` | Formula install/test blocks map to Homebrew's install steps; the raw Ruby `hooks.*.install` / `hooks.*.uninstall` bodies are deprecated |
 | `plist`, `service` | _(no equivalent)_ | A cask `service` installs a macOS Services bundle (`service "MyTool.workflow"`), which is unrelated to a formula's launchd service |
 | `amd64_variant`, `arm_variant` | _(no upstream equivalent on `homebrew_casks`)_ | Variant filters were Formula-only on GoReleaser. On an anodizer formula `arm_variant` is deprecated and ignored: Homebrew has no 32-bit ARM variant, so a formula never carries a 32-bit ARM archive |
 | `custom_require` | _(not applicable)_ | Custom Ruby `require` is a Formula download-strategy concern; Casks use `url.using` instead |

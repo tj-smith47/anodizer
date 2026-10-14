@@ -27,6 +27,8 @@ mod publish_top;
 pub mod publisher;
 
 #[cfg(test)]
+mod cask_hooks_tests;
+#[cfg(test)]
 mod crate_cask_tests;
 #[cfg(test)]
 mod publisher_tests;

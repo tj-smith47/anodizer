@@ -3,6 +3,11 @@
 use super::commit_msg::render_commit_msg;
 use super::formula::{FormulaOptions, generate_formula, generate_formula_with_opts};
 
+/// A hook written under the deprecated raw Ruby stanza.
+fn legacy_hook(body: &str) -> super::cask::CaskFlight<'_> {
+    super::cask::CaskFlight { body, steps: false }
+}
+
 #[test]
 fn test_generate_formula() {
     let formula = generate_formula(
@@ -1304,7 +1309,9 @@ fn test_render_generate_completions_empty_executable_returns_none() {
 fn test_cask_generate_completions_renders_with_the_artifacts() {
     let mut params = empty_cask_params("test", "0.1.0");
     params.completions_fish = Some("test.fish");
-    params.postflight = Some("system_command \"chmod\", args: [\"+x\", \"#{bin}/test\"]");
+    params.postflight = Some(legacy_hook(
+        "system_command \"chmod\", args: [\"+x\", \"#{bin}/test\"]",
+    ));
     params.generate_completions = render_generate_completions(&HomebrewCaskGeneratedCompletions {
         executable: Some("bin/myapp".to_string()),
         shell_parameter_format: Some("cobra".to_string()),
@@ -3228,10 +3235,10 @@ fn generate_cask_emits_all_hooks() {
         completions_fish: None,
         depends_on: &[],
         conflicts_with: &[],
-        preflight: Some("    puts 'pre'"),
-        postflight: Some("    puts 'post'"),
-        uninstall_preflight: Some("    puts 'unpre'"),
-        uninstall_postflight: Some("    puts 'unpost'"),
+        preflight: Some(legacy_hook("    puts 'pre'")),
+        postflight: Some(legacy_hook("    puts 'post'")),
+        uninstall_preflight: Some(legacy_hook("    puts 'unpre'")),
+        uninstall_postflight: Some(legacy_hook("    puts 'unpost'")),
         platforms: Vec::new(),
         generate_completions: None,
         depends_on_macos: None,
@@ -6944,12 +6951,12 @@ fn style_fixture_casks() -> Vec<(&'static str, String)> {
     full.completions_fish = Some("completions/mytool.fish");
     full.depends_on = &deps;
     full.conflicts_with = &conflicts;
-    full.preflight = Some("system_command \"/usr/bin/true\"\n");
-    full.postflight = Some(
+    full.preflight = Some(legacy_hook("system_command \"/usr/bin/true\"\n"));
+    full.postflight = Some(legacy_hook(
         "if OS.mac?\n  system_command \"/usr/bin/xattr\", args: [\"-dr\", \"com.apple.quarantine\", \"#{staged_path}/mytool\"]\nend\n",
-    );
-    full.uninstall_preflight = Some("    system_command \"/usr/bin/true\"");
-    full.uninstall_postflight = Some("system_command \"/usr/bin/true\"");
+    ));
+    full.uninstall_preflight = Some(legacy_hook("    system_command \"/usr/bin/true\""));
+    full.uninstall_postflight = Some(legacy_hook("system_command \"/usr/bin/true\""));
     full.generate_completions = completions;
     full.url_extras_indented = &url_extras_arch;
     // Supplied linux-first and intel-first, the order the artifact catalog
@@ -7457,9 +7464,9 @@ fn rubocop_summary_reads_a_coloured_summary() {
 ///
 /// Two offences are allowed, each where its cause is the config's own Ruby:
 ///
-/// - `Cask/InstallSteps` everywhere: hook bodies are raw Ruby from the
-///   config, and Homebrew's `*_steps` replacement accepts only its own step
-///   calls, so a cask with hooks keeps the legacy `preflight do` blocks.
+/// - `Cask/InstallSteps` everywhere: the fixtures' hooks are the deprecated
+///   raw Ruby `install` / `uninstall` bodies, which keep the legacy
+///   `preflight do` blocks.
 /// - `Cask/StanzaOrder` in the `custom_block_*` casks only: `custom_block`
 ///   is placed first in the body, so a stanza written there sits ahead of
 ///   `version`. Those fixtures are there to show brew raises no
@@ -8081,10 +8088,11 @@ fn every_ruby_example_in_the_cask_docs_is_what_the_renderer_produces() {
         "aarch64-unknown-linux-gnu",
     ];
     // The builds released beside each ```ruby block, in page order: the
-    // dependencies fragment, the `depends_on_macos:` cask, the livecheck
-    // fragment, the multi-arch cask, the single-arch cask, and the universal
-    // binary beside Linux.
+    // hooks fragment, the dependencies fragment, the `depends_on_macos:`
+    // cask, the livecheck fragment, the multi-arch cask, the single-arch
+    // cask, and the universal binary beside Linux.
     let releases = [
+        both_macs,
         both_macs,
         apple_silicon,
         both_macs,

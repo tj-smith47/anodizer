@@ -457,6 +457,16 @@ pub(super) fn generate_cask_from_context(
         .map(|s| crate::util::render_or_warn(ctx, log, "cask.service", s))
         .transpose()?;
 
+    let hooks = super::cask::render_cask_hooks(ctx, log, cask_cfg.hooks.as_ref())?;
+    let [
+        preflight,
+        postflight,
+        uninstall_preflight,
+        uninstall_postflight,
+    ] = hooks
+        .each_ref()
+        .map(|h| h.as_ref().map(super::cask::RenderedCaskHook::flight));
+
     let params = CaskParams {
         name: &cask_name,
         display_name,
@@ -494,26 +504,10 @@ pub(super) fn generate_cask_from_context(
         depends_on: &cask_depends,
         conflicts_with: &cask_conflicts,
         depends_on_macos: cask_cfg.depends_on_macos,
-        preflight: cask_cfg
-            .hooks
-            .as_ref()
-            .and_then(|h| h.pre.as_ref())
-            .and_then(|p| p.install.as_deref()),
-        postflight: cask_cfg
-            .hooks
-            .as_ref()
-            .and_then(|h| h.post.as_ref())
-            .and_then(|p| p.install.as_deref()),
-        uninstall_preflight: cask_cfg
-            .hooks
-            .as_ref()
-            .and_then(|h| h.pre.as_ref())
-            .and_then(|p| p.uninstall.as_deref()),
-        uninstall_postflight: cask_cfg
-            .hooks
-            .as_ref()
-            .and_then(|h| h.post.as_ref())
-            .and_then(|p| p.uninstall.as_deref()),
+        preflight,
+        postflight,
+        uninstall_preflight,
+        uninstall_postflight,
         generate_completions: cask_cfg
             .generate_completions_from_executable
             .as_ref()
@@ -525,7 +519,7 @@ pub(super) fn generate_cask_from_context(
     // Final-text chokepoint: a residual `{{ … }}` means a config field escaped
     // rendering — fail strict, warn lenient — before the cask is written or
     // pushed. Ruby `#{}` interpolation is not scanned, so `#{version}` is safe.
-    crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &content)?;
+    super::cask::guard_cask_text(ctx, log, &content)?;
 
     // For each versioned alt-name, emit a second .rb whose body re-keys
     // the `cask "<name>" do` header to the alt-name and drops the
@@ -544,7 +538,7 @@ pub(super) fn generate_cask_from_context(
             ..clone_cask_params(&params)
         };
         let body = generate_cask(&alt_params)?;
-        crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &body)?;
+        super::cask::guard_cask_text(ctx, log, &body)?;
         versioned_files.push((alt.clone(), body));
     }
 

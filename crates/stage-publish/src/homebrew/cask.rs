@@ -1,5 +1,6 @@
 //! Homebrew cask generation: template, params struct, and the per-context
 //! cask body builder used by both per-crate and top-level publishers.
+use anodizer_core::config::HomebrewCaskHooks;
 use anodizer_core::context::Context;
 use anodizer_core::template::ruby_escape_str;
 use anyhow::{Context as _, Result};
@@ -46,6 +47,116 @@ pub struct CaskArchEntry {
 pub struct CaskPlatformBlock {
     pub(super) os_block: String, // "macos" or "linux"
     pub(super) arches: Vec<CaskArchEntry>,
+}
+
+/// One cask lifecycle hook, rendered and ready to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaskFlight<'a> {
+    /// The rendered hook body.
+    pub body: &'a str,
+    /// `true` writes the body under the `<stanza>_steps` stanza (Homebrew's
+    /// install steps), `false` under the deprecated raw Ruby stanza.
+    pub steps: bool,
+}
+
+/// A hook body after rendering, owned by the builder that lends it to
+/// [`CaskParams`] through [`RenderedCaskHook::flight`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RenderedCaskHook {
+    body: String,
+    steps: bool,
+}
+
+impl RenderedCaskHook {
+    pub(super) fn flight(&self) -> CaskFlight<'_> {
+        CaskFlight {
+            body: &self.body,
+            steps: self.steps,
+        }
+    }
+}
+
+/// The four hooks of a cask in stanza order: `preflight`, `postflight`,
+/// `uninstall_preflight`, `uninstall_postflight`.
+pub(super) type RenderedCaskHooks = [Option<RenderedCaskHook>; 4];
+
+/// Homebrew's install steps tokens, offered to a hook body as template
+/// variables. Homebrew writes them with the same `{{ }}` delimiters the
+/// template engine reads, so without these a body would have to quote each
+/// one as `{{ "{{staged_path}}" }}`.
+pub(super) const CASK_STEP_TOKENS: [(&str, &str); 2] =
+    [("StagedPath", "{{staged_path}}"), ("AppDir", "{{appdir}}")];
+
+/// Pick and render the four hooks of a cask.
+///
+/// Per hook, a non-blank `*_steps` body is written under the `_steps`
+/// stanza, else the deprecated raw Ruby body under the old stanza. Every
+/// body is rendered with [`CASK_STEP_TOKENS`] on top of the context's
+/// variables, and a deprecated body is rendered even when its `_steps`
+/// sibling is the one written, so a broken template in it still fails.
+pub(super) fn render_cask_hooks(
+    ctx: &Context,
+    log: &anodizer_core::log::StageLogger,
+    hooks: Option<&HomebrewCaskHooks>,
+) -> Result<RenderedCaskHooks> {
+    let mut vars = ctx.template_vars().clone();
+    for (name, token) in CASK_STEP_TOKENS {
+        vars.set(name, token);
+    }
+    let render = |field: &str, raw: &str| {
+        crate::util::render_or_warn_with_vars(&vars, log, field, raw, ctx.render_is_strict())
+    };
+    let pre = hooks.and_then(|h| h.pre.as_ref());
+    let post = hooks.and_then(|h| h.post.as_ref());
+    let slots: [(&str, Option<&str>, Option<&str>); 4] = [
+        (
+            "pre.install",
+            pre.and_then(|h| h.install_steps.as_deref()),
+            pre.and_then(|h| h.install.as_deref()),
+        ),
+        (
+            "post.install",
+            post.and_then(|h| h.install_steps.as_deref()),
+            post.and_then(|h| h.install.as_deref()),
+        ),
+        (
+            "pre.uninstall",
+            pre.and_then(|h| h.uninstall_steps.as_deref()),
+            pre.and_then(|h| h.uninstall.as_deref()),
+        ),
+        (
+            "post.uninstall",
+            post.and_then(|h| h.uninstall_steps.as_deref()),
+            post.and_then(|h| h.uninstall.as_deref()),
+        ),
+    ];
+    let mut out: RenderedCaskHooks = Default::default();
+    for (slot, (field, steps, legacy)) in out.iter_mut().zip(slots) {
+        let legacy = legacy
+            .map(|raw| render(&format!("cask.hooks.{field}"), raw))
+            .transpose()?;
+        *slot = match non_blank(steps) {
+            Some(raw) => Some(RenderedCaskHook {
+                body: render(&format!("cask.hooks.{field}_steps"), raw)?,
+                steps: true,
+            }),
+            None => legacy.map(|body| RenderedCaskHook { body, steps: false }),
+        };
+    }
+    Ok(out)
+}
+
+/// The residual-delimiter guard for a finished cask. Homebrew's own install
+/// steps tokens (`{{staged_path}}`, `{{appdir}}`, `{{version}}`, …) are
+/// legitimate cask text, so they are taken out before the check.
+pub(super) fn guard_cask_text(
+    ctx: &Context,
+    log: &anodizer_core::log::StageLogger,
+    text: &str,
+) -> Result<()> {
+    static STEP_TOKEN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| anodizer_core::util::static_regex(r"\{\{[a-z_]+\}\}"));
+    crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &STEP_TOKEN.replace_all(text, ""))
 }
 
 /// Parameters for cask generation.
@@ -116,15 +227,16 @@ pub struct CaskParams<'a> {
     /// Names of the casks this cask conflicts with, unescaped. Rendered as
     /// one `conflicts_with cask: …` stanza; build via `conflicting_casks`.
     pub conflicts_with: &'a [String],
-    /// Preflight hook Ruby code. Each hook body is re-indented under its
-    /// `do` line, so it may be written with or without leading indentation.
-    pub preflight: Option<&'a str>,
-    /// Postflight hook Ruby code.
-    pub postflight: Option<&'a str>,
-    /// Uninstall preflight hook Ruby code.
-    pub uninstall_preflight: Option<&'a str>,
-    /// Uninstall postflight hook Ruby code.
-    pub uninstall_postflight: Option<&'a str>,
+    /// The `preflight` hook. Each hook body is re-indented under its `do`
+    /// line, so it may be written with or without leading indentation.
+    /// Build the four hooks with `render_cask_hooks`.
+    pub preflight: Option<CaskFlight<'a>>,
+    /// The `postflight` hook.
+    pub postflight: Option<CaskFlight<'a>>,
+    /// The `uninstall_preflight` hook.
+    pub uninstall_preflight: Option<CaskFlight<'a>>,
+    /// The `uninstall_postflight` hook.
+    pub uninstall_postflight: Option<CaskFlight<'a>>,
     /// Pre-rendered Ruby continuation for the `url` line — empty string when
     /// no [`HomebrewCaskURL`](anodizer_core::config::HomebrewCaskURL) sub-fields
     /// (`using`, `cookies`, `referer`, `headers`, `user_agent`, `data`) are
@@ -752,14 +864,20 @@ pub fn generate_cask(params: &CaskParams<'_>) -> Result<String> {
         groups.push(artifacts.join("\n"));
     }
 
-    for (stanza, body) in [
+    for (stanza, flight) in [
         ("preflight", params.preflight),
         ("postflight", params.postflight),
         ("uninstall_preflight", params.uninstall_preflight),
         ("uninstall_postflight", params.uninstall_postflight),
     ] {
-        if let Some(body) = non_blank(body) {
-            groups.push(render_do_block(stanza, body));
+        let Some(flight) = flight else { continue };
+        if let Some(body) = non_blank(Some(flight.body)) {
+            let stanza = if flight.steps {
+                format!("{stanza}_steps")
+            } else {
+                stanza.to_string()
+            };
+            groups.push(render_do_block(&stanza, body));
         }
     }
 

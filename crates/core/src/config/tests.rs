@@ -11249,6 +11249,101 @@ crates:
     );
 }
 
+/// Each raw Ruby hook body is reported once, naming its field and the cask's
+/// location, on a top-level cask and on a crate's cask under `crates:` and
+/// under `workspaces:`. A `*_steps` body is not reported, and neither is a
+/// hook left unset.
+#[test]
+fn cask_raw_ruby_hooks_emit_one_deprecation_notice_each() {
+    // The cask's fields, one per line, indented by the caller.
+    let cask = [
+        "name: mycask",
+        "repository: { owner: o, name: tap }",
+        "hooks:",
+        "  pre:",
+        "    install: \"system_command '/usr/bin/true'\"",
+        "    uninstall_steps: \"remove '/tmp/x'\"",
+        "  post:",
+        "    install_steps: \"run '/usr/bin/true'\"",
+        "    install: \"system_command '/usr/bin/true'\"",
+        "    uninstall: \"system_command '/usr/bin/true'\"",
+    ];
+    let at = |first: &str, rest: &str| {
+        let mut out = String::new();
+        for (i, line) in cask.iter().enumerate() {
+            out.push_str(if i == 0 { first } else { rest });
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    };
+    let configs = [
+        (
+            format!(
+                "project_name: test\ncrates: []\nhomebrew_casks:\n{}",
+                at("  - ", "    ")
+            ),
+            "homebrew_casks[0]",
+        ),
+        (
+            format!(
+                "project_name: test\ncrates:\n  - name: widget\n    path: .\n    publish:\n      homebrew_cask:\n{}",
+                at("        ", "        ")
+            ),
+            "widget",
+        ),
+        (
+            format!(
+                "project_name: test\nworkspaces:\n  - name: ws\n    crates:\n      - name: widget\n        path: .\n        publish:\n          homebrew_cask:\n{}",
+                at("            ", "            ")
+            ),
+            "widget",
+        ),
+    ];
+    for (yaml, location) in configs {
+        let mut config: Config = serde_yaml_ng::from_str(&yaml)
+            .unwrap_or_else(|e| panic!("the config must parse: {e}\n{yaml}"));
+        let warnings = super::homebrew_cask_legacy_warnings(&mut config);
+        let hook_notices: Vec<&String> =
+            warnings.iter().filter(|w| w.contains("`hooks.")).collect();
+        assert_eq!(
+            hook_notices.len(),
+            3,
+            "one notice per raw Ruby body, got: {warnings:?}"
+        );
+        for field in ["pre.install", "post.install", "post.uninstall"] {
+            let notice = hook_notices
+                .iter()
+                .find(|w| w.contains(&format!("`hooks.{field}:` is deprecated")))
+                .unwrap_or_else(|| panic!("no notice for hooks.{field}: {warnings:?}"));
+            assert!(
+                notice.starts_with("DEPRECATION: ") && notice.contains(location),
+                "the notice names the location {location}: {notice}"
+            );
+            assert!(
+                notice.contains(&format!("`hooks.{field}_steps:`")),
+                "the notice names the replacement: {notice}"
+            );
+        }
+        if location == "homebrew_casks[0]" {
+            let page = crate::test_helpers::docs_pages::read_docs_page("publish/homebrew-casks.md");
+            let quoted: Vec<&str> = page
+                .lines()
+                .filter(|l| l.starts_with("DEPRECATION: homebrew_casks[0]: `hooks."))
+                .collect();
+            let printed = hook_notices
+                .iter()
+                .find(|w| w.contains("`hooks.post.install:`"))
+                .expect("post.install notice");
+            assert_eq!(
+                quoted,
+                [printed.as_str()],
+                "the cask docs quote the hook notice as it is printed"
+            );
+        }
+    }
+}
+
 /// A formula conflict is reported once per cask, naming every formula, since
 /// the cask renderer leaves it out.
 #[test]

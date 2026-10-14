@@ -200,24 +200,97 @@ behavior. anodizer no longer writes it into the cask; remove the field.``
 
 ### Hooks (`hooks`) {#hooks}
 
+| Field | Stanza written |
+|-------|----------------|
+| `pre.install_steps` | `preflight_steps do` |
+| `post.install_steps` | `postflight_steps do` |
+| `pre.uninstall_steps` | `uninstall_preflight_steps do` |
+| `post.uninstall_steps` | `uninstall_postflight_steps do` |
+| `pre.install` (deprecated) | `preflight do` |
+| `post.install` (deprecated) | `postflight do` |
+| `pre.uninstall` (deprecated) | `uninstall_preflight do` |
+| `post.uninstall` (deprecated) | `uninstall_postflight do` |
+
+A `*_steps` body uses Homebrew's install steps (`run`, `remove`, `mkdir_p`,
+`write_file`, `on_macos`, … listed in the
+[Cask Cookbook](https://docs.brew.sh/Cask-Cookbook)) and cannot hold
+arbitrary Ruby. Every hook body is a template. `{{ .StagedPath }}` and
+`{{ .AppDir }}` render Homebrew's own `{{staged_path}}` and `{{appdir}}`
+tokens:
+
 ```yaml
 homebrew_casks:
   - name: myapp
     hooks:
       pre:
-        install: "system_command '/usr/bin/some-setup'"
-        uninstall: "system_command '/usr/bin/some-cleanup'"
+        install_steps: |
+          run "/usr/bin/defaults", args: ["write", "com.example.app", "key", "value"]
+        uninstall_steps: |
+          run "/usr/bin/defaults", args: ["delete", "com.example.app"]
       post:
-        install: "system_command '/usr/bin/post-setup'"
-        uninstall: "system_command '/usr/bin/post-cleanup'"
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/myapp"]
+          end
+        uninstall_steps: |
+          remove "~/.myapp", recursive: true
 ```
 
-Each hook is written as a `preflight do` / `postflight do` /
-`uninstall_preflight do` / `uninstall_postflight do` block holding the Ruby
-as given. Homebrew 7 deprecates these blocks in favour of `preflight_steps`
-and its siblings, which accept only Homebrew's own step calls and no
-arbitrary Ruby, so `brew style` reports `Cask/InstallSteps` for each hook. The
-cask still installs; Homebrew prints a deprecation warning when it loads it.
+```ruby
+  preflight_steps do
+    run "/usr/bin/defaults", args: ["write", "com.example.app", "key", "value"]
+  end
+
+  postflight_steps do
+    on_macos do
+      run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/myapp"]
+    end
+  end
+
+  uninstall_preflight_steps do
+    run "/usr/bin/defaults", args: ["delete", "com.example.app"]
+  end
+
+  uninstall_postflight_steps do
+    remove "~/.myapp", recursive: true
+  end
+```
+
+Homebrew's other tokens (`{{version}}`, `{{token}}`, …) have no variable;
+write them inside `{% raw %}` so the template engine leaves them alone:
+
+```yaml
+homebrew_casks:
+  - name: myapp
+    hooks:
+      post:
+        install_steps: |
+          run "/bin/echo", args: ["{% raw %}{{version}}{% endraw %}"]
+```
+
+The `install` and `uninstall` bodies are deprecated. Homebrew deprecated the
+`preflight` stanza and its siblings, so a cask that uses them prints a
+deprecation warning when Homebrew loads it and `brew style` reports
+`Cask/InstallSteps`. They are still written as given, and `anodizer check
+config` names each one:
+
+```yaml
+homebrew_casks:
+  - name: myapp
+    hooks:
+      post:
+        install: |
+          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/myapp"]
+```
+
+```text
+DEPRECATION: homebrew_casks[0]: `hooks.post.install:` is deprecated; Homebrew deprecated the raw Ruby stanza it writes. Rewrite the body with Homebrew's install steps in `hooks.post.install_steps:` (`system_command` becomes `run`, `#{staged_path}` becomes `{{ .StagedPath }}`). When both are set, `install_steps` is written.
+```
+
+When `install_steps` and `install` are both set, `install_steps` is written
+and `install` is left out of the cask. `install` is still rendered, so it
+must remain a valid template. The same holds for `uninstall_steps` and
+`uninstall`. A blank `*_steps` body counts as unset.
 
 ### Generated completions (`generate_completions_from_executable`)
 

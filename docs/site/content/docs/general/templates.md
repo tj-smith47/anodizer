@@ -505,6 +505,30 @@ always:
 
 See [Global Hooks](./hooks.md) for the lane ordering.
 
+### Homebrew Cask hooks
+
+A [Homebrew Cask](../publish/homebrew-casks.md#hooks) hook body
+(`hooks.pre.*` and `hooks.post.*`) binds two more variables:
+
+| Variable | Value | Homebrew token |
+|----------|-------|----------------|
+| `StagedPath` | `{{staged_path}}` | where the cask's contents are staged |
+| `AppDir` | `{{appdir}}` | where `.app` bundles are installed |
+
+Homebrew writes its install steps tokens with the same `{{ }}` delimiters as
+these templates, so the two variables write the most common ones. Any other
+token goes inside `{% raw %}`:
+
+```yaml
+homebrew_casks:
+  - name: myapp
+    hooks:
+      post:
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/myapp"]
+          run "/bin/echo", args: ["{% raw %}{{version}}{% endraw %}"]
+```
+
 ## Functions and filters
 
 Tera provides many [built-in filters](https://keats.github.io/tera/#built-in-filters) (`lower`, `upper`, `title`, `trim`, `length`, `default`, …). On top of those, anodizer registers a full set of release-oriented helpers. Most are available in **both forms** — as a filter (`{{ X | fn(...) }}`) and as a function (`{{ fn(s=X, ...) }}`) — so the GoReleaser positional form (`{{ fn X ... }}`) auto-translates onto them.

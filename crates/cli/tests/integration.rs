@@ -4595,6 +4595,30 @@ homebrew_casks:
         "the verdict must name the deprecated properties, got:\n{deprecated}"
     );
 
+    let hooks = check(
+        "    hooks:\n      pre:\n        install: \"system_command '/usr/bin/true'\"\n      post:\n        uninstall_steps: \"remove '/tmp/x'\"\n        uninstall: \"system_command '/usr/bin/true'\"\n",
+    );
+    for field in ["hooks.pre.install", "hooks.post.uninstall"] {
+        assert!(
+            hooks.contains(&format!("`{field}:` is deprecated")),
+            "the {field} deprecation warning must be printed, got:\n{hooks}"
+        );
+    }
+    assert!(
+        !hooks.contains("`hooks.post.install:`") && !hooks.contains("`hooks.pre.uninstall:`"),
+        "an unset hook is not reported, got:\n{hooks}"
+    );
+    assert!(
+        hooks.contains("Config is valid, but uses deprecated properties."),
+        "the verdict must name the deprecated properties, got:\n{hooks}"
+    );
+
+    let steps = check("    hooks:\n      post:\n        install_steps: \"run '/usr/bin/true'\"\n");
+    assert!(
+        steps.contains("Config is valid.") && !steps.contains("deprecated"),
+        "a steps hook is not deprecated, got:\n{steps}"
+    );
+
     let clean = check("");
     assert!(
         clean.contains("Config is valid.") && !clean.contains("deprecated properties"),

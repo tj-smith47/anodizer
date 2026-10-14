@@ -557,9 +557,29 @@ pub struct HomebrewCaskHooks {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct HomebrewCaskHook {
-    /// Ruby code for preflight/postflight during install.
+    /// Install steps written into the `preflight_steps` / `postflight_steps`
+    /// stanza. The body uses Homebrew's declarative install steps (`run`,
+    /// `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby.
+    /// Templates: allowed, with `StagedPath` and `AppDir` rendering
+    /// Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is
+    /// written in place of `install`.
+    pub install_steps: Option<String>,
+    /// Install steps written into the `uninstall_preflight_steps` /
+    /// `uninstall_postflight_steps` stanza, in the same form as
+    /// `install_steps`. When set, it is written in place of `uninstall`.
+    pub uninstall_steps: Option<String>,
+    /// **Deprecated:** use `install_steps`. Ruby code for the
+    /// `preflight` / `postflight` stanza, which Homebrew deprecated.
+    /// Templates: allowed. It is still rendered when `install_steps` is set,
+    /// so it must remain a valid template, but only `install_steps` is
+    /// written.
+    #[schemars(extend("deprecated" = true))]
     pub install: Option<String>,
-    /// Ruby code for uninstall_preflight/uninstall_postflight.
+    /// **Deprecated:** use `uninstall_steps`. Ruby code for the
+    /// `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew
+    /// deprecated. Templates: allowed. It is still rendered when
+    /// `uninstall_steps` is set, but only `uninstall_steps` is written.
+    #[schemars(extend("deprecated" = true))]
     pub uninstall: Option<String>,
 }
 

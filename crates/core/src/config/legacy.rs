@@ -526,7 +526,8 @@ pub fn apply_homebrew_cask_legacy_singulars(config: &mut Config) {
 pub fn homebrew_cask_legacy_warnings(config: &mut Config) -> Vec<String> {
     /// Fold the deprecated singular fields (`binary:` → `binaries`,
     /// `manpage:` → `manpages`) on one cask and warn on the removed
-    /// `url.verified:` stanza and on formula conflicts, returning one warning
+    /// `url.verified:` stanza, on the raw Ruby `hooks.{pre,post}.{install,uninstall}`
+    /// bodies and on formula conflicts, returning one warning
     /// per tripped field. The
     /// singular `binary` is prepended to `binaries` so an explicit
     /// `binaries[0]` ordering is preserved at the tail; the singular `manpage`
@@ -567,6 +568,26 @@ pub fn homebrew_cask_legacy_warnings(config: &mut Config) -> Vec<String> {
                  it (Homebrew/brew#23280) and now uses the default URL verification \
                  behavior. anodizer no longer writes it into the cask; remove the field."
             ));
+        }
+        if let Some(hooks) = cask.hooks.as_ref() {
+            for (phase, hook) in [("pre", hooks.pre.as_ref()), ("post", hooks.post.as_ref())] {
+                let Some(hook) = hook else { continue };
+                for (field, body) in [
+                    ("install", hook.install.as_deref()),
+                    ("uninstall", hook.uninstall.as_deref()),
+                ] {
+                    if body.is_some_and(|b| !b.is_empty()) {
+                        warnings.push(format!(
+                            "DEPRECATION: {location}: `hooks.{phase}.{field}:` is deprecated; \
+                             Homebrew deprecated the raw Ruby stanza it writes. Rewrite the \
+                             body with Homebrew's install steps in `hooks.{phase}.{field}_steps:` \
+                             (`system_command` becomes `run`, `#{{staged_path}}` becomes \
+                             `{{{{ .StagedPath }}}}`). When both are set, `{field}_steps` is \
+                             written."
+                        ));
+                    }
+                }
+            }
         }
         let formula_conflicts: Vec<&str> = cask
             .conflicts
