@@ -386,6 +386,15 @@ pub(super) fn holds_the_gate_for_good() -> bool {
     HOLDS_THE_GATE_FOR_GOOD.with(std::cell::Cell::get)
 }
 
+/// Take the spawn gate and mark this thread as the one holding it for good,
+/// so a tool it starts to end a child does not wait for the gate. The two
+/// are taken together, with no step between them that can fail.
+pub(super) fn hold_the_spawn_gate_for_good() -> std::sync::MutexGuard<'static, ()> {
+    let gate = spawn_gate();
+    HOLDS_THE_GATE_FOR_GOOD.with(|held| held.set(true));
+    gate
+}
+
 /// Reap every registered child subtree. Run by the watcher thread (NOT a signal
 /// handler), so locking the registry and issuing the kills is safe. Returns the
 /// number of trees reaped. Unix uses `SIGTERM` (a well-behaved child cleans up
@@ -415,8 +424,7 @@ pub(super) fn terminate_all_child_trees() -> usize {
 /// The console control handler and the Unix signal watcher call it, and
 /// [`exit_ending_children`] calls it before `std::process::exit`.
 pub fn end_children_and_restore_console() {
-    std::mem::forget(spawn_gate());
-    HOLDS_THE_GATE_FOR_GOOD.with(|held| held.set(true));
+    std::mem::forget(hold_the_spawn_gate_for_good());
     crate::tool_detect::lock_batch_files_for_exit();
     terminate_all_child_trees();
     super::untimed::end_untimed_children();

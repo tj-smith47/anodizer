@@ -3299,8 +3299,10 @@ fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
 
 /// Clippy reaches a cfg(windows) spawn only through the Windows-target step
 /// and a macOS-only spawn only through the macOS leg's clippy step; the audit
-/// fails when either step, the Windows target or the macOS clippy component
-/// is gone.
+/// fails when either step, the Windows target, the macOS leg or the clippy
+/// component on that leg is gone, or a clippy step or job sets
+/// continue-on-error. A component list naming clippy on every leg, or an
+/// expression whose condition is the macOS leg, passes.
 #[test]
 fn lockstep_audit_holds_clippy_on_every_host_os() {
     if Command::new("yq").arg("--version").output().is_err() {
@@ -3308,7 +3310,55 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         return;
     }
     let ci = ".github/workflows/ci.yml";
+    let component = "          components: ${{ matrix.os == 'macos-latest' && 'clippy' || '' }}\n";
+    for to in [
+        "          components: clippy\n",
+        "          components: rustfmt, clippy\n",
+        "          components: ${{ runner.os == 'macOS' && 'clippy' || '' }}\n",
+        "          components: ${{matrix.os=='macos-latest'&&'clippy'||''}}\n",
+    ] {
+        let root = lockstep_root();
+        let path = root.path().join(ci);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(component),
+            "{ci} no longer holds {component:?}"
+        );
+        std::fs::write(&path, text.replacen(component, to, 1)).unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 0, "{to:?}:\n{output}");
+    }
     for (from, to, finding) in [
+        (
+            component,
+            "          components: ${{ matrix.os != 'macos-latest' && 'clippy' || '' }}\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            component,
+            "          components: rustfmt\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            "        os: [ubuntu-latest, macos-latest, windows-latest]\n",
+            "        os: [ubuntu-latest, windows-latest]\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            "        run: task clippy:windows\n",
+            "        run: task clippy:windows\n        continue-on-error: true\n",
+            "step Clippy (x86_64-pc-windows-gnu) sets continue-on-error",
+        ),
+        (
+            "        if: runner.os == 'macOS'\n        run: task clippy\n",
+            "        if: runner.os == 'macOS'\n        run: task clippy\n        continue-on-error: ${{ matrix.os == 'macos-latest' }}\n",
+            "step Clippy (macOS) sets continue-on-error",
+        ),
+        (
+            "    name: Clippy\n",
+            "    name: Clippy\n    continue-on-error: true\n",
+            "job Clippy sets continue-on-error",
+        ),
         (
             "        run: task clippy:windows\n",
             "        run: echo skipped\n",

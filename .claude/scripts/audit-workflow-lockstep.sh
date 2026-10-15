@@ -518,11 +518,29 @@ if (( windows_clippy == 0 || windows_target == 0 )); then
     fail "clippy per host OS: ${CI} job 'clippy' must run 'task clippy:windows' with the x86_64-pc-windows-gnu target set up — without it no cfg(windows) spawn is linted."
 fi
 macos_clippy=$(yqr -r '[.jobs.test.steps[]? | select(.run == "task clippy" and .if == "runner.os == '"'"'macOS'"'"'")] | length' "$CI")
-macos_component=$(yqr -r '[.jobs.test.steps[]? | select(.uses == "./.github/actions/setup-rust") | .with.components // "" | select(test("macos-latest.*clippy"))] | length' "$CI")
 macos_leg=$(yqr -r '[.jobs.test.strategy.matrix.os[]? | select(. == "macos-latest")] | length' "$CI")
+# The component input is read as the macOS leg renders it: a plain list
+# naming clippy installs it on every leg, and an expression installs it on
+# macOS only when its condition is that leg.
+macos_component=0
+macos_condition="^[[:space:]]*[\$][{][{][[:space:]]*(matrix[.]os[[:space:]]*==[[:space:]]*'macos-latest'|runner[.]os[[:space:]]*==[[:space:]]*'macOS')[[:space:]]*&&[[:space:]]*'clippy'[[:space:]]*[|][|][[:space:]]*''[[:space:]]*[}][}][[:space:]]*$"
+while IFS= read -r components; do
+    if [[ "$components" != *'${{'* ]]; then
+        [[ " ${components//,/ } " =~ [[:space:]]clippy[[:space:]] ]] && macos_component=1
+    elif [[ "$components" =~ $macos_condition ]]; then
+        macos_component=1
+    fi
+done < <(yqr -r '.jobs.test.steps[]? | select(.uses == "./.github/actions/setup-rust") | .with.components // ""' "$CI")
 if (( macos_clippy == 0 || macos_component == 0 || macos_leg == 0 )); then
     fail "clippy per host OS: ${CI} job 'test' must keep its macos-latest leg, install the clippy component there and run 'task clippy' under runner.os == 'macOS' — without it no macOS-only spawn is linted."
 fi
+# continue-on-error turns a clippy finding into a passed step.
+while IFS= read -r ignored; do
+    [[ -n "$ignored" ]] || continue
+    fail "clippy per host OS: ${CI} ${ignored} sets continue-on-error, so a disallowed spawn it finds does not fail CI. Remove it."
+done < <(yqr -r '
+    ([.jobs.clippy, .jobs.test] | .[] | select(has("continue-on-error") and .["continue-on-error"] != false) | "job " + .name),
+    ([.jobs.clippy.steps[]?, .jobs.test.steps[]?] | .[] | select(.run == "task clippy:windows" or .run == "task clippy") | select(has("continue-on-error") and .["continue-on-error"] != false) | "step " + .name)' "$CI")
 
 if [[ -n "$failures" ]]; then
     echo "audit-workflow-lockstep: FAIL — hand-synced workflow copies have drifted." >&2

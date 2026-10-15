@@ -1433,6 +1433,185 @@ fn root_allows_test_spawns(path: &str, code: &str) -> bool {
         || (OUTSIDE_THE_BINARY.iter().any(|f| path.ends_with(f)) && inner_allow.is_match(code))
 }
 
+/// The paths `clippy.toml` must disallow: every way to start a process
+/// outside the recorders.
+const DISALLOWED_SPAWNS: [&str; 6] = [
+    "std::process::Command::output",
+    "std::process::Command::spawn",
+    "std::process::Command::status",
+    "tokio::process::Command::output",
+    "tokio::process::Command::spawn",
+    "tokio::process::Command::status",
+];
+
+/// What a `clippy.toml` gets wrong about the spawn lint: its
+/// `disallowed-methods` array must hold an entry for each of
+/// [`DISALLOWED_SPAWNS`], each with a non-empty `reason`, and no entry may
+/// carry `allow-invalid`. Clippy only warns of a path that names no
+/// function, and `-D warnings` does not make that warning an error, so a
+/// misspelled or `allow-invalid` entry would turn itself off in silence.
+fn clippy_config_offenders(text: &str) -> Vec<String> {
+    let config: toml::Table = match text.parse() {
+        Ok(config) => config,
+        Err(e) => return vec![format!("clippy.toml does not parse: {e}")],
+    };
+    let entries = config
+        .get("disallowed-methods")
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut offenders = Vec::new();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let Some(entry) = entry.as_table() else {
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods entry `{entry}` is not a table; write {{ path = \"…\", reason = \"…\" }}"
+            ));
+            continue;
+        };
+        let path = entry
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        paths.push(path);
+        if entry
+            .get("reason")
+            .and_then(toml::Value::as_str)
+            .is_none_or(|r| r.trim().is_empty())
+        {
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods entry `{path}` has no reason; name the recorded helper to use"
+            ));
+        }
+        if entry.contains_key("allow-invalid") {
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods entry `{path}` carries allow-invalid, which hides a path that names no function"
+            ));
+        }
+    }
+    for wanted in DISALLOWED_SPAWNS {
+        if !paths.contains(&wanted) {
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods has no entry for `{wanted}`"
+            ));
+        }
+    }
+    for path in paths {
+        if !DISALLOWED_SPAWNS.contains(&path) {
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods entry `{path}` is not a spawn path; the check knows {DISALLOWED_SPAWNS:?}"
+            ));
+        }
+    }
+    offenders
+}
+
+/// Whether a lint name silences clippy::disallowed_methods: the lint itself
+/// or a group that holds it.
+fn names_the_spawn_lint(lint: &str) -> bool {
+    matches!(
+        lint.trim(),
+        "clippy::disallowed_methods" | "clippy::style" | "clippy::all" | "warnings"
+    )
+}
+
+/// A Cargo manifest's lint tables (`[lints.*]` and `[workspace.lints.*]`)
+/// that set the spawn lint or a group holding it to `allow`, which silences
+/// it with no attribute in the source.
+fn lint_table_offenders(path: &str, text: &str) -> Vec<String> {
+    let manifest: toml::Table = match text.parse() {
+        Ok(manifest) => manifest,
+        Err(e) => return vec![format!("{path} does not parse: {e}")],
+    };
+    let tables = [
+        ("lints", manifest.get("lints")),
+        (
+            "workspace.lints",
+            manifest.get("workspace").and_then(|w| w.get("lints")),
+        ),
+    ];
+    let mut offenders = Vec::new();
+    for (key, lints) in tables {
+        let Some(lints) = lints.and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (tool, table) in lints {
+            let Some(table) = table.as_table() else {
+                continue;
+            };
+            for (lint, level) in table {
+                let name = if tool == "rust" {
+                    lint.clone()
+                } else {
+                    format!("{tool}::{lint}")
+                };
+                let level = level
+                    .as_str()
+                    .or_else(|| level.get("level").and_then(toml::Value::as_str))
+                    .unwrap_or("");
+                if names_the_spawn_lint(&name) && level == "allow" {
+                    offenders.push(format!(
+                        "{path}: [{key}.{tool}] {lint} = \"allow\" silences clippy::disallowed_methods; \
+                         allow each lint it means by name"
+                    ));
+                }
+            }
+        }
+    }
+    offenders
+}
+
+/// A cargo config's `[build]` and `[target.*]` rustflags that allow the
+/// spawn lint or a group holding it (`-A`, `--allow`), or cap every lint
+/// (`--cap-lints`), which silences it with no attribute in the source.
+fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
+    let config: toml::Table = match text.parse() {
+        Ok(config) => config,
+        Err(e) => return vec![format!("{path} does not parse: {e}")],
+    };
+    let mut sections: Vec<(String, &toml::Value)> = Vec::new();
+    if let Some(flags) = config.get("build").and_then(|b| b.get("rustflags")) {
+        sections.push(("build".to_string(), flags));
+    }
+    if let Some(targets) = config.get("target").and_then(toml::Value::as_table) {
+        for (target, table) in targets {
+            if let Some(flags) = table.get("rustflags") {
+                sections.push((format!("target.{target}"), flags));
+            }
+        }
+    }
+    let mut offenders = Vec::new();
+    for (section, flags) in sections {
+        let words: Vec<&str> = match flags {
+            toml::Value::String(s) => s.split_whitespace().collect(),
+            toml::Value::Array(items) => items.iter().filter_map(toml::Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        for (i, word) in words.iter().enumerate() {
+            let next = words.get(i + 1).copied().unwrap_or("");
+            let allowed = match *word {
+                "-A" | "--allow" => Some(next),
+                w => w
+                    .strip_prefix("--allow=")
+                    .or_else(|| w.strip_prefix("-A").filter(|l| !l.is_empty())),
+            };
+            let caps = *word == "--cap-lints" || word.starts_with("--cap-lints=");
+            if caps || allowed.is_some_and(names_the_spawn_lint) {
+                offenders.push(format!(
+                    "{path}: [{section}] rustflags `{word}{}` silences clippy::disallowed_methods; \
+                     allow each lint it means by name in the source",
+                    if *word == "-A" || *word == "--allow" || *word == "--cap-lints" {
+                        format!(" {next}")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+        }
+    }
+    offenders
+}
+
 /// Every production spawn goes through `RecordedCommand`, `ShellCommand`'s
 /// recorded runners or a `run_*` helper, so an exit of anodizer ends every
 /// child it started. `clippy.toml` disallows `Command::spawn`, `status` and
@@ -1442,7 +1621,9 @@ fn root_allows_test_spawns(path: &str, code: &str) -> bool {
 /// `#[expect(clippy::disallowed_methods)]`, so an expect that no longer
 /// matches a call fails clippy too. An allow or expect of a group that holds
 /// the lint (`clippy::style`, `clippy::all`, `warnings`) would silence it, so
-/// none is allowed in production code. Test code is allowed through one
+/// none is allowed in production code, nor in a Cargo lint table or a cargo
+/// config's rustflags. `clippy.toml` is parsed, so an entry in a comment or
+/// under another key does not count. Test code is allowed through one
 /// `cfg_attr(test, allow(…))` in every crate root and integration test root;
 /// `test_helpers/` and `xtask` carry a plain `allow` of their own.
 #[test]
@@ -1469,33 +1650,26 @@ fn every_spawn_exemption_is_a_listed_recorder() {
             ));
         }
     }
-    let clippy_toml = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clippy.toml");
-    let config = std::fs::read_to_string(&clippy_toml).expect("read clippy.toml");
-    let mut paths: Vec<&str> =
-        crate::test_helpers::test_sources::cached_regex(r#"\bpath\s*=\s*"([^"]*)""#)
-            .captures_iter(&config)
-            .map(|c| c.get(1).map_or("", |p| p.as_str()))
-            .collect();
-    paths.sort_unstable();
-    // Clippy only warns of a path that names no function, and -D warnings
-    // does not make that warning an error, so a misspelled entry would turn
-    // itself off in silence.
-    assert_eq!(
-        paths,
-        [
-            "std::process::Command::output",
-            "std::process::Command::spawn",
-            "std::process::Command::status",
-            "tokio::process::Command::output",
-            "tokio::process::Command::spawn",
-            "tokio::process::Command::status",
-        ],
-        "clippy.toml's disallowed-methods paths"
-    );
-    assert!(
-        !config.contains("allow-invalid"),
-        "clippy.toml: allow-invalid hides a path that names no function"
-    );
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| {
+        std::fs::read_to_string(workspace.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
+    };
+    offenders.extend(clippy_config_offenders(&read("clippy.toml")));
+    offenders.extend(lint_table_offenders("Cargo.toml", &read("Cargo.toml")));
+    let mut manifests = 0usize;
+    for dir in crate::test_helpers::test_sources::workspace_crate_dirs() {
+        let manifest = dir.join("Cargo.toml");
+        if let Ok(text) = std::fs::read_to_string(&manifest) {
+            manifests += 1;
+            let shown = manifest.display().to_string().replace('\\', "/");
+            offenders.extend(lint_table_offenders(&shown, &text));
+        }
+    }
+    assert!(manifests > 30, "the scan read {manifests} crate manifests");
+    offenders.extend(rustflags_offenders(
+        ".cargo/config.toml",
+        &read(".cargo/config.toml"),
+    ));
     let mut roots = 0usize;
     for path in workspace_sources() {
         let shown = path.display().to_string().replace('\\', "/");
@@ -1664,6 +1838,152 @@ fn a_group_that_holds_the_spawn_lint_is_reported_in_every_spelling() {
     }
 }
 
+/// The parsed clippy.toml check: the committed file passes, and an entry
+/// commented out, moved under `disallowed-types`, missing its reason or
+/// carrying `allow-invalid` is each reported.
+#[test]
+fn a_clippy_toml_that_lets_a_spawn_through_is_reported() {
+    let entry =
+        |path: &str| format!("    {{ path = \"{path}\", reason = \"use the recorder\" }},\n");
+    let config = |skip: &str, extra: &str, tail: &str| {
+        let mut text = String::from("disallowed-methods = [\n");
+        for path in DISALLOWED_SPAWNS {
+            if path == skip {
+                text.push_str(&format!("#{}", entry(path)));
+            } else {
+                text.push_str(&entry(path));
+            }
+        }
+        text.push_str(extra);
+        text.push_str("]\n");
+        text.push_str(tail);
+        text
+    };
+    let committed = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clippy.toml"),
+    )
+    .expect("read clippy.toml");
+    assert_eq!(clippy_config_offenders(&committed), Vec::<String>::new());
+    assert_eq!(
+        clippy_config_offenders(&config("", "", "")),
+        Vec::<String>::new()
+    );
+    let spawn = "tokio::process::Command::spawn";
+    let commented = clippy_config_offenders(&config(spawn, "", ""));
+    assert!(
+        commented.len() == 1
+            && commented[0].contains("no entry for `tokio::process::Command::spawn`"),
+        "{commented:#?}"
+    );
+    let moved = clippy_config_offenders(&config(
+        spawn,
+        "",
+        "disallowed-types = [ { path = \"tokio::process::Command::spawn\" } ]\n",
+    ));
+    assert!(
+        moved.len() == 1 && moved[0].contains("no entry for `tokio::process::Command::spawn`"),
+        "{moved:#?}"
+    );
+    let unreasoned = clippy_config_offenders(&config(
+        spawn,
+        "    { path = \"tokio::process::Command::spawn\" },\n",
+        "",
+    ));
+    assert!(
+        unreasoned.len() == 1 && unreasoned[0].contains("has no reason"),
+        "{unreasoned:#?}"
+    );
+    let blank = clippy_config_offenders(&config(
+        spawn,
+        "    { path = \"tokio::process::Command::spawn\", reason = \" \" },\n",
+        "",
+    ));
+    assert!(
+        blank.len() == 1 && blank[0].contains("has no reason"),
+        "{blank:#?}"
+    );
+    let invalid = clippy_config_offenders(&config(
+        spawn,
+        "    { path = \"tokio::process::Command::spawn\", reason = \"x\", allow-invalid = true },\n",
+        "",
+    ));
+    assert!(
+        invalid.len() == 1 && invalid[0].contains("allow-invalid"),
+        "{invalid:#?}"
+    );
+    let misspelled = clippy_config_offenders(&config(
+        spawn,
+        "    { path = \"tokio::process::Comand::spawn\", reason = \"x\" },\n",
+        "",
+    ));
+    assert!(
+        misspelled.len() == 2
+            && misspelled.iter().any(|o| o.contains("no entry for"))
+            && misspelled.iter().any(|o| o.contains("not a spawn path")),
+        "{misspelled:#?}"
+    );
+}
+
+/// A Cargo lint table or a cargo config's rustflags that silence the spawn
+/// lint, directly or through a group, are reported in every spelling; other
+/// lints, other levels and other flags are not.
+#[test]
+fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
+    for manifest in [
+        "[lints.clippy]\nstyle = \"allow\"\n",
+        "[lints.clippy]\nall = \"allow\"\n",
+        "[lints.clippy]\ndisallowed_methods = \"allow\"\n",
+        "[lints.clippy]\ndisallowed_methods = { level = \"allow\", priority = 1 }\n",
+        "[lints.rust]\nwarnings = \"allow\"\n",
+        "[workspace.lints.clippy]\nstyle = \"allow\"\n",
+        "[workspace]\nmembers = []\n[workspace.lints.clippy]\nall = { level = \"allow\" }\n",
+    ] {
+        let offenders = lint_table_offenders("crates/x/Cargo.toml", manifest);
+        assert!(
+            offenders.len() == 1 && offenders[0].contains("silences clippy::disallowed_methods"),
+            "{manifest}: {offenders:#?}"
+        );
+    }
+    for manifest in [
+        "[lints.clippy]\nstyle = \"warn\"\ndisallowed_methods = \"deny\"\n",
+        "[lints.clippy]\nneedless_return = \"allow\"\n",
+        "[lints.rust]\ndead_code = \"allow\"\n",
+        "[lints]\nworkspace = true\n",
+        "[package]\nname = \"x\"\n# [lints.clippy]\n# style = \"allow\"\n",
+        "[workspace.lints.clippy]\nall = { level = \"warn\", priority = -1 }\n",
+    ] {
+        let offenders = lint_table_offenders("crates/x/Cargo.toml", manifest);
+        assert!(offenders.is_empty(), "{manifest}: {offenders:#?}");
+    }
+    for config in [
+        "[build]\nrustflags = [\"-A\", \"clippy::style\"]\n",
+        "[build]\nrustflags = [\"-Aclippy::all\"]\n",
+        "[build]\nrustflags = \"-C opt-level=1 -A clippy::disallowed_methods\"\n",
+        "[build]\nrustflags = [\"--allow\", \"warnings\"]\n",
+        "[build]\nrustflags = [\"--allow=clippy::style\"]\n",
+        "[build]\nrustflags = [\"--cap-lints\", \"warn\"]\n",
+        "[build]\nrustflags = \"--cap-lints=allow\"\n",
+        "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-A\", \"clippy::all\"]\n",
+        "[target.'cfg(unix)']\nrustflags = [\"--cap-lints\", \"allow\"]\n",
+    ] {
+        let offenders = rustflags_offenders(".cargo/config.toml", config);
+        assert!(
+            offenders.len() == 1 && offenders[0].contains("silences clippy::disallowed_methods"),
+            "{config}: {offenders:#?}"
+        );
+    }
+    for config in [
+        "[build]\nrustflags = [\"-A\", \"dead_code\", \"-C\", \"codegen-units=1\"]\n",
+        "[build]\nrustflags = [\"-D\", \"clippy::style\"]\n",
+        "[target.x86_64-pc-windows-msvc]\nrustflags = [\"-C\", \"link-arg=/Brepro\"]\n",
+        "# [build]\n# rustflags = [\"-A\", \"clippy::all\"]\n",
+        "[env]\nRUSTFLAGS = \"x\"\n",
+    ] {
+        let offenders = rustflags_offenders(".cargo/config.toml", config);
+        assert!(offenders.is_empty(), "{config}: {offenders:#?}");
+    }
+}
+
 /// The roots the scan holds to the test allow, `tests/<dir>/main.rs`
 /// included, and the allow's spellings.
 #[test]
@@ -1733,6 +2053,86 @@ fn the_watchdog_taskkill_fallback_waits_for_the_spawn_gate() {
     );
 }
 
+/// Run `work` on a thread of its own and wait up to 30 s for its answer.
+/// `None` means the thread is still blocked.
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+fn within_30s<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(Duration::from_secs(30)).ok()
+}
+
+/// The thread that holds the spawn gate for good starts the tool that ends
+/// a child (`taskkill`, `ps`) directly: started through the gate it would
+/// wait for a lock it holds itself, and the exit would hang. A thread
+/// without the flag waits for the gate.
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[test]
+fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
+    use super::untimed::ending_tool_output;
+    let mut child = Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+        .args(if cfg!(windows) {
+            &["-n", "60", "127.0.0.1"][..]
+        } else {
+            &["60"][..]
+        })
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn a live child");
+    let pid = child.id();
+    let tool = move || {
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("tasklist");
+            c.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
+            c
+        } else {
+            let mut c = Command::new("ps");
+            c.args(["-A", "-o", "pid=", "-o", "ppid="]);
+            c
+        };
+        ending_tool_output(&mut cmd)
+    };
+    let listed = within_30s(move || {
+        let _gate = hold_the_spawn_gate_for_good();
+        tool()
+    })
+    .expect("the tool on the thread holding the gate for good did not return in 30s: it waited for its own gate")
+    .expect("run the tool");
+    let listing = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listing.split_whitespace().any(|w| w == pid.to_string()),
+        "the tool did not list the live child {pid}: {listing}"
+    );
+    #[cfg(windows)]
+    {
+        let tree = ChildTree {
+            pid: pid as i32,
+            job: None,
+        };
+        within_30s(move || {
+            let _gate = hold_the_spawn_gate_for_good();
+            tree.reap(0);
+        })
+        .expect("taskkill on the thread holding the gate for good did not return in 30s");
+        let status = child.wait().expect("wait for ping");
+        assert!(!status.success(), "taskkill did not end ping: {status:?}");
+    }
+    #[cfg(not(windows))]
+    {
+        let gate = spawn_gate();
+        let waiting = std::thread::spawn(tool);
+        std::thread::sleep(Duration::from_millis(500));
+        let waited = !waiting.is_finished();
+        drop(gate);
+        waiting.join().expect("the tool thread").expect("run ps");
+        assert!(waited, "ps started without waiting for the spawn gate");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Whether `pid` is gone: no process, or one that has exited and waits only
 /// to be reaped.
 #[cfg(unix)]
@@ -1741,6 +2141,17 @@ fn process_gone(pid: u32) -> bool {
     if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         let after = &stat[stat.rfind(')').map_or(0, |at| at + 1)..];
         return after.split_whitespace().next() == Some("Z");
+    }
+    // Without /proc a zombie cannot be told from a live process, and
+    // kill(0) finds both. A child of this test process that exited is
+    // reaped here; any other pid makes waitpid fail and is left alone.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut status = 0;
+        // SAFETY: WNOHANG never blocks, and `status` outlives the call.
+        if unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) } == pid as i32 {
+            return true;
+        }
     }
     // SAFETY: signal 0 only checks that the pid exists.
     unsafe { libc::kill(pid as i32, 0) != 0 }
