@@ -442,6 +442,15 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub filled_from_defaults: BTreeSet<&'static str>,
+    /// The repository's whole crate universe, recorded by a workspace
+    /// overlay before it narrowed `crates` to one workspace. NOT a
+    /// user-facing YAML field: questions about the repository rather than
+    /// the run ([`Config::release_owner_crate_name`],
+    /// [`Config::shares_release_repository`]) read it, so a run scoped to
+    /// one workspace still sees its sibling tracks.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub repository_crates: Option<Vec<CrateConfig>>,
 }
 
 /// Helper schema function for the signs field (accepts object or array).
@@ -547,6 +556,7 @@ impl Default for Config {
             derived_metadata: BTreeMap::new(),
             derived_tag_template: None,
             filled_from_defaults: BTreeSet::new(),
+            repository_crates: None,
         }
     }
 }

@@ -2439,20 +2439,34 @@ fn every_overlay_mutation_is_rewound_by_the_guard() {
         "fn restore_into(",
     );
 
+    // A method the overlay calls on the config, with the field it writes;
+    // any other call could mutate the config out of the scan's sight and is
+    // refused.
+    const METHOD_FIELDS: &[(&str, &str)] = &[("record_repository_crates", "repository_crates")];
     let mut mutated: Vec<String> = Vec::new();
     let overlay_code = scannable_code(&overlay);
     for (index, _) in overlay_code.match_indices("config.") {
-        let field: String = overlay_code[index + "config.".len()..]
+        let rest = &overlay_code[index + "config.".len()..];
+        let mut field: String = rest
             .chars()
             .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
             .collect();
+        if rest[field.len()..].starts_with('(') {
+            let Some((_, written)) = METHOD_FIELDS.iter().find(|(m, _)| *m == field) else {
+                panic!(
+                    "`apply_workspace_overlay` calls `config.{field}(`, which the scan \
+                     cannot read; name the field it writes in METHOD_FIELDS"
+                );
+            };
+            field = (*written).to_string();
+        }
         if !field.is_empty() && !mutated.contains(&field) {
             mutated.push(field);
         }
     }
     assert_eq!(
         mutated.len(),
-        9,
+        10,
         "the overlay touches a different set of fields than the scan expects: \
          {mutated:?}"
     );
@@ -2468,6 +2482,44 @@ fn every_overlay_mutation_is_rewound_by_the_guard() {
             "`apply_workspace_overlay` mutates `config.{field}` but \
              `OverlayFields::restore_into` does not restore it, so the value \
              leaks into the next per-crate iteration"
+        );
+    }
+}
+
+/// The release owner recorded by one iteration's overlay is rewound with the
+/// other overlay fields, and every iteration records the repository's owner
+/// from the full universe whichever workspace it overlays.
+#[test]
+fn every_iteration_reads_the_repository_owner_from_the_full_universe() {
+    use anodizer_core::config::{CrateConfig, ReleaseConfig, WorkspaceConfig};
+    let krate = |name: &str| CrateConfig {
+        name: name.to_string(),
+        path: ".".to_string(),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
+    let ws = |name: &str| WorkspaceConfig {
+        name: name.to_string(),
+        crates: vec![krate(name)],
+        ..Default::default()
+    };
+    let mut config = Config {
+        project_name: "app".to_string(),
+        workspaces: Some(vec![ws("app"), ws("op")]),
+        ..Default::default()
+    };
+    let baseline = per_crate::OverlayFields::capture(&config);
+    for name in ["op", "app", "op"] {
+        baseline.restore_into(&mut config);
+        assert!(config.repository_crates.is_none(), "rewound before {name}");
+        let workspace = ws(name);
+        crate::commands::helpers::apply_workspace_overlay(&mut config, &workspace);
+        assert_eq!(config.crates[0].name, name);
+        assert_eq!(config.release_owner_crate_name(), "app", "overlay {name}");
+        assert_eq!(
+            config.runs_repository_level_artifacts(&[name.to_string()]),
+            name == "app",
+            "overlay {name}"
         );
     }
 }

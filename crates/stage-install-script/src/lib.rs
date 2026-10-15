@@ -67,6 +67,9 @@ impl Stage for InstallScriptStage {
         if configs.is_empty() {
             return Ok(());
         }
+        if ctx.skip_repository_level(&ctx.logger("install-script"), "install scripts") {
+            return Ok(());
+        }
 
         validate_unique_ids(&configs)?;
 

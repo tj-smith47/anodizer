@@ -24,6 +24,9 @@ impl Stage for SrpmStage {
             Some(cfg) if cfg.enabled.unwrap_or(false) => cfg,
             _ => return Ok(()),
         };
+        if ctx.skip_repository_level(&log, "source RPM") {
+            return Ok(());
+        }
 
         // Check disable
         if let Some(ref d) = srpm_cfg.skip {

@@ -527,3 +527,88 @@ pub(super) fn check_target_variant_calls(config: &Config, errors: &mut Vec<Strin
         walk(&value, "", errors);
     }
 }
+
+/// Warn when a release repository that several tag families share has a
+/// track with `make_latest: false` and no track that sends `true`. `auto`,
+/// an explicit `true` and an unset field all send `true` for a stable tag on
+/// such a repository; a template is decided at release time and counts as
+/// one that may. With none of them, GitHub's latest release stays on
+/// whichever release last claimed it.
+pub(super) fn check_shared_repository_latest(config: &Config, warnings: &mut Vec<String>) {
+    use anodizer_core::config::{MakeLatestConfig, is_false_spelling};
+
+    struct Repository {
+        families: HashSet<String>,
+        false_tracks: Vec<String>,
+        sends_true: bool,
+    }
+    let mut repositories: Vec<(Option<(String, String)>, Repository)> = Vec::new();
+    for c in config.repository_universe() {
+        let Some(release) = &c.release else { continue };
+        let repo = release
+            .github
+            .as_ref()
+            .map(|g| (g.owner.clone(), g.name.clone()));
+        let index = match repositories.iter().position(|(r, _)| *r == repo) {
+            Some(i) => i,
+            None => {
+                repositories.push((
+                    repo,
+                    Repository {
+                        families: HashSet::new(),
+                        false_tracks: Vec::new(),
+                        sends_true: false,
+                    },
+                ));
+                repositories.len() - 1
+            }
+        };
+        let entry = &mut repositories[index].1;
+        entry.families.insert(c.tag_family_template());
+        let sets_false = match &release.make_latest {
+            Some(MakeLatestConfig::Bool(false)) => true,
+            Some(MakeLatestConfig::String(s)) if !s.contains("{{") => {
+                let value = s.trim();
+                is_false_spelling(value) || value.is_empty()
+            }
+            _ => false,
+        };
+        if sets_false {
+            entry.false_tracks.push(c.name.clone());
+        } else {
+            entry.sends_true = true;
+        }
+    }
+    for (repo, entry) in repositories {
+        if entry.families.len() < 2 || entry.false_tracks.is_empty() || entry.sends_true {
+            continue;
+        }
+        let name = repo.map_or_else(
+            || "the origin remote's repository".to_string(),
+            |(owner, name)| format!("release repository '{owner}/{name}'"),
+        );
+        let crates = entry
+            .false_tracks
+            .iter()
+            .map(|n| format!("'{n}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        warnings.push(format!(
+            "{name} is shared by {} and none of them sends make_latest true \
+             ({} {crates} set{} make_latest: false), so GitHub keeps the latest \
+             release on whichever release last claimed it; set make_latest: auto \
+             on the track that should hold it",
+            anodizer_core::text::count_noun(entry.families.len(), "tag family", "tag families"),
+            if entry.false_tracks.len() == 1 {
+                "crate"
+            } else {
+                "crates"
+            },
+            if entry.false_tracks.len() == 1 {
+                "s"
+            } else {
+                ""
+            },
+        ));
+    }
+}

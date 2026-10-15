@@ -131,6 +131,7 @@ pub(super) struct OverlayFields {
     after: Option<anodizer_core::config::HooksConfig>,
     env: Option<Vec<String>>,
     filled_from_defaults: std::collections::BTreeSet<&'static str>,
+    repository_crates: Option<Vec<anodizer_core::config::CrateConfig>>,
 }
 
 impl OverlayFields {
@@ -145,6 +146,7 @@ impl OverlayFields {
             after: config.after.clone(),
             env: config.env.clone(),
             filled_from_defaults: config.filled_from_defaults.clone(),
+            repository_crates: config.repository_crates.clone(),
         }
     }
 
@@ -158,6 +160,7 @@ impl OverlayFields {
         config.after = self.after.clone();
         config.env = self.env.clone();
         config.filled_from_defaults = self.filled_from_defaults.clone();
+        config.repository_crates = self.repository_crates.clone();
     }
 }
 

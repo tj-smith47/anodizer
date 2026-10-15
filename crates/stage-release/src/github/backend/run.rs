@@ -305,9 +305,10 @@ pub(crate) fn run_github_backend(
         // see a release with missing artifacts. After all uploads succeed,
         // a PATCH sets draft=false when the user wanted a non-draft release.
         let user_wants_draft = draft;
-        // GitHub ignores discussion_category_name on draft releases and
-        // make_latest is meaningless until publish. Send them only in the
-        // un-draft PATCH (below).
+        // GitHub ignores discussion_category_name on draft releases, and a
+        // draft cannot be made latest, so both are applied at the un-draft
+        // PATCH (below). A release that must stay off latest says so on the
+        // create as well, so no request that writes it leaves the field out.
         if final_body.len() > GITHUB_RELEASE_BODY_MAX_CHARS {
             log.warn(&format!(
                 "release body ({} chars) exceeds GitHub limit ({}); truncating",
@@ -315,13 +316,16 @@ pub(crate) fn run_github_backend(
                 GITHUB_RELEASE_BODY_MAX_CHARS,
             ));
         }
+        let create_make_latest = (prerelease
+            || matches!(make_latest, Some(octocrab::repos::releases::MakeLatest::False)))
+        .then_some(octocrab::repos::releases::MakeLatest::False);
         let json_body = build_release_json(&crate::release_body::ReleaseJsonSpec {
             tag,
             name: release_name,
             body: &final_body,
             draft: true, // always create as draft first
             prerelease_flag: prerelease,
-            make_latest: &None, // applied at the publish PATCH below
+            make_latest: &create_make_latest,
             target_commitish,
             discussion_category: &None, // applied at the publish PATCH below
         });

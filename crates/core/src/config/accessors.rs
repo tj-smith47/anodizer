@@ -221,14 +221,83 @@ impl Config {
     /// `release:` block and stamps download URLs on that crate's artifacts
     /// only, so an artifact registered under a `project_name` that names no
     /// such crate is neither uploaded nor given a URL.
+    ///
+    /// The owner is read from the repository's universe
+    /// ([`Self::repository_universe`]), so a run a workspace overlay scoped
+    /// to a sibling workspace never claims the repository.
     pub fn release_owner_crate_name(&self) -> &str {
-        let universe = self.crate_universe();
+        let universe = self.repository_universe();
         universe
             .iter()
             .find(|c| c.release.is_some())
             .or_else(|| universe.first())
             .map(|c| c.name.as_str())
             .unwrap_or(&self.project_name)
+    }
+
+    /// Every crate of the repository: the universe a workspace overlay
+    /// recorded ([`Config::repository_crates`]) before it narrowed
+    /// `crates`, else [`Self::crate_universe`].
+    pub fn repository_universe(&self) -> Vec<&CrateConfig> {
+        match &self.repository_crates {
+            Some(crates) => crates.iter().collect(),
+            None => self.crate_universe(),
+        }
+    }
+
+    /// Record the repository's universe before a workspace overlay narrows
+    /// `crates`. A second overlay keeps the first record.
+    pub fn record_repository_crates(&mut self) {
+        if self.repository_crates.is_none() {
+            self.repository_crates = Some(self.crate_universe().into_iter().cloned().collect());
+        }
+    }
+
+    /// Whether `crate_name`'s release repository also receives the releases
+    /// of another tag family in this repository: two crates whose
+    /// `release.github` names the same repository (both unset counts as the
+    /// same, the `origin` remote) and whose tag families differ. Read from
+    /// [`Self::repository_universe`], so a per-crate run scoped to one
+    /// workspace still sees its siblings.
+    pub fn shares_release_repository(&self, crate_name: &str) -> bool {
+        let universe = self.repository_universe();
+        let Some(own) = universe
+            .iter()
+            .find(|c| c.name == crate_name && c.release.is_some())
+        else {
+            return false;
+        };
+        let repo = |c: &CrateConfig| {
+            c.release
+                .as_ref()
+                .and_then(|r| r.github.as_ref())
+                .map(|g| (g.owner.clone(), g.name.clone()))
+        };
+        let own_repo = repo(own);
+        let own_family = own.tag_family_template();
+        universe.iter().any(|c| {
+            c.name != crate_name
+                && c.release.is_some()
+                && repo(c) == own_repo
+                && c.tag_family_template() != own_family
+        })
+    }
+
+    /// Whether a run over `selected` (the `--crate` selection, empty for
+    /// every crate) produces the repository-level artifacts: the release
+    /// owner ([`Self::release_owner_crate_name`]) is one of the crates it
+    /// acts on, or the config names no crate at all. A per-crate run for
+    /// another crate builds and registers none of them, since they would
+    /// carry the project name with that crate's version on that crate's
+    /// release.
+    pub fn runs_repository_level_artifacts(&self, selected: &[String]) -> bool {
+        if self.crate_universe().is_empty() {
+            return true;
+        }
+        let owner = self.release_owner_crate_name();
+        self.selected_crates(selected)
+            .iter()
+            .any(|c| c.name == owner)
     }
 
     /// Project homepage: top-level `metadata.homepage` wins, else the primary
@@ -730,7 +799,17 @@ mod tests {
             })
         }
 
+        // The owner is the repository's, so it is recorded from the full
+        // universe before a workspace overlay narrows `crates`, and the
+        // accessor reads that record first; a stage producing one of these
+        // artifacts runs only when the owner is in the run.
+        const OWNER_RECORD: &str = "cli/src/commands/helpers/workspace.rs::apply_workspace_overlay";
+        const GATE: &str = "skip_repository_level(";
+
         let mut registrars: Vec<String> = Vec::new();
+        let mut registrar_files: Vec<(String, bool)> = Vec::new();
+        let mut owner_record_seen = false;
+        let mut accessor_seen = false;
         let mut variable_kind_ok_seen: Vec<&str> = Vec::new();
         let mut derivations_seen: Vec<String> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
@@ -746,6 +825,29 @@ mod tests {
                     .unwrap_or("?")
                     .to_string();
                 let here = format!("{display}::{name}");
+
+                if here.ends_with(OWNER_RECORD) {
+                    owner_record_seen = true;
+                    let record = flat.find("config.record_repository_crates()");
+                    let narrow = flat.find("config.crates=");
+                    if !matches!((record, narrow), (Some(r), Some(n)) if r < n) {
+                        failures.push(format!(
+                            "{here}: must record the repository's crates before it \
+                             replaces config.crates"
+                        ));
+                    }
+                }
+                if display.ends_with("core/src/config/accessors.rs")
+                    && name == "release_owner_crate_name"
+                {
+                    accessor_seen = true;
+                    if !flat.contains("self.repository_universe()") {
+                        failures.push(format!(
+                            "{here}: must read the repository's universe the overlay \
+                             recorded"
+                        ));
+                    }
+                }
 
                 if let Some(derivation) = DERIVATIONS.iter().find(|d| here.ends_with(*d)) {
                     derivations_seen.push((*derivation).to_string());
@@ -777,6 +879,7 @@ mod tests {
                     continue;
                 }
                 registrars.push(here.clone());
+                registrar_files.push((display.clone(), source.text.contains(GATE)));
                 if !flat.contains(OWNER) {
                     failures.push(format!("{here}: registers without {OWNER}"));
                 }
@@ -787,6 +890,16 @@ mod tests {
                 }
             }
         }
+        for (file, gated) in &registrar_files {
+            if !gated {
+                failures.push(format!(
+                    "{file}: registers a repository-level artifact without {GATE}, so a \
+                     run that does not release the owner would still produce it"
+                ));
+            }
+        }
+        assert!(owner_record_seen, "{OWNER_RECORD} must still exist");
+        assert!(accessor_seen, "release_owner_crate_name must still exist");
         registrars.sort();
         assert!(failures.is_empty(), "{failures:#?}");
         variable_kind_ok_seen.sort();

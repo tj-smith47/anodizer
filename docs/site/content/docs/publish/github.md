@@ -313,10 +313,42 @@ A release asset upload has no overall time limit, so an asset of any size upload
 
 The rate-limit check anodizer makes before its release calls, and again when an asset upload is rate limited, waits at most 30 seconds for GitHub to answer. A check that gets no answer is skipped and the release goes on.
 
+## Several tag families in one repository
+
+When two crates release into the same GitHub repository under different tag families (`v1.4.0` for the CLI and `operator-v0.11.0` for an operator, say), GitHub's own `auto` rule picks the latest release by creation date and version across both families. A release of one track can then take latest from the other, even when that track sets `make_latest: false`.
+
+On such a repository anodizer decides `auto` itself, per release:
+
+| Track's `make_latest` | Stable tag | Prerelease tag |
+|---|---|---|
+| `auto` | sent as `true` | sent as `false` |
+| `true` / `false` / a template | sent as written | sent as `false` |
+| unset | not sent (GitHub marks it latest) | sent as `false` |
+
+A repository with one tag family, a single crate or a lockstep workspace, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
+
+```yaml
+workspaces:
+  - name: cli
+    crates:
+      - name: cfgd
+        tag_template: "v{{ Version }}"
+        release:
+          make_latest: auto       # stable cfgd releases hold latest
+  - name: operator
+    crates:
+      - name: cfgd-operator
+        tag_template: "operator-v{{ Version }}"
+        release:
+          make_latest: false      # never takes latest
+```
+
+`anodizer check config` warns when every track of a shared repository sets `make_latest: false`: no release would claim latest, and GitHub keeps it on whichever release last held it.
+
 ## Common gotchas
 
 - **Draft vs published**: a draft release is only visible to repo collaborators. Set `draft: false` (the default) for publicly visible releases.
-- **`make_latest: auto`**: by default, anodizer marks a release as latest only when the version is not a prerelease. Override with `make_latest: true` or `make_latest: false`.
+- **`make_latest: auto`**: by default, anodizer marks a release as latest only when the version is not a prerelease. Override with `make_latest: true` or `make_latest: false`. A repository shared by several tag families follows [its own rule](#several-tag-families-in-one-repository).
 - **Asset name collisions**: an asset already on the release under the same file name with different bytes fails the upload unless `replace_existing_artifacts: true` is set on the `release:` block. See [Re-uploading onto an existing release](#re-uploads-onto-an-existing-release).
 - **Renamed or transferred repository**: GitHub answers an asset upload for a moved repository with a redirect that names no new location. anodizer does not follow it and fails the upload naming the repository:
 

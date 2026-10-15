@@ -25,6 +25,9 @@ impl Stage for TemplateFilesStage {
         };
 
         let log = ctx.logger("templatefiles");
+        if ctx.skip_repository_level(&log, "templated files") {
+            return Ok(());
+        }
         let dist = ctx.config.dist.clone();
         std::fs::create_dir_all(&dist).with_context(|| {
             format!(

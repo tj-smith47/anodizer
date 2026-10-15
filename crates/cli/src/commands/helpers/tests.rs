@@ -3808,3 +3808,158 @@ fn an_env_file_token_line_is_never_a_second_forge_token() {
         );
     }
 }
+
+/// cfgd's shape: two workspaces in one repository, each crate with its own
+/// `release:` block, and the repository-level producers (source archive,
+/// source RPM, templated files, install script, built-in SBOM) declared at
+/// the top level. The owner is the first crate with a release block across
+/// the whole universe (`app`), and the overlay for `--crate op` narrows
+/// `crates` to `[op]` without changing it.
+fn two_workspace_repository_config(dist: &Path) -> Config {
+    use anodizer_core::config::{
+        InstallScriptConfig, ReleaseConfig, SbomConfig, SourceConfig, SrpmConfig,
+        TemplateFileConfig,
+    };
+    let krate = |name: &str| CrateConfig {
+        name: name.to_string(),
+        path: ".".to_string(),
+        tag_template: Some(format!("{name}-v{{{{ Version }}}}")),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
+    let ws = |name: &str| WorkspaceConfig {
+        name: name.to_string(),
+        crates: vec![krate(name)],
+        ..Default::default()
+    };
+    Config {
+        project_name: "app".to_string(),
+        dist: dist.to_path_buf(),
+        workspaces: Some(vec![ws("app"), ws("op")]),
+        source: Some(SourceConfig {
+            enabled: Some(true),
+            ..Default::default()
+        }),
+        srpms: Some(SrpmConfig {
+            enabled: Some(true),
+            ..Default::default()
+        }),
+        template_files: Some(vec![TemplateFileConfig {
+            src: "install.sh.tmpl".to_string(),
+            dst: "install.sh".to_string(),
+            ..Default::default()
+        }]),
+        install_scripts: vec![InstallScriptConfig::default()],
+        sboms: vec![SbomConfig::default()],
+        ..Default::default()
+    }
+}
+
+/// A per-crate run for a crate that does not own the repository builds and
+/// registers none of the repository-level artifacts, and each stage says
+/// why at `-v`. operator-v0.11.0 (cfgd, anodizer 0.30.0) shipped
+/// `cfgd-0.11.0-source.tar.gz`, `cfgd-0.11.0-1.src.rpm`, `install.sh` and a
+/// checksums file over them, because the owner was read after the overlay
+/// had narrowed the universe to the operator. With nothing to checksum, the
+/// checksum stage writes no file either.
+#[test]
+fn a_per_crate_run_for_a_non_owner_crate_produces_no_repository_level_artifact() {
+    use anodizer_core::stage::Stage;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = two_workspace_repository_config(&tmp.path().join("dist"));
+    assert_eq!(config.release_owner_crate_name(), "app");
+    let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+    apply_workspace_scope(&mut config, None, &["op".to_string()], &log).expect("overlay op");
+    let names: Vec<&str> = config.crates.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["op"], "the overlay narrowed the universe");
+    assert_eq!(
+        config.release_owner_crate_name(),
+        "app",
+        "the owner is the repository's, read before the overlay"
+    );
+
+    let options = ContextOptions {
+        selected_crates: vec!["op".to_string()],
+        verbose: true,
+        project_root: Some(tmp.path().to_path_buf()),
+        ..Default::default()
+    };
+    let mut ctx = Context::new(config, options);
+    ctx.template_vars_mut().set("Version", "0.11.0");
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+
+    anodizer_stage_source::SourceStage
+        .run(&mut ctx)
+        .expect("source");
+    anodizer_stage_srpm::SrpmStage.run(&mut ctx).expect("srpm");
+    anodizer_stage_templatefiles::TemplateFilesStage
+        .run(&mut ctx)
+        .expect("templatefiles");
+    anodizer_stage_install_script::InstallScriptStage
+        .run(&mut ctx)
+        .expect("install-script");
+    anodizer_stage_sbom::SbomStage.run(&mut ctx).expect("sbom");
+    anodizer_stage_checksum::ChecksumStage
+        .run(&mut ctx)
+        .expect("checksum");
+
+    assert!(ctx.artifacts.all().is_empty(), "{:#?}", ctx.artifacts.all());
+    let skips: Vec<String> = capture
+        .printed_messages(anodizer_core::log::LogLevel::Verbose)
+        .into_iter()
+        .filter(|l| l.starts_with("skipped "))
+        .collect();
+    let reason = "owned by crate 'app', which this run does not release";
+    assert_eq!(
+        skips,
+        [
+            format!("skipped source archive — {reason}"),
+            format!("skipped source RPM — {reason}"),
+            format!("skipped templated files — {reason}"),
+            format!("skipped install scripts — {reason}"),
+            format!("skipped sbom[default] — {reason}"),
+            "skipped checksums for crate op — no checksummable artifacts".to_string(),
+        ]
+    );
+    let dist = tmp.path().join("dist");
+    assert!(
+        !dist.exists() || std::fs::read_dir(&dist).unwrap().next().is_none(),
+        "nothing is written to dist"
+    );
+}
+
+/// The owner's own per-crate run, a lockstep run and a single-crate run all
+/// produce the repository-level artifacts: the gate opens exactly when the
+/// run acts on the owner crate.
+#[test]
+fn the_owner_lockstep_and_single_crate_runs_produce_the_repository_level_artifacts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+
+    let mut owner = two_workspace_repository_config(tmp.path());
+    apply_workspace_scope(&mut owner, None, &["app".to_string()], &log).expect("overlay app");
+    assert_eq!(owner.release_owner_crate_name(), "app");
+    assert!(owner.runs_repository_level_artifacts(&["app".to_string()]));
+
+    let mut op = two_workspace_repository_config(tmp.path());
+    apply_workspace_scope(&mut op, None, &["op".to_string()], &log).expect("overlay op");
+    assert!(!op.runs_repository_level_artifacts(&["op".to_string()]));
+
+    let mut lockstep = two_workspace_repository_config(tmp.path());
+    lockstep.crates = vec![scope_crate("core"), scope_crate("cli")];
+    lockstep.workspaces = None;
+    apply_workspace_scope(&mut lockstep, None, &[], &log).expect("no overlay");
+    assert!(
+        lockstep.repository_crates.is_none(),
+        "no overlay, no record"
+    );
+    assert_eq!(lockstep.release_owner_crate_name(), "core");
+    assert!(lockstep.runs_repository_level_artifacts(&[]));
+
+    let mut single = two_workspace_repository_config(tmp.path());
+    single.crates = vec![scope_crate("app")];
+    single.workspaces = None;
+    assert!(single.runs_repository_level_artifacts(&[]));
+    assert!(single.runs_repository_level_artifacts(&["app".to_string()]));
+}

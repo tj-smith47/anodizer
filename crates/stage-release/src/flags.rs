@@ -187,9 +187,12 @@ pub(crate) fn resolve_release_flags(
             },
         )
     } else {
+        let prerelease = should_mark_prerelease(&release_cfg.prerelease, tag);
+        let make_latest =
+            resolve_make_latest(&release_cfg.make_latest, |s| ctx.render_template(s))?;
         (
-            should_mark_prerelease(&release_cfg.prerelease, tag),
-            resolve_make_latest(&release_cfg.make_latest, |s| ctx.render_template(s))?,
+            prerelease,
+            shared_repository_make_latest(ctx, crate_name, prerelease, make_latest),
         )
     };
     // A nightly release lives for a night: `retention_keep_last` deletes it,
@@ -227,6 +230,31 @@ pub(crate) fn resolve_release_flags(
         retention_keep_last,
         publish_repo_override,
     })
+}
+
+/// `auto` (GitHub's `legacy`) picks latest by creation date and version
+/// across every release of the repository. Where the release repository also
+/// holds another tag family, that hands latest to whichever track was cut
+/// from the newest commit, and a sibling's `make_latest: false` cannot keep
+/// it off. There `auto` claims latest explicitly for a stable tag and leaves
+/// it alone for a prerelease; every other value passes through.
+pub(crate) fn shared_repository_make_latest(
+    ctx: &Context,
+    crate_name: &str,
+    prerelease: bool,
+    make_latest: Option<octocrab::repos::releases::MakeLatest>,
+) -> Option<octocrab::repos::releases::MakeLatest> {
+    use octocrab::repos::releases::MakeLatest;
+    match make_latest {
+        Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => {
+            Some(if prerelease {
+                MakeLatest::False
+            } else {
+                MakeLatest::True
+            })
+        }
+        other => other,
+    }
 }
 
 /// Warn when nightly retention / `publish_repo` is configured for an SCM

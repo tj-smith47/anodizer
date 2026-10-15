@@ -13733,7 +13733,7 @@
           ]
         },
         "make_latest": {
-          "description": "Mark release as latest: `true`, `false`, `\"auto\"` (GitHub decides: the release is sent with `make_latest: legacy`), or a template rendered at publish time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template. A template that renders `false`, `0` or empty does not mark the release latest, `auto` lets GitHub decide, and `true`, `1` or any other render marks it latest.\n\n```yaml\nrelease:\n  make_latest: \"{{ not IsSnapshot }}\"\n```",
+          "description": "Mark release as latest: `true`, `false`, `\"auto\"` (GitHub decides: the release is sent with `make_latest: legacy`), or a template rendered at publish time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template. A template that renders `false`, `0` or empty does not mark the release latest, `auto` lets GitHub decide, and `true`, `1` or any other render marks it latest. On a repository that several tag families release into, `auto` is sent as `true` for a stable tag and `false` for a prerelease, since GitHub's own rule would compare releases across the families.\n\n```yaml\nrelease:\n  make_latest: \"{{ not IsSnapshot }}\"\n```",
           "default": null,
           "anyOf": [
             {

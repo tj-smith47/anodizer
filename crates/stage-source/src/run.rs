@@ -32,6 +32,9 @@ impl Stage for SourceStage {
             log.status("skipped source archive — not enabled");
             return Ok(());
         }
+        if ctx.skip_repository_level(&log, "source archive") {
+            return Ok(());
+        }
 
         let dist = ctx.config.dist.clone();
         if !ctx.is_dry_run() {

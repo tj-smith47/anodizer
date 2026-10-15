@@ -84,6 +84,25 @@ impl Context {
         Ok(())
     }
 
+    /// Returns `true` (after a verbose skip line) when this run does not act
+    /// on the release owner crate, so a stage producing a repository-level
+    /// artifact (source archive, source RPM, install script, templated file,
+    /// whole-project SBOM) builds and registers nothing. See
+    /// [`crate::config::Config::runs_repository_level_artifacts`].
+    pub fn skip_repository_level(&self, log: &crate::log::StageLogger, what: &str) -> bool {
+        if self
+            .config
+            .runs_repository_level_artifacts(&self.options.selected_crates)
+        {
+            return false;
+        }
+        log.verbose(&format!(
+            "skipped {what} — owned by crate '{}', which this run does not release",
+            self.config.release_owner_crate_name()
+        ));
+        true
+    }
+
     /// Defense-in-depth helper for upload-style stages.
     ///
     /// Returns `true` (after logging the skip) when the context is in snapshot

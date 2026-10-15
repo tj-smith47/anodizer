@@ -40,7 +40,10 @@ pub struct ReleaseConfig {
     /// `auto` load in any letter case, quoted or unquoted; any other string
     /// is a template. A template that renders `false`, `0` or
     /// empty does not mark the release latest, `auto` lets GitHub decide, and
-    /// `true`, `1` or any other render marks it latest.
+    /// `true`, `1` or any other render marks it latest. On a repository that
+    /// several tag families release into, `auto` is sent as `true` for a
+    /// stable tag and `false` for a prerelease, since GitHub's own rule
+    /// would compare releases across the families.
     ///
     /// ```yaml
     /// release:

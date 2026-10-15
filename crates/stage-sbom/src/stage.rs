@@ -81,6 +81,14 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
 
     // Determine if this is a built-in (no external command) or subprocess model
     let use_builtin = sbom_cfg.cmd.is_none() && sbom_cfg.args.is_none();
+    // The built-in generator's one document and an external `artifacts: any`
+    // document describe the whole project, so they belong to the release
+    // owner's run.
+    if (use_builtin || sbom_cfg.resolved_artifacts() == "any")
+        && ctx.skip_repository_level(&log, &format!("sbom[{id}]"))
+    {
+        return Ok(());
+    }
 
     // When artifacts != "any", multiple SBOM output documents are
     // unsupported in BOTH modes: each document name is rendered per-artifact

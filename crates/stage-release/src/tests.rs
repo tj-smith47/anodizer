@@ -6813,3 +6813,75 @@ fn a_make_latest_template_reads_the_documented_spellings() {
         assert_eq!(read(value), want, "{value:?}");
     }
 }
+
+// make_latest: auto on a repository shared by several tag families
+
+fn shared_repository_flags(
+    families: &[(&str, &str)],
+    crate_name: &str,
+    tag: &str,
+    make_latest: Option<MakeLatestConfig>,
+) -> Option<octocrab::repos::releases::MakeLatest> {
+    let crates = families
+        .iter()
+        .map(|(name, tag_template)| CrateConfig {
+            name: (*name).to_string(),
+            tag_template: Some((*tag_template).to_string()),
+            release: Some(ReleaseConfig::default()),
+            ..Default::default()
+        })
+        .collect();
+    let ctx = TestContextBuilder::new().crates(crates).build();
+    let release_cfg = ReleaseConfig {
+        prerelease: Some(anodizer_core::config::PrereleaseConfig::Auto),
+        make_latest,
+        ..Default::default()
+    };
+    super::flags::resolve_release_flags(&ctx, &release_cfg, crate_name, tag)
+        .expect("flags resolve")
+        .make_latest
+}
+
+/// GitHub's `legacy` picks latest by creation date across every release of
+/// the repository, so on a repository two tag families share, `auto` names
+/// the answer itself: latest for a stable tag, not latest for a prerelease.
+/// A repository holding one tag family keeps `legacy`, and an explicit value
+/// passes through unchanged.
+#[test]
+fn auto_on_a_repository_shared_by_two_tag_families_names_latest_itself() {
+    use octocrab::repos::releases::MakeLatest;
+    let shared = [
+        ("cfgd", "v{{ Version }}"),
+        ("cfgd-operator", "operator-v{{ Version }}"),
+    ];
+    let auto = Some(MakeLatestConfig::Auto);
+    assert!(matches!(
+        shared_repository_flags(&shared, "cfgd", "v0.12.0", auto.clone()),
+        Some(MakeLatest::True)
+    ));
+    assert!(matches!(
+        shared_repository_flags(&shared, "cfgd", "v0.13.0-rc.1", auto.clone()),
+        Some(MakeLatest::False)
+    ));
+    assert!(matches!(
+        shared_repository_flags(
+            &shared,
+            "cfgd-operator",
+            "operator-v0.11.0",
+            Some(MakeLatestConfig::Bool(false))
+        ),
+        Some(MakeLatest::False)
+    ));
+    assert!(shared_repository_flags(&shared, "cfgd", "v0.12.0", None).is_none());
+
+    let lockstep = [("ws-cli", "v{{ Version }}"), ("ws-core", "v{{ Version }}")];
+    assert!(matches!(
+        shared_repository_flags(&lockstep, "ws-cli", "v1.0.0", auto.clone()),
+        Some(MakeLatest::Legacy)
+    ));
+    let single = [("solo", "v{{ Version }}")];
+    assert!(matches!(
+        shared_repository_flags(&single, "solo", "v1.0.0", auto),
+        Some(MakeLatest::Legacy)
+    ));
+}

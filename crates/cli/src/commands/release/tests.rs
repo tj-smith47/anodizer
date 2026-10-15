@@ -2542,3 +2542,212 @@ fn the_required_failure_exit_quoted_in_the_resilience_docs_is_what_the_gate_prod
     assert_eq!(quoted[0], format!("{err:#}"), "the page's first Error line");
     assert_eq!(quoted.len(), 5, "the errors the page quotes");
 }
+
+/// cfgd's release shape: two tag families sharing one GitHub repository,
+/// the main track `make_latest: auto` and the operator `make_latest: false`,
+/// both `mode: keep-existing`, `prerelease: auto`, `draft: false`.
+const SHARED_REPOSITORY_TRACKS: &str = r#"
+project_name: cfgd
+workspaces:
+  - name: cfgd
+    crates:
+      - name: cfgd
+        path: .
+        tag_template: "v{{ Version }}"
+        release:
+          github: { owner: o, name: r }
+          draft: false
+          prerelease: auto
+          make_latest: auto
+          mode: keep-existing
+          replace_existing_draft: true
+          replace_existing_artifacts: true
+  - name: cfgd-operator
+    crates:
+      - name: cfgd-operator
+        path: .
+        tag_template: "operator-v{{ Version }}"
+        release:
+          github: { owner: o, name: r }
+          draft: false
+          prerelease: auto
+          make_latest: false
+          mode: keep-existing
+          replace_existing_draft: true
+          replace_existing_artifacts: true
+"#;
+
+/// Run the release stage the way `release --publish-only --crate <name>`
+/// does for a new release (the workspace overlay, then the stage) against a
+/// responder that records every GitHub request, and return the method,
+/// path and body of each request sent to the repository's release routes.
+fn release_requests_for_track(crate_name: &str, tag: &str) -> Vec<(String, String, String)> {
+    use anodizer_core::config::{GitHubUrlsConfig, HumanDuration, RetryConfig};
+    use anodizer_core::stage::Stage;
+    use anodizer_core::test_helpers::TestContextBuilder;
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder_with,
+    };
+
+    fn ok(status: &str, body: String) -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
+    }
+    let tag_owned = tag.to_string();
+    let (addr, requests) = spawn_scripted_responder_with(move |addr| {
+        let release = |draft: bool| {
+            serde_json::json!({
+                "id": 42,
+                "node_id": "RL_42",
+                "tag_name": tag_owned,
+                "target_commitish": "main",
+                "name": tag_owned,
+                "draft": draft,
+                "prerelease": false,
+                "created_at": "2026-10-15T14:20:49Z",
+                "published_at": null,
+                "author": null,
+                "assets": [],
+                "tarball_url": null,
+                "zipball_url": null,
+                "body": null,
+                "url": format!("http://{addr}/repos/o/r/releases/42"),
+                "html_url": format!("http://{addr}/o/r/releases/42"),
+                "assets_url": format!("http://{addr}/repos/o/r/releases/42/assets"),
+                "upload_url": format!("http://{addr}/upload/42{{?name,label}}"),
+            })
+            .to_string()
+        };
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/o/r/releases?per_page=100&page=1",
+                response: ok("200 OK", "[]".to_string()),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/repos/o/r/releases",
+                response: ok("201 Created", release(true)),
+                times: Some(1),
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/o/r/releases/42",
+                response: ok("200 OK", release(true)),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/o/r/releases/42",
+                response: ok("200 OK", release(false)),
+                times: None,
+            },
+        ]
+    });
+    let base = format!("http://{addr}");
+
+    let mut config: Config =
+        serde_yaml_ng::from_str(SHARED_REPOSITORY_TRACKS).expect("cfgd-shaped config");
+    let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+    crate::commands::helpers::apply_workspace_scope(
+        &mut config,
+        None,
+        &[crate_name.to_string()],
+        &log,
+    )
+    .expect("overlay the track's workspace");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ctx = TestContextBuilder::new()
+        .tag(tag)
+        .token(Some("test-token".to_string()))
+        .env("ANODIZER_GITHUB_API_BASE", &base)
+        .dist(tmp.path().join("dist"))
+        .build();
+    let dist = ctx.config.dist.clone();
+    ctx.config = config;
+    ctx.config.dist = dist;
+    ctx.options.selected_crates = vec![crate_name.to_string()];
+    ctx.config.github_urls = Some(GitHubUrlsConfig {
+        api: Some(base.clone()),
+        upload: Some(base.clone()),
+        download: Some(base),
+        skip_tls_verify: None,
+    });
+    ctx.config.retry = Some(RetryConfig {
+        attempts: 1,
+        delay: HumanDuration(std::time::Duration::from_millis(1)),
+        max_delay: HumanDuration(std::time::Duration::from_millis(1)),
+        max_elapsed: None,
+    });
+
+    anodizer_stage_release::ReleaseStage
+        .run(&mut ctx)
+        .expect("the release stage creates and publishes the release");
+
+    requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.path.starts_with("/repos/o/r/releases"))
+        .map(|r| (r.method.clone(), r.path.clone(), r.body.clone()))
+        .collect()
+}
+
+/// The make_latest value each request to the release routes carried, for
+/// the requests that write a release (POST and PATCH).
+fn make_latest_sent(requests: &[(String, String, String)]) -> Vec<(String, Option<String>)> {
+    requests
+        .iter()
+        .filter(|(method, _, _)| method == "POST" || method == "PATCH")
+        .map(|(method, _, body)| {
+            let json: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+            (
+                method.clone(),
+                json.get("make_latest")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// operator-v0.11.0 became `releases/latest` on cfgd although its block
+/// sets `make_latest: false`. The operator's per-crate run reads its own
+/// block after the workspace overlay and sends `"false"` on the draft
+/// create and on the publish PATCH; no request after it drops the value.
+#[test]
+fn a_track_with_make_latest_false_sends_false_on_every_release_write() {
+    let requests = release_requests_for_track("cfgd-operator", "operator-v0.11.0");
+    assert_eq!(
+        make_latest_sent(&requests),
+        [
+            ("POST".to_string(), Some("false".to_string())),
+            ("PATCH".to_string(), Some("false".to_string())),
+        ],
+        "{requests:#?}"
+    );
+}
+
+/// The main track's `make_latest: auto`, in a repository that also holds
+/// another tag family, claims latest explicitly (`"true"`). Sent as
+/// `"legacy"`, GitHub picked latest by creation date, which handed it to
+/// whichever track was cut from the newest commit: the operator.
+#[test]
+fn an_auto_track_sharing_its_repository_sends_true_for_a_stable_tag() {
+    let requests = release_requests_for_track("cfgd", "v0.12.0");
+    assert_eq!(
+        make_latest_sent(&requests),
+        [
+            ("POST".to_string(), None),
+            ("PATCH".to_string(), Some("true".to_string())),
+        ],
+        "{requests:#?}"
+    );
+}

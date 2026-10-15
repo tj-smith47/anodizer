@@ -2899,7 +2899,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 35;
+const MESSAGE_BUILDING_BODIES: usize = 36;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -4132,4 +4132,79 @@ fn the_token_warning_names_the_forge_and_the_file_the_config_reads() {
         warn(&gitlab, &env).is_empty(),
         "a token line in an env file is a token"
     );
+}
+
+// make_latest on a release repository several tag families share
+
+fn shared_repository_latest_warnings(tracks: &[(&str, &str, Option<&str>)]) -> Vec<String> {
+    use anodizer_core::config::{MakeLatestConfig, ReleaseConfig};
+    let crates = tracks
+        .iter()
+        .map(|(name, tag_template, make_latest)| CrateConfig {
+            release: Some(ReleaseConfig {
+                make_latest: make_latest.map(|v| match v {
+                    "auto" => MakeLatestConfig::Auto,
+                    "true" => MakeLatestConfig::Bool(true),
+                    "false" => MakeLatestConfig::Bool(false),
+                    other => MakeLatestConfig::String(other.to_string()),
+                }),
+                ..Default::default()
+            }),
+            ..make_crate(name, tag_template, None)
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    check_shared_repository_latest(&make_config(crates), &mut warnings);
+    warnings
+}
+
+/// Every track of a shared repository holding `make_latest: false` leaves
+/// GitHub's latest release where it was; one track that sends `true` (an
+/// explicit `true`, `auto`, an unset field) or may (a template) clears it,
+/// and a repository with one tag family is never asked.
+#[test]
+fn a_shared_repository_where_no_track_sends_make_latest_true_warns() {
+    let all_false = shared_repository_latest_warnings(&[
+        ("cfgd", "v{{ Version }}", Some("false")),
+        ("cfgd-operator", "operator-v{{ Version }}", Some("false")),
+    ]);
+    assert_eq!(
+        all_false,
+        vec![
+            "the origin remote's repository is shared by 2 tag families and none of them \
+             sends make_latest true (crates 'cfgd', 'cfgd-operator' set make_latest: false), \
+             so GitHub keeps the latest release on whichever release last claimed it; set \
+             make_latest: auto on the track that should hold it"
+                .to_string()
+        ]
+    );
+
+    let one_false_one_literal_false = shared_repository_latest_warnings(&[
+        ("cfgd", "v{{ Version }}", Some("0")),
+        ("cfgd-operator", "operator-v{{ Version }}", Some("false")),
+    ]);
+    assert_eq!(
+        one_false_one_literal_false.len(),
+        1,
+        "{one_false_one_literal_false:?}"
+    );
+
+    for other in [
+        Some("auto"),
+        Some("true"),
+        None,
+        Some("{{ if IsSnapshot }}false{{ end }}"),
+    ] {
+        let warnings = shared_repository_latest_warnings(&[
+            ("cfgd", "v{{ Version }}", other),
+            ("cfgd-operator", "operator-v{{ Version }}", Some("false")),
+        ]);
+        assert!(warnings.is_empty(), "{other:?}: {warnings:?}");
+    }
+
+    let one_family = shared_repository_latest_warnings(&[
+        ("ws-cli", "v{{ Version }}", Some("false")),
+        ("ws-core", "v{{ Version }}", Some("false")),
+    ]);
+    assert!(one_family.is_empty(), "{one_family:?}");
 }

@@ -2150,6 +2150,81 @@ fn the_source_archive_is_owned_by_the_crate_whose_release_ships_it() {
     }
 }
 
+/// A per-crate run builds the source archive only when it releases the
+/// owner crate. After a workspace overlay narrowed `crates` to the selected
+/// workspace, the owner recorded from the full universe still decides: the
+/// operator's run produces nothing (its archive would carry the project
+/// name with the operator's version), the owner's run produces the archive
+/// under the owner, named with the run's version. A per-crate config with
+/// every crate top-level is decided by the `--crate` selection alone.
+#[test]
+fn only_a_run_that_releases_the_owner_builds_the_source_archive() {
+    use anodizer_core::config::{CrateConfig, ReleaseConfig};
+
+    fn crate_cfg(name: &str) -> CrateConfig {
+        CrateConfig {
+            name: name.to_string(),
+            path: ".".to_string(),
+            tag_template: Some(format!("{name}-v{{{{ Version }}}}")),
+            release: Some(ReleaseConfig::default()),
+            ..Default::default()
+        }
+    }
+
+    // (universe after the overlay, recorded repository universe, --crate
+    // selection, archive expected)
+    let repository = || Some(vec![crate_cfg("app"), crate_cfg("op")]);
+    type Case = (
+        Vec<CrateConfig>,
+        Option<Vec<CrateConfig>>,
+        &'static str,
+        bool,
+    );
+    let cases: [Case; 4] = [
+        (vec![crate_cfg("op")], repository(), "op", false),
+        (vec![crate_cfg("app")], repository(), "app", true),
+        (vec![crate_cfg("app"), crate_cfg("op")], None, "op", false),
+        (vec![crate_cfg("app"), crate_cfg("op")], None, "app", true),
+    ];
+    for (crates, recorded, selected, produces) in cases {
+        for dry_run in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let mut ctx = source_ctx_in_repo(&tmp, "app", None, dry_run);
+            ctx.config.crates = crates.clone();
+            ctx.config.repository_crates = recorded.clone();
+            ctx.options.selected_crates = vec![selected.to_string()];
+            ctx.options.verbose = true;
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            ctx.template_vars_mut().set("Version", "2.3.4");
+            SourceStage.run(&mut ctx).expect("source stage");
+            let artifacts = ctx.artifacts.by_kind(ArtifactKind::SourceArchive);
+            let case = format!(
+                "selected {selected:?}, recorded {}, dry_run {dry_run}",
+                recorded.is_some()
+            );
+            if produces {
+                assert_eq!(artifacts.len(), 1, "{case}: {artifacts:?}");
+                assert_eq!(artifacts[0].crate_name, "app", "{case}");
+                assert_eq!(artifacts[0].name, "app-2.3.4.tar.gz", "{case}");
+            } else {
+                assert!(artifacts.is_empty(), "{case}: {artifacts:?}");
+                assert!(
+                    !tmp.path().join("dist").join("app-2.3.4.tar.gz").exists(),
+                    "{case}: nothing is written"
+                );
+                assert_eq!(
+                    capture.printed_messages(anodizer_core::log::LogLevel::Verbose),
+                    [
+                        "skipped source archive — owned by crate 'app', which this run does not release"
+                    ],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
 /// An extra file appended to the source archive carries the run's one date:
 /// the environment's source date ahead of the commit time, and the commit
 /// time when the environment sets none.

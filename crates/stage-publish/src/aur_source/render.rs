@@ -130,11 +130,21 @@ fn resolve_source_archive(
         (Some(tmpl), _) => anodizer_core::template::render(tmpl, scoped_vars)
             .with_context(|| format!("{label}: render url_template"))?,
         (None, None) => {
-            let reason = if ctx.config.source.as_ref().is_some_and(|s| s.is_enabled()) {
+            let reason = if !ctx.config.source.as_ref().is_some_and(|s| s.is_enabled()) {
+                "no source archive found: enable `source.enabled: true`".to_string()
+            } else if !ctx
+                .config
+                .runs_repository_level_artifacts(&ctx.options.selected_crates)
+            {
+                format!(
+                    "no source archive was produced: it belongs to crate '{}', \
+                     which this run does not release",
+                    ctx.config.release_owner_crate_name()
+                )
+            } else {
                 "no source archive was produced: the source stage did not register one \
                  (`--skip=source`, or it failed before the archive was written)"
-            } else {
-                "no source archive found: enable `source.enabled: true`"
+                    .to_string()
             };
             return Err(anodizer_core::pipe_skip::entry_skip(reason));
         }

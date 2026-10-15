@@ -54,11 +54,15 @@ pub fn collect_build_targets(config: &Config, selected_crates: &[String]) -> Vec
 /// Apply a workspace's configuration overlay onto the top-level config.
 ///
 /// - `crates` is always replaced; `workspaces` is always cleared.
+/// - `repository_crates` records the whole universe before `crates` is
+///   replaced (the first overlay's record is kept), so the release owner and
+///   the tracks sharing a release repository stay visible.
 /// - `changelog`, `signs`, `binary_signs`, `before`, and `after` replace when
 ///   present; a replaced sign slice also drops its `defaults:` provenance
 ///   record.
 /// - `env` is merged additively (workspace values override same-key top-level values).
 pub fn apply_workspace_overlay(config: &mut Config, ws: &WorkspaceConfig) {
+    config.record_repository_crates();
     config.crates = ws.crates.clone();
     // The overlaid run IS this workspace: its crates are now the top-level
     // list, so the sibling workspaces must not stay visible. Leaving them in
