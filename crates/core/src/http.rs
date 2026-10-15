@@ -1419,9 +1419,12 @@ mod tests {
     /// `at` is `let <name> = <client deadline>;`. Any later binding of the
     /// name in force at `at` shadows it: another `let`, an `if let` or
     /// `while let` pattern, a `for` pattern, a closure parameter (a `|`
-    /// where a closure can open: after `(`, `,`, `=`, `{`, `&`, `;`, `:` (a
-    /// struct field), `>` (a match arm's `=>`), `move`, `return` or `async`,
-    /// so a match alternation or a bitwise or is not one) or a
+    /// where a closure can open: after `(`, `[`, `,`, `=`, `{`, `&`, `;`,
+    /// `:` (a struct field), `>` (a match arm's `=>`), `move`, `return`,
+    /// `break` or `async`, so a match alternation or a bitwise or is not
+    /// one; a `|` right after a closure's parameter list opens the
+    /// parameters of the closure that is its body, as in `|_| |d| …` or
+    /// `|| |d| …`) or a
     /// `match` arm pattern (one spread over several lines included; a name
     /// read only in the arm's `if` guard binds nothing). A binding whose
     /// scope has ended before `at` (a closure that has returned, a block
@@ -1441,7 +1444,7 @@ mod tests {
             (r"\b(?:if|while)\s+let\s+([^=;]*)=", Scope::NextBlock),
             (r"\bfor\s+([^;{]*?)\s+in\b", Scope::NextBlock),
             (
-                r"(?:[(,={&;:>]|\bmove|\breturn|\basync)\s*\|([^|]*)\|",
+                r"(?:[(\[,={&;:>]|\bmove|\breturn|\bbreak|\basync)\s*((?:\|[^|]*\|\s*)+)",
                 Scope::Expression,
             ),
             (r"([^;{}=]*)=>", Scope::Arm),
@@ -2086,11 +2089,18 @@ mod tests {
     /// being spelled `Client::…` or `reqwest::get(`, by offset: a
     /// `use reqwest::…Client as <alias>` or `…ClientBuilder as <alias>`, a
     /// `type <alias> = reqwest::…Client;` or `…ClientBuilder;`, an imported
-    /// `get` (`use reqwest::get`, `use reqwest::blocking::get`), and a
-    /// `blocking::get(` call in a file that imports `reqwest::blocking`. A
-    /// path may start with `::`.
+    /// `get` (`use reqwest::get`, `use reqwest::blocking::get`), a
+    /// `blocking::get(` call in a file that imports `reqwest::blocking`
+    /// (`use reqwest::blocking;`, `use reqwest::{blocking, …}`,
+    /// `use reqwest::blocking::{self}`, nested or not), a `<b>::get(` call
+    /// after `use reqwest::blocking as <b>`, and a `<r>::get(` or
+    /// `<r>::blocking::get(` call after `use reqwest as <r>` or
+    /// `extern crate reqwest as <r>`. A path may start with `::`. Comments
+    /// are left out first, so a word in a comment inside a `use` list is not
+    /// an import.
     fn client_aliases(code: &str) -> Vec<usize> {
         use crate::test_helpers::test_sources::cached_regex;
+        let code = &without_comments(code);
         let mut found: Vec<usize> = [
             r"\buse\s+(?:::)?reqwest::[^;]*?\b(?:Client|ClientBuilder)\s+as\s+\w",
             r"\btype\s+\w+\s*=\s*(?:::)?reqwest::(?:\w+::)*(?:Client|ClientBuilder)\s*;",
@@ -2100,21 +2110,43 @@ mod tests {
         .flat_map(|pattern| cached_regex(pattern.to_string()).find_iter(code))
         .map(|found| found.start())
         .collect();
-        if cached_regex(r"\buse\s+(?:::)?reqwest::[^;]*?\bblocking\s*[,};]".to_string())
-            .is_match(code)
+        let names = |pattern: &str| -> Vec<String> {
+            cached_regex(pattern.to_string())
+                .captures_iter(code)
+                .filter_map(|c| c.get(1).map(|name| name.as_str().to_string()))
+                .collect()
+        };
+        let mut calls: Vec<String> =
+            names(r"\buse\s+(?:::)?reqwest::[^;]*?\bblocking\s+as\s+(\w+)")
+                .into_iter()
+                .map(|module| format!("{module}::get("))
+                .collect();
+        if cached_regex(
+            r"\buse\s+(?:::)?reqwest::[^;]*?\bblocking\s*(?:[,};]|::\s*\{\s*self\s*[,}])"
+                .to_string(),
+        )
+        .is_match(code)
         {
+            calls.push("blocking::get(".to_string());
+        }
+        for krate in names(r"\b(?:use\s+(?:::)?|extern\s+crate\s+)reqwest\s+as\s+(\w+)") {
+            calls.push(format!("{krate}::get("));
+            calls.push(format!("{krate}::blocking::get("));
+        }
+        for call in &calls {
             found.extend(
-                code.match_indices("blocking::get(")
+                code.match_indices(call.as_str())
                     .map(|(at, _)| at)
                     .filter(|&at| {
-                        !code[..at].ends_with("reqwest::")
-                            && !code[..at]
-                                .chars()
-                                .next_back()
-                                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                        !code[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
                     }),
             );
         }
+        found.sort_unstable();
+        found.dedup();
         found
     }
 
@@ -2142,7 +2174,7 @@ mod tests {
             if path.contains("/test_helpers/") || path.starts_with("crates/xtask/") {
                 continue;
             }
-            for at in client_aliases(&without_comments(&source.text)) {
+            for at in client_aliases(&source.text) {
                 unlimited.push(format!("{path}: an alias of a reqwest client type at {at}"));
             }
             for code in source.bodies.iter().chain(&source.items) {
@@ -2191,6 +2223,14 @@ mod tests {
             "use reqwest::blocking;\nfn f() {\n    let r = blocking::get(url)?;\n}",
             "use reqwest::{header, blocking};\nfn f() {\n    let r = blocking::get(url)?;\n}",
             "async fn f() {\n    let r = ::reqwest::get(url).await?;\n}",
+            "use reqwest::blocking as b;\nfn f() {\n    let r = b::get(url)?;\n}",
+            "use reqwest as r;\nasync fn f() {\n    let x = r::get(url).await?;\n}",
+            "extern crate reqwest as r;\nasync fn f() {\n    let x = r::get(url).await?;\n}",
+            "use reqwest as r;\nfn f() {\n    let x = r::blocking::get(url)?;\n}",
+            "extern crate reqwest as r;\nfn f() {\n    let client = r::Client::new();\n}",
+            "use reqwest::blocking::{self};\nfn f() {\n    let r = blocking::get(url)?;\n}",
+            "use reqwest::{blocking::{self, Client}};\nfn f() {\n    let r = blocking::get(url)?;\n}",
+            "use reqwest::{\n    // the header type\n    blocking,\n};\nfn f() {\n    let r = blocking::get(url)?;\n}",
         ] {
             assert_eq!(
                 client_builds(code)
@@ -2214,6 +2254,13 @@ mod tests {
             "type Res<T> = reqwest::Result<T>;\nuse reqwest::header;\nfn f() {\n    let v = map.get(key);\n}",
             "use reqwest::blocking::Client;\nfn f() {\n    let r = cache::blocking::get(url);\n}",
             "use reqwest::blocking;\nfn f() {\n    let r = reqwest::blocking::Client::builder().timeout(LIMIT).build()?;\n}",
+            "use reqwest::blocking as b;\nfn f() {\n    let r = cache::b::get(url);\n}",
+            "use reqwest::blocking as b;\nfn f() {\n    let client = b::Client::builder().timeout(LIMIT).build()?;\n}",
+            "use reqwest as r;\nfn f() {\n    let client = r::Client::builder().timeout(LIMIT).build()?;\n}",
+            "extern crate reqwest as r;\nfn f() {\n    let v = cache::r::get(key);\n}",
+            "use reqwest::{blocking::Client, header};\nfn f() {\n    let r = blocking::get(url);\n}",
+            "use reqwest::blocking::{Client};\nfn f() {\n    let r = blocking::get(url);\n}",
+            "use reqwest::{\n    // get the header type\n    header,\n};\nfn f() {\n    let v = map.get(key);\n}",
         ] {
             assert!(
                 client_builds(code).iter().all(|(_, limited)| *limited)
@@ -2324,6 +2371,11 @@ mod tests {
             "fn send() {\n    let d = client.deadline_for(len);\n    let s = S { f: |d| client.put(url).timeout(d).body(data).send() };\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    let f = match x { A => |d| client.put(url).timeout(d).body(data).send(), };\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(async |d| client.put(url).timeout(d).body(data).send().await);\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let fs = [|d| client.put(url).timeout(d).body(data).send()];\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let fs = vec![|d| client.put(url).timeout(d).body(data).send()];\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    retry(|_| |d| client.put(url).timeout(d).body(data).send());\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    retry(|| |d| client.put(url).timeout(d).body(data).send());\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let f = loop { break |d| client.put(url).timeout(d).body(data).send(); };\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, unbounded),
@@ -2353,6 +2405,14 @@ mod tests {
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(|| client.put(url).timeout(d).body(data).send());\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    let m = |x| x | 1;\n    client.put(url).timeout(d).body(data).send();\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    let s = S { f: |x| x + 1 };\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    match x { a::B | c::D => {} }\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let x: u8 = a | b | c;\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let ok = a > b || c;\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let y = x as W<u8> | d | 1;\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let y = match x { A::B => a | b, _ => 0 };\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let s = S { f: a | b | c };\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let fs = [|x| x | 1];\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    retry(|_| |x| log(x));\n    client.put(url).timeout(d).body(data).send();\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, bounded),

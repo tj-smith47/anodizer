@@ -38,6 +38,8 @@ Re-uses the release publisher's credentials. The same token used to create the G
 
 Each milestone request (the listing and the close) waits at most 60 seconds for the forge to answer. A request that gets no answer is retried like any other network failure, under the top-level `retry:` policy, and when the retries run out the error follows `fail_on_error`: a warning by default, a failed release when it is `true`.
 
+When the HTTP client or its runtime cannot be set up, that milestone fails the same way, and the next milestone tries the setup again.
+
 ## Common gotchas
 
 - The milestone name template is rendered and matched against open milestones. A name mismatch silently no-ops.

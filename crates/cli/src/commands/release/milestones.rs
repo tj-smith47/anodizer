@@ -231,7 +231,7 @@ fn close_milestones_with(
                     );
                 }
                 log.warn(&format!(
-                    "could not close milestone '{}': {}",
+                    "could not close milestone '{}': {:#}",
                     milestone_name, e
                 ));
             }
@@ -241,7 +241,9 @@ fn close_milestones_with(
 }
 
 /// The runtime and client for a milestone close, built into `slot` on the
-/// first call and borrowed from it afterwards.
+/// first call and borrowed from it afterwards. A failed build leaves the
+/// slot empty, so the next milestone's close tries the build again and each
+/// milestone reports its own failure.
 fn milestone_transport<'a>(
     slot: &'a mut Option<(tokio::runtime::Runtime, reqwest::Client)>,
     build_client: &dyn Fn() -> Result<reqwest::Client>,
@@ -1835,6 +1837,54 @@ mod tests {
             2,
             "neither the dry run nor the close: false config may build the client"
         );
+    }
+
+    /// A failed client build is not kept: the next milestone builds again.
+    /// The first milestone warns with the build error and the second, whose
+    /// build succeeds, closes.
+    #[test]
+    fn a_failed_client_build_is_tried_again_on_the_next_milestone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (addr, calls) = spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\r\n[{\"id\":42,\"title\":\"v2.0.0\"}]",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{\"state\":\"closed\"}",
+        ]);
+        let (mut ctx, mut milestones) = gitlab_close(format!("http://{addr}"), false, fast_retry());
+        milestones.push(MilestoneConfig {
+            name_template: Some("v2.0.0".into()),
+            ..milestones[0].clone()
+        });
+        let builds = AtomicUsize::new(0);
+        let fails_once = || -> Result<reqwest::Client> {
+            if builds.fetch_add(1, Ordering::SeqCst) == 0 {
+                anyhow::bail!("no TLS provider")
+            }
+            Ok(milestone_client())
+        };
+        let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+            "milestone",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        close_milestones_with(&milestones, &mut ctx, false, &log, &fails_once)
+            .expect("fail_on_error=false must swallow the first milestone's build failure");
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        let warnings = capture.warn_messages();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("could not close milestone 'v1.0.0'")
+                && warnings[0].contains("no TLS provider"),
+            "unexpected warning: {}",
+            warnings[0]
+        );
+        assert!(
+            capture
+                .all_messages()
+                .iter()
+                .any(|(_, m)| m == "milestone 'v2.0.0' closed"),
+            "{:#?}",
+            capture.all_messages()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "list GET + close PUT");
     }
 
     #[test]
