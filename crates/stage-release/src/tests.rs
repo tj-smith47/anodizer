@@ -6816,12 +6816,21 @@ fn a_make_latest_template_reads_the_documented_spellings() {
 
 // make_latest: auto on a repository shared by several tag families
 
+/// The `make_latest` the release resolves for `crate_name`'s `tag`, in a
+/// repository holding `tags` (beside the `v0.1.0` the fixture makes) whose
+/// crates are `families`, all releasing into one repository.
 fn shared_repository_flags(
     families: &[(&str, &str)],
+    tags: &[&str],
     crate_name: &str,
     tag: &str,
     make_latest: Option<MakeLatestConfig>,
 ) -> Option<octocrab::repos::releases::MakeLatest> {
+    let repo = tempfile::tempdir().expect("tempdir");
+    anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+    for t in tags {
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+    }
     let crates = families
         .iter()
         .map(|(name, tag_template)| CrateConfig {
@@ -6831,7 +6840,10 @@ fn shared_repository_flags(
             ..Default::default()
         })
         .collect();
-    let ctx = TestContextBuilder::new().crates(crates).build();
+    let ctx = TestContextBuilder::new()
+        .crates(crates)
+        .project_root(repo.path().to_path_buf())
+        .build();
     let release_cfg = ReleaseConfig {
         prerelease: Some(anodizer_core::config::PrereleaseConfig::Auto),
         make_latest,
@@ -6842,46 +6854,121 @@ fn shared_repository_flags(
         .make_latest
 }
 
+const SHARED_FAMILIES: [(&str, &str); 2] = [
+    ("cfgd", "v{{ Version }}"),
+    ("cfgd-operator", "operator-v{{ Version }}"),
+];
+
 /// GitHub's `legacy` picks latest by creation date across every release of
 /// the repository, so on a repository two tag families share, `auto` names
-/// the answer itself: latest for a stable tag, not latest for a prerelease.
-/// A repository holding one tag family keeps `legacy`, and an explicit value
-/// passes through unchanged.
+/// the answer itself: latest for a stable tag at or above every stable tag of
+/// its own family, not latest for a prerelease. A repository holding one tag
+/// family keeps `legacy` (a lockstep workspace, a single crate), and an
+/// explicit value passes through unchanged. The crates here are top-level,
+/// with no workspace overlay; the per-crate (`--workspace`) run is held by
+/// the cli's release tests.
 #[test]
 fn auto_on_a_repository_shared_by_two_tag_families_names_latest_itself() {
     use octocrab::repos::releases::MakeLatest;
-    let shared = [
-        ("cfgd", "v{{ Version }}"),
-        ("cfgd-operator", "operator-v{{ Version }}"),
-    ];
+    let shared = SHARED_FAMILIES;
+    let tags = ["v0.11.0", "operator-v0.11.0", "operator-v0.20.0"];
     let auto = Some(MakeLatestConfig::Auto);
     assert!(matches!(
-        shared_repository_flags(&shared, "cfgd", "v0.12.0", auto.clone()),
+        shared_repository_flags(&shared, &tags, "cfgd", "v0.12.0", auto.clone()),
         Some(MakeLatest::True)
     ));
     assert!(matches!(
-        shared_repository_flags(&shared, "cfgd", "v0.13.0-rc.1", auto.clone()),
+        shared_repository_flags(&shared, &tags, "cfgd", "v0.13.0-rc.1", auto.clone()),
         Some(MakeLatest::False)
     ));
     assert!(matches!(
         shared_repository_flags(
             &shared,
+            &tags,
             "cfgd-operator",
             "operator-v0.11.0",
             Some(MakeLatestConfig::Bool(false))
         ),
         Some(MakeLatest::False)
     ));
-    assert!(shared_repository_flags(&shared, "cfgd", "v0.12.0", None).is_none());
+    assert!(shared_repository_flags(&shared, &tags, "cfgd", "v0.12.0", None).is_none());
 
     let lockstep = [("ws-cli", "v{{ Version }}"), ("ws-core", "v{{ Version }}")];
     assert!(matches!(
-        shared_repository_flags(&lockstep, "ws-cli", "v1.0.0", auto.clone()),
+        shared_repository_flags(&lockstep, &["v2.0.0"], "ws-cli", "v1.0.0", auto.clone()),
         Some(MakeLatest::Legacy)
     ));
     let single = [("solo", "v{{ Version }}")];
     assert!(matches!(
-        shared_repository_flags(&single, "solo", "v1.0.0", auto),
+        shared_repository_flags(&single, &["v2.0.0"], "solo", "v1.0.0", auto),
+        Some(MakeLatest::Legacy)
+    ));
+}
+
+/// A hotfix cut below the family's highest stable tag, and a re-publish of an
+/// older tag, stay off latest on a shared repository: GitHub would otherwise
+/// move latest back to the older line. A sibling family's higher tag
+/// (`operator-v0.20.0`) and the family's own prerelease (`v0.13.0-rc.1`) do
+/// not count against the tag.
+#[test]
+fn auto_on_a_shared_repository_sends_false_for_a_hotfix_and_a_republished_older_tag() {
+    use octocrab::repos::releases::MakeLatest;
+    let auto = Some(MakeLatestConfig::Auto);
+    let hotfix = ["v0.12.0", "v0.13.0-rc.1", "operator-v0.20.0"];
+    assert!(matches!(
+        shared_repository_flags(&SHARED_FAMILIES, &hotfix, "cfgd", "v0.11.5", auto.clone()),
+        Some(MakeLatest::False)
+    ));
+    let republish = ["v0.12.0", "v0.13.0", "operator-v0.20.0"];
+    assert!(matches!(
+        shared_repository_flags(
+            &SHARED_FAMILIES,
+            &republish,
+            "cfgd",
+            "v0.12.0",
+            auto.clone()
+        ),
+        Some(MakeLatest::False)
+    ));
+    // The tag already pushed is the family's highest: a re-run of the newest
+    // release keeps latest.
+    assert!(matches!(
+        shared_repository_flags(
+            &SHARED_FAMILIES,
+            &republish,
+            "cfgd",
+            "v0.13.0",
+            auto.clone()
+        ),
+        Some(MakeLatest::True)
+    ));
+    assert!(matches!(
+        shared_repository_flags(
+            &SHARED_FAMILIES,
+            &hotfix,
+            "cfgd-operator",
+            "operator-v0.20.0",
+            auto.clone()
+        ),
+        Some(MakeLatest::True)
+    ));
+    // A template that renders `auto` follows the auto rule.
+    assert!(matches!(
+        shared_repository_flags(
+            &SHARED_FAMILIES,
+            &hotfix,
+            "cfgd",
+            "v0.11.5",
+            Some(MakeLatestConfig::String(
+                "{% if true %}auto{% endif %}".to_string()
+            ))
+        ),
+        Some(MakeLatest::False)
+    ));
+    // A lockstep repository keeps `legacy` whatever its tags.
+    let lockstep = [("ws-cli", "v{{ Version }}"), ("ws-core", "v{{ Version }}")];
+    assert!(matches!(
+        shared_repository_flags(&lockstep, &["v0.12.0"], "ws-cli", "v0.11.5", auto),
         Some(MakeLatest::Legacy)
     ));
 }

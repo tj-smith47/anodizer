@@ -166,7 +166,7 @@ mutable track pointer to move.)
 | snapcraft | `snapcraft release <name> <rev> <channel>` | no |
 | npm | `npm dist-tag add <pkg>@<version> <tag>` for every platform package | no |
 | docker | `docker buildx imagetools create --tag <repo>:<to> <repo>:<from>` (registry-side manifest copy) | no |
-| github | `PATCH /repos/{owner}/{repo}/releases/{id}` flipping `prerelease` | no |
+| github | `PATCH /repos/{owner}/{repo}/releases/{id}` flipping `prerelease`, with the track's `make_latest` on a flip to stable | no |
 
 npm re-tags the **whole package family** — the metapackage and every
 per-platform package — so a promoted release is consistent across every install
@@ -180,6 +180,35 @@ so a token-only block promotes the same repository it released to. A block the
 remote cannot fill is refused before any request is sent, with the same error
 the release prints (shown under
 [GitHub Releases](@/docs/publish/github.md#minimal-config)).
+
+A flip to stable sends the `make_latest` of the crate's `release:` block,
+resolved as the release resolves it: `false` keeps the release off latest,
+`true` and an unset field send `true`, and `auto` sends `legacy` on a
+repository holding one tag family. On a repository several tag families share
+([Several tag families in one repository](@/docs/publish/github.md#several-tag-families-in-one-repository)),
+each family is promoted on its own: the newest selector picks the newest
+prerelease of that family, a version or a recorded run flips only a tag of
+that family, and `auto` is sent as `true` only for a tag at or above the
+family's highest stable version.
+
+```yaml
+workspaces:
+  - name: cli
+    crates:
+      - name: cfgd
+        tag_template: "v{{ Version }}"
+        release: { make_latest: auto }
+  - name: operator
+    crates:
+      - name: cfgd-operator
+        tag_template: "operator-v{{ Version }}"
+        release: { make_latest: false }
+```
+
+```text
+   • (dry-run) would flip github release newest on acme/app (crate 'cfgd') (prerelease→stable)
+   • (dry-run) would flip github release newest on acme/app (crate 'cfgd-operator') (prerelease→stable)
+```
 
 ## Credentials
 

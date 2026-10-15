@@ -2577,11 +2577,47 @@ workspaces:
           replace_existing_artifacts: true
 "#;
 
+/// A repository holding `tags` (beside the fixture's `v0.1.0`) whose
+/// `origin` is `https://github.com/o/r.git`.
+fn shared_repository_checkout(tags: &[&str]) -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+    for t in tags {
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+    }
+    anodizer_core::test_helpers::git_test_ok(
+        repo.path(),
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    repo
+}
+
 /// Run the release stage the way `release --publish-only --crate <name>`
 /// does for a new release (the workspace overlay, then the stage) against a
 /// responder that records every GitHub request, and return the method,
 /// path and body of each request sent to the repository's release routes.
-fn release_requests_for_track(crate_name: &str, tag: &str) -> Vec<(String, String, String)> {
+/// The checkout holds `tags`.
+fn release_requests_for_track(
+    crate_name: &str,
+    tag: &str,
+    tags: &[&str],
+) -> Vec<(String, String, String)> {
+    let repo = shared_repository_checkout(tags);
+    let config: Config =
+        serde_yaml_ng::from_str(SHARED_REPOSITORY_TRACKS).expect("cfgd-shaped config");
+    release_requests_for_config(config, crate_name, tag, repo.path(), false)
+}
+
+/// [`release_requests_for_track`] over `config`, in the checkout `repo`. With
+/// `detect`, the run fills the release blocks from the checkout's `origin`
+/// after the overlay, in the order `release` runs them.
+fn release_requests_for_config(
+    mut config: Config,
+    crate_name: &str,
+    tag: &str,
+    repo: &std::path::Path,
+    detect: bool,
+) -> Vec<(String, String, String)> {
     use anodizer_core::config::{GitHubUrlsConfig, HumanDuration, RetryConfig};
     use anodizer_core::stage::Stage;
     use anodizer_core::test_helpers::TestContextBuilder;
@@ -2652,8 +2688,6 @@ fn release_requests_for_track(crate_name: &str, tag: &str) -> Vec<(String, Strin
     });
     let base = format!("http://{addr}");
 
-    let mut config: Config =
-        serde_yaml_ng::from_str(SHARED_REPOSITORY_TRACKS).expect("cfgd-shaped config");
     let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
     crate::commands::helpers::apply_workspace_scope(
         &mut config,
@@ -2662,6 +2696,11 @@ fn release_requests_for_track(crate_name: &str, tag: &str) -> Vec<(String, Strin
         &log,
     )
     .expect("overlay the track's workspace");
+    if detect {
+        let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo).expect("enter the checkout");
+        crate::commands::helpers::auto_detect_github(&mut config, &log, false)
+            .expect("fill the release blocks from origin");
+    }
 
     let tmp = tempfile::tempdir().unwrap();
     let mut ctx = TestContextBuilder::new()
@@ -2674,6 +2713,7 @@ fn release_requests_for_track(crate_name: &str, tag: &str) -> Vec<(String, Strin
     ctx.config = config;
     ctx.config.dist = dist;
     ctx.options.selected_crates = vec![crate_name.to_string()];
+    ctx.options.project_root = Some(repo.to_path_buf());
     ctx.config.github_urls = Some(GitHubUrlsConfig {
         api: Some(base.clone()),
         upload: Some(base.clone()),
@@ -2724,7 +2764,7 @@ fn make_latest_sent(requests: &[(String, String, String)]) -> Vec<(String, Optio
 /// create and on the publish PATCH; no request after it drops the value.
 #[test]
 fn a_track_with_make_latest_false_sends_false_on_every_release_write() {
-    let requests = release_requests_for_track("cfgd-operator", "operator-v0.11.0");
+    let requests = release_requests_for_track("cfgd-operator", "operator-v0.11.0", &[]);
     assert_eq!(
         make_latest_sent(&requests),
         [
@@ -2741,7 +2781,59 @@ fn a_track_with_make_latest_false_sends_false_on_every_release_write() {
 /// whichever track was cut from the newest commit: the operator.
 #[test]
 fn an_auto_track_sharing_its_repository_sends_true_for_a_stable_tag() {
-    let requests = release_requests_for_track("cfgd", "v0.12.0");
+    let requests = release_requests_for_track("cfgd", "v0.12.0", &["v0.11.0", "operator-v0.20.0"]);
+    assert_eq!(
+        make_latest_sent(&requests),
+        [
+            ("POST".to_string(), None),
+            ("PATCH".to_string(), Some("true".to_string())),
+        ],
+        "{requests:#?}"
+    );
+}
+
+/// A hotfix cut on an older line after a newer stable release of the same
+/// family, and a re-publish of an older tag, keep latest where it is: `auto`
+/// on a shared repository sends `"false"` on the create and the publish.
+#[test]
+fn an_auto_track_sharing_its_repository_sends_false_for_a_hotfix_and_a_republish() {
+    for (tags, tag) in [
+        (&["v0.12.0"][..], "v0.11.5"),
+        (&["v0.12.0", "v0.13.0"][..], "v0.12.0"),
+    ] {
+        let requests = release_requests_for_track("cfgd", tag, tags);
+        assert_eq!(
+            make_latest_sent(&requests),
+            [
+                ("POST".to_string(), Some("false".to_string())),
+                ("PATCH".to_string(), Some("false".to_string())),
+            ],
+            "{tag} with {tags:?}: {requests:#?}"
+        );
+    }
+}
+
+/// A track that leaves `github:` to the `origin` remote shares the
+/// repository with a track that names it, under `--crate`: the overlay
+/// records the repository's crates before the remote fills the blocks, and
+/// the record must carry the detected repository so `auto` is still read on
+/// a shared repository (`"true"` for a stable tag, not `legacy`).
+#[test]
+#[serial_test::serial(cwd)]
+fn a_track_whose_repository_comes_from_origin_is_seen_sharing_it_under_crate() {
+    let mut config: Config =
+        serde_yaml_ng::from_str(SHARED_REPOSITORY_TRACKS).expect("cfgd-shaped config");
+    for ws in config.workspaces.iter_mut().flatten() {
+        for krate in &mut ws.crates {
+            if krate.name == "cfgd"
+                && let Some(release) = krate.release.as_mut()
+            {
+                release.github = None;
+            }
+        }
+    }
+    let repo = shared_repository_checkout(&["v0.11.0"]);
+    let requests = release_requests_for_config(config, "cfgd", "v0.12.0", repo.path(), true);
     assert_eq!(
         make_latest_sent(&requests),
         [

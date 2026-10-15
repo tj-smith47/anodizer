@@ -321,11 +321,17 @@ On such a repository anodizer decides `auto` itself, per release:
 
 | Track's `make_latest` | Stable tag | Prerelease tag |
 |---|---|---|
-| `auto` | sent as `true` | sent as `false` |
-| `true` / `false` / a template | sent as written | sent as `false` |
+| `auto`, or a template that renders `auto` | sent as `true` when the tag is the highest stable version of its own tag family, else `false` | sent as `false` |
+| `true` / `false` / any other template | sent as written | sent as `false` |
 | unset | not sent (GitHub marks it latest) | sent as `false` |
 
+The highest stable version is read from the repository's tags of the track's own family; another family's tags and the family's prereleases do not count. With `v0.12.0` already tagged, a hotfix `v0.11.5` and a re-publish of `v0.11.0` are both sent as `false`, so latest stays on `v0.12.0`; `v0.12.0` itself, or `v0.13.0`, is sent as `true`.
+
 A repository with one tag family, a single crate or a lockstep workspace, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
+
+A track whose `release.github` leaves the repository to the `origin` remote shares the repository with a track that names it, also in a `--crate` or `--workspace` run.
+
+[`anodizer promote --to stable`](@/docs/publish/promote.md) sends the same `make_latest` when it flips a release of such a repository.
 
 ```yaml
 workspaces:

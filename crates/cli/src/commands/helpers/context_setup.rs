@@ -59,10 +59,14 @@ pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool
         let expected = forge_hosts.host(forge)?;
         (origin_host.as_deref() == Some(expected)).then_some(any_slug.as_ref()?)
     };
-    let github_slug = if forge_hosts.github_is_enterprise {
-        slug_for("github").cloned()
-    } else {
-        git::resolve_github_slug(None, None).ok()
+    let slugs = RemoteSlugs {
+        github: if forge_hosts.github_is_enterprise {
+            slug_for("github").cloned()
+        } else {
+            git::resolve_github_slug(None, None).ok()
+        },
+        gitlab: slug_for("gitlab").cloned(),
+        gitea: slug_for("gitea").cloned(),
     };
     // Raw chained iteration: this is a mutation pass and `crate_universe()`
     // only hands out shared borrows. Filling every entry
@@ -79,25 +83,18 @@ pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool
         let Some(ref mut release) = crate_cfg.release else {
             continue;
         };
-        if release.github.is_none() {
-            match &github_slug {
-                Some(slug) => {
-                    release.github = Some(GitHubConfig {
-                        owner: slug.owner().to_string(),
-                        name: slug.name().to_string(),
-                        token: None,
-                    });
-                }
-                None if release.gitlab.is_none() && release.gitea.is_none() => {
-                    log.warn("could not auto-detect GitHub repo from git remote");
-                }
-                None => {}
-            }
+        if release.github.is_none()
+            && slugs.github.is_none()
+            && release.gitlab.is_none()
+            && release.gitea.is_none()
+        {
+            log.warn("could not auto-detect GitHub repo from git remote");
         }
+        slugs.fill(release);
         for (forge, block) in [
-            ("github", release.github.as_mut()),
-            ("gitlab", release.gitlab.as_mut()),
-            ("gitea", release.gitea.as_mut()),
+            ("github", release.github.as_ref()),
+            ("gitlab", release.gitlab.as_ref()),
+            ("gitea", release.gitea.as_ref()),
         ] {
             let Some(block) = block else {
                 continue;
@@ -105,12 +102,6 @@ pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool
             if anodizer_core::download_url::is_gitlab_project_id(forge, &block.owner, &block.name) {
                 continue;
             }
-            let slug = if forge == "github" {
-                github_slug.as_ref()
-            } else {
-                slug_for(forge)
-            };
-            fill_empty_repo_fields(block, slug);
             // A remote on the forge's own host that the slug parser could not
             // read is a remote that could not supply the fields, so the
             // refusal names the host only when it is another forge's.
@@ -133,7 +124,55 @@ pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool
             anyhow::bail!(message);
         }
     }
+    // A workspace overlay applied before this pass recorded the repository's
+    // crates with their blocks as written. The record decides which tracks
+    // share a release repository, so a track that leaves `github:` to the
+    // remote must carry the detected repository there too. Each of these
+    // crates is either in `crates` above, where it was reported, or outside
+    // this run, so the record is filled without a second report.
+    for crate_cfg in config.repository_crates.iter_mut().flatten() {
+        if let Some(release) = crate_cfg.release.as_mut() {
+            slugs.fill(release);
+        }
+    }
     Ok(())
+}
+
+/// The repository each forge's block is filled from, read from the `origin`
+/// remote when its host is that forge's.
+struct RemoteSlugs {
+    github: Option<git::RepoSlug>,
+    gitlab: Option<git::RepoSlug>,
+    gitea: Option<git::RepoSlug>,
+}
+
+impl RemoteSlugs {
+    /// Create an absent `github:` block from the remote and fill the empty
+    /// `owner` / `name` of every forge block that names a repository.
+    fn fill(&self, release: &mut anodizer_core::config::ReleaseConfig) {
+        if release.github.is_none()
+            && let Some(slug) = &self.github
+        {
+            release.github = Some(GitHubConfig {
+                owner: slug.owner().to_string(),
+                name: slug.name().to_string(),
+                token: None,
+            });
+        }
+        for (forge, block, slug) in [
+            ("github", release.github.as_mut(), self.github.as_ref()),
+            ("gitlab", release.gitlab.as_mut(), self.gitlab.as_ref()),
+            ("gitea", release.gitea.as_mut(), self.gitea.as_ref()),
+        ] {
+            let Some(block) = block else {
+                continue;
+            };
+            if anodizer_core::download_url::is_gitlab_project_id(forge, &block.owner, &block.name) {
+                continue;
+            }
+            fill_empty_repo_fields(block, slug);
+        }
+    }
 }
 
 /// The host each forge's block may be filled from. `None` for gitea without

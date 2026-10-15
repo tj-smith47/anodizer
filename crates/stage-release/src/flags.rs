@@ -192,7 +192,7 @@ pub(crate) fn resolve_release_flags(
             resolve_make_latest(&release_cfg.make_latest, |s| ctx.render_template(s))?;
         (
             prerelease,
-            shared_repository_make_latest(ctx, crate_name, prerelease, make_latest),
+            shared_repository_make_latest(ctx, crate_name, tag, prerelease, make_latest)?,
         )
     };
     // A nightly release lives for a night: `retention_keep_last` deletes it,
@@ -236,25 +236,63 @@ pub(crate) fn resolve_release_flags(
 /// across every release of the repository. Where the release repository also
 /// holds another tag family, that hands latest to whichever track was cut
 /// from the newest commit, and a sibling's `make_latest: false` cannot keep
-/// it off. There `auto` claims latest explicitly for a stable tag and leaves
-/// it alone for a prerelease; every other value passes through.
+/// it off. There `auto` claims latest explicitly for a stable tag that is the
+/// highest stable version of its own tag family ([`tops_its_tag_family`]),
+/// and leaves it alone for a prerelease, an older stable tag (a hotfix on an
+/// earlier line) or a re-publish of a tag the family has since passed; every
+/// other value passes through.
 pub(crate) fn shared_repository_make_latest(
     ctx: &Context,
     crate_name: &str,
+    tag: &str,
     prerelease: bool,
     make_latest: Option<octocrab::repos::releases::MakeLatest>,
-) -> Option<octocrab::repos::releases::MakeLatest> {
+) -> Result<Option<octocrab::repos::releases::MakeLatest>> {
     use octocrab::repos::releases::MakeLatest;
-    match make_latest {
-        Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => {
-            Some(if prerelease {
-                MakeLatest::False
-            } else {
+    Ok(match make_latest {
+        Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => Some(
+            if !prerelease && tops_its_tag_family(ctx, crate_name, tag)? {
                 MakeLatest::True
-            })
-        }
+            } else {
+                MakeLatest::False
+            },
+        ),
         other => other,
-    }
+    })
+}
+
+/// Whether `tag` is at or above the highest stable version among the local
+/// tags of `crate_name`'s own tag family, with the repository's other
+/// families left out. A tag with no version is never the family's newest.
+pub(crate) fn tops_its_tag_family(ctx: &Context, crate_name: &str, tag: &str) -> Result<bool> {
+    let Ok(version) = anodizer_core::git::parse_semver_tag(tag) else {
+        return Ok(false);
+    };
+    let universe = ctx.config.repository_universe();
+    let Some(own) = universe.iter().find(|c| c.name == crate_name) else {
+        return Ok(false);
+    };
+    let family = own.tag_family_template();
+    let siblings = ctx.config.sibling_tag_families_of(&family);
+    let cwd = ctx
+        .options
+        .project_root
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let highest = anodizer_core::git::highest_stable_version_in_family_in(
+        &cwd,
+        &family,
+        ctx.config.monorepo_tag_prefix(),
+        &siblings,
+    )
+    .with_context(|| {
+        format!(
+            "release: read the tags of crate '{crate_name}' ({family}) to decide whether \
+             {tag} takes latest on a repository several tag families share"
+        )
+    })?;
+    Ok(highest.is_none_or(|h| version >= h))
 }
 
 /// Warn when nightly retention / `publish_repo` is configured for an SCM

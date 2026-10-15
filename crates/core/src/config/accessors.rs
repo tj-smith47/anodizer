@@ -113,9 +113,13 @@ impl Config {
     /// crate name to key on, and `excluded_sibling_prefixes` only ever keeps
     /// strictly-longer prefixes, so a sibling that shares this family contributes
     /// nothing either way.
+    ///
+    /// Read from [`Config::repository_universe`]: the tags of a workspace the
+    /// overlay left out are still in the repository, so a run narrowed to one
+    /// workspace still hands them to their own family.
     pub fn sibling_tag_families_of(&self, own_template: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for c in self.crate_universe() {
+        for c in self.repository_universe() {
             let tmpl = c.tag_family_template();
             if tmpl != own_template && !out.contains(&tmpl) {
                 out.push(tmpl);
@@ -804,8 +808,6 @@ mod tests {
         // accessor reads that record first; a stage producing one of these
         // artifacts runs only when the owner is in the run.
         const OWNER_RECORD: &str = "cli/src/commands/helpers/workspace.rs::apply_workspace_overlay";
-        const GATE: &str = "skip_repository_level(";
-
         let mut registrars: Vec<String> = Vec::new();
         let mut registrar_files: Vec<(String, bool)> = Vec::new();
         let mut owner_record_seen = false;
@@ -879,7 +881,10 @@ mod tests {
                     continue;
                 }
                 registrars.push(here.clone());
-                registrar_files.push((display.clone(), source.text.contains(GATE)));
+                registrar_files.push((
+                    display.clone(),
+                    calls_the_repository_level_gate(&source.text),
+                ));
                 if !flat.contains(OWNER) {
                     failures.push(format!("{here}: registers without {OWNER}"));
                 }
@@ -893,8 +898,9 @@ mod tests {
         for (file, gated) in &registrar_files {
             if !gated {
                 failures.push(format!(
-                    "{file}: registers a repository-level artifact without {GATE}, so a \
-                     run that does not release the owner would still produce it"
+                    "{file}: registers a repository-level artifact without a call of \
+                     {REPOSITORY_LEVEL_GATE}, so a run that does not release the owner \
+                     would still produce it"
                 ));
             }
         }
@@ -919,6 +925,27 @@ mod tests {
              templatefiles registrations; a rename that empties the scan must \
              fail here: {registrars:#?}"
         );
+    }
+
+    const REPOSITORY_LEVEL_GATE: &str = "skip_repository_level(";
+
+    /// Whether a source calls the repository-level gate in its code: a
+    /// mention left in a comment gates nothing.
+    fn calls_the_repository_level_gate(source: &str) -> bool {
+        crate::test_helpers::test_sources::without_comments(source).contains(REPOSITORY_LEVEL_GATE)
+    }
+
+    #[test]
+    fn a_repository_level_gate_named_only_in_a_comment_is_not_a_call() {
+        let called = "fn run(ctx: &mut Context) {\n    if ctx.skip_repository_level(log, \"x\") { return; }\n}";
+        assert!(calls_the_repository_level_gate(called));
+        for commented in [
+            "fn run(ctx: &mut Context) {\n    // ctx.skip_repository_level(log, \"x\") is not needed\n}",
+            "fn run(ctx: &mut Context) {\n    /* skip_repository_level( */\n}",
+            "/// Calls `skip_repository_level(` first.\nfn run(ctx: &mut Context) {}",
+        ] {
+            assert!(!calls_the_repository_level_gate(commented), "{commented}");
+        }
     }
 
     #[test]

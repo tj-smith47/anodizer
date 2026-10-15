@@ -3,7 +3,7 @@
 //!
 //! Flips an already-published release from prerelease to stable/latest through
 //! the GitHub REST API — `PATCH /repos/{owner}/{repo}/releases/{id}` with
-//! `{"prerelease": false, "make_latest": "true"}`. Unlike the snapcraft / npm /
+//! `{"prerelease": false, "make_latest": <the track's make_latest>}`. Unlike the snapcraft / npm /
 //! docker promoters this runs **no subprocess**: a "track" for GitHub is the
 //! release's `prerelease` flag, not a channel string, so promotion is a single
 //! API mutation. The reverse direction (promoting *to* a pre-track) sets
@@ -15,6 +15,10 @@
 //!   github-release [`PublishEvidence`].
 //! * [`PromoteSelector::Newest`] → the newest release still flagged
 //!   `prerelease` (and not a draft).
+//!
+//! A repository several tag families release into is promoted once per
+//! family: each selector looks only at that family's tags, and the stable
+//! flip sends that family's `make_latest`, resolved as the release does.
 //!
 //! [`PublishEvidence`]: anodizer_core::PublishEvidence
 
@@ -78,10 +82,11 @@ impl Promotable for GithubReleasePromoter {
         if req.dry_run {
             for repo in &repos {
                 log.status(&format!(
-                    "(dry-run) would flip github release {} on {}/{} ({}→{})",
+                    "(dry-run) would flip github release {} on {}/{}{} ({}→{})",
                     req.selector.describe(),
                     repo.owner,
                     repo.name,
+                    repo.family_label(),
                     req.from,
                     req.to
                 ));
@@ -110,7 +115,7 @@ impl Promotable for GithubReleasePromoter {
         let mut promoted: Vec<String> = Vec::new();
         let mut failed: Vec<(String, String)> = Vec::new();
         for repo in &repos {
-            let label = format!("{}/{}", repo.owner, repo.name);
+            let label = format!("{}/{}{}", repo.owner, repo.name, repo.family_label());
             match flip_one(repo, req, &rt, &policy, deadline, to_stable, &log) {
                 Ok(Some(tag)) => promoted.push(format!("{label}@{tag}")),
                 Ok(None) => {}
@@ -186,7 +191,12 @@ fn flip_one(
         };
         let id = release.id.into_inner();
         let tag = release.tag_name.clone();
-        let body = patch_body(to_stable);
+        let make_latest = if to_stable {
+            promoted_make_latest(req.ctx, repo, &tag)?
+        } else {
+            None
+        };
+        let body = patch_body(to_stable, make_latest);
         let route = format!("/repos/{}/{}/releases/{}", repo.owner, repo.name, id);
         retry_octocrab_call(
             policy,
@@ -229,17 +239,69 @@ struct GithubTarget {
     owner: String,
     name: String,
     token: Option<String>,
+    /// The crate whose `release:` block decides `make_latest` on a stable flip.
+    crate_name: String,
+    make_latest: Option<anodizer_core::config::MakeLatestConfig>,
+    /// On a repository several tag families share, the family this target
+    /// promotes; `None` on a repository holding one family.
+    family: Option<String>,
 }
 
-/// Resolve every distinct GitHub release repo across the crate universe (all
-/// three config modes flow through `crate_universe`), pairing each with its
-/// resolved token *when available*. A crate whose release provider is not
-/// GitHub is skipped; a repo with no resolvable token is kept with
+impl GithubTarget {
+    /// ` (crate '<name>')` for a target scoped to one tag family, so the
+    /// lines of two families in one repository can be told apart.
+    fn family_label(&self) -> String {
+        match self.family {
+            Some(_) => format!(" (crate '{}')", self.crate_name),
+            None => String::new(),
+        }
+    }
+
+    /// Whether `tag` is one this target promotes: any tag on a repository
+    /// with one family, else a tag of this target's family and of no
+    /// narrower family the config declares.
+    fn owns_tag(&self, ctx: &Context, tag: &str) -> bool {
+        let Some(family) = &self.family else {
+            return true;
+        };
+        anodizer_core::git::tag_in_family_excluding_siblings(
+            tag,
+            family,
+            ctx.config.monorepo_tag_prefix(),
+            &ctx.config.sibling_tag_families_of(family),
+        )
+    }
+}
+
+/// The `make_latest` a stable flip sends: the target's own value resolved as
+/// the release resolves it, `auto` on a repository several tag families share
+/// following [`crate::flags::shared_repository_make_latest`]. Unset sends
+/// `true`, GitHub's default for a release published as stable.
+fn promoted_make_latest(
+    ctx: &Context,
+    target: &GithubTarget,
+    tag: &str,
+) -> Result<Option<octocrab::repos::releases::MakeLatest>> {
+    let resolved =
+        crate::release_body::resolve_make_latest(&target.make_latest, |s| ctx.render_template(s))?;
+    let resolved =
+        crate::flags::shared_repository_make_latest(ctx, &target.crate_name, tag, false, resolved)?;
+    Ok(Some(
+        resolved.unwrap_or(octocrab::repos::releases::MakeLatest::True),
+    ))
+}
+
+/// Resolve every distinct GitHub release repo across the repository's crates
+/// (all three config modes flow through `repository_universe`), pairing each
+/// with its resolved token *when available*. A crate whose release provider is
+/// not GitHub is skipped; a repo with no resolvable token is kept with
 /// `token: None` (the plan is still valid for a dry-run). Deduplicated by
-/// `owner/name` so a lockstep workspace sharing one repo/tag flips it once.
+/// `owner/name` so a lockstep workspace sharing one repo/tag flips it once,
+/// and by tag family on a repository several families share, so each family
+/// is promoted on its own.
 fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
     let mut out: Vec<GithubTarget> = Vec::new();
-    for krate in ctx.config.crate_universe() {
+    for krate in ctx.config.repository_universe() {
         let Some(release_cfg) = krate.release.as_ref() else {
             continue;
         };
@@ -252,9 +314,13 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
             continue;
         };
         let token = resolve_token(ctx, &repo)?;
+        let family = ctx
+            .config
+            .shares_release_repository(&krate.name)
+            .then(|| krate.tag_family_template());
         if let Some(existing) = out
             .iter_mut()
-            .find(|t| t.owner == repo.owner && t.name == repo.name)
+            .find(|t| t.owner == repo.owner && t.name == repo.name && t.family == family)
         {
             // Prefer a tokened entry: if an earlier crate contributed this repo
             // untokened and a later crate carries a token for it, adopt the
@@ -268,6 +334,9 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
             owner: repo.owner,
             name: repo.name,
             token,
+            crate_name: krate.name.clone(),
+            make_latest: release_cfg.make_latest.clone(),
+            family,
         });
     }
     Ok(out)
@@ -309,15 +378,20 @@ async fn locate_release(
     to_stable: bool,
     retry_after: Option<&crate::github::RetryAfterCapture>,
 ) -> Result<Option<Release>> {
+    let owns = |tag: &str| repo.owns_tag(req.ctx, tag);
     match req.selector {
-        PromoteSelector::Version(v) => get_release_by_tag(octo, repo, v, policy, retry_after).await,
+        PromoteSelector::Version(v) => Ok(get_release_by_tag(octo, repo, v, policy, retry_after)
+            .await?
+            .filter(|r| owns(&r.tag_name))),
         PromoteSelector::FromRun { report, .. } => {
-            match recorded_tag(report, &repo.owner, &repo.name) {
+            match recorded_tag(report, &repo.owner, &repo.name, owns) {
                 Some(tag) => get_release_by_tag(octo, repo, &tag, policy, retry_after).await,
                 None => Ok(None),
             }
         }
-        PromoteSelector::Newest => newest_release(octo, repo, policy, to_stable, retry_after).await,
+        PromoteSelector::Newest => {
+            newest_release(octo, repo, policy, to_stable, retry_after, owns).await
+        }
     }
 }
 
@@ -347,9 +421,9 @@ async fn get_release_by_tag(
     }
 }
 
-/// The newest release whose CURRENT state is the opposite of the promotion
-/// target (never a draft). GitHub returns the first page newest-first, so the
-/// first match is the newest. Promoting TO stable finds the newest current
+/// The newest release of the target's tag family (`owns`) whose CURRENT
+/// state is the opposite of the promotion target (never a draft). GitHub
+/// returns the first page newest-first, so the first match is the newest. Promoting TO stable finds the newest current
 /// prerelease (the release to stabilize); promoting to a pre-track finds the
 /// newest current non-prerelease (a reverse promotion / demotion), which the
 /// old prerelease-only filter could never locate.
@@ -359,6 +433,7 @@ async fn newest_release(
     policy: &anodizer_core::retry::RetryPolicy,
     to_stable: bool,
     retry_after: Option<&crate::github::RetryAfterCapture>,
+    owns: impl Fn(&str) -> bool,
 ) -> Result<Option<Release>> {
     let route = format!(
         "/repos/{}/{}/releases?per_page=100&page=1",
@@ -379,7 +454,7 @@ async fn newest_release(
         })?;
     Ok(releases
         .into_iter()
-        .find(|r| newest_direction_matches(r.prerelease, r.draft, to_stable)))
+        .find(|r| newest_direction_matches(r.prerelease, r.draft, to_stable) && owns(&r.tag_name)))
 }
 
 /// Whether a release is a candidate for the direction-aware `Newest` selector:
@@ -391,20 +466,34 @@ fn newest_direction_matches(prerelease: bool, draft: bool, to_stable: bool) -> b
     !draft && prerelease == to_stable
 }
 
-/// Build the PATCH body. Stable target clears the prerelease flag and requests
-/// latest; a pre-track target sets the prerelease flag (and leaves make_latest
-/// unset, since a prerelease can never be latest).
-fn patch_body(to_stable: bool) -> serde_json::Value {
+/// Build the PATCH body. A stable target clears the prerelease flag and sends
+/// the track's `make_latest` ([`promoted_make_latest`]); a pre-track target
+/// sets the prerelease flag and leaves make_latest unset, since a prerelease
+/// can never be latest.
+fn patch_body(
+    to_stable: bool,
+    make_latest: Option<octocrab::repos::releases::MakeLatest>,
+) -> serde_json::Value {
     if to_stable {
-        serde_json::json!({ "prerelease": false, "make_latest": "true" })
+        let mut body = serde_json::json!({ "prerelease": false });
+        if let Some(m) = make_latest {
+            body["make_latest"] = serde_json::Value::String(m.to_string());
+        }
+        body
     } else {
         serde_json::json!({ "prerelease": true })
     }
 }
 
 /// Pull the recorded release tag for `owner/repo` out of a prior run's
-/// github-release [`PublishEvidence`](anodizer_core::PublishEvidence).
-fn recorded_tag(report: &PublishReport, owner: &str, repo: &str) -> Option<String> {
+/// github-release [`PublishEvidence`](anodizer_core::PublishEvidence), the
+/// first one `owns` accepts.
+fn recorded_tag(
+    report: &PublishReport,
+    owner: &str,
+    repo: &str,
+    owns: impl Fn(&str) -> bool,
+) -> Option<String> {
     report
         .results
         .iter()
@@ -415,7 +504,7 @@ fn recorded_tag(report: &PublishReport, owner: &str, repo: &str) -> Option<Strin
             _ => None,
         })
         .flatten()
-        .find(|t| t.owner == owner && t.repo == repo)
+        .find(|t| t.owner == owner && t.repo == repo && owns(&t.tag))
         .map(|t| t.tag.clone())
 }
 
@@ -480,15 +569,22 @@ mod tests {
     }
 
     #[test]
-    fn patch_body_stable_clears_prerelease_and_makes_latest() {
-        let b = patch_body(true);
-        assert_eq!(b["prerelease"], serde_json::json!(false));
-        assert_eq!(b["make_latest"], serde_json::json!("true"));
+    fn patch_body_stable_clears_prerelease_and_sends_the_resolved_make_latest() {
+        use octocrab::repos::releases::MakeLatest;
+        for (make_latest, sent) in [
+            (MakeLatest::True, "true"),
+            (MakeLatest::False, "false"),
+            (MakeLatest::Legacy, "legacy"),
+        ] {
+            let b = patch_body(true, Some(make_latest));
+            assert_eq!(b["prerelease"], serde_json::json!(false));
+            assert_eq!(b["make_latest"], serde_json::json!(sent));
+        }
     }
 
     #[test]
     fn patch_body_pretrack_sets_prerelease_no_make_latest() {
-        let b = patch_body(false);
+        let b = patch_body(false, Some(octocrab::repos::releases::MakeLatest::True));
         assert_eq!(b["prerelease"], serde_json::json!(true));
         assert!(b.get("make_latest").is_none());
     }
@@ -568,6 +664,8 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
+                // One tag family: the two crates release together under one tag.
+                tag_template: Some("v{{ Version }}".to_string()),
                 ..Default::default()
             }
         }
@@ -631,10 +729,10 @@ mod tests {
         });
 
         assert_eq!(
-            recorded_tag(&report, "acme", "app"),
+            recorded_tag(&report, "acme", "app", |_| true),
             Some("v1.2.0-rc.1".to_string())
         );
-        assert_eq!(recorded_tag(&report, "acme", "other"), None);
+        assert_eq!(recorded_tag(&report, "acme", "other", |_| true), None);
     }
 
     // shared builders for the resolve_github_repos branch tests
@@ -728,17 +826,43 @@ mod tests {
         assert_eq!(repos[0].token.as_deref(), Some("ghp_c"));
     }
 
+    /// Two tag families on one repository are two targets, each carrying
+    /// its crate and family; one family on one repository is one target with
+    /// no family.
+    #[test]
+    fn resolve_github_repos_splits_a_shared_repository_by_tag_family() {
+        let mut crates = vec![
+            github_crate_cfg("cfgd", "acme", "app", Some("ghp")),
+            github_crate_cfg("cfgd-operator", "acme", "app", Some("ghp")),
+        ];
+        crates[0].tag_template = Some("v{{ Version }}".to_string());
+        crates[1].tag_template = Some("operator-v{{ Version }}".to_string());
+        let repos = resolve_github_repos(&ctx_from_crates(crates, None)).expect("resolve");
+        let scoped: Vec<(&str, Option<&str>)> = repos
+            .iter()
+            .map(|t| (t.crate_name.as_str(), t.family.as_deref()))
+            .collect();
+        assert_eq!(
+            scoped,
+            vec![
+                ("cfgd", Some("v{{ Version }}")),
+                ("cfgd-operator", Some("operator-v{{ Version }}")),
+            ]
+        );
+    }
+
     #[test]
     fn resolve_github_repos_keeps_first_token_when_later_crate_is_untokened() {
         // The FIRST occurrence carries the token; a later crate names the same
         // repo untokened. Dedup must NOT clobber the existing token with None.
-        let ctx = ctx_from_crates(
-            vec![
-                github_crate_cfg("a", "acme", "app", Some("ghp_first")),
-                github_crate_cfg("b", "acme", "app", None),
-            ],
-            None,
-        );
+        let mut crates = vec![
+            github_crate_cfg("a", "acme", "app", Some("ghp_first")),
+            github_crate_cfg("b", "acme", "app", None),
+        ];
+        for krate in &mut crates {
+            krate.tag_template = Some("v{{ Version }}".to_string());
+        }
+        let ctx = ctx_from_crates(crates, None);
         let repos = resolve_github_repos(&ctx).expect("resolve");
         assert_eq!(repos.len(), 1, "shared repo is deduplicated");
         assert_eq!(
@@ -860,16 +984,16 @@ mod tests {
         // Picks the matching target's tag out of the multi-target evidence,
         // ignoring the npm result, the evidence-less result, and the Empty one.
         assert_eq!(
-            recorded_tag(&report, "acme", "app"),
+            recorded_tag(&report, "acme", "app", |_| true),
             Some("v2.0.0-rc.1".to_string())
         );
         // The sibling target in the same evidence resolves independently.
         assert_eq!(
-            recorded_tag(&report, "acme", "core"),
+            recorded_tag(&report, "acme", "core", |_| true),
             Some("v2.0.0-rc.2".to_string())
         );
         // The npm result's github-shaped target must NOT leak through.
-        assert_eq!(recorded_tag(&report, "acme", "nomatch"), None);
+        assert_eq!(recorded_tag(&report, "acme", "nomatch", |_| true), None);
     }
 
     // preflight: a `release.github` block + a resolvable token per target
@@ -1332,5 +1456,305 @@ mod tests {
             2,
             "one GET of the recorded tag + one PATCH"
         );
+    }
+
+    /// A loopback context whose crates are `crates`, placed at the top level
+    /// (`workspace: false`: a single crate or a lockstep list) or in one
+    /// workspace, with `project_root` holding the repository's tags.
+    fn loopback_ctx_with(
+        addr: std::net::SocketAddr,
+        crates: Vec<anodizer_core::config::CrateConfig>,
+        workspace: bool,
+        project_root: &std::path::Path,
+    ) -> Context {
+        use anodizer_core::config::{Config, GitHubUrlsConfig, WorkspaceConfig};
+        use anodizer_core::context::ContextOptions;
+        let (top, workspaces) = if workspace {
+            (
+                Vec::new(),
+                Some(vec![WorkspaceConfig {
+                    name: "ws".to_string(),
+                    crates,
+                    ..Default::default()
+                }]),
+            )
+        } else {
+            (crates, None)
+        };
+        let config = Config {
+            project_name: "ws".to_string(),
+            crates: top,
+            workspaces,
+            github_urls: Some(GitHubUrlsConfig {
+                api: Some(format!("http://{addr}/")),
+                upload: Some(format!("http://{addr}/")),
+                download: Some(format!("http://{addr}/")),
+                skip_tls_verify: None,
+            }),
+            ..Default::default()
+        };
+        let options = ContextOptions {
+            project_root: Some(project_root.to_path_buf()),
+            ..Default::default()
+        };
+        Context::new(config, options)
+    }
+
+    fn tagged_repo(tags: &[&str]) -> tempfile::TempDir {
+        let repo = tempfile::tempdir().expect("tempdir");
+        anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+        for t in tags {
+            anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+        }
+        repo
+    }
+
+    fn crate_with_make_latest(
+        name: &str,
+        tag_template: &str,
+        make_latest: Option<anodizer_core::config::MakeLatestConfig>,
+    ) -> anodizer_core::config::CrateConfig {
+        let mut krate = github_crate_cfg(name, "acme", "app", Some("ghp_live"));
+        krate.tag_template = Some(tag_template.to_string());
+        if let Some(release) = krate.release.as_mut() {
+            release.make_latest = make_latest;
+        }
+        krate
+    }
+
+    /// The `make_latest` of every PATCH among the captured requests, in order.
+    fn patched_make_latest(captured: &[String]) -> Vec<Option<String>> {
+        captured
+            .iter()
+            .filter(|r| r.starts_with("PATCH "))
+            .map(|r| {
+                let body = r.split("\r\n\r\n").nth(1).unwrap_or_default();
+                let json: serde_json::Value = serde_json::from_str(body).expect("PATCH body");
+                json.get("make_latest")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .collect()
+    }
+
+    fn promote_to_stable(ctx: &Context, selector: &PromoteSelector) {
+        GithubReleasePromoter
+            .promote(&PromoteRequest {
+                from: "prerelease".to_string(),
+                to: "stable".to_string(),
+                selector,
+                dry_run: false,
+                ctx,
+            })
+            .expect("promote to stable");
+    }
+
+    /// A stable flip sends the track's own `make_latest`: `false` stays
+    /// `false`, `true` and unset send `true`, and `auto` on a repository with
+    /// one tag family sends `legacy`. Held for a single crate, a lockstep
+    /// pair sharing one tag family, and a crate inside a workspace.
+    #[test]
+    fn a_stable_flip_sends_the_tracks_make_latest_in_every_config_mode() {
+        use anodizer_core::config::MakeLatestConfig;
+        let repo = tagged_repo(&["v1.0.0"]);
+        for (make_latest, sent) in [
+            (Some(MakeLatestConfig::Bool(false)), "false"),
+            (Some(MakeLatestConfig::Bool(true)), "true"),
+            (None, "true"),
+            (Some(MakeLatestConfig::Auto), "legacy"),
+        ] {
+            let modes: [(&str, Vec<_>, bool); 3] = [
+                (
+                    "single crate",
+                    vec![crate_with_make_latest(
+                        "a",
+                        "v{{ Version }}",
+                        make_latest.clone(),
+                    )],
+                    false,
+                ),
+                (
+                    "lockstep",
+                    vec![
+                        crate_with_make_latest("a", "v{{ Version }}", make_latest.clone()),
+                        crate_with_make_latest("b", "v{{ Version }}", make_latest.clone()),
+                    ],
+                    false,
+                ),
+                (
+                    "workspace",
+                    vec![crate_with_make_latest(
+                        "a",
+                        "v{{ Version }}",
+                        make_latest.clone(),
+                    )],
+                    true,
+                ),
+            ];
+            for (mode, crates, workspace) in modes {
+                let (addr, captured) =
+                    anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                        |_| {
+                            vec![
+                                ok_release(release_json(42, "v1.2.3", true, false)).to_string(),
+                                ok_release(release_json(42, "v1.2.3", false, false)).to_string(),
+                            ]
+                        },
+                    );
+                let ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+                promote_to_stable(&ctx, &PromoteSelector::Version("v1.2.3".to_string()));
+                assert_eq!(
+                    patched_make_latest(&captured.lock().unwrap()),
+                    vec![Some(sent.to_string())],
+                    "{mode}, make_latest {make_latest:?}"
+                );
+            }
+        }
+    }
+
+    /// On a repository two tag families share, each family is promoted on
+    /// its own: `newest` picks the newest prerelease of that family, not the
+    /// repository's, and `auto` follows the shared-repository rule (`true`
+    /// only for a tag at or above the family's highest stable tag).
+    #[test]
+    fn a_shared_repository_promotes_each_family_with_its_own_newest_and_make_latest() {
+        use anodizer_core::config::MakeLatestConfig;
+        let repo = tagged_repo(&["v0.13.0", "operator-v0.10.0"]);
+        let crates = vec![
+            crate_with_make_latest("cfgd", "v{{ Version }}", Some(MakeLatestConfig::Auto)),
+            crate_with_make_latest(
+                "cfgd-operator",
+                "operator-v{{ Version }}",
+                Some(MakeLatestConfig::Auto),
+            ),
+        ];
+        // Newest first: the operator prerelease is the repository's newest.
+        let list = || {
+            ok_release_list(vec![
+                release_json(60, "operator-v0.11.0-rc.1", true, false),
+                release_json(59, "v0.12.1-rc.1", true, false),
+            ])
+            .to_string()
+        };
+        let (addr, captured) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec![
+                    list(),
+                    ok_release(release_json(59, "v0.12.1-rc.1", false, false)).to_string(),
+                    list(),
+                    ok_release(release_json(60, "operator-v0.11.0-rc.1", false, false)).to_string(),
+                ]
+            });
+        let ctx = loopback_ctx_with(addr, crates, true, repo.path());
+        promote_to_stable(&ctx, &PromoteSelector::Newest);
+        let captured = captured.lock().unwrap();
+        let patched: Vec<&str> = captured
+            .iter()
+            .filter(|r| r.starts_with("PATCH "))
+            .map(|r| r.lines().next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            patched,
+            vec![
+                "PATCH /repos/acme/app/releases/59 HTTP/1.1",
+                "PATCH /repos/acme/app/releases/60 HTTP/1.1",
+            ],
+            "each family flips its own newest prerelease"
+        );
+        assert_eq!(
+            patched_make_latest(&captured),
+            vec![Some("false".to_string()), Some("true".to_string())],
+            "v0.12.1 is below the family's v0.13.0; operator-v0.11.0 tops its family"
+        );
+    }
+
+    /// A version that belongs to the other family of a shared repository is
+    /// not flipped by this family's target.
+    #[test]
+    fn a_version_of_another_family_is_not_promoted_by_this_family() {
+        let repo = tagged_repo(&[]);
+        let crates = vec![
+            crate_with_make_latest("cfgd", "v{{ Version }}", None),
+            crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
+        ];
+        let (addr, captured) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec![
+                    ok_release(release_json(70, "operator-v1.0.0-rc.1", true, false)).to_string(),
+                    ok_release(release_json(70, "operator-v1.0.0-rc.1", true, false)).to_string(),
+                    ok_release(release_json(70, "operator-v1.0.0-rc.1", false, false)).to_string(),
+                ]
+            });
+        let ctx = loopback_ctx_with(addr, crates, true, repo.path());
+        promote_to_stable(
+            &ctx,
+            &PromoteSelector::Version("operator-v1.0.0-rc.1".to_string()),
+        );
+        let captured = captured.lock().unwrap();
+        assert_eq!(
+            captured.iter().filter(|r| r.starts_with("PATCH ")).count(),
+            1,
+            "only the operator family's target flips the operator tag: {captured:?}"
+        );
+    }
+
+    /// The promote page quotes the dry-run lines of a repository two tag
+    /// families share. The page's own config, with the `release.github`
+    /// block the `origin` remote would fill, is planned under `--dry-run`
+    /// and the status lines compared with the page's.
+    #[test]
+    fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prints() {
+        use anodizer_core::config::{Config, ScmRepoConfig};
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::log::{LogCapture, LogLevel};
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
+        let section = &page[page.find("A flip to stable sends").expect("the section")..];
+        let block = |fence: &str| -> String {
+            let start = section.find(fence).expect("the fenced block") + fence.len();
+            let len = section[start..].find("```").expect("the closing fence");
+            section[start..start + len].to_string()
+        };
+        let mut config: Config =
+            serde_yaml_ng::from_str(&block("```yaml\n")).expect("the page's yaml");
+        config.project_name = "cfgd".to_string();
+        for krate in config
+            .workspaces
+            .iter_mut()
+            .flatten()
+            .flat_map(|w| w.crates.iter_mut())
+        {
+            if let Some(release) = krate.release.as_mut() {
+                release.github = Some(ScmRepoConfig {
+                    owner: "acme".to_string(),
+                    name: "app".to_string(),
+                    token: None,
+                });
+            }
+        }
+        let mut ctx = Context::new(
+            config,
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        let capture = LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        GithubReleasePromoter
+            .promote(&PromoteRequest {
+                from: "prerelease".to_string(),
+                to: "stable".to_string(),
+                selector: &PromoteSelector::Newest,
+                dry_run: true,
+                ctx: &ctx,
+            })
+            .expect("dry-run plan");
+        let quoted: Vec<String> = block("```text\n")
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("\u{2022} "))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(quoted.len(), 2, "the dry-run lines the page quotes");
+        assert_eq!(capture.printed_messages(LogLevel::Status), quoted);
     }
 }

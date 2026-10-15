@@ -2391,6 +2391,104 @@ fn auto_detect_github_fills_workspace_crates_from_remote() {
         );
     });
 }
+/// The record of the repository's crates a workspace overlay keeps holds
+/// the repository the remote names, whichever runs first: `release` and
+/// `build` overlay and then detect, `check config`, the per-crate
+/// publish-only loop and `promote` detect on the whole config and overlay
+/// after. A crate outside the overlaid workspace is filled in the record
+/// without a report of its own.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(cwd)]
+fn the_recorded_repository_crates_carry_the_detected_repository_in_either_order() {
+    with_empty_git_repo_cwd(|| {
+        anodizer_core::test_helpers::git_test_ok(
+            &std::env::current_dir().unwrap(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widget.git",
+            ],
+        );
+        let workspace =
+            |name: &str, github: Option<anodizer_core::config::GitHubConfig>| WorkspaceConfig {
+                name: name.to_string(),
+                crates: vec![CrateConfig {
+                    name: name.to_string(),
+                    release: Some(anodizer_core::config::ReleaseConfig {
+                        github,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+        let config = Config {
+            project_name: "x".to_string(),
+            workspaces: Some(vec![
+                workspace("app", None),
+                workspace(
+                    "operator",
+                    Some(anodizer_core::config::GitHubConfig {
+                        owner: String::new(),
+                        name: String::new(),
+                        token: Some("t".to_string()),
+                    }),
+                ),
+            ]),
+            ..Default::default()
+        };
+        for detect_first in [false, true] {
+            let mut config = config.clone();
+            let log = quiet_log();
+            if detect_first {
+                auto_detect_github(&mut config, &log, false).unwrap();
+            }
+            crate::commands::helpers::apply_workspace_scope(
+                &mut config,
+                None,
+                &["app".to_string()],
+                &log,
+            )
+            .unwrap();
+            if !detect_first {
+                auto_detect_github(&mut config, &log, false).unwrap();
+            }
+            let recorded: Vec<(String, String, String, Option<String>)> = config
+                .repository_universe()
+                .iter()
+                .map(|c| {
+                    let gh = c.release.as_ref().unwrap().github.as_ref().unwrap();
+                    (
+                        c.name.clone(),
+                        gh.owner.clone(),
+                        gh.name.clone(),
+                        gh.token.clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                recorded,
+                vec![
+                    ("app".into(), "acme".into(), "widget".into(), None),
+                    (
+                        "operator".into(),
+                        "acme".into(),
+                        "widget".into(),
+                        Some("t".into())
+                    ),
+                ],
+                "detect first: {detect_first}"
+            );
+            assert!(
+                config.shares_release_repository("app"),
+                "detect first: {detect_first}"
+            );
+        }
+    });
+}
+
 /// An explicit block survives the inference pass untouched — owner, name
 /// and the token override — even when the remote names a different
 /// repository, while a block naming only `token` has owner and name filled
