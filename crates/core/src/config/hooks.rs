@@ -104,14 +104,16 @@ pub struct StructuredHook {
     ///
     /// The entire string is run by the host's shell: `sh -c` on Linux and
     /// macOS and on a Windows host with `sh` on `PATH` (Git for Windows,
-    /// MSYS2, Cygwin), and `cmd.exe /d /s /c` on a Windows host without
-    /// `sh`. Shell metacharacters (`|`, `;`, `&&`, backticks, `$()`,
-    /// redirects, globs) are honoured, so any templated values folded into
-    /// `cmd` become part of the shell command and are subject to
-    /// word-splitting and metacharacter expansion. Keep templated
-    /// user-config values out of `cmd` when possible, or quote them
-    /// defensively (e.g. `'{{ Env.FOO }}'`). A hook inherits the whole
-    /// process environment, with `env` layered on top.
+    /// MSYS2, Cygwin), and `cmd.exe` on a Windows host without `sh`, which
+    /// runs the string written to a temporary `.cmd` file so every line of
+    /// a multi-line `cmd` runs. Shell metacharacters (`|`, `;`, `&&`,
+    /// backticks, `$()`, redirects, globs; `&`, `^` and `%NAME%` under
+    /// `cmd.exe`) are honoured, so any templated values folded into `cmd`
+    /// become part of the shell command and are subject to word-splitting
+    /// and metacharacter expansion. Keep templated user-config values out of
+    /// `cmd` when possible, or quote them defensively (`'{{ Env.FOO }}'`
+    /// under `sh`; `cmd.exe` reads single quotes as text). A hook inherits
+    /// the whole process environment, with `env` layered on top.
     pub cmd: String,
     /// Working directory for the command (defaults to project root).
     pub dir: Option<String>,

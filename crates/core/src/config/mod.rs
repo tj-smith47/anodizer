@@ -109,7 +109,10 @@ pub struct Config {
     /// exposed both as template vars (`{{ .Error }}`, `{{ .RolledBack }}`)
     /// and as `ANODIZER_*` env vars (`ANODIZER_ERROR`,
     /// `ANODIZER_ROLLED_BACK`, `ANODIZER_VERSION`, `ANODIZER_TAG`) so
-    /// hooks can consume the error text without shell interpolation.
+    /// hooks can consume the error text without shell interpolation. On a
+    /// Windows host without `sh` the hook runs through `cmd.exe`, which
+    /// expands `%ANODIZER_ERROR%` before it parses the line; read the
+    /// variable inside PowerShell, as `publish.on_error` shows.
     ///
     /// Use `--skip=on-error` to bypass — one token covers this block and
     /// every `publish.on_error:` block.
@@ -143,7 +146,10 @@ pub struct Config {
     /// `ANODIZER_ERROR`, `ANODIZER_VERSION`, `ANODIZER_TAG`), so a hook can
     /// branch on the outcome and read the error text without interpolating
     /// untrusted text into the shell command. `ANODIZER_ERROR` is empty on
-    /// success.
+    /// success. On a Windows host without `sh` the hook runs through
+    /// `cmd.exe`, which expands `%ANODIZER_ERROR%` before it parses the
+    /// line; read the variable inside PowerShell, as `publish.on_error`
+    /// shows.
     ///
     /// A failing `always:` hook never masks a release failure: on the
     /// failure path it is logged as a warning and the original pipeline

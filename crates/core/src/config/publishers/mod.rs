@@ -266,6 +266,20 @@ pub struct PublishConfig {
     ///   on_error:
     ///     - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER failed @ $ANODIZER_VERSION: $ANODIZER_ERROR"'
     /// ```
+    ///
+    /// On a Windows host without `sh` the hook runs through `cmd.exe`,
+    /// which leaves `$ANODIZER_ERROR` as written and expands
+    /// `%ANODIZER_ERROR%` before it parses the line, so `%ANODIZER_ERROR%`
+    /// is as unsafe as `{{ .Error }}`. Read the variable inside PowerShell,
+    /// escaping its quotes and backslashes so it reaches `anodizer` as one
+    /// argument after `--`:
+    ///
+    /// ```yaml
+    /// publish:
+    ///   on_error:
+    ///     - cmd: >-
+    ///         powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))"
+    /// ```
     pub on_error: Option<Vec<HookEntry>>,
 
     /// Hooks that fire once per publisher `anodizer tag rollback` REVERTED —
@@ -288,7 +302,10 @@ pub struct PublishConfig {
     /// `ANODIZER_ROLLBACK_REASON`. A hook's own failure is
     /// logged as a warning and never changes the release outcome or aborts the
     /// remaining rollbacks. It is independent of `on_error`: a publisher that
-    /// both failed and was rolled back fires both.
+    /// both failed and was rolled back fires both. On a Windows host without
+    /// `sh` the hook runs through `cmd.exe`, where `$NAME` is not expanded
+    /// and `%ANODIZER_ERROR%` is parsed as part of the command; read the
+    /// variables inside PowerShell the way the `on_error` example does.
     ///
     /// ```yaml
     /// publish:

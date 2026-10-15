@@ -90,13 +90,6 @@ fn archive_mtime_falls_back_to_the_commit_timestamp() {
     );
 }
 
-/// Forward-slash a host path for embedding into an `sh -c` hook command:
-/// `sh` mangles backslashes as escapes, so a Windows `C:\…` redirect/touch
-/// target must be fed as `C:/…` (msys `sh` opens it fine). No-op on unix.
-fn fwd(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
-}
-
 #[test]
 fn test_create_tar_gz() {
     let tmp = TempDir::new().unwrap();
@@ -4876,10 +4869,11 @@ fn run_with_hook_sentinels(
 
     // Templated paths so {{ Format }} ends up in the touch target — that is how
     // per-format firing is verified.
-    let before_p = fwd(before_sentinel);
-    let after_p = fwd(after_sentinel);
-    let before_cmd = format!("touch {before_p}.{{{{ Format }}}}");
-    let after_cmd = format!("touch {after_p}.{{{{ Format }}}}");
+    let shell = anodizer_core::test_helpers::shell_script::HookShell::on_this_host();
+    let with_format =
+        |p: &Path| std::path::PathBuf::from(format!("{}.{{{{ Format }}}}", p.display()));
+    let before_cmd = shell.write_literal("fired", &with_format(before_sentinel));
+    let after_cmd = shell.write_literal("fired", &with_format(after_sentinel));
 
     let mut ctx = TestContextBuilder::new()
         .project_name("myapp")
@@ -4997,8 +4991,8 @@ fn archive_after_hook_sees_artifact_path() {
     let sentinel = tmp.path().join("SAW_ARTIFACT");
     // `.ArtifactPath` must be resolved to a non-empty value for the
     // after-hook so users can post-process the just-written archive.
-    let sentinel_p = fwd(&sentinel);
-    let after_cmd = format!("test -n '{{{{ ArtifactPath }}}}' && touch {sentinel_p}");
+    let after_cmd = anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+        .write_literal("{{ ArtifactPath }}", &sentinel);
 
     let mut ctx = TestContextBuilder::new()
         .project_name("myapp")
@@ -5039,8 +5033,9 @@ fn archive_after_hook_sees_artifact_path() {
     let stage = ArchiveStage;
     stage.run(&mut ctx).expect("archive stage runs");
 
+    let seen = fs::read_to_string(&sentinel).expect("the after-hook ran");
     assert!(
-        sentinel.exists(),
+        !seen.trim().is_empty(),
         "after-hook must see `.ArtifactPath` populated"
     );
 }
@@ -5068,8 +5063,8 @@ fn archive_before_hook_sees_artifact_name() {
     // populated name the file is `myapp-1.0.0.tar.gz`; if it sees an empty
     // value the touch target collapses to the directory itself and no
     // archive-named file appears.
-    let marker_p = fwd(&marker_dir);
-    let before_cmd = format!("touch {marker_p}/{{{{ ArtifactName }}}}");
+    let before_cmd = anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+        .write_literal("fired", &marker_dir.join("{{ ArtifactName }}"));
 
     let mut ctx = TestContextBuilder::new()
         .project_name("myapp")

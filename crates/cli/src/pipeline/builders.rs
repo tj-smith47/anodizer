@@ -346,10 +346,10 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    // sh -c mangles backslashes; feed it a forward-slash path so the redirect
-    // target resolves on Windows (no-op on Linux where the path has none).
-    fn sh_path(p: &std::path::Path) -> String {
-        p.to_string_lossy().replace('\\', "/")
+    /// A hook command that appends `text` and a line ending to `file`,
+    /// under whichever shell runs hooks on this host.
+    fn append_hook(text: &str, file: &std::path::Path) -> String {
+        anodizer_core::test_helpers::shell_script::HookShell::on_this_host().append_line(text, file)
     }
 
     /// `Pipeline::run` ends with a default summary write to
@@ -1173,9 +1173,12 @@ mod tests {
             project_name: "myapp".to_string(),
             ..Default::default()
         };
+        let tmp = TempDir::new().unwrap();
+        let log_path = tmp.path().join("env.log");
+        let shell = anodizer_core::test_helpers::shell_script::HookShell::on_this_host();
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: r#"sh -c 'test "$FOO" = "bar"'"#.to_string(),
+                cmd: append_hook(&format!("FOO={}", shell.var("FOO")), &log_path),
                 env: Some(vec!["FOO=bar".to_string()]),
                 ..Default::default()
             })]),
@@ -1189,6 +1192,8 @@ mod tests {
         let log = ctx.logger("pipeline-test");
         p.run(&mut ctx, &log)
             .expect("per-hook env must reach the subprocess");
+        let contents = fs::read_to_string(&log_path).expect("log file exists");
+        assert_eq!(contents.lines().next(), Some("FOO=bar"), "got {contents:?}");
     }
 
     /// Shorthand form `before_publish: { hooks: ["echo foo"] }` parses as a
@@ -1250,7 +1255,7 @@ before_publish:
         };
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!("echo {{{{ ArtifactPath }}}} >> {}", sh_path(&log_path)),
+                cmd: append_hook("{{ ArtifactPath }}", &log_path),
                 artifacts: Some(BeforePublishArtifactFilter::Archive),
                 ..Default::default()
             })]),
@@ -1311,7 +1316,7 @@ before_publish:
         };
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!("echo {{{{ ArtifactID }}}} >> {}", sh_path(&log_path)),
+                cmd: append_hook("{{ ArtifactID }}", &log_path),
                 ids: Some(vec!["a".to_string()]),
                 ..Default::default()
             })]),
@@ -1368,10 +1373,7 @@ before_publish:
         };
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!(
-                    "echo {{{{ ArtifactKind }}}}={{{{ ArtifactName }}}} >> {}",
-                    sh_path(&log_path)
-                ),
+                cmd: append_hook("{{ ArtifactKind }}={{ ArtifactName }}", &log_path),
                 artifacts: Some(BeforePublishArtifactFilter::Archive),
                 ..Default::default()
             })]),
@@ -1437,12 +1439,12 @@ before_publish:
         };
         // Each `{{ Var }}` renders to a token; the cmd writes them
         // space-separated onto one line. The pipe character is
-        // deliberately avoided (it has shell meaning under `sh -c`).
+        // deliberately avoided (it has shell meaning under both shells).
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!(
-                    "printf '%s %s %s %s %s\\n' {{{{ ArtifactPath }}}} {{{{ ArtifactName }}}} {{{{ ArtifactExt }}}} {{{{ Os }}}} {{{{ Arch }}}} >> {}",
-                    sh_path(&log_path)
+                cmd: append_hook(
+                    "{{ ArtifactPath }} {{ ArtifactName }} {{ ArtifactExt }} {{ Os }} {{ Arch }}",
+                    &log_path,
                 ),
                 ..Default::default()
             })]),
@@ -1475,9 +1477,8 @@ before_publish:
     }
 
     /// A hook command that exits non-zero on the second artifact aborts the
-    /// pipeline so the publish stage never dispatches. The cmd writes its
-    /// own iteration count to disk and exits 1 once it sees two
-    /// invocations.
+    /// pipeline so the publish stage never dispatches. The cmd appends one
+    /// line per invocation and exits 1 on the second artifact.
     #[test]
     fn before_publish_failure_on_any_artifact_aborts_release() {
         use anodizer_core::artifact::{Artifact, ArtifactKind};
@@ -1512,11 +1513,11 @@ before_publish:
             project_name: "myapp".to_string(),
             ..Default::default()
         };
-        // The cmd appends a byte per invocation; when the file size reaches
-        // 2, it exits 1 — so the second artifact's iteration fails.
+        let shell = anodizer_core::test_helpers::shell_script::HookShell::on_this_host();
         let cmd = format!(
-            r#"sh -c 'printf x >> {p}; if [ "$(wc -c < {p})" -ge 2 ]; then exit 1; fi'"#,
-            p = sh_path(&counter_path),
+            "{}\n{{{{ if eq .ArtifactName \"myapp_1.tar.gz\" }}}}{}{{{{ end }}}}",
+            shell.append_line("{{ ArtifactName }}", &counter_path),
+            shell.fail(""),
         );
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
@@ -1552,7 +1553,7 @@ before_publish:
             "publish stage must NOT run after a mid-iteration hook failure",
         );
         let count = fs::read_to_string(&counter_path)
-            .map(|s| s.len())
+            .map(|s| s.lines().count())
             .unwrap_or(0);
         assert_eq!(
             count, 2,
@@ -1583,7 +1584,7 @@ before_publish:
         };
         config.before_publish = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!("echo {{{{ ArtifactKind }}}} >> {}", sh_path(&log_path)),
+                cmd: append_hook("{{ ArtifactKind }}", &log_path),
                 ..Default::default()
             })]),
             post: None,

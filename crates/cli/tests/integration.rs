@@ -5598,29 +5598,19 @@ fn test_e2e_build_command_matches_goreleaser_pipeline_outputs() {
 
     // Use a before-hook that creates a sentinel file; `anodizer build`
     // must execute the hook (the build-command pipeline includes
-    // before.Pipe). Cross-platform marker write uses sh-style on unix
-    // and powershell on Windows so the test runs on every CI runner.
+    // before.Pipe). The YAML below holds it as a single-quoted scalar, which
+    // escapes only a quote, by doubling it.
     let before_marker = tmp.path().join("before-ran");
-    let before_marker_str = before_marker.to_string_lossy().replace('\\', "\\\\");
-    let hook_cmd = if cfg!(windows) {
-        // PowerShell New-Item is the analog of `touch` in PS 5+/Core.
-        // `\"` escapes produce literal `\"` so the outer YAML double-quoted
-        // string keeps the inner quotes as part of the PowerShell -Command
-        // payload instead of terminating the YAML scalar early.
-        format!(
-            "powershell -NoProfile -Command \\\"New-Item -ItemType File -Force -Path '{}'\\\"",
-            before_marker_str
-        )
-    } else {
-        format!("touch {}", before_marker_str)
-    };
+    let hook_cmd = anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+        .write_literal("ran", &before_marker)
+        .replace('\'', "''");
 
     let config = format!(
         r#"project_name: test-project
 report_sizes: true
 before:
   hooks:
-    - "{hook}"
+    - '{hook}'
 crates:
   - name: test-project
     path: "."

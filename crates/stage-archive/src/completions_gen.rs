@@ -316,19 +316,25 @@ fn run_generate(
         return Ok(out_path);
     }
 
-    log.status(&format!("generating {kind} via `{cmd}`"));
-    let output = anodizer_core::tool_detect::shell_command(&cmd, None)
+    let mut command = anodizer_core::tool_detect::shell_command(&cmd, None)
+        .with_context(|| format!("{kind}: write the generate command's script for cmd.exe"))?;
+    let shell = command.shell();
+    log.verbose(&format!(
+        "running {kind} generate command through {shell}: {cmd}"
+    ));
+    let output = command
         .output()
-        .with_context(|| format!("{kind}: spawn generate command `{cmd}`"))?;
+        .with_context(|| format!("{kind}: spawn generate command `{cmd}` through {shell}"))?;
     if !output.status.success() {
         bail!(
-            "{kind}: generate command `{cmd}` failed ({}): {}",
+            "{kind}: generate command `{cmd}` failed through {shell} ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     std::fs::write(&out_path, &output.stdout)
         .with_context(|| format!("{kind}: write generated file {}", out_path.display()))?;
+    log.status(&format!("generated {kind} {}", out_path.display()));
     Ok(out_path)
 }
 

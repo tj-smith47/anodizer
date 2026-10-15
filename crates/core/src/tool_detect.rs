@@ -49,8 +49,9 @@ pub enum ToolProbe {
 /// lookup with no exec.
 ///
 /// For absolute or relative paths (containing `/`), checks if the file
-/// exists. For bare names, searches each directory in the `PATH`
-/// environment variable for an executable with the given name. This is a
+/// exists. For bare names, searches each non-empty directory of the `PATH`
+/// environment variable (see [`search_dirs`]) for an executable with the
+/// given name. This is a
 /// pure-Rust implementation that avoids shelling out to `which` or
 /// `command -v`, making it portable across all platforms.
 pub fn on_path(name: &str) -> bool {
@@ -59,22 +60,40 @@ pub fn on_path(name: &str) -> bool {
     }
 
     let extensions = path_extensions();
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return true;
-            }
-            for ext in &extensions {
-                let with_ext = dir.join(format!("{}{}", name, ext));
-                if with_ext.is_file() {
-                    return true;
-                }
-            }
-        }
-    }
+    let path_var = std::env::var_os("PATH");
+    search_dirs(None, path_var.as_deref()).any(|dir| {
+        dir.join(name).is_file()
+            || extensions
+                .iter()
+                .any(|ext| dir.join(format!("{name}{ext}")).is_file())
+    })
+}
 
-    false
+/// The directories of `child_path` and then of `parent_path`, each a
+/// `PATH` value, in the order a search reads them.
+///
+/// An empty entry (`;;`, or a leading or trailing `;` on Windows, `::` on
+/// Unix) is left out: installers commonly leave a trailing `;` on `PATH`,
+/// and read as the current directory it would run a script of the project
+/// checkout under a tool's name. An explicit relative entry (`.`,
+/// `node_modules\.bin`) is one the user wrote, so it is kept and read
+/// against the current directory; when that directory cannot be read, the
+/// entry is left out.
+fn search_dirs<'a>(
+    child_path: Option<&'a std::ffi::OsStr>,
+    parent_path: Option<&'a std::ffi::OsStr>,
+) -> impl Iterator<Item = std::path::PathBuf> + 'a {
+    let cwd = std::env::current_dir().ok();
+    child_path
+        .into_iter()
+        .chain(parent_path)
+        .flat_map(std::env::split_paths)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter_map(move |dir| match (dir.is_relative(), &cwd) {
+            (false, _) => Some(dir),
+            (true, Some(cwd)) => Some(cwd.join(dir)),
+            (true, None) => None,
+        })
 }
 
 /// The extensions Windows tries on a bare program name, from `PATHEXT`
@@ -108,9 +127,11 @@ pub fn program(name: impl AsRef<std::ffi::OsStr>) -> std::ffi::OsString {
 /// `gcloud.cmd`) is found: `Command::new("npm")` looks for `npm.exe` alone
 /// and fails with "program not found". A relative `PATH` entry (`.`,
 /// `node_modules\.bin`) is taken relative to the current directory of this
-/// process, and the script found there is returned as an absolute path.
+/// process, and the script found there is returned as an absolute path. An
+/// empty entry (`C:\tools;;C:\bin`, or a trailing `;`) is skipped, so it
+/// never stands for the current directory.
 ///
-/// The search covers the `PATH` entries and nothing else. `cmd.exe` looks in
+/// The search covers the non-empty `PATH` entries and nothing else. `cmd.exe` looks in
 /// the current directory before `PATH`, and the plain spawn looks in the
 /// directory of `anodizer.exe` and in the Windows system directories after
 /// the child's `PATH` and before this process's; neither of those places is
@@ -179,17 +200,7 @@ fn locate_on(
                 .any(|runs| ext.eq_ignore_ascii_case(runs))
         })
         .collect();
-    let cwd = std::env::current_dir().ok();
-    let dirs = child_path
-        .into_iter()
-        .chain(parent_path)
-        .flat_map(std::env::split_paths);
-    for dir in dirs {
-        let dir = match (dir.is_relative(), &cwd) {
-            (false, _) => dir,
-            (true, Some(cwd)) => cwd.join(dir),
-            (true, None) => continue,
-        };
+    for dir in search_dirs(child_path, parent_path) {
         for ext in &extensions {
             let candidate = dir.join(format!("{name}{ext}"));
             if candidate.is_file() {
@@ -241,36 +252,109 @@ pub fn command_in(
 /// |---|---|
 /// | Linux, macOS, other Unix | `sh -c <script>` |
 /// | Windows with a `sh` on `PATH` (Git for Windows, MSYS2, Cygwin) | `sh -c <script>` |
-/// | Windows with no `sh` | `cmd.exe /d /s /c "<script>"` (`%ComSpec%` when set) |
+/// | Windows with no `sh` | `cmd.exe /d /s /c ""<file>""` (`%ComSpec%` when set) |
 ///
 /// `cmd.exe` is part of every Windows install, so a hook such as
 /// `powershell -NoProfile -Command ...` runs on a host that has no POSIX
-/// shell. `/s` makes `cmd.exe` drop only the outer pair of quotes, so the
-/// script reaches it as written.
-pub fn shell_command(script: &str, child_path: Option<&std::ffi::OsStr>) -> Command {
+/// shell. `cmd.exe /c` reads only the first line of a script it is handed
+/// on its command line, so the script is written to a batch file of a
+/// random name in the temporary directory, one line per line of the script
+/// with `@echo off` first, and `cmd.exe` runs that file. Every line runs,
+/// `%NAME%` expands to the variable's value (to nothing when it is unset),
+/// `%%` is a literal `%`, and the exit status is the last command's. The
+/// file is removed when the returned [`ShellCommand`] is dropped, so keep it
+/// alive until the child has finished.
+///
+/// The error is the failure to write that file.
+pub fn shell_command(
+    script: &str,
+    child_path: Option<&std::ffi::OsStr>,
+) -> io::Result<ShellCommand> {
     shell_command_on(script, child_path, std::env::var_os("PATH").as_deref())
+}
+
+/// A [`Command`] that runs a user-written script, from [`shell_command`]. It
+/// dereferences to the [`Command`] and owns the batch file `cmd.exe` reads,
+/// which is removed when it is dropped.
+#[derive(Debug)]
+pub struct ShellCommand {
+    command: Command,
+    shell: &'static str,
+    _script_file: Option<tempfile::TempPath>,
+}
+
+impl ShellCommand {
+    /// How the script runs, for a log line or an error: `sh -c` or
+    /// `cmd.exe`.
+    pub fn shell(&self) -> &'static str {
+        self.shell
+    }
+}
+
+impl std::ops::Deref for ShellCommand {
+    type Target = Command;
+    fn deref(&self) -> &Command {
+        &self.command
+    }
+}
+
+impl std::ops::DerefMut for ShellCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.command
+    }
 }
 
 /// [`shell_command`] with this process's `PATH` given as `parent_path`.
 /// Only Windows chooses between two shells, so elsewhere `parent_path` is
 /// not read.
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn shell_command_on(
+pub(crate) fn shell_command_on(
     script: &str,
     child_path: Option<&std::ffi::OsStr>,
     parent_path: Option<&std::ffi::OsStr>,
-) -> Command {
+) -> io::Result<ShellCommand> {
     #[cfg(windows)]
     if shell_name_on(child_path, parent_path) == "cmd" {
+        use std::io::Write;
         use std::os::windows::process::CommandExt;
+        let mut file = tempfile::Builder::new()
+            .prefix("anodizer-script-")
+            .suffix(".cmd")
+            .tempfile()?;
+        file.write_all(batch_file_text(script).as_bytes())?;
+        let file = file.into_temp_path();
         let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
         let mut command = Command::new(comspec);
-        command.raw_arg(format!("/d /s /c \"{script}\""));
-        return command;
+        // `/s` drops the outer pair of quotes and keeps the inner pair, so a
+        // temporary directory with a space or a `&` in its path still names
+        // the one file.
+        command.raw_arg(format!("/d /s /c \"\"{}\"\"", file.display()));
+        return Ok(ShellCommand {
+            command,
+            shell: "cmd.exe",
+            _script_file: Some(file),
+        });
     }
     let mut command = command_in("sh", child_path);
     command.arg("-c").arg(script);
-    command
+    Ok(ShellCommand {
+        command,
+        shell: "sh -c",
+        _script_file: None,
+    })
+}
+
+/// The batch file [`shell_command`] has `cmd.exe` run for `script`: `@echo
+/// off`, so no command is echoed before it runs, then each line of the
+/// script, every line ended by `\r\n` as `cmd.exe` reads a batch file.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn batch_file_text(script: &str) -> String {
+    let mut text = String::from("@echo off\r\n");
+    for line in script.lines() {
+        text.push_str(line);
+        text.push_str("\r\n");
+    }
+    text
 }
 
 /// The shell [`shell_command`] runs a script through on this host for a
@@ -535,6 +619,63 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
     }
 
+    /// An empty `PATH` entry never stands for the current directory, wherever
+    /// it sits; an explicit `.` does.
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn an_empty_path_entry_is_not_the_current_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let _cwd = crate::test_helpers::CwdGuard::new(scratch.path()).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let elsewhere = scratch.path().join("elsewhere");
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let other = elsewhere.display().to_string();
+        for path in [
+            format!("{other}{sep}{sep}{other}"),
+            format!("{other}{sep}"),
+            format!("{sep}{other}"),
+            sep.to_string(),
+        ] {
+            let path = std::ffi::OsString::from(path);
+            let dirs: Vec<_> = search_dirs(Some(&path), Some(&path)).collect();
+            assert!(
+                dirs.iter().all(|dir| *dir == elsewhere),
+                "{path:?}: {dirs:?}"
+            );
+        }
+        let dot = std::ffi::OsString::from(".");
+        assert_eq!(
+            search_dirs(None, Some(&dot)).collect::<Vec<_>>(),
+            [cwd.join(".")]
+        );
+    }
+
+    /// A script in the current directory is not found through an empty
+    /// `PATH` entry of the child's or this process's `PATH`, and a `sh` there
+    /// does not take a hook away from `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn a_script_in_the_current_directory_is_not_found_through_an_empty_entry() {
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(scratch.path().join("cwdonly.cmd"), "@echo off\r\n").unwrap();
+        std::fs::write(scratch.path().join("sh.bat"), "@echo off\r\n").unwrap();
+        let _cwd = crate::test_helpers::CwdGuard::new(scratch.path()).unwrap();
+        let system = std::env::var("SystemRoot").expect("SystemRoot is set on Windows");
+        for path in [
+            format!("{system}\\System32;"),
+            format!(";{system}\\System32"),
+            format!("{system}\\System32;;{system}"),
+        ] {
+            let path = std::ffi::OsString::from(path);
+            assert_eq!(locate_on("cwdonly", Some(&path), None), None, "{path:?}");
+            assert_eq!(locate_on("cwdonly", None, Some(&path)), None, "{path:?}");
+            assert_eq!(shell_name_on(Some(&path), Some(&path)), "cmd", "{path:?}");
+        }
+        let dot = std::ffi::OsString::from(".");
+        assert!(locate_on("cwdonly", Some(&dot), None).is_some());
+    }
+
     /// The program of every production spawn outside this module is either
     /// a string literal or resolved here: `Command::new(<expression>)` takes
     /// a program from config, from the user or from a builder's argv and
@@ -558,6 +699,11 @@ mod tests {
             {
                 continue;
             }
+            offenders.extend(
+                command_aliases(&source.text)
+                    .into_iter()
+                    .map(|alias| format!("{}: {alias}", source.path.display())),
+            );
             for body in source.bodies.iter().chain(source.items.iter()) {
                 routed += body.matches("tool_detect::command").count();
                 offenders.extend(
@@ -577,16 +723,22 @@ mod tests {
         }
         assert!(
             offenders.is_empty(),
-            "spawn these through anodizer_core::tool_detect::command: {offenders:#?}"
+            "spawn these through anodizer_core::tool_detect::command, and name the process \
+             Command by its own name: {offenders:#?}"
         );
         assert!(routed > 40, "the scan read {routed} tool_detect spawns");
     }
 
     #[test]
     fn a_script_runs_through_the_hosts_shell() {
-        let out = shell_command("echo hook-ran", None)
-            .output()
-            .expect("spawn the host shell");
+        let mut command = shell_command("echo hook-ran", None).expect("build the shell command");
+        let expected = if shell_name(None) == "cmd" {
+            "cmd.exe"
+        } else {
+            "sh -c"
+        };
+        assert_eq!(command.shell(), expected);
+        let out = command.output().expect("spawn the host shell");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hook-ran");
     }
@@ -604,6 +756,7 @@ mod tests {
         let parent = Some(system32.as_os_str());
         assert_eq!(shell_name_on(None, parent), "cmd");
         let out = shell_command_on(r#"echo "two words"& echo second"#, None, parent)
+            .unwrap()
             .output()
             .expect("spawn cmd.exe");
         assert!(out.status.success(), "{out:?}");
@@ -619,9 +772,54 @@ mod tests {
         std::fs::write(dir.path().join("sh.cmd"), "@echo off\r\necho sh-ran\r\n").unwrap();
         assert_eq!(shell_name_on(Some(dir.path().as_os_str()), parent), "sh");
         let out = shell_command_on("ignored", Some(dir.path().as_os_str()), parent)
+            .unwrap()
             .output()
             .expect("spawn the child-PATH sh");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "sh-ran");
+    }
+
+    /// `cmd.exe` runs every line of a multi-line script, each with `cmd.exe`'s
+    /// own reading of `"`, `%VAR%`, `^`, `&` and `|`; the exit status is the
+    /// last command's, and the batch file is gone once the command is
+    /// dropped.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_runs_every_line_of_a_multi_line_script() {
+        let system = std::env::var("SystemRoot").expect("SystemRoot is set on Windows");
+        let system32 = std::ffi::OsString::from(format!("{system}\\System32"));
+        let script = "echo line one\n\
+                      echo \"quoted words\" %SCRIPT_PROBE% 100%%\r\n\
+                      echo a^&b& echo after-amp\n\
+                      echo piped| findstr piped\n\
+                      exit 3\n";
+        let mut command = shell_command_on(script, None, Some(&system32)).unwrap();
+        assert_eq!(command.shell(), "cmd.exe");
+        let file = command
+            ._script_file
+            .as_ref()
+            .map(|file| file.to_path_buf())
+            .expect("cmd.exe reads a batch file");
+        let out = command
+            .env("SCRIPT_PROBE", "probe-value")
+            .output()
+            .expect("spawn cmd.exe");
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>(),
+            [
+                "line one",
+                "\"quoted words\" probe-value 100%",
+                "a&b",
+                "after-amp",
+                "piped"
+            ]
+        );
+        assert!(file.exists());
+        drop(command);
+        assert!(!file.exists(), "{file:?}");
     }
 
     /// A script the user wrote (a hook `cmd:`, a completions `generate:`, an
@@ -631,16 +829,7 @@ mod tests {
     #[test]
     fn every_user_script_runs_through_shell_command() {
         use crate::test_helpers::test_sources::production_corpus;
-        let spawns = [
-            "Command::new(\"sh\")",
-            "command(\"sh\")",
-            "command_in(\"sh\"",
-            "command_for_env(\"sh\"",
-            "Command::new(\"cmd\")",
-            "Command::new(\"cmd.exe\")",
-            "command(\"cmd\")",
-            "command(\"cmd.exe\")",
-        ];
+        let spawns = shell_spawn_needles();
         let mut offenders = Vec::new();
         let mut callers = Vec::new();
         for source in production_corpus() {
@@ -656,7 +845,7 @@ mod tests {
                 if body.contains("shell_command(") {
                     callers.push(source.path.display().to_string().replace('\\', "/"));
                 }
-                for spawn in spawns.iter().filter(|spawn| body.contains(*spawn)) {
+                for spawn in shell_spawns(body, &spawns) {
                     offenders.push(format!("{}: {spawn}", source.path.display()));
                 }
             }
@@ -679,6 +868,106 @@ mod tests {
                 "core/src/hooks.rs",
                 "stage-appimage/src/lib.rs",
                 "stage-archive/src/completions_gen.rs"
+            ]
+        );
+    }
+
+    /// The spellings of a spawn of a shell: `Command::new`, `command`,
+    /// `command_in` and `command_for_env` of `sh`, `bash`, `cmd`,
+    /// `powershell` and `pwsh`, each with and without `.exe`, written with
+    /// no whitespace.
+    fn shell_spawn_needles() -> Vec<String> {
+        let mut needles = Vec::new();
+        for shell in ["sh", "bash", "cmd", "powershell", "pwsh"] {
+            for program in [shell.to_string(), format!("{shell}.exe")] {
+                for spawn in [
+                    "Command::new(",
+                    "command(",
+                    "command_in(",
+                    "command_for_env(",
+                ] {
+                    needles.push(format!("{spawn}\"{program}\""));
+                }
+            }
+        }
+        needles
+    }
+
+    /// The `needles` found in `body` once its whitespace is removed, so a call
+    /// split across lines is found.
+    fn shell_spawns<'a>(body: &str, needles: &'a [String]) -> Vec<&'a str> {
+        let flat: String = body.split_whitespace().collect();
+        needles
+            .iter()
+            .filter(|needle| {
+                flat.match_indices(needle.as_str())
+                    .any(|(at, _)| !flat[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+            })
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Each `use` of the standard library's or tokio's process `Command`
+    /// under another name in `text`: a spawn through the alias is a
+    /// `Command::new` the scan above cannot see.
+    fn command_aliases(text: &str) -> Vec<String> {
+        crate::test_helpers::test_sources::cached_regex(
+            r"\buse\s+(?:::)?(?:std|tokio)::[^;]*?\bCommand\s+as\s+\w+",
+        )
+        .find_iter(text)
+        .map(|found| {
+            found
+                .as_str()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+    }
+
+    /// The shell spawn scan finds every shell and spelling, a call split
+    /// across lines included, and leaves a longer name and the shell
+    /// helper alone.
+    #[test]
+    fn a_shell_spawn_is_found_in_every_spelling() {
+        let needles = shell_spawn_needles();
+        for body in [
+            "let c = Command::new(\"sh\");",
+            "let c = std::process::Command::new(\"bash\");",
+            "let c = tokio::process::Command::new(\n    \"pwsh\"\n);",
+            "let c = tool_detect::command(\"powershell.exe\");",
+            "let c = tool_detect::command_in(\"cmd\", path);",
+            "let c = tool_detect::command_for_env( \"bash.exe\" , env);",
+        ] {
+            assert_eq!(shell_spawns(body, &needles).len(), 1, "{body}");
+        }
+        for body in [
+            "let c = git_command(\"sh\");",
+            "let c = Command::new(\"shellcheck\");",
+            "let c = tool_detect::shell_command(script, None);",
+            "let c = tool_detect::command(\"bashate\");",
+        ] {
+            assert!(shell_spawns(body, &needles).is_empty(), "{body}");
+        }
+    }
+
+    /// An aliased process `Command` is found in each import shape; a `clap`
+    /// alias and the plain import are not.
+    #[test]
+    fn an_aliased_process_command_is_found() {
+        let text = "use std::process::Command as Cmd;\n\
+                    use tokio::process::Command as Async;\n\
+                    use std::process::{Stdio, Command as Grouped};\n\
+                    use std::{\n    io,\n    process::Command as Nested,\n};\n\
+                    use std::process::Command;\n\
+                    use clap::Command as Cli;\n";
+        assert_eq!(
+            command_aliases(text),
+            [
+                "use std::process::Command as Cmd",
+                "use tokio::process::Command as Async",
+                "use std::process::{Stdio, Command as Grouped",
+                "use std::{ io, process::Command as Nested",
             ]
         );
     }
@@ -723,10 +1012,19 @@ mod tests {
     #[test]
     fn command_new_programs_reads_the_first_argument() {
         let body = r#"let a = Command::new("rustc"); let b = std::process::Command::new(&args[0]);
-            let c = Command::new(tool_path(x, y)); let d = clap::Command::new("cli");"#;
+            let c = Command::new(tool_path(x, y)); let d = clap::Command::new("cli");
+            let e = process::Command::new(program); let f = tokio::process::Command::new(
+                "npm",
+            );"#;
         assert_eq!(
             command_new_programs(body),
-            ["\"rustc\"", "&args[0]", "tool_path(x, y)"]
+            [
+                "\"rustc\"",
+                "&args[0]",
+                "tool_path(x, y)",
+                "program",
+                "\"npm\""
+            ]
         );
     }
 

@@ -22,6 +22,7 @@
 //! - [`bool_spellings`] — the spellings and outcomes the docs list for each bool-or-template field
 //! - [`test_sources`] — what counts as a whole test source file, shared with
 //!   the `.claude/scripts/**` scanners
+//! - [`shell_script`] — hook commands spelled for the shell that runs them on this host
 //! - [`refusing_addr`] — the one address a test uses for "nothing listens here"
 //! - [`responder`] — shared in-process HTTP responder for unit tests
 //!   (consolidates ~11 inline copies; fixes the v0.3.0 chocolatey /
@@ -36,6 +37,7 @@ pub mod https_responder;
 pub mod refusing_addr;
 pub mod responder;
 pub mod scripted_responder;
+pub mod shell_script;
 pub mod spawn;
 pub mod test_sources;
 pub mod tracing_capture;

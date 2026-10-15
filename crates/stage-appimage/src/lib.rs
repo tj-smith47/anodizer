@@ -301,17 +301,26 @@ fn render_harvest_command(
 fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLogger) -> Result<()> {
     std::fs::create_dir_all(harvest_dir)
         .with_context(|| format!("appimage: create harvest dir {}", harvest_dir.display()))?;
-    log.status(&format!("harvesting AppImage runtime via `{cmd}`"));
-    let output = anodizer_core::tool_detect::shell_command(cmd, None)
-        .output()
-        .with_context(|| format!("appimage: spawn runtime_harvest command `{cmd}`"))?;
+    let mut command = anodizer_core::tool_detect::shell_command(cmd, None)
+        .context("appimage: write the runtime_harvest command's script for cmd.exe")?;
+    let shell = command.shell();
+    log.verbose(&format!(
+        "running runtime_harvest command through {shell}: {cmd}"
+    ));
+    let output = command.output().with_context(|| {
+        format!("appimage: spawn runtime_harvest command `{cmd}` through {shell}")
+    })?;
     if !output.status.success() {
         bail!(
-            "appimage: runtime_harvest command `{cmd}` failed ({}): {}",
+            "appimage: runtime_harvest command `{cmd}` failed through {shell} ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
+    log.status(&format!(
+        "harvested AppImage runtime into {}",
+        harvest_dir.display()
+    ));
     Ok(())
 }
 

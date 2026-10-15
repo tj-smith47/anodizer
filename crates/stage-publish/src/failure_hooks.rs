@@ -330,6 +330,7 @@ mod tests {
     use anodizer_core::config::{CrateConfig, PublishConfig, StructuredHook};
     use anodizer_core::log::{StageLogger, Verbosity};
     use anodizer_core::test_helpers::TestContextBuilder;
+    use anodizer_core::test_helpers::shell_script::{HookShell, read_output};
     use anodizer_core::{PublisherGroup, PublisherOutcome, PublisherResult};
     use std::path::Path;
 
@@ -340,9 +341,8 @@ mod tests {
     /// A structured hook that appends a rendered line to `out` so the test
     /// can assert which template vars the hook actually observed.
     fn probe_hook(out: &Path, body: &str) -> HookEntry {
-        let out = out.display().to_string().replace('\\', "/");
         HookEntry::Structured(StructuredHook {
-            cmd: format!("printf '%s\\n' '{body}' >> {out}"),
+            cmd: HookShell::on_this_host().append_literal(body, out),
             ..Default::default()
         })
     }
@@ -359,12 +359,12 @@ mod tests {
     /// no template syntax: values must arrive via the environment, never via
     /// string interpolation into the shell command.
     fn env_probe_hook(out: &Path, keys: &[&str]) -> HookEntry {
-        let out = out.display().to_string().replace('\\', "/");
+        let shell = HookShell::on_this_host();
         let cmd = keys
             .iter()
-            .map(|k| format!("printf '%s\\n' \"{k}=${k}\" >> {out}"))
+            .map(|k| shell.append_env(&format!("{k}="), k, out))
             .collect::<Vec<_>>()
-            .join("; ");
+            .join("\n");
         HookEntry::Structured(StructuredHook {
             cmd,
             ..Default::default()
@@ -399,9 +399,8 @@ mod tests {
     fn skip_on_error_suppresses_the_per_publisher_on_error_hooks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("fired.txt");
-        let out_str = out.display().to_string().replace('\\', "/");
         let publish = PublishConfig {
-            on_error: Some(vec![cmd_hook(&format!("printf 'fired\\n' >> {out_str}"))]),
+            on_error: Some(vec![probe_hook(&out, "fired")]),
             ..Default::default()
         };
         let ctx = TestContextBuilder::new()
@@ -431,9 +430,8 @@ mod tests {
     fn on_error_fires_from_workspace_only_crate() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("fired.txt");
-        let out_str = out.display().to_string().replace('\\', "/");
         let publish = PublishConfig {
-            on_error: Some(vec![cmd_hook(&format!("printf 'ws-hook\\n' >> {out_str}"))]),
+            on_error: Some(vec![probe_hook(&out, "ws-hook")]),
             ..Default::default()
         };
         let ctx = TestContextBuilder::new()
@@ -457,7 +455,7 @@ mod tests {
             &run_report_var(&ctx),
             &log(),
         );
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(body, "ws-hook\n");
     }
 
@@ -472,12 +470,9 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("fired.txt");
-        let out_str = out.display().to_string().replace('\\', "/");
 
         let crate_publish = PublishConfig {
-            on_error: Some(vec![cmd_hook(&format!(
-                "printf 'crate-hook\\n' >> {out_str}"
-            ))]),
+            on_error: Some(vec![probe_hook(&out, "crate-hook")]),
             ..Default::default()
         };
         let mut config = Config {
@@ -487,9 +482,7 @@ mod tests {
             ],
             defaults: Some(Defaults {
                 publish: Some(PublishDefaults {
-                    on_error: Some(vec![cmd_hook(&format!(
-                        "printf 'default-hook\\n' >> {out_str}"
-                    ))]),
+                    on_error: Some(vec![probe_hook(&out, "default-hook")]),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -512,7 +505,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hooks must have written output");
+        let body = read_output(&out).expect("hooks must have written output");
         assert_eq!(
             body, "crate-hook\ndefault-hook\n",
             "per-crate hook fires first, append-merged defaults hook after"
@@ -545,7 +538,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(
             body.trim(),
             "P=homebrew E=tap push rejected V=1.2.3 G=Manager R=true RB=true",
@@ -576,7 +569,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(
             body.trim(),
             "RB=false",
@@ -703,7 +696,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         for expected in [
             "ANODIZER_PUBLISHER=homebrew",
             "ANODIZER_ERROR=tap push rejected",
@@ -733,10 +726,11 @@ mod tests {
         // every classic shell-injection vector: quote-break, command
         // substitution, backticks.
         let error = format!("'; echo INJECTED > {pwned_sh}; ' `echo BACKTICK` $(echo SUBSHELL)");
-        let out_sh = out.display().to_string().replace('\\', "/");
         let publish = PublishConfig {
-            on_error: Some(vec![cmd_hook(&format!(
-                "printf '%s\\n' \"$ANODIZER_ERROR\" > {out_sh}"
+            on_error: Some(vec![cmd_hook(&HookShell::on_this_host().append_env(
+                "",
+                "ANODIZER_ERROR",
+                &out,
             ))]),
             ..Default::default()
         };
@@ -752,7 +746,7 @@ mod tests {
             !pwned.exists(),
             "error text must never execute as shell code"
         );
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(
             body.trim_end_matches('\n'),
             error,
@@ -764,11 +758,19 @@ mod tests {
     fn per_crate_mode_env_vars_carry_scoped_version_and_tag() {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("env.txt");
-        let out_sh = out.display().to_string().replace('\\', "/");
         let scoped = PublishConfig {
-            on_error: Some(vec![cmd_hook(&format!(
-                "printf '%s\\n' \"$ANODIZER_PUBLISHER@$ANODIZER_VERSION/$ANODIZER_TAG\" >> {out_sh}"
-            ))]),
+            on_error: Some(vec![cmd_hook(&{
+                let shell = HookShell::on_this_host();
+                shell.append_line(
+                    &format!(
+                        "{}@{}/{}",
+                        shell.var("ANODIZER_PUBLISHER"),
+                        shell.var("ANODIZER_VERSION"),
+                        shell.var("ANODIZER_TAG")
+                    ),
+                    &out,
+                )
+            })]),
             ..Default::default()
         };
         let other = PublishConfig {
@@ -787,7 +789,7 @@ mod tests {
 
         fire_on_error(&ctx, &res, "boom", false, &run_report_var(&ctx), &log());
 
-        let body = std::fs::read_to_string(&out).expect("scoped crate hook must run");
+        let body = read_output(&out).expect("scoped crate hook must run");
         assert_eq!(
             body.trim(),
             "cargo@2.0.0/v2.0.0",
@@ -823,7 +825,7 @@ mod tests {
 
         fire_on_error(&ctx, &res, "boom", false, &run_report_var(&ctx), &log());
 
-        let body = std::fs::read_to_string(&out).expect("scoped crate hook must run");
+        let body = read_output(&out).expect("scoped crate hook must run");
         assert_eq!(
             body.trim(),
             "cargo@2.0.0",
@@ -863,7 +865,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(
             body.trim(),
             "P=homebrew V=1.2.3 G=Manager R=true RF=false E= RSN=cargo: publish rejected",
@@ -900,7 +902,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         assert_eq!(body.trim(), "RF=true E=tap delete rejected");
     }
 
@@ -939,7 +941,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("hook must have written output");
+        let body = read_output(&out).expect("hook must have written output");
         for expected in [
             "ANODIZER_PUBLISHER=homebrew",
             "ANODIZER_VERSION=1.2.3",
@@ -1107,7 +1109,7 @@ mod tests {
             &log(),
         );
 
-        let body = std::fs::read_to_string(&out).expect("scoped crate hook must run");
+        let body = read_output(&out).expect("scoped crate hook must run");
         assert_eq!(
             body.trim(),
             "cargo@2.0.0",

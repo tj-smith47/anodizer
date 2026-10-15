@@ -1506,11 +1506,16 @@ mod tests {
     /// routing test asserts against.
     fn ctx_with_on_rollback_probe(out: &std::path::Path, dist: PathBuf) -> Context {
         use anodizer_core::config::{CrateConfig, HookEntry, PublishConfig, StructuredHook};
-        let out_sh = out.display().to_string().replace('\\', "/");
+        let shell = anodizer_core::test_helpers::shell_script::HookShell::on_this_host();
         let publish = PublishConfig {
             on_rollback: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!(
-                    "printf '%s\\n' \"$ANODIZER_PUBLISHER rf=$ANODIZER_ROLLBACK_FAILED\" >> {out_sh}"
+                cmd: shell.append_line(
+                    &format!(
+                        "{} rf={}",
+                        shell.var("ANODIZER_PUBLISHER"),
+                        shell.var("ANODIZER_ROLLBACK_FAILED")
+                    ),
+                    out,
                 ),
                 ..Default::default()
             })]),

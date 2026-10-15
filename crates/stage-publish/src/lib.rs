@@ -717,15 +717,11 @@ mod tests {
         use anodizer_core::test_helpers::TestContextBuilder;
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir
-            .path()
-            .join("fired.txt")
-            .display()
-            .to_string()
-            .replace('\\', "/");
+        let out = dir.path().join("fired.txt");
         let publish = PublishConfig {
             on_error: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!("printf '%s\\n' '{{{{ .Publisher }}}}:{{{{ .Error }}}}' >> {out}"),
+                cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+                    .append_literal("{{ .Publisher }}:{{ .Error }}", &out),
                 ..Default::default()
             })]),
             ..Default::default()
@@ -1968,10 +1964,10 @@ mod tests {
 
             let tmp = tempfile::tempdir().expect("tempdir");
             let out = tmp.path().join("hook-out.json");
-            let out_sh = out.display().to_string().replace('\\', "/");
             let publish = PublishConfig {
                 on_error: Some(vec![HookEntry::Structured(StructuredHook {
-                    cmd: format!("cat \"$ANODIZER_RUN_REPORT\" > {out_sh}"),
+                    cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+                        .write_file_named_by("ANODIZER_RUN_REPORT", &out),
                     ..Default::default()
                 })]),
                 ..Default::default()

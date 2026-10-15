@@ -1127,11 +1127,14 @@ mod tests {
         "TypeScript",
         "NuGet",
         "OpenWrt",
+        "PowerShell",
         "ScoopInstaller",
         "WinGet",
         // Keys and names in the formats other tools read: winget manifests,
-        // the Chocolatey feed, a Homebrew download strategy class.
+        // the Chocolatey feed, a Homebrew download strategy class, a
+        // PowerShell option.
         "AppName",
+        "NoProfile",
         "DefaultLocale",
         "GitHubPrivateRepositoryReleaseDownloadStrategy",
         "InstallerLocale",

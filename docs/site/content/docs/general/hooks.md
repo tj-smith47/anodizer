@@ -145,13 +145,17 @@ caller's single skip list does not have to vary by command.
   success), `$ANODIZER_VERSION`, `$ANODIZER_TAG` — and as template vars
   (`{{ .Success }}`, `{{ .Error }}`). `{{ .Success }}` is a real boolean, so
   `{% if Success %}` branches correctly
-- Each hook runs through the host's shell:
+- Each hook runs through a shell: `sh`, or `cmd.exe` on a Windows host
+  without `sh`. A shell is what makes redirects (`> out.txt`), pipes,
+  multi-line scripts and the `$ANODIZER_*` variables work, and a plain
+  single command written for GoReleaser (`make dist`, `go generate ./...`)
+  runs unchanged.
 
-  | Host | Shell |
-  |---|---|
-  | Linux, macOS | `sh -c "<command>"` |
-  | Windows with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin; GitHub's Windows runners have it) | `sh -c "<command>"` |
-  | Windows without `sh` | `cmd.exe /d /s /c "<command>"` |
+  | Host | Shell | A `cmd` of several lines |
+  |---|---|---|
+  | Linux, macOS | `sh -c "<command>"` | every line runs; the exit status is the last line's |
+  | Windows with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin; GitHub's Windows runners have it) | `sh -c "<command>"` | every line runs; the exit status is the last line's |
+  | Windows without `sh` | `cmd.exe /d /s /c` running the command written to a temporary `.cmd` file, deleted after the hook | every line runs as a batch file line; the exit status is the last command's |
 
   The hook's own `env:` `PATH` is searched for `sh` first. On a Windows host
   without `sh`, write the command for `cmd.exe`, or start PowerShell from it:
@@ -161,6 +165,21 @@ caller's single skip list does not have to vary by command.
     hooks:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path dist/extra"
   ```
+
+  `cmd.exe` reads a command differently from `sh`:
+
+  | Under `cmd.exe` | Means |
+  |---|---|
+  | `'single quotes'` | no quoting; the quotes are passed on as text. Quote with `"` |
+  | `%NAME%` | the variable's value, put into the line before it is parsed; an unset variable is empty. Write `%%` for one `%` |
+  | `$NAME` | the text `$NAME`; nothing is expanded |
+  | `^` | escapes the next character |
+  | `&`, `\|`, `<`, `>` outside `"…"` | command separators and redirects |
+
+  Because `%NAME%` becomes part of the command line, `%ANODIZER_ERROR%` lets
+  error text run as a command. Read text anodizer does not control inside
+  PowerShell; [Release resilience](/docs/advanced/release-resilience/) gives
+  the command.
 - A hook that leaves a background process running (`./sidecar.sh &`, a
   daemon it launches) does not hold the run: anodizer stops reading the
   hook's output 5 seconds after its shell exits, keeps the output read so

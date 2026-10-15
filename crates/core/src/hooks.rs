@@ -249,8 +249,10 @@ fn run_hooks_inner(
                 label, safe_cmd
             ));
         } else {
-            log.verbose(&format!("running {} hook via `{}`", label, safe_cmd));
-            let mut command = crate::tool_detect::shell_command(&cmd_str, child_path.as_deref());
+            let mut command = crate::tool_detect::shell_command(&cmd_str, child_path.as_deref())
+                .with_context(|| format!("{label} hook: write the script for cmd.exe"))?;
+            let shell = command.shell();
+            log.verbose(&format!("running {label} hook through {shell}: {safe_cmd}"));
             // Hooks inherit the host env so toolchain env vars (PATH, MSVC
             // INCLUDE/LIB, RUSTUP_HOME) flow through. Secret leakage is gated
             // by `redacting_log` on every line this function emits.
@@ -285,7 +287,7 @@ fn run_hooks_inner(
             let output = crate::run::run_checked(
                 &mut command,
                 &redacting_log,
-                &format!("{} hook: {}", label, safe_cmd),
+                &format!("{label} hook (through {shell}): {safe_cmd}"),
             )?;
 
             match result_line {
@@ -755,6 +757,7 @@ mod tests {
     #[cfg(feature = "test-helpers")]
     use crate::log::LogLevel;
     use crate::log::{StageLogger, Verbosity};
+    use crate::test_helpers::shell_script::HookShell;
     use std::collections::HashMap;
 
     fn test_logger() -> StageLogger {
@@ -779,7 +782,10 @@ mod tests {
     fn hook_if_snapshot_template_runs_on_snapshot() {
         let log = test_logger();
         let vars = vars_with_snapshot(true);
-        let hooks = vec![structured("true", Some("{{ IsSnapshot }}"))];
+        let hooks = vec![structured(
+            &HookShell::on_this_host().succeed(""),
+            Some("{{ IsSnapshot }}"),
+        )];
         // dry_run=true → no actual exec; the function still evaluates the gate.
         run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
             .expect("snapshot=true must let the hook proceed");
@@ -805,7 +811,10 @@ mod tests {
     fn hook_if_literal_true_always_runs() {
         let log = test_logger();
         let vars = vars_with_snapshot(false);
-        let hooks = vec![structured("true", Some("true"))];
+        let hooks = vec![structured(
+            &HookShell::on_this_host().succeed(""),
+            Some("true"),
+        )];
         run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
             .expect("`if: true` must proceed");
     }
@@ -814,7 +823,7 @@ mod tests {
     fn hook_if_empty_literal_is_noop_gate() {
         let log = test_logger();
         let vars = vars_with_snapshot(false);
-        let hooks = vec![structured("true", Some(""))];
+        let hooks = vec![structured(&HookShell::on_this_host().succeed(""), Some(""))];
         run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
             .expect("empty `if:` literal must be a no-op (always proceed)");
     }
@@ -827,7 +836,7 @@ mod tests {
         // would loudly fail if executed proves the gate let it through (the
         // command is logged, never spawned, under dry-run).
         let log = test_logger();
-        let hooks = vec![structured("true", Some(""))];
+        let hooks = vec![structured(&HookShell::on_this_host().succeed(""), Some(""))];
         run_hooks(&hooks, "test", HookRunContext::new(true, &log, None))
             .expect("empty `if:` with no vars must proceed (no-op gate)");
     }
@@ -838,7 +847,10 @@ mod tests {
         // the way it folds the empty one, so one added space cannot flip a
         // hook from "always run" to "never run".
         let log = test_logger();
-        let hooks = vec![structured("true", Some("  "))];
+        let hooks = vec![structured(
+            &HookShell::on_this_host().succeed(""),
+            Some("  "),
+        )];
         run_hooks(&hooks, "test", HookRunContext::new(true, &log, None))
             .expect("blank `if:` with no vars must proceed (no-op gate)");
     }
@@ -884,13 +896,12 @@ mod tests {
         build_env: Option<&HashMap<String, String>>,
     ) -> Result<()> {
         let log = test_logger();
-        // sh -c mangles backslashes; feed it a forward-slash path so the redirect target resolves on Windows
-        let out = out_file.display().to_string().replace('\\', "/");
+        let shell = HookShell::on_this_host();
         let probe = keys
             .iter()
-            .map(|k| format!("echo {k}=${k} >> {out}"))
+            .map(|k| shell.append_line(&format!("{k}={}", shell.var(k)), out_file))
             .collect::<Vec<_>>()
-            .join("; ");
+            .join("\n");
         let hooks = vec![HookEntry::Structured(StructuredHook {
             cmd: probe,
             env: hook_env,
@@ -919,9 +930,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("chain.txt");
         let log = test_logger();
-        let out_str = out.display().to_string().replace('\\', "/");
         let hooks = vec![HookEntry::Structured(StructuredHook {
-            cmd: format!("echo \"{{{{ .Env.C }}}}\" > {out_str}"),
+            cmd: HookShell::on_this_host().write_line("{{ .Env.C }}", &out),
             dir: Some("{{ .Env.WORK }}".to_string()),
             env: Some(vec![
                 format!("WORK={}", dir.display().to_string().replace('\\', "/")),
@@ -1048,12 +1058,12 @@ mod tests {
         extra_env: &[(String, String)],
     ) -> Result<()> {
         let log = test_logger();
-        let out = out_file.display().to_string().replace('\\', "/");
+        let shell = HookShell::on_this_host();
         let probe = keys
             .iter()
-            .map(|k| format!("echo {k}=${k} >> {out}"))
+            .map(|k| shell.append_line(&format!("{k}={}", shell.var(k)), out_file))
             .collect::<Vec<_>>()
-            .join("; ");
+            .join("\n");
         let hooks = vec![HookEntry::Structured(StructuredHook {
             cmd: probe,
             env: hook_env,
@@ -1150,7 +1160,10 @@ mod tests {
     fn hook_if_render_error_propagates() {
         let log = test_logger();
         let vars = vars_with_snapshot(false);
-        let hooks = vec![structured("true", Some("{{ UndefinedSymbol }}"))];
+        let hooks = vec![structured(
+            &HookShell::on_this_host().succeed(""),
+            Some("{{ UndefinedSymbol }}"),
+        )];
         let err = run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
             .expect_err("unrenderable template must return Err");
         let chain = format!("{err:#}");
@@ -1177,12 +1190,13 @@ mod tests {
     /// The `[hook output]` summary is the only default-verbosity line that
     /// carries the child's own bytes, so a secret that exists solely in the
     /// hook's `env:` reaches an operator's terminal through it.
-    #[cfg(all(feature = "test-helpers", unix))]
+    #[cfg(feature = "test-helpers")]
     #[test]
     fn hook_output_line_redacts_a_secret_from_the_hook_env() {
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
+        let shell = HookShell::on_this_host();
         let hooks = vec![HookEntry::Structured(StructuredHook {
-            cmd: "printf '%s' \"$DEPLOY_TOKEN\"".to_string(),
+            cmd: shell.print(&shell.var("DEPLOY_TOKEN")),
             env: Some(vec![format!("DEPLOY_TOKEN={HOOK_SECRET}")]),
             output: Some(true),
             ..Default::default()
@@ -1235,7 +1249,8 @@ mod tests {
     #[test]
     fn verbose_hook_line_redacts_a_secret_from_the_hook_env() {
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Verbose);
-        let hooks = vec![secret_hook("true {{ .Env.DEPLOY_TOKEN }}")];
+        let shell = HookShell::on_this_host();
+        let hooks = vec![secret_hook(&shell.succeed("{{ .Env.DEPLOY_TOKEN }}"))];
         let mut vars = TemplateVars::new();
         vars.set_env("DEPLOY_TOKEN", HOOK_SECRET);
         run_hooks(
@@ -1256,7 +1271,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| m.contains("$DEPLOY_TOKEN") && m.contains("true")),
+                .any(|m| m.contains("$DEPLOY_TOKEN") && m.contains(&shell.succeed(""))),
             "the verbose line must show the command with the value masked; got: {messages:?}"
         );
     }
@@ -1265,7 +1280,8 @@ mod tests {
     #[test]
     fn hook_result_line_redacts_the_rendered_command() {
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
-        let hooks = vec![secret_hook("true {{ .Env.DEPLOY_TOKEN }}")];
+        let shell = HookShell::on_this_host();
+        let hooks = vec![secret_hook(&shell.succeed("{{ .Env.DEPLOY_TOKEN }}"))];
         let mut vars = TemplateVars::new();
         vars.set_env("DEPLOY_TOKEN", HOOK_SECRET);
         run_hooks(
@@ -1313,7 +1329,7 @@ mod tests {
     /// assertion (available without the capture feature).
     fn secret_hook_failing() -> HookEntry {
         HookEntry::Structured(StructuredHook {
-            cmd: "false {{ .Env.DEPLOY_TOKEN }}".to_string(),
+            cmd: HookShell::on_this_host().fail("{{ .Env.DEPLOY_TOKEN }}"),
             env: Some(vec![format!("DEPLOY_TOKEN={HOOK_SECRET}")]),
             ..Default::default()
         })
@@ -1326,7 +1342,7 @@ mod tests {
         // so a logger carrying only the process env would print it.
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
         let hooks = vec![HookEntry::Structured(StructuredHook {
-            cmd: "true {{ .Env.BUILD_TOKEN }}".to_string(),
+            cmd: HookShell::on_this_host().succeed("{{ .Env.BUILD_TOKEN }}"),
             ..Default::default()
         })];
         let mut vars = TemplateVars::new();
@@ -1365,14 +1381,13 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let out = dir.join("executed.txt");
         let _ = std::fs::remove_file(&out);
-        let out_fwd = out.display().to_string().replace('\\', "/");
 
         let log = test_logger();
         let hooks = vec![HookEntry::Structured(StructuredHook {
-            // Single quotes so a masked `$DEPLOY_TOKEN` would end up in the
-            // file literally instead of being re-expanded by the shell from
-            // the hook's own env.
-            cmd: format!("printf '%s' '{{{{ .Env.DEPLOY_TOKEN }}}}' > {out_fwd}"),
+            // Written as a literal, so a masked `$DEPLOY_TOKEN` would end up
+            // in the file as written instead of being expanded by the shell
+            // from the hook's own env.
+            cmd: HookShell::on_this_host().write_literal("{{ .Env.DEPLOY_TOKEN }}", &out),
             env: Some(vec![format!("DEPLOY_TOKEN={HOOK_SECRET}")]),
             ..Default::default()
         })];
@@ -1670,7 +1685,7 @@ mod tests {
         ];
         let base = TemplateVars::new();
         run_before_publish_entry(
-            &HookEntry::Simple("true".to_string()),
+            &HookEntry::Simple(HookShell::on_this_host().succeed("")),
             &artifacts,
             false,
             &log,
@@ -1726,7 +1741,7 @@ mod tests {
         // Truthy only for `b.deb`; the other two are `if:`-skipped.
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: "true".to_string(),
+                cmd: HookShell::on_this_host().succeed(""),
                 if_condition: Some("{{ ArtifactName == \"b.deb\" }}".to_string()),
                 ..Default::default()
             }),
@@ -1780,7 +1795,6 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let out = dir.join("runs.txt");
         let _ = std::fs::remove_file(&out);
-        let out_s = out.display().to_string().replace('\\', "/");
 
         let log = test_logger();
         let artifacts = vec![
@@ -1792,7 +1806,7 @@ mod tests {
         base.set("Version", "1.2.3");
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: format!("echo once:{{{{ Version }}}} >> {out_s}"),
+                cmd: HookShell::on_this_host().append_line("once:{{ Version }}", &out),
                 run_once: true,
                 ..Default::default()
             }),
@@ -1829,7 +1843,12 @@ mod tests {
         // A long joined command so an un-summarized argv echo at status is
         // detectable: the trailing sentinel sits past the 80-char summary cut,
         // so it appears ONLY if the full joined command leaks to a status line.
-        let joined = format!("true {}&& echo TAILSENTINEL", "&& true ".repeat(12));
+        let shell = HookShell::on_this_host();
+        let noop = shell.succeed("");
+        let joined = format!(
+            "{noop} {}&& echo TAILSENTINEL",
+            format!("&& {noop} ").repeat(12)
+        );
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
                 cmd: joined.clone(),
@@ -1941,7 +1960,6 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let out = dir.join("perart.txt");
         let _ = std::fs::remove_file(&out);
-        let out_s = out.display().to_string().replace('\\', "/");
 
         let log = test_logger();
         let artifacts = vec![
@@ -1952,7 +1970,7 @@ mod tests {
         let base = TemplateVars::new();
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: format!("echo {{{{ ArtifactName }}}} >> {out_s}"),
+                cmd: HookShell::on_this_host().append_line("{{ ArtifactName }}", &out),
                 run_once: false,
                 ..Default::default()
             }),
@@ -1984,7 +2002,6 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let out = dir.join("env.txt");
         let _ = std::fs::remove_file(&out);
-        let out_s = out.display().to_string().replace('\\', "/");
 
         let log = test_logger();
         let artifacts = vec![
@@ -1998,7 +2015,10 @@ mod tests {
         // var works.
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: format!("echo \"$ANODIZER_ARTIFACT\" >> {out_s}"),
+                cmd: {
+                    let shell = HookShell::on_this_host();
+                    shell.append_line(&shell.var("ANODIZER_ARTIFACT"), &out)
+                },
                 run_once: false,
                 ..Default::default()
             }),
@@ -2029,14 +2049,16 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let out = dir.join("env-once.txt");
         let _ = std::fs::remove_file(&out);
-        let out_s = out.display().to_string().replace('\\', "/");
 
         let log = test_logger();
         let artifacts = vec![pkg_artifact("foo", "a.deb"), pkg_artifact("foo", "b.deb")];
         let base = TemplateVars::new();
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: format!("echo \"[$ANODIZER_ARTIFACT]\" >> {out_s}"),
+                cmd: {
+                    let shell = HookShell::on_this_host();
+                    shell.append_line(&format!("[{}]", shell.var("ANODIZER_ARTIFACT")), &out)
+                },
                 run_once: true,
                 ..Default::default()
             }),
@@ -2403,6 +2425,140 @@ mod tests {
             "long command must be elided: {summary}"
         );
         assert_eq!(summary.chars().count(), 81, "80 chars + the ellipsis");
+    }
+
+    /// The `on_error` example the release-resilience page gives for a
+    /// Windows host without `sh`, where the hook runs through `cmd.exe`.
+    const WINDOWS_ON_ERROR_EXAMPLE: &str = r#"powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))""#;
+
+    #[test]
+    fn the_release_resilience_page_shows_the_windows_example_the_hook_test_runs() {
+        use crate::test_helpers::docs_pages::{fenced_blocks, read_docs_page};
+        let page = read_docs_page("advanced/release-resilience.md");
+        let cmds: Vec<String> = fenced_blocks(&page)
+            .into_iter()
+            .filter(|block| block.language() == "yaml")
+            .filter_map(|block| {
+                serde_yaml_ng::from_str::<Vec<serde_yaml_ng::Value>>(&block.body).ok()
+            })
+            .flatten()
+            .filter_map(|hook| hook.get("cmd")?.as_str().map(str::to_string))
+            .collect();
+        assert!(
+            cmds.iter().any(|cmd| cmd == WINDOWS_ON_ERROR_EXAMPLE),
+            "the page's PowerShell example must be the command \
+             the_windows_on_error_example_passes_any_error_text_as_one_argument runs; \
+             the page's hook commands: {cmds:#?}"
+        );
+
+        // The `publish.on_error` field documentation shows the same command,
+        // in the schema and in the configuration reference generated from it.
+        let schema_path =
+            crate::test_helpers::docs_pages::repo_root().join("docs/site/static/schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&schema_path).unwrap()).unwrap();
+        fn descriptions(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, item) in map {
+                        match item {
+                            serde_json::Value::String(text) if key == "description" => {
+                                out.push(text.clone())
+                            }
+                            _ => descriptions(item, out),
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|item| descriptions(item, out))
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        descriptions(&schema, &mut found);
+        assert!(
+            found.iter().any(|d| d.contains(WINDOWS_ON_ERROR_EXAMPLE)),
+            "the schema's publish.on_error description shows the PowerShell example"
+        );
+        assert!(
+            read_docs_page("reference/configuration.md").contains(WINDOWS_ON_ERROR_EXAMPLE),
+            "the configuration reference shows the PowerShell example"
+        );
+    }
+
+    /// The documented PowerShell example, run through `cmd.exe` by the same
+    /// shell runner an `on_error` hook uses, hands `anodizer` the error text as one argument after
+    /// `--`, whatever quotes, backslashes or `cmd.exe` characters it holds.
+    /// An `anodizer.exe` that records its arguments stands in for the real
+    /// one.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_on_error_example_passes_any_error_text_as_one_argument() {
+        let tmp = tempfile::tempdir().unwrap();
+        let probe_src = tmp.path().join("probe.rs");
+        std::fs::write(
+            &probe_src,
+            "fn main() {\n    let out = std::env::var(\"ARGV_OUT\").unwrap();\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    std::fs::write(out, args.join(\"\\n\")).unwrap();\n}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("rustc")
+            .arg("-o")
+            .arg(tmp.path().join("anodizer.exe"))
+            .arg(&probe_src)
+            .status()
+            .expect("rustc runs");
+        assert!(status.success(), "the argument probe compiles");
+
+        let system_root = std::env::var("SystemRoot").expect("SystemRoot is set");
+        let child_path = format!(
+            "{};{system_root}\\System32;{system_root}\\System32\\WindowsPowerShell\\v1.0",
+            tmp.path().display()
+        );
+        // The shell is chosen from the hook's PATH and then the process PATH.
+        // Both are given as the restricted PATH, so the example runs through
+        // cmd.exe on a host with Git's sh installed too, without changing
+        // the PATH other tests read.
+        let restricted = std::ffi::OsStr::new(&child_path);
+        let pwned = tmp.path().join("pwned.txt");
+        let payloads = [
+            r#"x" --allow-secrets --skip "y"#.to_string(),
+            r#"x\" --allow-secrets --skip \"y"#.to_string(),
+            r"upload failed in C:\dist\".to_string(),
+            format!(
+                r#"a%PATH%b & echo INJECTED > "{}" ^ | 'q' $(echo SUB)"#,
+                pwned.display()
+            ),
+        ];
+        for (i, payload) in payloads.iter().enumerate() {
+            let argv_out = tmp.path().join(format!("argv-{i}.txt"));
+            let mut cmd = crate::tool_detect::shell_command_on(
+                WINDOWS_ON_ERROR_EXAMPLE,
+                Some(restricted),
+                Some(restricted),
+            )
+            .expect("the batch file is written");
+            assert_eq!(cmd.shell(), "cmd.exe", "with no sh on PATH");
+            let status = cmd
+                .env("PATH", &child_path)
+                .env("ANODIZER_ERROR", payload)
+                .env("ARGV_OUT", &argv_out)
+                .status()
+                .expect("the example hook runs");
+            assert!(status.success(), "error text {payload:?}");
+            let argv = std::fs::read_to_string(&argv_out).expect("the probe ran");
+            assert_eq!(
+                argv.split('\n').collect::<Vec<_>>(),
+                [
+                    "notify",
+                    "--raw",
+                    "--",
+                    format!("failed: {payload}").as_str()
+                ],
+                "error text {payload:?}"
+            );
+        }
+        assert!(!pwned.exists(), "the error text ran as a command");
     }
 }
 

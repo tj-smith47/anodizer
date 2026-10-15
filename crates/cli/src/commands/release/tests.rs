@@ -144,13 +144,12 @@ fn before_hook_fired(opts: &ReleaseOpts, skip: &[&str]) -> bool {
     std::fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("fired.marker");
     let _ = std::fs::remove_file(&marker);
-    // sh -c mangles backslashes; forward-slash path resolves on Windows too.
-    let marker_arg = marker.display().to_string().replace('\\', "/");
 
     let config = Config {
         before: Some(HooksConfig {
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
-                cmd: format!("touch {marker_arg}"),
+                cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
+                    .write_literal("fired", &marker),
                 ..Default::default()
             })]),
             post: None,

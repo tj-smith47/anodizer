@@ -191,7 +191,8 @@ impl FakeToolDir {
         // Each invocation writes its argv terminated by REC_SEP, so the element
         // after the final terminator is always an empty tail — drop it. Every
         // remaining element is one invocation (an empty one means a zero-arg
-        // call, which still counts).
+        // call, which still counts). Each argument is terminated by ARG_SEP, so
+        // an empty argument is an empty element before its terminator.
         #[cfg(unix)]
         {
             let mut records: Vec<&str> = raw.split(REC_SEP).collect();
@@ -201,8 +202,7 @@ impl FakeToolDir {
             records
                 .iter()
                 .map(|rec| {
-                    rec.split(ARG_SEP)
-                        .filter(|a| !a.is_empty())
+                    rec.split_terminator(ARG_SEP)
                         .map(|a| a.to_string())
                         .collect()
                 })
@@ -211,9 +211,10 @@ impl FakeToolDir {
         // The `.cmd` stub writes a `WIN_CALL_LINE` per invocation and then
         // one `WIN_ARG_PREFIX` line per argument. The standard library
         // quotes every argument of a batch file that is empty or holds a
-        // space or ASCII punctuation outside `#$*+-./:?@\_` (so `--key=x`,
-        // `a,b`, `(x)` and `a&b`), and the stub's `for` loop takes each one
-        // with that quoting removed (`%%~a`), so it reads back as given. An
+        // space or ASCII punctuation outside `#$*+-./:?@\_` (so `""`,
+        // `--key=x`, `a,b`, `(x)` and `a&b`), and the stub's `for` loop takes
+        // each one with that quoting removed (`%%~a`), so it reads back as
+        // given, an empty argument as a bare `WIN_ARG_PREFIX` line. An
         // unquoted `*` or `?` is a wildcard to that loop and a `%` is
         // escaped for `cmd.exe` on the way in, so an argument holding one
         // does not read back as given.
@@ -225,7 +226,6 @@ impl FakeToolDir {
                     records.push(Vec::new());
                 } else if let (Some(arg), Some(record)) =
                     (line.strip_prefix(WIN_ARG_PREFIX), records.last_mut())
-                    && !arg.is_empty()
                 {
                     record.push(arg.to_string());
                 }
@@ -550,12 +550,16 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
         output_retrying_etxtbsy(Command::new(&bin).arg("clean"));
+        output_retrying_etxtbsy(Command::new(&bin).args(["", "x", ""]));
+        output_retrying_etxtbsy(&mut Command::new(&bin));
 
         assert!(tools.was_called("widget"));
-        assert_eq!(tools.call_count("widget"), 2);
+        assert_eq!(tools.call_count("widget"), 4);
         let calls = tools.calls("widget");
         assert_eq!(calls[0], vec!["build", "--fast"]);
         assert_eq!(calls[1], vec!["clean"]);
+        assert_eq!(calls[2], vec!["", "x", ""], "an empty argument reads back");
+        assert!(calls[3].is_empty());
     }
 
     /// The guard inserted under the shebang is POSIX-shell syntax, so a stub
@@ -674,7 +678,16 @@ mod windows_tests {
     fn a_quoted_argument_reads_back_as_given() {
         let tools = FakeToolDir::new();
         tools.tool("widget").stdout("ok\n").install();
-        let args = ["--key=x", "a,b", "(x)", "a&b", "two words", "a|b", "plain"];
+        let args = [
+            "--key=x",
+            "a,b",
+            "(x)",
+            "a&b",
+            "two words",
+            "a|b",
+            "",
+            "plain",
+        ];
         let out = std::process::Command::new(tools.tool_path("widget"))
             .args(args)
             .output()

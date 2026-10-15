@@ -322,13 +322,23 @@ shell code:
 - cmd: 'anodizer notify --raw "failed: $ANODIZER_ERROR"'
 ```
 
-On a Windows host without `sh`, hooks run through `cmd.exe`, which expands
-`%ANODIZER_ERROR%` before it parses the line, so that form is as unsafe as
-`{{ .Error }}`. Read the variable inside the program instead:
+On a Windows host without `sh`, hooks run through `cmd.exe`, which does not
+expand `$ANODIZER_ERROR` and expands `%ANODIZER_ERROR%` before it parses the
+line, so `%ANODIZER_ERROR%` is as unsafe as `{{ .Error }}`. Read the variable
+inside PowerShell instead:
 
 ```yaml,fragment
-- cmd: powershell -NoProfile -Command "anodizer notify --raw ('failed: ' + $env:ANODIZER_ERROR)"
+- cmd: >-
+    powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))"
 ```
+
+Windows PowerShell 5.1 hands a native program its argument without escaping
+the quotes in it, so an error text such as `x" --allow-secrets --skip "y`
+would arrive as several arguments, `--allow-secrets` among them. The two
+`-replace` steps escape each `"` and the backslashes before it, and the
+backslashes at the end of the text, the way a Windows program reads its
+command line, so the whole text arrives as one argument; `--` ends option
+parsing, so no part of it is read as a flag.
 
 Template interpolation remains fine for values anodizer controls
 (`{{ .Publisher }}`, `{{ .Version }}`, `{{ .Tag }}`, ...).
