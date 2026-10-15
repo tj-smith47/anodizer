@@ -8,14 +8,10 @@ pub fn build_reqwest_client(
     client_key_path: Option<&str>,
     trusted_certs_pem: Option<&str>,
 ) -> Result<reqwest::blocking::Client> {
-    // Bound every request so a stalled Artifactory upload (unreachable host,
-    // hung TLS, a black-holed route mid-PUT) fails fast instead of hanging the
-    // release forever. Matches the 300 s request bound the gitea/gitlab release
-    // backends and the bucket clients already carry.
-    let mut builder = reqwest::blocking::ClientBuilder::new()
-        .user_agent("anodizer/1.0")
-        .timeout(std::time::Duration::from_secs(300))
-        .connect_timeout(std::time::Duration::from_secs(30));
+    // The 300 s limit bounds the probes; an upload sets a deadline that grows
+    // with the file, so a large artifact on a slow link is not cut off.
+    let mut builder =
+        anodizer_core::http::UPLOAD_POLICY.blocking_builder(std::time::Duration::from_secs(300));
 
     // mTLS client certificate
     if let (Some(cert_path), Some(key_path)) = (client_cert_path, client_key_path) {

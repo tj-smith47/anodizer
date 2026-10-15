@@ -3623,3 +3623,101 @@ fn run_backend_missing_artifact_file_errors() {
         "error must report the missing artifact, got: {err:#}"
     );
 }
+
+#[tokio::test]
+async fn an_asset_upload_outlasts_the_api_request_limit_on_both_paths() {
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("big.bin");
+    tokio::fs::write(&file, vec![7u8; 64 * 1024])
+        .await
+        .expect("write fixture");
+    let slow = Duration::from_millis(300);
+    let (addr, log) = spawn_scripted_responder_with_delays(vec![
+        (
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/projects/o%2Fr/uploads",
+                response: http_json(
+                    "201 Created",
+                    serde_json::json!({"full_path": "/uploads/x/big.bin"}).to_string(),
+                ),
+                times: None,
+            },
+            slow,
+        ),
+        (
+            ScriptedRoute {
+                method: "PUT",
+                path_pattern: "/projects/o%2Fr/packages/generic/app/1.0.0/big.bin",
+                response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+            slow,
+        ),
+        (
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/version",
+                response: http_json(
+                    "200 OK",
+                    serde_json::json!({"version": "17.0.0"}).to_string(),
+                ),
+                times: None,
+            },
+            Duration::ZERO,
+        ),
+        (
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/projects/o%2Fr/releases/v1.0.0/assets/links",
+                response: http_json("201 Created", serde_json::json!({"id": 1}).to_string()),
+                times: None,
+            },
+            Duration::ZERO,
+        ),
+    ]);
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .async_builder(Duration::from_millis(100))
+        .build()
+        .expect("client");
+    let policy = fast_policy(1);
+    let api_url = format!("http://{addr}");
+    let ctx = GitlabCtx {
+        client: &client,
+        api_url: &api_url,
+        project_id: "o/r",
+        policy: &policy,
+        deadline: None,
+        log: tlog(),
+    };
+    let asset = GitlabAssetSpec {
+        file_path: &file,
+        file_name: "big.bin",
+    };
+    let pkg = GitlabPackageRegistrySpec {
+        project_name: "app",
+        version: "1.0.0",
+    };
+    let probe = tokio::sync::OnceCell::new();
+    for registry in [None, Some(&pkg)] {
+        gitlab_upload_asset(&ctx, "v1.0.0", &asset, registry, &api_url, false, &probe)
+            .await
+            .expect("the upload keeps its own deadline, longer than the request limit");
+    }
+    let entries = log.lock().unwrap();
+    for (method, path) in [
+        ("POST", "/projects/o%2Fr/uploads"),
+        ("PUT", "/projects/o%2Fr/packages/generic/app/1.0.0/big.bin"),
+    ] {
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.method == method && e.path == path)
+                .count(),
+            1,
+            "{method} {path}: {entries:?}"
+        );
+    }
+}

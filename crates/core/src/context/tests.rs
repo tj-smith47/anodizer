@@ -2257,3 +2257,34 @@ fn reproducible_epoch_reads_the_seeded_state_then_the_resolved_date() {
     ctx.determinism = Some(crate::DeterminismState::seed_from_commit(1_500_000_000).unwrap());
     assert_eq!(ctx.reproducible_epoch().unwrap(), Some(1_500_000_000));
 }
+
+#[test]
+fn config_or_env_secret_from_names_the_source_that_answered() {
+    let mut ctx = Context::new(Config::default(), ContextOptions::default());
+    ctx.set_env_source(
+        crate::MapEnvSource::new()
+            .with("FIRST", " ")
+            .with("SECOND", " from-env\n"),
+    );
+    assert_eq!(
+        ctx.config_or_env_secret_from("x.token", Some(" from-config "), &["FIRST", "SECOND"])
+            .unwrap(),
+        Some(("from-config".to_string(), SecretSource::Config))
+    );
+    assert_eq!(
+        ctx.config_or_env_secret_from("x.token", Some(" "), &["FIRST", "SECOND"])
+            .unwrap(),
+        Some(("from-env".to_string(), SecretSource::Env("SECOND"))),
+        "a blank field and a blank variable fall through"
+    );
+    assert_eq!(
+        ctx.config_or_env_secret_from("x.token", None, &["FIRST"])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        ctx.config_or_env_secret("x.token", None, &["FIRST", "SECOND"])
+            .unwrap(),
+        Some("from-env".to_string())
+    );
+}

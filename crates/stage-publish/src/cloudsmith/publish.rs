@@ -226,7 +226,9 @@ pub(crate) fn publish_to_cloudsmith_into(
             continue;
         }
 
-        let client = anodizer_core::http::blocking_client(std::time::Duration::from_secs(60))
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .blocking_builder(std::time::Duration::from_secs(60))
+            .build()
             .context("cloudsmith: failed to build HTTP client")?;
 
         log.status(&format!(

@@ -2820,3 +2820,44 @@ fn preflight_warns_when_version_already_on_the_index() {
         other => panic!("expected an already-published Warning, got {other:?}"),
     }
 }
+
+#[test]
+fn a_distribution_upload_outlasts_the_api_request_limit() {
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let (path, s, _) = upload_ctx_pieces(tmp.path());
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_millis(200))
+        .build()
+        .expect("client");
+    let (addr, log) = spawn_scripted_responder_with_delays(vec![(
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/legacy/",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+        std::time::Duration::from_millis(450),
+    )]);
+    let policy = anodizer_core::retry::RetryPolicy {
+        max_attempts: 1,
+        base_delay: std::time::Duration::from_millis(1),
+        max_delay: std::time::Duration::from_millis(1),
+    };
+    let out = upload_file(
+        &client,
+        &format!("http://{addr}/legacy/"),
+        "pypi-AgToken",
+        "my-tool",
+        &s,
+        FileType::Wheel,
+        &path,
+        true,
+        &policy,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect("the upload keeps its own deadline, longer than the request limit");
+    assert!(matches!(out, UploadOutcome::Uploaded { .. }));
+    assert_eq!(log.lock().unwrap().len(), 1);
+}

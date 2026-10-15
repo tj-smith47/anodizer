@@ -13,6 +13,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use anodizer_core::http::UPLOAD_POLICY;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
@@ -28,17 +29,9 @@ use crate::publisher_helpers::count_noun;
 /// Path of the Custom App collection under the API base URL.
 pub(crate) const CUSTOM_APPS: &str = "/api/v1/library/custom-apps";
 
-/// Request timeout for API calls.
+/// Request timeout for API calls. The file upload carries its own deadline,
+/// [`UPLOAD_POLICY`]'s for the file's size.
 const API_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// How long the S3 upload may take to connect. The upload streams a whole
-/// installer, so it has no overall time limit, only this and
-/// [`UPLOAD_IDLE`].
-const UPLOAD_CONNECT: Duration = Duration::from_secs(30);
-
-/// How long the S3 upload connection may go without the server
-/// acknowledging data or answering keepalive probes.
-const UPLOAD_IDLE: Duration = Duration::from_secs(120);
 
 /// The most listing pages read before the listing is taken as endless.
 const MAX_PAGES: usize = 1000;
@@ -87,7 +80,6 @@ struct Page {
 /// An authenticated client for one Iru tenant.
 pub(crate) struct IruApi<'a> {
     client: reqwest::blocking::Client,
-    upload_client: reqwest::blocking::Client,
     base: String,
     token: String,
     policy: RetryPolicy,
@@ -95,13 +87,21 @@ pub(crate) struct IruApi<'a> {
     log: &'a StageLogger,
 }
 
+/// The most body text an error carries; a proxy's HTML error page would
+/// otherwise fill the error line.
+const BODY_EXCERPT: usize = 512;
+
 /// The error text of a non-success response: `got status code <code>:
-/// <body>`, with any bearer token in the body masked.
-fn status_text(status: reqwest::StatusCode, body: &str) -> String {
+/// <body>`, with any bearer token in the body masked and the body cut to
+/// [`BODY_EXCERPT`] bytes.
+pub(crate) fn status_text(status: reqwest::StatusCode, body: &str) -> String {
     format!(
         "got status code {}: {}",
         status.as_u16(),
-        redact_bearer_tokens(body.trim())
+        anodizer_core::text::truncate_with_ellipsis(
+            &redact_bearer_tokens(body.trim()),
+            BODY_EXCERPT
+        )
     )
 }
 
@@ -143,12 +143,24 @@ impl<'a> IruApi<'a> {
         deadline: Option<Instant>,
         log: &'a StageLogger,
     ) -> Result<Self> {
+        Self::with_request_limit(base, token, policy, deadline, log, API_TIMEOUT)
+    }
+
+    /// [`Self::new`], with `request_limit` on every call but the file
+    /// upload, which keeps its own deadline.
+    pub(crate) fn with_request_limit(
+        base: &str,
+        token: &str,
+        policy: RetryPolicy,
+        deadline: Option<Instant>,
+        log: &'a StageLogger,
+        request_limit: Duration,
+    ) -> Result<Self> {
         Ok(Self {
-            client: anodizer_core::http::blocking_client(API_TIMEOUT)?,
-            upload_client: anodizer_core::http::blocking_upload_client(
-                UPLOAD_CONNECT,
-                UPLOAD_IDLE,
-            )?,
+            client: UPLOAD_POLICY
+                .blocking_builder(request_limit)
+                .build()
+                .context("build the Iru HTTP client")?,
             base: base.to_string(),
             token: token.to_string(),
             policy,
@@ -223,8 +235,9 @@ impl<'a> IruApi<'a> {
                     .file_name(name.to_string());
                 form = form.part("file", part);
                 let resp = self
-                    .upload_client
+                    .client
                     .post(&ticket.post_url)
+                    .timeout(UPLOAD_POLICY.deadline_for(len))
                     .multipart(form)
                     .send()
                     .map_err(|e| {
@@ -339,7 +352,10 @@ impl<'a> IruApi<'a> {
             let Some(next) = page.next.filter(|n| !n.trim().is_empty()) else {
                 return Ok(items);
             };
-            let next = next_page(&base, &url, &next)?;
+            let mut next = next_page(&base, &url, &next)?;
+            // A fragment is never sent, so two links that differ only in
+            // theirs name the same page.
+            next.set_fragment(None);
             if read.contains(&next) {
                 bail!("the listing page {url} links back to {next}, a page already read");
             }
@@ -384,12 +400,12 @@ impl<'a> IruApi<'a> {
     }
 }
 
-/// The page a listing's `next` link names, resolved against the API url
-/// `base` when it is relative. A link to another scheme, host or port, or one
-/// carrying a user name or password, is refused, since the token would go
-/// with it.
+/// The page a listing's `next` link names, resolved against `page`, the
+/// listing page that holds it, when it is relative. A link off the origin of
+/// the API url `base` (another scheme, host or port), or one carrying a user
+/// name or password, is refused, since the token would go with it.
 pub(crate) fn next_page(base: &Url, page: &Url, next: &str) -> Result<Url> {
-    let resolved = base
+    let resolved = page
         .join(next.trim())
         .with_context(|| format!("the listing page {page} links to {next}, which is not a URL"))?;
     let same_origin = resolved.scheme() == base.scheme()

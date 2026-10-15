@@ -3502,6 +3502,7 @@ mod secret_renders {
         "render_secret_opt(",
         "resolve_secret_name(",
         "config_or_env_secret(",
+        "config_or_env_secret_from(",
         "resolve_token_with_ladder(",
     ];
 
@@ -4952,6 +4953,7 @@ mod secret_renders {
         let body = "fn f() {\n    ctx.render_secret(&format!(\"notarize.macos[{idx}].sign.key\"), k)?;\n    \
                     crate::util::render_secret(ctx, \"npm.token\", raw)?;\n    \
                     resolve_secret_name(ctx, \"gemfury.secret_name\", s, \"D\")?;\n    \
+                    ctx.config_or_env_secret_from(\"iru.api_token\", raw, &[\"IRU_API_TOKEN\"])?;\n    \
                     render_secret(field, raw, render)?;\n}";
         assert_eq!(
             secret_labels(body, &BTreeMap::new()),
@@ -4959,6 +4961,7 @@ mod secret_renders {
                 "notarize.macos[*].sign.key".to_string(),
                 "npm.token".to_string(),
                 "gemfury.secret_name".to_string(),
+                "iru.api_token".to_string(),
             ]
         );
     }

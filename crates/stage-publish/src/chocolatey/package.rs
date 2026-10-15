@@ -355,6 +355,29 @@ pub(super) fn push_nupkg(
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
 ) -> Result<()> {
+    push_nupkg_within(
+        std::time::Duration::from_secs(300),
+        nupkg_path,
+        source,
+        api_key,
+        log,
+        policy,
+        deadline,
+    )
+}
+
+/// [`push_nupkg`] with `request_limit` as the client's limit for a request
+/// that sets no deadline of its own. The push sets one that grows with the
+/// package.
+fn push_nupkg_within(
+    request_limit: std::time::Duration,
+    nupkg_path: &std::path::Path,
+    source: &str,
+    api_key: &str,
+    log: &StageLogger,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+) -> Result<()> {
     use anodizer_core::retry::{HttpError, Retriable, retry_sync_deadline};
     use std::ops::ControlFlow;
 
@@ -378,11 +401,12 @@ pub(super) fn push_nupkg(
 
     log.status(&format!("pushing nupkg to {}", push_url));
 
-    let client = reqwest::blocking::Client::builder()
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(request_limit)
         .user_agent("NuGet Command Line/6.10.0 (anodizer)")
-        .timeout(std::time::Duration::from_secs(300))
         .build()
         .context("chocolatey: build http client")?;
+    let push_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(nupkg_data.len() as u64);
 
     // push.chocolatey.org is fronted by Cloudflare/IIS, which intermittently
     // returns 403 (and occasionally 503) with an HTML challenge body even for
@@ -407,6 +431,7 @@ pub(super) fn push_nupkg(
 
             let response = match client
                 .put(&push_url)
+                .timeout(push_deadline)
                 .header("X-NuGet-ApiKey", api_key)
                 .header("X-NuGet-Client-Version", "6.10.0")
                 .header("X-NuGet-Protocol-Version", "4.1.0")
@@ -850,5 +875,40 @@ mod tests {
     fn classify_moderation_approved_is_live() {
         let (_, in_mod) = classify_moderation(Some("Approved"), None);
         assert!(!in_mod, "Approved must be in_moderation=false");
+    }
+
+    #[test]
+    fn a_nupkg_push_outlasts_the_api_request_limit() {
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder_with_delays,
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("foo.1.0.0.nupkg");
+        std::fs::write(&path, vec![7u8; 64 * 1024]).expect("write nupkg");
+        let (addr, requests) = spawn_scripted_responder_with_delays(vec![(
+            ScriptedRoute {
+                method: "PUT",
+                path_pattern: "/api/v2/package",
+                response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+            std::time::Duration::from_millis(450),
+        )]);
+        let log = StageLogger::new("test", Verbosity::Quiet);
+        let policy = RetryPolicy {
+            max_attempts: 1,
+            ..fast_policy()
+        };
+        push_nupkg_within(
+            std::time::Duration::from_millis(200),
+            &path,
+            &format!("http://{addr}"),
+            "apikey",
+            &log,
+            &policy,
+            None,
+        )
+        .expect("the push keeps its own deadline, longer than the request limit");
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }

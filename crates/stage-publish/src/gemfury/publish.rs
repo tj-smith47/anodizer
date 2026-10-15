@@ -16,6 +16,7 @@ use std::time::Duration;
 use anodizer_core::artifact::ArtifactKind;
 use anodizer_core::config::{ArchivesConfig, GemFuryConfig};
 use anodizer_core::context::Context;
+use anodizer_core::http::UPLOAD_POLICY;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
@@ -338,15 +339,15 @@ pub(crate) fn version_already_published<E: anodizer_core::EnvSource + ?Sized>(
 /// One pre-validated artifact slated for a Fury push. The borrow of `path`
 /// keeps the (large) artifact bytes on disk until the worker reads them, so
 /// only the in-flight chunk holds file contents in memory.
-struct PushJob<'a> {
-    path: &'a std::path::Path,
-    art_name: String,
-    format: String,
+pub(super) struct PushJob<'a> {
+    pub(super) path: &'a std::path::Path,
+    pub(super) art_name: String,
+    pub(super) format: String,
 }
 
 /// Terminal state of one artifact's push, folded back into the rollback
 /// `pushed` list in submission order by the caller.
-enum PushOutcome {
+pub(super) enum PushOutcome {
     /// Bytes published this run — becomes a rollback target.
     Pushed(GemFuryTarget),
     /// Already on Fury (idempotency probe hit or 409/422 conflict-as-success);
@@ -361,7 +362,7 @@ enum PushOutcome {
 /// [`RetryPolicy::with_idempotent_minimum`]), and
 /// touches no shared mutable state.
 #[allow(clippy::too_many_arguments)]
-fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
+pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
     account: &str,
     version: &str,
@@ -432,6 +433,7 @@ fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
             let form = reqwest::blocking::multipart::Form::new().part("package", file_part);
             let req = client
                 .post(push_url)
+                .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64))
                 .basic_auth(push_token, Some(""))
                 .multipart(form);
             let resp = match req.send() {
@@ -639,7 +641,9 @@ pub fn publish_to_gemfury(
             continue;
         }
 
-        let client = anodizer_core::http::blocking_client(Duration::from_secs(60))
+        let client = UPLOAD_POLICY
+            .blocking_builder(Duration::from_secs(60))
+            .build()
             .context("gemfury: build HTTP client")?;
 
         let version = ctx.version();

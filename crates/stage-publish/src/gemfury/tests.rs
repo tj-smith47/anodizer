@@ -1428,3 +1428,69 @@ fn gemfury_rollback_resolves_api_token_from_cfg_override() {
         "cfg-token rollback must delete the recorded target; got: {all:?}"
     );
 }
+
+#[test]
+fn a_package_push_outlasts_the_api_request_limit() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder_with_delays,
+    };
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo_1.2.3_amd64.deb");
+    std::fs::write(&path, vec![7u8; 64 * 1024]).unwrap();
+    let (addr, log) = spawn_scripted_responder_with_delays(vec![
+        (
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/acme/packages/demo/versions/1.2.3",
+                response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+            Duration::ZERO,
+        ),
+        (
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/acme",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                times: None,
+            },
+            Duration::from_millis(450),
+        ),
+    ]);
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let env = anodizer_core::MapEnvSource::new()
+        .with("ANODIZE_GEMFURY_API_BASE", format!("http://{addr}"));
+    let job = super::publish::PushJob {
+        path: &path,
+        art_name: "demo_1.2.3_amd64.deb".to_string(),
+        format: "deb".to_string(),
+    };
+    let outcome = super::publish::push_one_artifact(
+        &client,
+        "acme",
+        "1.2.3",
+        &format!("http://{addr}/acme"),
+        "fake-push-token",
+        "FURY_PUSH_TOKEN",
+        "FURY_API_TOKEN",
+        &job,
+        &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+        &env,
+    )
+    .expect("the push keeps its own deadline, longer than the request limit");
+    assert!(matches!(outcome, super::publish::PushOutcome::Pushed(_)));
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+}

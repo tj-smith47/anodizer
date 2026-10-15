@@ -640,6 +640,37 @@ fn on_update_only_a_conflict_inside_the_config_is_refused() {
 }
 
 #[test]
+fn a_block_whose_check_waits_for_the_gate_is_refused_at_run_time_before_any_request() {
+    for gate in [
+        (|c: &mut IruConfig| c.skip = Some(StringOrBool::String("{{ Env.OFF }}".to_string())))
+            as fn(&mut IruConfig),
+        |c: &mut IruConfig| c.if_condition = Some("{{ Env.ON }}".to_string()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, log) = spawn_scripted_responder_with(create_routes);
+        let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"x");
+        let mut cfg = base_cfg(&format!("http://{addr}"));
+        cfg.library_item_id = Some("42".to_string());
+        cfg.install_type = Some(IruInstallType::Package);
+        cfg.unzip_location = Some("/Applications".to_string());
+        gate(&mut cfg);
+        let (mut ctx, _) = ctx_with_env(
+            cfg,
+            vec![a],
+            &[("IRU_API_TOKEN", "tok"), ("OFF", "false"), ("ON", "true")],
+            false,
+        );
+        anodizer_core::config::validate_iru_config(&ctx.config)
+            .expect("the load-time check waits for the gate");
+        assert_eq!(
+            err_text(run(&mut ctx)),
+            "unzip_location is set, but install_type is package instead of zip"
+        );
+        assert!(requests(&log).is_empty(), "no request reaches Iru");
+    }
+}
+
+#[test]
 fn an_artifact_of_another_type_or_no_custom_app_type_is_refused() {
     assert_eq!(
         run_expecting_config_error("demo.dmg", ArtifactKind::DiskImage, |c| {
@@ -1763,9 +1794,17 @@ fn a_next_link_to_another_host_or_with_a_user_name_is_refused() {
 }
 
 #[test]
-fn a_relative_next_link_is_resolved_against_the_api_url() {
+fn a_relative_next_link_is_resolved_against_the_page_it_came_from() {
     assert_eq!(
         next_page("/api/v1/library/custom-apps?cursor=2").unwrap(),
+        "https://acme.api.kandji.io/api/v1/library/custom-apps?cursor=2"
+    );
+    assert_eq!(
+        next_page("?cursor=2").unwrap(),
+        "https://acme.api.kandji.io/api/v1/library/custom-apps?cursor=2"
+    );
+    assert_eq!(
+        next_page("custom-apps?cursor=2").unwrap(),
         "https://acme.api.kandji.io/api/v1/library/custom-apps?cursor=2"
     );
     assert_eq!(
@@ -1858,6 +1897,43 @@ fn a_next_link_back_to_a_page_already_read_stops_the_listing() {
     );
     assert_eq!(requests(&log).len(), 1);
     assert!(warned(&capture, &expected));
+}
+
+#[test]
+fn a_next_link_differing_only_in_its_fragment_is_a_page_already_read() {
+    let (state, log, _, base) = reconcile_listing(|addr| {
+        let page1 = format!(r#"{{"results":[],"next":"http://{addr}{APPS}?page=1#a"}}"#);
+        let page2 = r##"{"results":[],"next":"#b"}"##;
+        vec![
+            route("GET", APPS, reply("200 OK", &page1), None),
+            route(
+                "GET",
+                leak(format!("{APPS}?page=1")),
+                reply("200 OK", page2),
+                None,
+            ),
+        ]
+    });
+    let expected = format!(
+        "the listing page {base}{APPS}?page=1 links back to {base}{APPS}?page=1, a page already read"
+    );
+    assert!(
+        matches!(state, ReconcileState::Unknown { ref reason } if *reason == expected),
+        "{state:?}"
+    );
+    assert_eq!(requests(&log).len(), 2, "the second GET is the last");
+}
+
+#[test]
+fn an_error_body_is_cut_to_a_bounded_excerpt() {
+    let body = "x".repeat(10 * 1024);
+    let text = super::api::status_text(reqwest::StatusCode::BAD_GATEWAY, &body);
+    assert!(text.starts_with("got status code 502: xxx"), "{text}");
+    assert!(text.len() < 600, "{} bytes", text.len());
+    assert!(
+        text.ends_with(anodizer_core::text::TRUNCATION_ELLIPSIS),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2216,4 +2292,35 @@ fn the_closing_line_counts_created_updated_and_existing_apart() {
         "{:?}",
         messages(&capture)
     );
+}
+
+#[test]
+fn a_file_upload_outlasts_the_api_request_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pkg");
+    std::fs::write(&path, vec![7u8; 64 * 1024]).unwrap();
+    let (addr, log) =
+        anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays(
+            vec![(
+                route("POST", "/s3", S3_OK, None),
+                std::time::Duration::from_millis(450),
+            )],
+        );
+    let api = super::api::IruApi::with_request_limit(
+        &format!("http://{addr}"),
+        "tok",
+        anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap();
+    let ticket = super::api::UploadTicket {
+        post_url: format!("http://{addr}/s3"),
+        post_data: serde_json::Map::new(),
+        file_key: "fk".to_string(),
+    };
+    api.upload_file(&ticket, &path, "a.pkg")
+        .expect("the upload keeps its own deadline, longer than the request limit");
+    assert_eq!(calls(&log, "POST", "/s3").len(), 1);
 }

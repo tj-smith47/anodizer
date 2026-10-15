@@ -93,7 +93,7 @@ pub(crate) fn build_octocrab_client(
     // naming the body type (`octocrab::body::OctoBody`) is impossible from
     // outside the crate. Inlining lets type inference resolve it.
 
-    let octo = if skip_tls {
+    let connector = if skip_tls {
         release_log()
             .warn("TLS certificate verification disabled for GitHub API — this is insecure");
 
@@ -105,55 +105,43 @@ pub(crate) fn build_octocrab_client(
             .with_custom_certificate_verifier(Arc::new(DangerousNoCertVerifier::new()))
             .with_no_client_auth();
 
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls_config)
             .https_or_http()
             .enable_http1()
-            .build();
-
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build(connector);
-
-        octocrab::OctocrabBuilder::new_empty()
-            .with_service(client)
-            .with_layer(&retry_layer)
-            .with_layer(&headers_layer)
-            .with_layer(&base_layer)
-            .with_layer(&auth_layer)
-            .with_auth(octocrab::AuthState::None)
             .build()
-            .map_err(|e| match e {})?
     } else {
-        // Explicit timeouts are essential for release-asset uploads: without
-        // them a stalled connection to uploads.github.com can hang for
-        // minutes until TCP keepalive gives up.
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
             .context("release: load native TLS root certificates")?
             .https_or_http()
             .enable_http1()
-            .build();
-
-        let mut timeout = hyper_timeout::TimeoutConnector::new(connector);
-        timeout.set_connect_timeout(Some(std::time::Duration::from_secs(30)));
-        timeout.set_read_timeout(Some(std::time::Duration::from_secs(120)));
-        timeout.set_write_timeout(Some(std::time::Duration::from_secs(120)));
-
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build(timeout);
-
-        octocrab::OctocrabBuilder::new_empty()
-            .with_service(client)
-            .with_layer(&retry_layer)
-            .with_layer(&headers_layer)
-            .with_layer(&base_layer)
-            .with_layer(&auth_layer)
-            .with_auth(octocrab::AuthState::None)
             .build()
-            .map_err(|e| match e {})?
     };
+
+    // octocrab takes a hyper service, so the reqwest builders of
+    // `UPLOAD_POLICY` cannot build this client. hyper-timeout bounds each
+    // read and write on its own, which is the policy's idle limit applied
+    // per operation: a release asset of any size uploads while bytes keep
+    // moving, and a stalled connection to uploads.github.com ends.
+    let policy = &anodizer_core::http::UPLOAD_POLICY;
+    let mut timeout = hyper_timeout::TimeoutConnector::new(connector);
+    timeout.set_connect_timeout(Some(policy.connect));
+    timeout.set_read_timeout(Some(policy.answer));
+    timeout.set_write_timeout(Some(policy.idle));
+
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build(timeout);
+
+    let octo = octocrab::OctocrabBuilder::new_empty()
+        .with_service(client)
+        .with_layer(&retry_layer)
+        .with_layer(&headers_layer)
+        .with_layer(&base_layer)
+        .with_layer(&auth_layer)
+        .with_auth(octocrab::AuthState::None)
+        .build()
+        .map_err(|e| match e {})?;
 
     Ok((octo, capture))
 }

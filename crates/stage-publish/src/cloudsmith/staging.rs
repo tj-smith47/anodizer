@@ -1,5 +1,6 @@
 use super::*;
 use crate::publisher_helpers::count_noun;
+use anodizer_core::http::UPLOAD_POLICY;
 
 /// Retry an HTTP request builder, threading classification through the
 /// shared [`retry_http_blocking`](anodizer_core::retry::retry_http_blocking) helper.
@@ -148,7 +149,11 @@ pub(crate) fn stage_cloudsmith_file(
             Err(_) => unreachable!("application/octet-stream is a valid MIME type"),
         };
         form = form.part("file", file_part);
-        client.post(&presigned_url).multipart(form).send()
+        client
+            .post(&presigned_url)
+            .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64))
+            .multipart(form)
+            .send()
     })?;
 
     Ok(identifier)

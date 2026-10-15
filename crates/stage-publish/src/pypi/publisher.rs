@@ -566,7 +566,9 @@ pub(crate) fn publish_to_pypi(
 
         let token =
             resolve_upload_credential(ctx, cfg, &repository, &policy, deadline, &label, log)?;
-        let client = anodizer_core::http::blocking_client(Duration::from_secs(60))
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .blocking_builder(Duration::from_secs(60))
+            .build()
             .context("pypi: build HTTP client")?;
         for f in &dist_files {
             let filename = f

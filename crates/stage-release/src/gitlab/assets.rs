@@ -408,6 +408,8 @@ async fn upload_via_package_registry(
         encode_path_segment(file_name),
     );
 
+    let send_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64);
+
     // Clone the body bytes per attempt — `RequestBuilder::body` consumes
     // them, and reqwest's reqwest::Body is move-only.
     retry_http_async_deadline(
@@ -418,6 +420,7 @@ async fn upload_via_package_registry(
         |_| {
             client
                 .put(&upload_url)
+                .timeout(send_deadline)
                 .header("Content-Type", "application/octet-stream")
                 .body(data.clone())
                 .send()
@@ -462,6 +465,7 @@ async fn upload_via_project_uploads(
         .with_context(|| format!("gitlab: read file {}", file_path.display()))?;
 
     let upload_url = format!("{}/projects/{}/uploads", api, encoded_project_id);
+    let send_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64);
 
     // Multipart `Form` is move-only, so each retry attempt rebuilds it from
     // the cloned body bytes. `mime_str("application/octet-stream")` is
@@ -481,7 +485,11 @@ async fn upload_via_project_uploads(
                 Err(_) => unreachable!("application/octet-stream is a valid MIME type"),
             };
             let form = reqwest::multipart::Form::new().part("file", file_part);
-            client.post(&upload_url).multipart(form).send()
+            client
+                .post(&upload_url)
+                .timeout(send_deadline)
+                .multipart(form)
+                .send()
         },
         |status, body| {
             format!(

@@ -2675,3 +2675,45 @@ fn run_backend_missing_artifact_file_errors() {
         "error must report the missing artifact, got: {err:#}"
     );
 }
+
+#[tokio::test]
+async fn an_asset_upload_outlasts_the_api_request_limit() {
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("big.tar.gz");
+    tokio::fs::write(&file, vec![7u8; 64 * 1024])
+        .await
+        .expect("write fixture");
+    let (addr, log) = spawn_scripted_responder_with_delays(vec![(
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/api/v1/repos/o/r/releases/77/assets?name=big.tar.gz",
+            response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+        std::time::Duration::from_millis(450),
+    )]);
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .async_builder(std::time::Duration::from_millis(200))
+        .build()
+        .expect("client");
+    let policy = fast_policy(1);
+    let api_url = format!("http://{addr}");
+    let ctx = GiteaCtx {
+        client: &client,
+        api_url: &api_url,
+        owner: "o",
+        repo: "r",
+        policy: &policy,
+        deadline: None,
+        log: tlog(),
+    };
+    let asset = GiteaAssetSpec {
+        file_path: &file,
+        file_name: "big.tar.gz",
+    };
+    gitea_upload_asset(&ctx, 77, &asset)
+        .await
+        .expect("the upload keeps its own deadline, longer than the request limit");
+    assert_eq!(log.lock().unwrap().len(), 1);
+}

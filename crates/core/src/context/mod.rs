@@ -28,6 +28,7 @@ mod tests;
 
 pub use options::*;
 pub use populate::{map_arch_to_goarch, map_os_to_goos};
+pub use render::SecretSource;
 pub use skip::*;
 pub use state::*;
 

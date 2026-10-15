@@ -54,8 +54,10 @@ fn gitlab_client_builder(
             .context("gitlab: invalid token value for header")?,
     );
 
-    Ok(Client::builder()
+    // The 300 s limit bounds the API calls; an asset upload sets a deadline
+    // that grows with the file.
+    Ok(anodizer_core::http::UPLOAD_POLICY
+        .async_builder(std::time::Duration::from_secs(300))
         .default_headers(headers)
-        .danger_accept_invalid_certs(skip_tls_verify)
-        .timeout(std::time::Duration::from_secs(300)))
+        .danger_accept_invalid_certs(skip_tls_verify))
 }

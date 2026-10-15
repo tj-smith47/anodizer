@@ -72,17 +72,12 @@ pub(crate) fn resolve_token(
     ctx: &Context,
     cfg: &IruConfig,
 ) -> Result<Option<(String, &'static str)>> {
-    if let Some(token) = ctx
-        .render_secret_opt(TOKEN_FIELD, cfg.api_token.as_deref())?
-        .filter(|v| !v.is_empty())
-    {
-        return Ok(Some((token, TOKEN_FIELD)));
-    }
     Ok(ctx
-        .env_var(TOKEN_ENV)
-        .as_deref()
-        .and_then(anodizer_core::git::non_blank_token)
-        .map(|token| (token, TOKEN_ENV)))
+        .config_or_env_secret_from(TOKEN_FIELD, cfg.api_token.as_deref(), &[TOKEN_ENV])?
+        .map(|(token, source)| match source {
+            anodizer_core::context::SecretSource::Config => (token, TOKEN_FIELD),
+            anodizer_core::context::SecretSource::Env(name) => (token, name),
+        }))
 }
 
 /// The rendered `url`, without surrounding space or a trailing `/`.

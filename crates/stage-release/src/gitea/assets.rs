@@ -40,6 +40,8 @@ pub(crate) async fn gitea_upload_asset(
         .await
         .with_context(|| format!("gitea: read file {}", file_path.display()))?;
 
+    let send_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64);
+
     // Multipart Form is move-only — rebuild per attempt from the cloned
     // body bytes. `mime_str("application/octet-stream")` is structurally
     // infallible (a valid RFC-2045 token); same pattern as gitlab.rs and
@@ -58,7 +60,11 @@ pub(crate) async fn gitea_upload_asset(
                 Err(_) => unreachable!("application/octet-stream is a valid MIME type"),
             };
             let form = reqwest::multipart::Form::new().part("attachment", file_part);
-            client.post(&upload_url).multipart(form).send()
+            client
+                .post(&upload_url)
+                .timeout(send_deadline)
+                .multipart(form)
+                .send()
         },
         |status, body| {
             format!(

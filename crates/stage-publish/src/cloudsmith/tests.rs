@@ -2309,3 +2309,55 @@ fn live_upload_sends_the_env_token_trimmed() {
     );
     assert!(entries.is_empty(), "no request is made: {entries:?}");
 }
+
+#[test]
+fn a_staged_file_upload_outlasts_the_api_request_limit() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder, spawn_scripted_responder_with_delays,
+    };
+    use std::time::Duration;
+    let (s3, s3_log) = spawn_scripted_responder_with_delays(vec![(
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/s3",
+            response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+        Duration::from_millis(450),
+    )]);
+    let body =
+        format!(r#"{{"identifier":"id-1","upload_url":"http://{s3}/s3","upload_fields":{{}}}}"#);
+    let create: &'static str = Box::leak(
+        format!(
+            "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_boxed_str(),
+    );
+    let (api, _) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "POST",
+        path_pattern: "/files/org/repo/",
+        response: create,
+        times: None,
+    }]);
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let identifier = super::stage_cloudsmith_file(
+        &client,
+        &format!("http://{api}"),
+        "org",
+        "repo",
+        "demo.deb",
+        "0123",
+        &vec![7u8; 64 * 1024],
+        "tok",
+        &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect("the upload keeps its own deadline, longer than the request limit");
+    assert_eq!(identifier, "id-1");
+    assert_eq!(s3_log.lock().unwrap().len(), 1);
+}

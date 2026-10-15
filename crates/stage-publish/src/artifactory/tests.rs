@@ -2495,3 +2495,47 @@ fn a_custom_header_is_rendered_as_a_credential() {
     );
     assert!(!msg.contains("ghp_secret"), "{msg}");
 }
+
+#[test]
+fn an_artifact_upload_outlasts_the_api_request_limit() {
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with_delays;
+    let (addr, log_recorder) = spawn_scripted_responder_with_delays(vec![(
+        ScriptedRoute {
+            method: "PUT",
+            path_pattern: "/repo/big.tar.gz",
+            response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+        std::time::Duration::from_millis(450),
+    )]);
+    let (_dir, art) = file_artifact(&vec![7u8; 64 * 1024], "big.tar.gz");
+    let ctx = upload_ctx();
+    let log = StageLogger::new("artifactory", Verbosity::Quiet);
+    let url = format!("http://{addr}/repo/big.tar.gz");
+    let custom = no_headers();
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_millis(200))
+        .build()
+        .unwrap();
+    upload_single_artifact(
+        &client,
+        &UploadHeaders {
+            publisher: "artifactory",
+            method: "PUT",
+            url: &url,
+            checksum_header: "",
+        },
+        &UploadAuth {
+            username: "",
+            password: "",
+        },
+        &custom,
+        &art,
+        true,
+        &ctx,
+        &fast_policy(1),
+        &log,
+    )
+    .expect("the upload keeps its own deadline, longer than the request limit");
+    assert_eq!(log_recorder.lock().unwrap().len(), 1);
+}

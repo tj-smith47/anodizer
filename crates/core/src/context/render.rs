@@ -100,15 +100,30 @@ impl Context {
         configured: Option<&str>,
         env_vars: &[&str],
     ) -> anyhow::Result<Option<String>> {
-        let configured = self
+        Ok(self
+            .config_or_env_secret_from(field, configured, env_vars)?
+            .map(|(value, _)| value))
+    }
+
+    /// [`config_or_env_secret`](Self::config_or_env_secret), also returning
+    /// which source held the value: the config field, or the variable named.
+    pub fn config_or_env_secret_from<'v>(
+        &self,
+        field: &str,
+        configured: Option<&str>,
+        env_vars: &[&'v str],
+    ) -> anyhow::Result<Option<(String, SecretSource<'v>)>> {
+        if let Some(value) = self
             .render_secret_opt(field, configured)?
-            .filter(|v| !v.is_empty());
-        Ok(configured.or_else(|| {
-            env_vars.iter().find_map(|name| {
-                self.env_var(name)
-                    .as_deref()
-                    .and_then(crate::git::non_blank_token)
-            })
+            .filter(|v| !v.is_empty())
+        {
+            return Ok(Some((value, SecretSource::Config)));
+        }
+        Ok(env_vars.iter().find_map(|name| {
+            self.env_var(name)
+                .as_deref()
+                .and_then(crate::git::non_blank_token)
+                .map(|value| (value, SecretSource::Env(name)))
         }))
     }
 
@@ -161,4 +176,13 @@ impl Context {
             }
         }
     }
+}
+
+/// Where [`Context::config_or_env_secret_from`] found a credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretSource<'v> {
+    /// The config field, rendered.
+    Config,
+    /// The environment variable of this name.
+    Env(&'v str),
 }
