@@ -59,4 +59,7 @@ pub use exec::{
     run_capture, run_capture_timeout, run_checked, run_checked_timeout, run_checked_with_stdin,
     run_checked_with_stdin_timeout,
 };
-pub use process_tree::install_termination_handler;
+pub(crate) use process_tree::spawn_recorded;
+pub use process_tree::{
+    end_children_and_restore_console, exit_ending_children, install_termination_handler,
+};

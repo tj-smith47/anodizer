@@ -371,9 +371,9 @@ pub(crate) fn run(
             };
             log.failure(&detail);
         }
-        // Use the conventional process::exit so the gate is observable
-        // from CI even if a caller wraps the binary in a script.
-        std::process::exit(1);
+        // Exit 1 so the gate is observable from CI even if a caller wraps
+        // the binary in a script.
+        anodizer_core::run::exit_ending_children(1);
     }
 
     // No drift: reaching here means every rebuild produced byte-identical

@@ -22,7 +22,8 @@ use super::pipe::{AbandonableReader, RawPipe, write_payload};
 #[cfg(windows)]
 use super::process_tree::windows_job;
 use super::process_tree::{
-    ChildTree, TreeRegistration, kill_child_tree, register_child_tree, set_own_process_group,
+    ChildTree, TreeRegistration, UntimedChild, kill_child_tree, register_child_tree,
+    set_own_process_group, spawn_gate,
 };
 
 /// Poll cadence for the bounded-wait watchdog and for the calling thread's wait
@@ -290,6 +291,9 @@ fn capture_inner(
     if stdin.is_none() {
         cmd.stdin(Stdio::null());
     }
+    // Held until the child is recorded below, so an exit that ends every
+    // recorded child cannot miss this one, and none starts after it.
+    let spawn_gate = spawn_gate();
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn {label}"))?;
@@ -330,6 +334,12 @@ fn capture_inner(
         register_child_tree(tree);
         TreeRegistration(tree)
     });
+    // A child with no timeout is recorded by pid alone, so a `--timeout`
+    // exit or a termination signal still ends it.
+    let _untimed = timeout
+        .is_none()
+        .then(|| UntimedChild::register(child.id()));
+    drop(spawn_gate);
 
     let child_stdin = match stdin {
         Some(_) => Some(

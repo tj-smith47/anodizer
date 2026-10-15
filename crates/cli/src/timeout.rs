@@ -20,10 +20,13 @@ pub fn parse_timeout(s: &str) -> Result<Duration> {
 /// given duration, the process exits with code 124 (the conventional timeout
 /// exit code, matching GNU `timeout`).
 ///
-/// Implementation: a watchdog thread sleeps until the deadline, then calls
-/// `std::process::exit(124)`. The main thread runs the closure synchronously.
-/// If the closure finishes before the deadline, the watchdog thread is
-/// abandoned (it will be cleaned up when the process exits).
+/// Implementation: a watchdog thread sleeps until the deadline, then exits
+/// through [`anodizer_core::run::exit_ending_children`], which ends every
+/// running child tree (a hook, a build tool) and puts back the console code
+/// pages a batch-file hook switched before the process exits. The main
+/// thread runs the closure synchronously. If the closure finishes before the
+/// deadline, the watchdog thread is abandoned (it will be cleaned up when
+/// the process exits).
 pub fn run_with_timeout<F>(timeout: Duration, f: F) -> Result<()>
 where
     F: FnOnce() -> Result<()>,
@@ -45,7 +48,7 @@ where
                     HumanDuration(timeout).as_humantime_string()
                 ))
             );
-            std::process::exit(124);
+            anodizer_core::run::exit_ending_children(124);
         }
     });
 
@@ -110,7 +113,7 @@ mod tests {
         assert_eq!(result.unwrap_err().to_string(), "intentional error");
     }
 
-    // The actual timeout/process::exit path is not exercisable in a unit
-    // test because it kills the process. The timeout behavior is verified
-    // via an integration test that spawns a child process.
+    // The expiry path ends the process, so it is held by
+    // `test_timeout_kills_long_running_release` in `tests/integration.rs`,
+    // which runs the binary.
 }

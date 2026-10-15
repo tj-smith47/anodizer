@@ -329,17 +329,25 @@ impl ShellCommand {
     }
 
     /// Run the script to completion and collect its output, as
-    /// [`Command::output`].
+    /// [`Command::output`]. The child is recorded while it runs, so a
+    /// `--timeout` exit or a termination signal ends it.
     pub fn output(&mut self) -> io::Result<std::process::Output> {
         let _batch = self.batch_run();
-        self.command.output()
+        self.command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let (child, _record) = crate::run::spawn_recorded(&mut self.command)?;
+        child.wait_with_output()
     }
 
     /// Run the script to completion and return its exit status, as
-    /// [`Command::status`].
+    /// [`Command::status`]. The child is recorded while it runs, as in
+    /// [`ShellCommand::output`].
     pub fn status(&mut self) -> io::Result<std::process::ExitStatus> {
         let _batch = self.batch_run();
-        self.command.status()
+        let (mut child, _record) = crate::run::spawn_recorded(&mut self.command)?;
+        child.wait()
     }
 
     /// Run the script through [`crate::run::run_checked`]: its output is
@@ -409,13 +417,21 @@ impl Drop for BatchRun {
 
 /// Put the console's code pages back to the ones recorded before the first
 /// batch file ran. Does nothing when no batch file has run or the process
-/// has no console. The console control handler calls it, so Ctrl+C or
-/// Ctrl+Break during a batch file does not leave the console in 65001.
+/// has no console.
 pub(crate) fn restore_console_code_pages() {
     #[cfg(windows)]
     if let Some(Some((input, output))) = RECORDED_CODE_PAGES.get() {
         console::set(*input, *output);
     }
+}
+
+/// Lock the count of running batch files for good as the process ends with
+/// no destructor to run (Ctrl+C, Ctrl+Break, `--timeout`,
+/// `std::process::exit`): no batch file starts and switches the console to
+/// 65001 again, and a run whose batch file is ended waits at its count
+/// instead of going on.
+pub(crate) fn lock_batch_files_for_exit() {
+    std::mem::forget(running_batch_files());
 }
 
 /// The console's code pages now, `None` when this process has no console.
@@ -1124,24 +1140,29 @@ mod tests {
         eprintln!("console code pages (input, output): {before:?}");
     }
 
-    /// Two multi-line scripts started together run at the same time: both
-    /// finish in about the time of one, and the console's code pages are
-    /// put back once the second has ended.
+    /// Two multi-line scripts started together run at the same time: each
+    /// finds the file the other writes as it starts while it is still
+    /// running itself, and the console's code pages are put back once the
+    /// second has ended. The overlap is read from the scripts themselves,
+    /// so a wait to start (another test holding the count of running batch
+    /// files) does not change the result.
     #[cfg(windows)]
     #[test]
     fn two_multi_line_scripts_run_at_once_and_leave_the_code_pages_as_found() {
         let system32 = system32();
         let tmp = tempfile::tempdir().unwrap();
         let before = settled_code_pages().0;
-        let started = std::time::Instant::now();
         std::thread::scope(|scope| {
-            let runs: Vec<_> = ["first", "second"]
+            let runs: Vec<_> = [("first", "second"), ("second", "first")]
                 .into_iter()
-                .map(|name| {
+                .map(|(name, other)| {
                     let (system32, dir) = (&system32, tmp.path());
                     scope.spawn(move || {
                         shell_command_on(
-                            &format!("ping -n 4 127.0.0.1 >nul\necho {name}"),
+                            &format!(
+                                "type nul > {name}.start\nping -n 4 127.0.0.1 >nul\n\
+                                 if exist {other}.start echo {name} saw {other}"
+                            ),
                             None,
                             Some(system32),
                         )
@@ -1152,16 +1173,62 @@ mod tests {
                     })
                 })
                 .collect();
-            for (run, name) in runs.into_iter().zip(["first", "second"]) {
+            for (run, (name, other)) in runs
+                .into_iter()
+                .zip([("first", "second"), ("second", "first")])
+            {
                 let out = run.join().unwrap();
                 assert!(out.status.success(), "{out:?}");
-                assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), name);
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).trim_end(),
+                    format!("{name} saw {other}")
+                );
             }
         });
-        let elapsed = started.elapsed();
-        eprintln!("two 3 s scripts finished in {elapsed:?}");
-        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
         assert_eq!(settled_code_pages().0, before);
+    }
+
+    /// While held, the console is at code page 437 if it was at 65001 on
+    /// either page, so a script switching it to 65001 can be seen; the code
+    /// pages it had are put back when it is dropped.
+    #[cfg(windows)]
+    struct AwayFromUtf8((u32, u32));
+
+    #[cfg(windows)]
+    impl AwayFromUtf8 {
+        fn new(pages: (u32, u32)) -> Self {
+            if pages.0 == 65001 || pages.1 == 65001 {
+                console::set(437, 437);
+            }
+            AwayFromUtf8(pages)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for AwayFromUtf8 {
+        fn drop(&mut self) {
+            console::set(self.0.0, self.0.1);
+        }
+    }
+
+    /// A child test process, ended with its process tree when dropped, so a
+    /// failed assertion leaves nothing running.
+    #[cfg(windows)]
+    struct ChildTest(std::process::Child);
+
+    #[cfg(windows)]
+    impl Drop for ChildTest {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &self.0.id().to_string()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                let _ = self.0.kill();
+            }
+            let _ = self.0.wait();
+        }
     }
 
     /// Ctrl+Break while a multi-line script runs ends the process through
@@ -1171,9 +1238,10 @@ mod tests {
     /// This test runs [`ctrl_break_target_runs_a_long_multi_line_script`]
     /// in a child process of its own process group on the same console,
     /// waits until the script has switched the console to 65001, and sends
-    /// that group Ctrl+Break. The count of running batch files is held for
-    /// the whole test, so no batch file of this process changes the console
-    /// meanwhile.
+    /// that group Ctrl+Break. A console already at 65001 is moved to code
+    /// page 437 first, so the switch can be seen, and put back at the end.
+    /// The count of running batch files is held for the whole test, so no
+    /// batch file of this process changes the console meanwhile.
     #[cfg(windows)]
     #[test]
     fn ctrl_break_during_a_multi_line_script_puts_the_code_pages_back() {
@@ -1185,27 +1253,33 @@ mod tests {
         const CTRL_BREAK_EVENT: u32 = 1;
         const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013A_u32 as i32;
 
-        let (before, _running) = settled_code_pages();
-        let Some(before) = before else {
+        let (pages, _running) = settled_code_pages();
+        let Some(pages) = pages else {
             eprintln!("no console: Ctrl+Break cannot be sent");
             return;
         };
+        let _away = AwayFromUtf8::new(pages);
+        let before = console_code_pages().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "tool_detect::tests::ctrl_break_target_runs_a_long_multi_line_script",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CTRL_BREAK_TARGET, "1")
-            .current_dir(tmp.path())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .creation_flags(CREATE_NEW_PROCESS_GROUP)
-            .spawn()
-            .unwrap();
+        let output = tmp.path().join("child-output.txt");
+        let log = std::fs::File::create(&output).unwrap();
+        let mut child = ChildTest(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "tool_detect::tests::ctrl_break_target_runs_a_long_multi_line_script",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CTRL_BREAK_TARGET, "1")
+                .current_dir(tmp.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .creation_flags(CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .unwrap(),
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while console_code_pages() == Some(before) {
             assert!(
@@ -1218,16 +1292,19 @@ mod tests {
         // SAFETY: the group id is the pid of a child started with
         // CREATE_NEW_PROCESS_GROUP on this console.
         assert_ne!(
-            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) },
+            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.0.id()) },
             0,
             "GenerateConsoleCtrlEvent"
         );
-        let out = child.wait_with_output().unwrap();
+        let status = child.0.wait().unwrap();
         let after = console_code_pages();
-        eprintln!("code pages before {before:?}, during {during:?}, after {after:?}");
+        let out = std::fs::read_to_string(&output).unwrap_or_default();
+        eprintln!(
+            "console code pages at the start {pages:?}, before {before:?}, during {during:?}, after {after:?}"
+        );
         assert_eq!(during, Some((65001, 65001)));
-        assert_eq!(out.status.code(), Some(STATUS_CONTROL_C_EXIT), "{out:?}");
-        assert_eq!(after, Some(before), "{out:?}");
+        assert_eq!(status.code(), Some(STATUS_CONTROL_C_EXIT), "{out}");
+        assert_eq!(after, Some(before), "{out}");
     }
 
     /// Set for the child process the Ctrl+Break test starts.
@@ -1442,6 +1519,13 @@ mod tests {
     /// `use std::process::Command as <alias>`). The argument is found
     /// chained on the call or on the variable the command was bound to,
     /// other calls (`.env(…)`, `.current_dir(…)`) between them included.
+    /// A list is read up to its own closing `]`, so an element holding an
+    /// index (`vec![argv[0], "-c", s]`) does not hide a later flag.
+    ///
+    /// The flag must be written as a string literal in the call. A flag held
+    /// in a variable (`let flag = "-c"; command(&shell).arg(flag)`) is not
+    /// seen: the scan reads the text of each call and does not follow a
+    /// variable to its value.
     fn variable_shell_spawns(body: &str, aliases: &[&str]) -> Vec<String> {
         let mut names = vec![
             r"\bCommand::new".to_string(),
@@ -1454,7 +1538,7 @@ mod tests {
         let mut found = Vec::new();
         for m in crate::test_helpers::test_sources::cached_regex(spawn.clone()).find_iter(body) {
             let open = m.start() + m.as_str().find('(').unwrap_or(0);
-            let Some(close) = closing_paren(body, open) else {
+            let Some(close) = closing_bracket(body, open) else {
                 continue;
             };
             if let Some((end, true)) = first_argument_call(&body[close + 1..]) {
@@ -1486,9 +1570,14 @@ mod tests {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The index of the `)` closing the `(` at `open`, skipping string
-    /// literals.
-    fn closing_paren(text: &str, open: usize) -> Option<usize> {
+    /// The index of the bracket closing the `(` or `[` at `open`, skipping
+    /// string literals.
+    fn closing_bracket(text: &str, open: usize) -> Option<usize> {
+        let (opening, closing) = if text[open..].starts_with('[') {
+            ('[', ']')
+        } else {
+            ('(', ')')
+        };
         let mut depth = 0usize;
         let mut in_string = false;
         let mut escaped = false;
@@ -1504,8 +1593,8 @@ mod tests {
             }
             match c {
                 '"' => in_string = true,
-                '(' => depth += 1,
-                ')' => {
+                c if c == opening => depth += 1,
+                c if c == closing => {
                     depth -= 1;
                     if depth == 0 {
                         return Some(open + i);
@@ -1524,19 +1613,28 @@ mod tests {
         let call = crate::test_helpers::test_sources::cached_regex(
             r"^\s*\.\s*(\w+)\s*(?:::\s*<[^>]*>\s*)?\(",
         );
-        let flag = r##"(?:r#*)?"(?i:-c|/c|-command)"#*"##;
-        let one = crate::test_helpers::test_sources::cached_regex(format!(r"^\(\s*{flag}"));
-        let list = crate::test_helpers::test_sources::cached_regex(format!(
-            r"^\(\s*&?\s*(?:vec!\s*)?\[[^\]]*?{flag}"
-        ));
+        let flag_text = r##"(?:r#*)?"(?i:-c|/c|-command)"#*"##;
+        let one = crate::test_helpers::test_sources::cached_regex(format!(r"^\(\s*{flag_text}"));
+        let list = crate::test_helpers::test_sources::cached_regex(
+            r"^\(\s*&?\s*(?:vec!\s*)?\[".to_string(),
+        );
+        let flag = crate::test_helpers::test_sources::cached_regex(flag_text.to_string());
         let mut at = 0;
         while let Some(captures) = call.captures(&text[at..]) {
             let open = at + captures.get(0).map_or(0, |m| m.end()) - 1;
-            let close = closing_paren(text, open)?;
+            let close = closing_bracket(text, open)?;
             let arguments = &text[open..=close];
             match &captures[1] {
                 "arg" => return Some((close + 1, one.is_match(arguments))),
-                "args" => return Some((close + 1, list.is_match(arguments))),
+                "args" => {
+                    // The whole list up to its own `]`, so an element holding
+                    // an index (`argv[0]`) does not end it early.
+                    let passes_flag = list.find(arguments).is_some_and(|m| {
+                        closing_bracket(arguments, m.end() - 1)
+                            .is_some_and(|end| flag.is_match(&arguments[m.end()..end]))
+                    });
+                    return Some((close + 1, passes_flag));
+                }
                 _ => at = close + 1,
             }
         }
@@ -1545,8 +1643,9 @@ mod tests {
 
     /// A shell named by a variable is found by its `-c`, `/c` or
     /// `-Command` argument in every spelling, chained or on the bound
-    /// variable; a literal program, the shell helper, git's own `-c` and a
-    /// `-c` after another first argument are not.
+    /// variable, a list with an indexed element included; a literal
+    /// program, the shell helper, git's own `-c`, a `-c` after another
+    /// first argument and a flag held in a variable are not.
     #[test]
     fn a_shell_named_by_a_variable_is_found_by_its_flag() {
         for body in [
@@ -1564,6 +1663,8 @@ mod tests {
             "let c = Command::new(&cmd).arg(r#\"/C\"#).arg(s);",
             "let c = Command::new(&pwsh).arg(\"-command\").arg(s);",
             "let c = Command::new(&pwsh).args(vec![\"-NoProfile\", \"-COMMAND\", s]);",
+            "Command::new(&shell).args(vec![argv[0], \"-c\", s])",
+            "let mut c = Command::new(&shell);\n    c.args([items[i][0].as_str(), \"/c\", s]);",
         ] {
             assert_eq!(variable_shell_spawns(body, &["Cmd"]).len(), 1, "{body}");
         }
@@ -1576,6 +1677,8 @@ mod tests {
             "tool_detect::command(&tool).arg(\"--config\").arg(\"-c\")",
             "let c = Other::new(shell).arg(\"-c\");",
             "let c = Command::new(&tool).arg(\"-cfg\");",
+            "Command::new(&tool).args(vec![argv[0], \"--config\"]).arg(\"-c\")",
+            "let flag = \"-c\"; Command::new(&shell).arg(flag).arg(s);",
         ] {
             assert!(variable_shell_spawns(body, &["Cmd"]).is_empty(), "{body}");
         }

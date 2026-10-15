@@ -352,28 +352,50 @@ fn test_build_help_shows_timeout_flag() {
     );
 }
 
+/// `--timeout` ends a release whose `before` hook outlasts it with exit 124,
+/// ends the hook with it, and leaves the console code pages as they were (a
+/// Windows host with no `sh` runs the hook of several lines as a batch file
+/// that switches the console to 65001).
 #[test]
 fn test_timeout_kills_long_running_release() {
+    use anodizer_core::test_helpers::shell_script::HookShell;
+
     let tmp = TempDir::new().unwrap();
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
 
-    // Config with a before-hook that sleeps for 60 seconds (much longer than the timeout).
+    // The hook writes `started`, waits 8 s, then writes `late`; a 3 s
+    // timeout leaves time for the hook to start and ends it before `late`.
+    let shell = HookShell::on_this_host();
+    let (started, late) = (tmp.path().join("started"), tmp.path().join("late"));
+    let wait = match shell {
+        HookShell::Sh => "sleep 8".to_string(),
+        HookShell::Cmd => "ping -n 9 127.0.0.1 >nul".to_string(),
+    };
+    let hook = [
+        shell.write_literal("started", &started),
+        wait,
+        shell.write_literal("late", &late),
+    ]
+    .join("\n        ");
     // The git pipe (including the dirty-repo gate) runs BEFORE the before-hooks,
     // so the config file must be committed — otherwise the dirty-repo check aborts
     // with exit 1 before the hook gets a chance to hit the timeout.
     create_config(
         tmp.path(),
-        r#"
+        &format!(
+            r#"
 project_name: test-project
 before:
   hooks:
-    - "sleep 60"
+    - |
+        {hook}
 crates:
   - name: test-project
     path: "."
-    tag_template: "v{{ .Version }}"
-"#,
+    tag_template: "v{{{{ .Version }}}}"
+"#
+        ),
     );
     // Commit the freshly-written config so the repo is clean.
     let _ = anodizer_core::test_helpers::output_with_spawn_retry(
@@ -403,57 +425,60 @@ crates:
         "git",
     );
 
+    let pages_before = console_code_page();
     let start = Instant::now();
 
-    // Use spawn + try_wait instead of output(). When std::process::exit(124)
-    // fires from the watchdog thread, the grandchild `sleep 60` may still
-    // hold inherited pipe fds open, causing output() to block until that
-    // process also exits. By discarding stdout/stderr with Stdio::null()
-    // and polling try_wait(), the exit is observed immediately.
+    // Use spawn + try_wait instead of output(): a hook left running would
+    // hold inherited pipe fds open and make output() wait for it.
     let mut child = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--timeout", "1s"])
+        .args(["release", "--timeout", "3s"])
         .current_dir(tmp.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
 
-    // Poll for completion with a generous timeout
-    let poll_deadline = Instant::now() + Duration::from_secs(10);
+    let poll_deadline = Instant::now() + Duration::from_secs(20);
     let exit_status = loop {
         match child.try_wait().unwrap() {
             Some(status) => break status,
             None => {
                 if Instant::now() > poll_deadline {
                     child.kill().ok();
-                    panic!("anodizer process did not exit within 10s (timeout was 1s)");
+                    panic!("anodizer process did not exit within 20s (timeout was 3s)");
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
     };
     let elapsed = start.elapsed();
-
-    // Should have been killed by timeout
-    assert!(
-        !exit_status.success(),
-        "release with 1s timeout on a 60s sleep should fail"
-    );
-
-    // Verify exit code 124 (conventional timeout exit code)
     assert_eq!(
         exit_status.code(),
         Some(124),
         "expected exit code 124 for timeout, got {:?}",
         exit_status.code()
     );
-
-    // The process should finish in well under 10s (timeout is 1s)
     assert!(
-        elapsed < Duration::from_secs(10),
-        "process should have been killed by timeout quickly, but took {:?}",
-        elapsed
+        elapsed < Duration::from_secs(8),
+        "process should have been ended by the timeout, but took {elapsed:?}"
     );
+    assert!(started.exists(), "the hook never started");
+    assert_eq!(console_code_page(), pages_before);
+
+    // Past the hook's own 8 s wait, a hook still running would have written
+    // `late`.
+    std::thread::sleep(Duration::from_secs(10).saturating_sub(start.elapsed()));
+    assert!(!late.exists(), "the hook kept running after the timeout");
+}
+
+/// The console's active code page as `chcp` prints it, on Windows; `None`
+/// elsewhere.
+fn console_code_page() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = Command::new("chcp.com").output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[test]

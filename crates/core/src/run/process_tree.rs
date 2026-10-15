@@ -356,6 +356,77 @@ impl Drop for TreeRegistration {
     }
 }
 
+/// Held from a child's spawn until it is recorded, and taken for good by
+/// [`end_children_and_restore_console`]: that function then sees every
+/// running child, no child starts after it, and a second caller (another
+/// thread reaching an exit) waits until the process is gone.
+static ENDING: Mutex<()> = Mutex::new(());
+
+/// Hold the spawn gate ([`ENDING`]) across a spawn and its record.
+pub(super) fn spawn_gate() -> std::sync::MutexGuard<'static, ()> {
+    ENDING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Children run with no timeout, by pid. They stay in anodizer's own process
+/// group, so a terminal's Ctrl+C reaches them directly and a tool that reads
+/// the terminal is not stopped as a background job; only the child itself is
+/// known, and [`end_children_and_restore_console`] ends it (with its
+/// descendants on Windows, through `taskkill /T`) as anodizer exits. Kept
+/// apart from [`LIVE_CHILD_TREES`], which only the termination watcher and
+/// the timeout path read.
+static UNTIMED_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn untimed_children() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    UNTIMED_CHILDREN.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A child run with no timeout, recorded in [`UNTIMED_CHILDREN`] until it is
+/// dropped after the child has been waited for.
+pub(crate) struct UntimedChild(u32);
+
+impl UntimedChild {
+    pub(super) fn register(pid: u32) -> Self {
+        untimed_children().push(pid);
+        UntimedChild(pid)
+    }
+}
+
+/// Spawn `cmd` with no timeout and record the child until the returned
+/// record is dropped, which the caller does after waiting for the child.
+pub(crate) fn spawn_recorded(cmd: &mut Command) -> std::io::Result<(Child, UntimedChild)> {
+    let _gate = spawn_gate();
+    let child = cmd.spawn()?;
+    let record = UntimedChild::register(child.id());
+    Ok((child, record))
+}
+
+impl Drop for UntimedChild {
+    fn drop(&mut self) {
+        let mut children = untimed_children();
+        if let Some(at) = children.iter().position(|pid| *pid == self.0) {
+            children.swap_remove(at);
+        }
+    }
+}
+
+/// End every child run with no timeout: `SIGTERM` to the child on Unix,
+/// `taskkill /T /F` on its tree on Windows.
+fn end_untimed_children() {
+    let pids = untimed_children().clone();
+    for pid in pids {
+        #[cfg(unix)]
+        // SAFETY: `kill(2)` has no memory effects; the pid is recorded from
+        // its spawn until its child has been waited for.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        #[cfg(windows)]
+        taskkill_tree(pid as i32);
+        #[cfg(not(any(unix, windows)))]
+        let _ = pid;
+    }
+}
+
 /// Reap every registered child subtree. Run by the watcher thread (NOT a signal
 /// handler), so locking the registry and issuing the kills is safe. Returns the
 /// number of trees reaped. Unix uses `SIGTERM` (a well-behaved child cleans up
@@ -373,6 +444,32 @@ pub(super) fn terminate_all_child_trees() -> usize {
         tree.reap(0);
     }
     trees.len()
+}
+
+/// End every registered child subtree and put back the console code pages a
+/// running batch-file hook switched to 65001, as anodizer is about to end
+/// without running destructors. No child starts afterwards, and a thread
+/// whose batch-file hook was ended waits there, so it neither switches the
+/// console again nor reaches an exit of its own before the process is gone.
+/// A second call waits the same way.
+///
+/// The console control handler and the Unix signal watcher call it, and
+/// [`exit_ending_children`] calls it before `std::process::exit`.
+pub fn end_children_and_restore_console() {
+    std::mem::forget(spawn_gate());
+    crate::tool_detect::lock_batch_files_for_exit();
+    terminate_all_child_trees();
+    end_untimed_children();
+    crate::tool_detect::restore_console_code_pages();
+}
+
+/// Exit with `code` once [`end_children_and_restore_console`] has run, so a
+/// hook or tool still running is ended with anodizer and the console is
+/// left in the code pages it had. `std::process::exit` runs no destructor,
+/// so every exit of the anodizer binary goes through this function.
+pub fn exit_ending_children(code: i32) -> ! {
+    end_children_and_restore_console();
+    std::process::exit(code)
 }
 
 /// Install a one-shot handler so an EXTERNAL SIGTERM/SIGINT (a GitHub Actions
@@ -408,7 +505,7 @@ pub fn install_termination_handler() {
 
 #[cfg(unix)]
 mod unix_termination {
-    use super::terminate_all_child_trees;
+    use super::end_children_and_restore_console;
     use std::os::unix::io::RawFd;
     use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -482,7 +579,7 @@ mod unix_termination {
             }
         }
 
-        terminate_all_child_trees();
+        end_children_and_restore_console();
 
         let sig = FIRED_SIGNAL.load(Ordering::SeqCst);
         let sig = if sig == 0 { libc::SIGTERM } else { sig };
@@ -507,7 +604,7 @@ mod unix_termination {
 
 #[cfg(windows)]
 mod windows_termination {
-    use super::terminate_all_child_trees;
+    use super::end_children_and_restore_console;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     type Bool = i32;
@@ -540,8 +637,7 @@ mod windows_termination {
             CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT
             | CTRL_SHUTDOWN_EVENT => {
                 FIRED.store(true, Ordering::SeqCst);
-                terminate_all_child_trees();
-                crate::tool_detect::restore_console_code_pages();
+                end_children_and_restore_console();
                 // FALSE → fall through to the default handler, which terminates
                 // the process now that its child trees are killed.
                 0

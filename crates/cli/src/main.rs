@@ -15,7 +15,7 @@ pub mod timeout;
 fn exit_usage_error(msg: &str) -> ! {
     eprintln!("{}", anodizer_core::log::render_error(msg));
     eprintln!("{}", anodizer_core::error_class::CLASS_MARKER);
-    std::process::exit(anodizer_core::error_class::EXIT_DETERMINISTIC);
+    anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_DETERMINISTIC);
 }
 
 /// Exit on a clap parse error. clap already exits 2 for usage errors (and 0
@@ -25,7 +25,7 @@ fn exit_clap_error(e: clap::Error) -> ! {
     if e.use_stderr() {
         let _ = e.print();
         eprintln!("{}", anodizer_core::error_class::CLASS_MARKER);
-        std::process::exit(anodizer_core::error_class::EXIT_DETERMINISTIC);
+        anodizer_core::run::exit_ending_children(anodizer_core::error_class::EXIT_DETERMINISTIC);
     }
     e.exit()
 }
@@ -92,7 +92,7 @@ fn resolve_single_target(single_target: bool) -> Option<String> {
                 "{}",
                 anodizer_core::log::render_error(&format!("failed to detect host target: {e}"))
             );
-            std::process::exit(1);
+            anodizer_core::run::exit_ending_children(1);
         }
     }
 }
@@ -296,7 +296,7 @@ fn main() {
     // on Unix overflows the stack on Windows (STATUS_STACK_OVERFLOW,
     // exit 0xC00000FD). Run the real entry point on a worker thread with a
     // generous stack so every command behaves identically across platforms.
-    // `run` drives `std::process::exit` itself for all non-success paths, so
+    // `run` exits through `exit_ending_children` itself on every non-success path, so
     // a clean join means a successful fall-through; a panic on the worker is
     // already printed by the default panic hook, and exiting 101 mirrors
     // Rust's main-thread-panic behaviour.
@@ -305,7 +305,7 @@ fn main() {
         .spawn(run)
         .expect("spawn anodizer worker thread");
     if worker.join().is_err() {
-        std::process::exit(101);
+        anodizer_core::run::exit_ending_children(101);
     }
 }
 
@@ -338,14 +338,14 @@ fn run() {
                         "failed to start tokio runtime: {e}"
                     ))
                 );
-                std::process::exit(1);
+                anodizer_core::run::exit_ending_children(1);
             });
         let result = rt.block_on(brontes::handle(sub, &augmented, Some(&brontes_cfg)));
         match result {
-            Ok(()) => std::process::exit(0),
+            Ok(()) => anodizer_core::run::exit_ending_children(0),
             Err(e) => {
                 eprintln!("{}", anodizer_core::log::render_error(&e.to_string()));
-                std::process::exit(1);
+                anodizer_core::run::exit_ending_children(1);
             }
         }
     }
@@ -936,9 +936,11 @@ fn run() {
         }
         if anodizer_core::error_class::is_deterministic(&e) {
             eprintln!("{}", anodizer_core::error_class::CLASS_MARKER);
-            std::process::exit(anodizer_core::error_class::EXIT_DETERMINISTIC);
+            anodizer_core::run::exit_ending_children(
+                anodizer_core::error_class::EXIT_DETERMINISTIC,
+            );
         }
-        std::process::exit(1);
+        anodizer_core::run::exit_ending_children(1);
     }
 }
 

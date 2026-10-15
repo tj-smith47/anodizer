@@ -189,7 +189,7 @@ caller's single skip list does not have to vary by command.
   | `%%` | `%%`, as written | one `%` |
   | `%20`, `%1`…`%9`, `%*`, `%~dp0` | as written | the batch file's arguments: empty, or for `%~…` the temporary file's own path |
   | a lone `%` (`50% done`) | as written | dropped |
-  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running ends, however it exits, and when Ctrl+C or Ctrl+Break stops anodizer |
+  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running ends, however it exits, and when Ctrl+C, Ctrl+Break or `--timeout` stops anodizer |
 
   In a hook of several lines, write every literal `%` as `%%`: a URL escape
   (`curl "https://example.com/x?q=a%%20b"`) or a percentage
@@ -224,6 +224,10 @@ caller's single skip list does not have to vary by command.
   to keep that wait out of the run. The same window applies to every tool
   anodizer runs. On Windows, a stdin payload the leftover process never
   reads keeps its pipe open until that process reads or exits
+- When `--timeout` expires while a hook runs, anodizer ends the hook (its
+  shell gets `SIGTERM` on Linux and macOS; on Windows its whole process
+  tree is ended), puts the console's code page back on Windows, and exits
+  with status 124
 - If any `before` or `before_publish` hook fails (non-zero exit), the
   pipeline aborts before any subsequent stage runs
 - Hooks are skipped in `--dry-run` mode (logged but not executed)

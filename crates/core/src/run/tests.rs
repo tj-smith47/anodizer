@@ -1142,3 +1142,75 @@ fn tee_stream_handles_a_long_unterminated_line_in_linear_time() {
         "teeing one 4 MiB line took {elapsed:?}"
     );
 }
+
+/// Every production `process::exit` goes through [`exit_ending_children`],
+/// which ends the child trees and puts back the console code pages a
+/// batch-file hook switched, since `std::process::exit` runs no destructor.
+/// A function that calls `process::exit` itself must be in `DIRECT_EXITS`
+/// with the reason it needs no such step, and an entry that matches no
+/// function fails. `use std::process::exit` is refused, so a bare `exit(`
+/// cannot hide a call.
+#[test]
+fn every_process_exit_ends_the_child_trees_first() {
+    use crate::test_helpers::test_sources::{cached_regex, production_corpus};
+    const DIRECT_EXITS: &[(&str, &str, &str)] = &[
+        (
+            "core/src/run/process_tree.rs",
+            "exit_ending_children",
+            "the helper itself, which ends the child trees and puts back the console first",
+        ),
+        (
+            "core/src/run/process_tree.rs",
+            "watcher",
+            "runs after end_children_and_restore_console and is never reached past the re-raised signal",
+        ),
+        (
+            "xtask/src/main.rs",
+            "main",
+            "the repository's build helper, which starts no hook or tracked child tree",
+        ),
+    ];
+    let call = cached_regex(r"\bprocess\s*::\s*exit\s*\(".to_string());
+    let import = cached_regex(
+        r"\buse\s+(?:::)?std\s*::\s*process\s*::\s*(?:exit\b|\{[^}]*\bexit\b)".to_string(),
+    );
+    let name = cached_regex(r"\bfn\s+(\w+)".to_string());
+    let mut offenders = Vec::new();
+    let mut hits = vec![0usize; DIRECT_EXITS.len()];
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        if import.is_match(&source.text) {
+            offenders.push(format!("{path}: use std::process::exit"));
+        }
+        for body in &source.bodies {
+            let code: String = body
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !call.is_match(&code) {
+                continue;
+            }
+            let function = name
+                .captures(body)
+                .map_or("?", |c| c.get(1).map_or("?", |m| m.as_str()));
+            match DIRECT_EXITS
+                .iter()
+                .position(|(file, f, _)| path.ends_with(file) && *f == function)
+            {
+                Some(at) => hits[at] += 1,
+                None => offenders.push(format!("{path}: fn {function}")),
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "exit through anodizer_core::run::exit_ending_children: {offenders:#?}"
+    );
+    for ((file, function, _), hits) in DIRECT_EXITS.iter().zip(&hits) {
+        assert!(
+            *hits > 0,
+            "{file}: fn {function} has no process::exit; remove the entry"
+        );
+    }
+}
