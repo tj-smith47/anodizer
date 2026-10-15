@@ -1,6 +1,7 @@
 use super::HookShell;
 use crate::test_helpers::test_sources::{
-    cached_regex, function_bodies, is_test_source_path, production_half, workspace_sources,
+    cached_regex, function_bodies, is_cfg_off_windows, is_test_source_path, production_half,
+    workspace_sources,
 };
 use std::path::Path;
 
@@ -126,21 +127,35 @@ fn print_writes_the_expanded_text_to_stdout() {
 }
 
 /// The words of a hook command that only `sh` reads, found in one function
-/// body's string literals.
+/// body's string literals. A body that builds part of its commands through
+/// [`HookShell`] also holds literals that are data (an error text, an
+/// expected value), so there only a literal written as a command is read:
+/// the argument of `cmd:`, `Simple(`, `structured(`, `secret_hook(` or
+/// `cmd_hook(`, or a YAML text holding `cmd:`.
 fn posix_only_hook_words(body: &str) -> Vec<String> {
+    let commands_only = body.contains("HookShell");
+    let command_position = cached_regex(
+        r"(?:\bcmd:|Simple\(|\bstructured\(|secret_hook\(|cmd_hook\()\s*(?:&\s*)?(?:format!\(\s*)?$",
+    );
     let literal = cached_regex(r##"(?s)r#".*?"#|r"[^"]*"|"(?:[^"\\]|\\.)*""##);
     let printf = cached_regex(r#"\bprintf\b|\bsh\s+-c\b|\$\(|\bcat\s+["'$/]"#);
     let leading_bool = cached_regex(
-        r"^\s*(?:true|false|touch|test|rm|cp|mv|ls|sleep|grep|sed|awk|head|tail|wc)\s+[^\s\\|]",
+        r"^\s*(?:true|false|touch|test|rm|cp|mv|ls|pwd|sleep|grep|sed|awk|head|tail|wc)\s+[^\s\\|]",
+    );
+    // `mkdir -p`, `export X=`, a `[ -f … ]` test, a `;` between two commands
+    // and `exit N;`: `cmd.exe` makes a directory named `-p`, has no
+    // `export` or `[`, and reads `;` as part of the text.
+    let posix_shape = cached_regex(
+        r#"\bmkdir\s+-p\b|\bexport\s+[A-Za-z_]\w*=|(?:^|["\s;&|(])\[\s+-[A-Za-z]\s|;\s*(?:echo|exit|cd|mkdir|printf|true|false|touch|test|rm|cp|mv|ls|pwd|cat|sleep|grep|sed|awk|head|tail|wc|export)\b|\bexit\s+\d+\s*;"#,
     );
     let template_block = cached_regex(r"(?s)\{\{.*?\}\}");
     let chained_bool = cached_regex(
-        r"(?:&&|\|\||[;|(])\s*(?:true|false|touch|test|rm|cp|mv|ls|sleep|grep|sed|awk|head|tail|wc)(?:\s|$)",
+        r"(?:&&|\|\||[;|(])\s*(?:true|false|touch|test|rm|cp|mv|ls|pwd|sleep|grep|sed|awk|head|tail|wc)(?:\s|$)",
     );
     let variable = cached_regex(r"\$\{?[A-Za-z_][A-Za-z0-9_]*");
     let shell_line = cached_regex(r"\becho\b|>|&&|\bprintf\b|\bcmd:|\bhooks:");
     let bare_bool_cmd = cached_regex(
-        r#"(?:\bcmd:|Simple\(|\bstructured\(|secret_hook\()\s*(?:format!\(\s*)?"(?:true|false)""#,
+        r#"(?:\bcmd:|Simple\(|\bstructured\(|secret_hook\()\s*(?:format!\(\s*)?"(?:true|false|ls|pwd)(?:"|\s)"#,
     );
     let mut found = Vec::new();
     for m in bare_bool_cmd.find_iter(body) {
@@ -148,11 +163,16 @@ fn posix_only_hook_words(body: &str) -> Vec<String> {
     }
     for m in literal.find_iter(body) {
         let text = m.as_str();
+        if commands_only && !command_position.is_match(&body[..m.start()]) && !text.contains("cmd:")
+        {
+            continue;
+        }
         // A template's own `printf` is not a shell command.
         let posix = printf.is_match(&template_block.replace_all(text, ""))
             || text.contains("/dev/null")
             || leading_bool.is_match(text.trim_matches('"'))
             || chained_bool.is_match(text.trim_matches('"'))
+            || posix_shape.is_match(text)
             || (variable.is_match(text) && shell_line.is_match(text));
         if posix {
             found.push(text.to_string());
@@ -168,16 +188,6 @@ fn builds_a_hook(body: &str) -> bool {
         r"\b(?:HookEntry|StructuredHook|HooksConfig|run_hooks|structured\(|secret_hook\()|\b(?:on_error|on_rollback|before_publish|hooks):\s*Some\(|\b(?:before|after|before_publish):\s*\n\s*hooks:|\b(?:on_error|on_rollback):\s*\n\s*-",
     )
     .is_match(body)
-}
-
-/// Whether an attribute line keeps its item off a Windows build.
-fn gated_off_windows(attribute: &str) -> bool {
-    attribute.contains("cfg(")
-        && !attribute.contains("any(")
-        && (attribute.contains("unix")
-            || attribute.contains("not(windows)")
-            || attribute.contains("target_os = \"linux\"")
-            || attribute.contains("target_os = \"macos\""))
 }
 
 /// The byte ranges of the inline `mod … {` bodies in `text` whose
@@ -197,7 +207,7 @@ fn modules_gated_off_windows(text: &str) -> Vec<std::ops::Range<usize>> {
                 .rev()
                 .map(str::trim)
                 .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
-                .any(gated_off_windows)
+                .any(is_cfg_off_windows)
         {
             continue;
         }
@@ -256,7 +266,7 @@ fn posix_hook_commands_outside_the_fixture(sources: &[(String, String)]) -> Vec<
         if text
             .lines()
             .take_while(|l| l.starts_with("//") || l.starts_with("#!") || l.trim().is_empty())
-            .any(gated_off_windows)
+            .any(is_cfg_off_windows)
         {
             continue;
         }
@@ -267,11 +277,10 @@ fn posix_hook_commands_outside_the_fixture(sources: &[(String, String)]) -> Vec<
                 .is_some_and(|at| gated_modules.iter().any(|span| span.contains(&at)));
             if !builds_a_hook(&body)
                 || inside_gated_module
-                || body.contains("HookShell")
                 || body.contains("shell_name(")
                 || attributes_above(&part, &body)
                     .iter()
-                    .any(|a| gated_off_windows(a))
+                    .any(|a| is_cfg_off_windows(a))
             {
                 continue;
             }
@@ -339,12 +348,39 @@ fn a_posix_only_hook_command_is_reported_in_every_spelling() {
         r#"    let h = HookEntry::Simple(format!("touch {p}"));"#,
         r#"    let h = StructuredHook { cmd: format!("test -d {d} && x {p}"), ..Default::default() };"#,
         r#"    let h = HookEntry::Simple(format!("x {d} && touch {p}"));"#,
+        r#"    let h = StructuredHook { cmd: "ls".to_string(), ..Default::default() };"#,
+        r#"    let h = HookEntry::Simple("pwd".into());"#,
+        r#"    let h = HookEntry::Simple("echo a; echo b".into());"#,
+        r#"    let h = HookEntry::Simple(format!("mkdir -p {d}"));"#,
+        r#"    let h = HookEntry::Simple(format!("[ -f {d} ]"));"#,
+        r#"    let h = HookEntry::Simple("export X=1".into());"#,
+        r#"    let h = HookEntry::Simple("echo x
+exit 3;".into());"#,
+        "    let shell = HookShell::on_this_host();\n    let a = HookEntry::Simple(shell.succeed(\"\"));\n    let h = HookEntry::Simple(\"printf x\".into());",
     ] {
         assert_eq!(
             posix_hook_commands_outside_the_fixture(&src(body)).len(),
             1,
             "not reported: {body}"
         );
+    }
+}
+
+/// `not(unix)`, `not(target_os = "macos")` and `any(…)` hold on Windows,
+/// so a test or module under one of them is read.
+#[test]
+fn a_cfg_that_holds_on_windows_does_not_hide_a_hook_command() {
+    for text in [
+        "#[cfg(not(unix))]\n#[test]\nfn t() {\n    let h = HookEntry::Simple(\"printf x\".into());\n}\n",
+        "#[cfg(not(target_os = \"macos\"))]\nmod m {\n    #[test]\n    fn t() {\n        let h = HookEntry::Simple(\"printf x\".into());\n    }\n}\n",
+        "#[cfg(any(unix, windows))]\n#[test]\nfn t() {\n    let h = HookEntry::Simple(\"printf x\".into());\n}\n",
+        "#![cfg(not(unix))]\n#[test]\nfn t() {\n    let h = HookEntry::Simple(\"printf x\".into());\n}\n",
+    ] {
+        let reported = posix_hook_commands_outside_the_fixture(&[(
+            "crates/x/src/tests.rs".to_string(),
+            text.to_string(),
+        )]);
+        assert_eq!(reported.len(), 1, "not reported: {text}");
     }
 }
 
@@ -374,6 +410,11 @@ fn a_hook_command_through_the_fixture_or_gated_off_windows_passes() {
         "#[test]\nfn t() {\n    let y = r#\"\napps:\n  a:\n    command: echo $SNAP\nhooks:\n  install: {}\n\"#;\n}\n",
         "#[cfg(unix)]\n#[cfg(test)]\nmod unix_only {\n    #[test]\n    fn t() {\n        let h = HookEntry::Simple(format!(\"touch {}\", p));\n    }\n}\n",
         "#[test]\nfn t() {\n    let c: HooksConfig = x;\n    assert_eq!(cell, \"false \\\\| list of string\");\n}\n",
+        "#[test]\nfn t() {\n    let shell = HookShell::on_this_host();\n    let error = format!(\"'; echo INJECTED > {p}; ' $(echo SUB)\");\n    let h = cmd_hook(&shell.append_env(\"\", \"E\", &out));\n}\n",
+        "#[cfg(all(test, unix))]\nmod m {\n    #[test]\n    fn t() {\n        let h = HookEntry::Simple(\"mkdir -p x\".into());\n    }\n}\n",
+        "#[cfg(target_os = \"linux\")]\n#[test]\nfn t() {\n    let h = HookEntry::Simple(\"export X=1\".into());\n}\n",
+        "#[cfg(not(windows))]\n#[test]\nfn t() {\n    let h = HookEntry::Simple(\"ls\".into());\n}\n",
+        "#[test]\nfn t() {\n    let h = HookEntry::Simple(\"echo a& echo b\".into());\n}\n",
     ] {
         assert!(
             posix_hook_commands_outside_the_fixture(&one(text)).is_empty(),

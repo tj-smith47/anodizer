@@ -222,10 +222,21 @@ const RUBY_CODE_FIELDS: [(&str, &str); 4] = [
 /// offer no token variable (see [`NOT_CASK_TEXT`]).
 const PROSE_FIELDS: [&str; 1] = ["description"];
 
+/// The cask config fields that name another cask or formula, written as
+/// `depends_on cask: "…"`, `depends_on formula: "…"` and
+/// `conflicts_with cask: "…"`: Homebrew looks each up by name at install
+/// time.
+const NAME_FIELDS: [&str; 3] = [
+    "dependencies.cask",
+    "dependencies.formula",
+    "conflicts.cask",
+];
+
 /// Fail when `out`, the rendered value of the config path `path` (named
 /// `field` in the error), holds a StagedPath or AppDir variable in a field
 /// where Homebrew gives it no meaning: one written as Ruby code
-/// ([`RUBY_CODE_FIELDS`]) or read as prose ([`PROSE_FIELDS`]).
+/// ([`RUBY_CODE_FIELDS`]), read as prose ([`PROSE_FIELDS`]) or naming
+/// another cask or formula ([`NAME_FIELDS`]).
 fn refuse_token_where_it_has_no_meaning(path: &str, field: &str, out: &str) -> Result<()> {
     let Some(name) = CASK_STEP_TOKENS
         .iter()
@@ -234,7 +245,19 @@ fn refuse_token_where_it_has_no_meaning(path: &str, field: &str, out: &str) -> R
     else {
         return Ok(());
     };
-    let base = path.split('[').next().unwrap_or(path);
+    // `dependencies[0].cask` and `shells[1]` are looked up without their
+    // list indexes.
+    let mut base = String::with_capacity(path.len());
+    let mut in_index = false;
+    for c in path.chars() {
+        match c {
+            '[' => in_index = true,
+            ']' => in_index = false,
+            _ if !in_index => base.push(c),
+            _ => {}
+        }
+    }
+    let base = base.as_str();
     if let Some((_, what)) = RUBY_CODE_FIELDS.iter().find(|(code, _)| *code == base) {
         bail!(
             "homebrew cask: {field} uses {name}, but the cask writes {field} as Ruby code \
@@ -247,6 +270,13 @@ fn refuse_token_where_it_has_no_meaning(path: &str, field: &str, out: &str) -> R
             "homebrew cask: {field} uses {name}, but {field} is the cask's desc, a plain \
              description that brew style requires to be a string with no Ruby in it; \
              describe the app in words, and put an install path in caveats"
+        );
+    }
+    if NAME_FIELDS.contains(&base) {
+        bail!(
+            "homebrew cask: {field} uses {name}, but {field} names a cask or formula \
+             Homebrew looks up by name when the cask is installed, where a staged path or \
+             an app directory has no meaning; give the name"
         );
     }
     Ok(())

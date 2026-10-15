@@ -594,8 +594,9 @@ fn a_steps_body_keeps_its_bounds_through_an_end_a_heredoc_and_a_nested_block() {
 
 /// A filter or a function applied to `StagedPath` or `AppDir` fails naming
 /// the field, since Homebrew expands the token itself; so does a config
-/// value holding a stand-in character, and an alternative name that uses
-/// either variable, which names a cask and is no path.
+/// value holding a stand-in character, and an alternative name, a
+/// dependency cask or formula or a conflicting cask that uses either
+/// variable, each of which names a cask or formula and is no path.
 #[test]
 fn a_changed_or_misplaced_step_token_variable_fails_naming_the_field() {
     for (label, cask, field) in [
@@ -703,6 +704,45 @@ fn a_changed_or_misplaced_step_token_variable_fails_naming_the_field() {
                 ..cask_with(HomebrewCaskHooks::default())
             },
             "cask.description",
+        ),
+        (
+            "a dependency cask",
+            HomebrewCaskConfig {
+                dependencies: Some(vec![
+                    anodizer_core::config::HomebrewCaskDependencyEntry {
+                        cask: Some("other".to_string()),
+                        formula: None,
+                    },
+                    anodizer_core::config::HomebrewCaskDependencyEntry {
+                        cask: Some("{{ .AppDir }}".to_string()),
+                        formula: None,
+                    },
+                ]),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.dependencies[1].cask uses AppDir",
+        ),
+        (
+            "a dependency formula",
+            HomebrewCaskConfig {
+                dependencies: Some(vec![anodizer_core::config::HomebrewCaskDependencyEntry {
+                    cask: None,
+                    formula: Some("{{ .StagedPath }}/f".to_string()),
+                }]),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.dependencies[0].formula uses StagedPath",
+        ),
+        (
+            "a conflicting cask",
+            HomebrewCaskConfig {
+                conflicts: Some(vec![anodizer_core::config::HomebrewCaskConflictEntry {
+                    cask: Some("{{ .AppDir }}".to_string()),
+                    formula: None,
+                }]),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.conflicts[0].cask uses AppDir",
         ),
     ] {
         for mode in MODES {

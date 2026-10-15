@@ -710,6 +710,43 @@ fn predicate_is_test_only(predicate: &str) -> bool {
     tail.is_empty() && top_level_terms(terms).any(predicate_is_test_only)
 }
 
+/// Whether an attribute line (`#[cfg(…)]` or the inner `#![cfg(…)]`)
+/// keeps its item off a Windows build: its predicate is `unix`,
+/// `not(windows)`, `target_os = "linux"`, `target_os = "macos"`, or an
+/// `all(…)` with one such term. Any other predicate can hold on Windows:
+/// `any(…)`, `not(unix)`, `not(target_os = "macos")`, `test`.
+///
+/// ```
+/// # use anodizer_core::test_helpers::test_sources::is_cfg_off_windows;
+/// assert!(is_cfg_off_windows("#[cfg(all(test, unix))]"));
+/// assert!(is_cfg_off_windows("#![cfg(target_os = \"macos\")]"));
+/// assert!(!is_cfg_off_windows("#[cfg(not(unix))]"));
+/// assert!(!is_cfg_off_windows("#[cfg(any(unix, windows))]"));
+/// ```
+pub fn is_cfg_off_windows(line: &str) -> bool {
+    let line = line.trim_start();
+    line.strip_prefix("#[cfg(")
+        .or_else(|| line.strip_prefix("#![cfg("))
+        .and_then(split_group)
+        .is_some_and(|(predicate, _)| predicate_is_off_windows(predicate))
+}
+
+/// Whether one `cfg` predicate term excludes Windows; see
+/// [`is_cfg_off_windows`].
+fn predicate_is_off_windows(predicate: &str) -> bool {
+    let flat: String = predicate.split_whitespace().collect();
+    if matches!(
+        flat.as_str(),
+        "unix" | "not(windows)" | "target_os=\"linux\"" | "target_os=\"macos\""
+    ) {
+        return true;
+    }
+    let Some((terms, tail)) = flat.strip_prefix("all(").and_then(split_group) else {
+        return false;
+    };
+    tail.is_empty() && top_level_terms(terms).any(predicate_is_off_windows)
+}
+
 /// The comma-separated terms of a predicate list, split only at nesting
 /// depth zero so a term's own parenthesised list survives intact.
 fn top_level_terms(terms: &str) -> impl Iterator<Item = &str> {

@@ -44,7 +44,8 @@ impl HookShell {
 
     /// A reference to the environment variable `name`, expanded by the
     /// shell when the command runs: `$NAME` or `%NAME%`. An unset variable
-    /// expands to nothing under both.
+    /// expands to nothing under `sh` and in a `cmd.exe` script of several
+    /// lines; a one-line `cmd.exe` script keeps `%NAME%` as written.
     pub fn var(self, name: &str) -> String {
         match self {
             HookShell::Sh => format!("${name}"),

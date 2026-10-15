@@ -284,8 +284,7 @@ fn run_hooks_inner(
             // output may contain secrets from the inherited host env, so the
             // helper logger carries the whole effective env for redaction —
             // a superset of the process env alone.
-            let output = crate::run::run_checked(
-                &mut command,
+            let output = command.run_checked(
                 &redacting_log,
                 &format!("{label} hook (through {shell}): {safe_cmd}"),
             )?;
@@ -2053,12 +2052,10 @@ mod tests {
         let log = test_logger();
         let artifacts = vec![pkg_artifact("foo", "a.deb"), pkg_artifact("foo", "b.deb")];
         let base = TemplateVars::new();
+        let shell = HookShell::on_this_host();
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: {
-                    let shell = HookShell::on_this_host();
-                    shell.append_line(&format!("[{}]", shell.var("ANODIZER_ARTIFACT")), &out)
-                },
+                cmd: shell.append_line(&format!("[{}]", shell.var("ANODIZER_ARTIFACT")), &out),
                 run_once: true,
                 ..Default::default()
             }),
@@ -2071,10 +2068,15 @@ mod tests {
 
         let contents = std::fs::read_to_string(&out).unwrap();
         let lines: Vec<&str> = contents.lines().filter(|l| !l.is_empty()).collect();
+        // A one-line cmd.exe script keeps an unset `%NAME%` as written.
+        let unbound = match shell {
+            HookShell::Sh => "[]",
+            HookShell::Cmd => "[%ANODIZER_ARTIFACT%]",
+        };
         assert_eq!(
             lines,
-            vec!["[]"],
-            "run_once must fire exactly once with $ANODIZER_ARTIFACT unbound (empty); got: {contents:?}"
+            vec![unbound],
+            "run_once must fire exactly once with $ANODIZER_ARTIFACT unbound; got: {contents:?}"
         );
         let _ = std::fs::remove_file(&out);
     }

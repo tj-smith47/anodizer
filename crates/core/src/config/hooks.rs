@@ -104,9 +104,11 @@ pub struct StructuredHook {
     ///
     /// The entire string is run by the host's shell: `sh -c` on Linux and
     /// macOS and on a Windows host with `sh` on `PATH` (Git for Windows,
-    /// MSYS2, Cygwin), and `cmd.exe` on a Windows host without `sh`, which
-    /// runs the string written to a temporary `.cmd` file so every line of
-    /// a multi-line `cmd` runs. Shell metacharacters (`|`, `;`, `&&`,
+    /// MSYS2, Cygwin), and `cmd.exe` on a Windows host without `sh`. A
+    /// one-line `cmd` goes on `cmd.exe`'s command line; a multi-line one is
+    /// written to a temporary `.cmd` file so every line runs, and a batch
+    /// file reads `%` by batch rules (write `%%` for a literal `%`). Shell
+    /// metacharacters (`|`, `;`, `&&`,
     /// backticks, `$()`, redirects, globs; `&`, `^` and `%NAME%` under
     /// `cmd.exe`) are honoured, so any templated values folded into `cmd`
     /// become part of the shell command and are subject to word-splitting

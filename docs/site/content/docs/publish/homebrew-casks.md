@@ -203,7 +203,7 @@ homebrew_casks:
 
 | Field | Rendered | `StagedPath` / `AppDir` |
 |-------|----------|-------------------------|
-| every field written into the cask | once per cask | yes, in the form the table above gives; an error in `description`, `url.using`, `livecheck.strategy`, `livecheck.regex`, the completion `shells`, `custom_block` outside a `*_steps` stanza and the deprecated `install` / `uninstall` hook bodies |
+| every field written into the cask | once per cask | yes, in the form the table above gives; an error in `description`, `url.using`, `livecheck.strategy`, `livecheck.regex`, the completion `shells`, `dependencies[].cask`, `dependencies[].formula`, `conflicts[].cask`, `custom_block` outside a `*_steps` stanza and the deprecated `install` / `uninstall` hook bodies |
 | `name`, `alternative_names` | once per cask | no: they name the cask file, so a Homebrew token there is an error |
 | `url.template` / `url_template` | once per artifact, with the artifact's `Os`, `Arch` and `Target` | yes |
 | `repository`, `commit_author`, `commit_msg_template`, `directory`, `skip_upload`, `update_existing_pr`, `if` | where the publisher reads them | no: they never reach the cask |
