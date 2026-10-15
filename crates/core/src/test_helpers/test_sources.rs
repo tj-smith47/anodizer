@@ -885,6 +885,91 @@ pub fn production_corpus() -> &'static [ProductionSource] {
     &CORPUS
 }
 
+/// `body` with its `//` and `/* */` comments left out (a block comment,
+/// nested ones included, becomes one space; a line comment ends before its
+/// newline); string, raw string and character literals are kept as written,
+/// so a `//` inside a string and a `"` inside a comment are both read right.
+pub fn without_comments(body: &str) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = String::with_capacity(body.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0usize;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else if c == 'r'
+            && matches!(next, Some('"' | '#'))
+            && !out
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_alphanumeric() || p == '_')
+        {
+            let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
+            let open = i + 1 + hashes;
+            if chars.get(open) != Some(&'"') {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            let mut end = open + 1;
+            while end < chars.len()
+                && !(chars[end] == '"'
+                    && chars[end + 1..]
+                        .iter()
+                        .take(hashes)
+                        .filter(|&&h| h == '#')
+                        .count()
+                        == hashes)
+            {
+                end += 1;
+            }
+            let end = (end + 1 + hashes).min(chars.len());
+            out.extend(&chars[i..end]);
+            i = end;
+        } else if c == '"' {
+            let mut end = i + 1;
+            while end < chars.len() && chars[end] != '"' {
+                end += if chars[end] == '\\' { 2 } else { 1 };
+            }
+            let end = (end + 1).min(chars.len());
+            out.extend(&chars[i..end]);
+            i = end;
+        } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
+            let start = if next == Some('\\') { i + 3 } else { i + 2 };
+            let end = chars[start.min(chars.len())..]
+                .iter()
+                .position(|&q| q == '\'')
+                .map_or(chars.len(), |p| start + p + 1);
+            out.extend(&chars[i..end]);
+            i = end;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// `pattern` compiled once for the whole test binary.
 ///
 /// A structural scan asks the same few patterns of every function body in
@@ -938,6 +1023,14 @@ mod tests {
     /// only under the `test-helpers` feature. Ungated they are permanent
     /// public API of a consumer-facing library, and un-promising them later is
     /// a breaking change — the cheaper direction is not to promise them.
+    #[test]
+    fn comments_are_left_out_and_literals_kept() {
+        assert_eq!(
+            without_comments("a // b\nc /* d /* e */ f */ g '\"' '\\'' \"// h\" r#\"/* i\"# j"),
+            "a \nc   g '\"' '\\'' \"// h\" r#\"/* i\"# j"
+        );
+    }
+
     #[test]
     fn the_renderer_internals_are_re_exported_only_under_the_test_feature() {
         let mod_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/log/mod.rs");

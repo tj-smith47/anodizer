@@ -650,6 +650,7 @@ impl Write for HashWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::test_sources::without_comments;
 
     use crate::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder_with_delays,
@@ -1383,89 +1384,6 @@ mod tests {
             .collect()
     }
 
-    /// `body` with its `//` and `/* */` comments left out; string, raw
-    /// string and character literals are kept as written.
-    fn without_comments(body: &str) -> String {
-        let chars: Vec<char> = body.chars().collect();
-        let mut out = String::with_capacity(body.len());
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            let next = chars.get(i + 1).copied();
-            if c == '/' && next == Some('/') {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-            } else if c == '/' && next == Some('*') {
-                let mut depth = 0usize;
-                while i < chars.len() {
-                    if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                        depth -= 1;
-                        i += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
-                out.push(' ');
-            } else if c == 'r'
-                && matches!(next, Some('"' | '#'))
-                && !out
-                    .chars()
-                    .next_back()
-                    .is_some_and(|p| p.is_alphanumeric() || p == '_')
-            {
-                let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
-                let open = i + 1 + hashes;
-                if chars.get(open) != Some(&'"') {
-                    out.push(c);
-                    i += 1;
-                    continue;
-                }
-                let mut end = open + 1;
-                while end < chars.len()
-                    && !(chars[end] == '"'
-                        && chars[end + 1..]
-                            .iter()
-                            .take(hashes)
-                            .filter(|&&h| h == '#')
-                            .count()
-                            == hashes)
-                {
-                    end += 1;
-                }
-                let end = (end + 1 + hashes).min(chars.len());
-                out.extend(&chars[i..end]);
-                i = end;
-            } else if c == '"' {
-                let mut end = i + 1;
-                while end < chars.len() && chars[end] != '"' {
-                    end += if chars[end] == '\\' { 2 } else { 1 };
-                }
-                let end = (end + 1).min(chars.len());
-                out.extend(&chars[i..end]);
-                i = end;
-            } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
-                let start = if next == Some('\\') { i + 3 } else { i + 2 };
-                let end = chars[start.min(chars.len())..]
-                    .iter()
-                    .position(|&q| q == '\'')
-                    .map_or(chars.len(), |p| start + p + 1);
-                out.extend(&chars[i..end]);
-                i = end;
-            } else {
-                out.push(c);
-                i += 1;
-            }
-        }
-        out
-    }
-
     /// Whether `expr` is a client's one-argument deadline, the whole
     /// expression: `client.deadline_for(len)`, `self.client.deadline_for(len)`.
     /// The call needs a receiver: a free `deadline_for(len)` is some other
@@ -1887,14 +1805,6 @@ mod tests {
             4,
             "a whole-file download goes through `TransferClient::download`, or is listed in \
              API_READERS with its reason",
-        );
-    }
-
-    #[test]
-    fn comments_are_left_out_and_literals_kept() {
-        assert_eq!(
-            without_comments("a // b\nc /* d /* e */ f */ g '\"' '\\'' \"// h\" r#\"/* i\"# j"),
-            "a \nc   g '\"' '\\'' \"// h\" r#\"/* i\"# j"
         );
     }
 

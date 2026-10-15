@@ -1282,16 +1282,12 @@ const HTTP_RESPONSE_RECEIVERS: &[(&str, &str)] = &[
 /// (`.send(`, `.download(`) or as a call of a function so named (`send(`).
 const HTTP_SEND: &str = r"(?:\.\s*|\b)(?:send|download)\s*\(";
 
-/// `body` as the spawn scan reads it: comment lines left out and the inside
-/// of every string literal, raw strings included, replaced by spaces, so a
-/// word in a message (`"send(1)"`) is not read as code. Char literals are
-/// stepped over, so `'"'` opens no string.
+/// `body` as the spawn scan reads it: comments left out
+/// (`test_sources::without_comments`) and the inside of every string and
+/// char literal, raw strings included, replaced by spaces, so a word in a
+/// message (`"send(1)"`) or a brace in `'{'` is not read as code.
 fn scan_text(body: &str) -> String {
-    let code = body
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let code = crate::test_helpers::test_sources::without_comments(body);
     let b = code.as_bytes();
     let mut out = b.to_vec();
     let mut i = 0;
@@ -1304,8 +1300,16 @@ fn scan_text(body: &str) -> String {
                     .and_then(|rest| rest.iter().position(|&c| c == b'\''))
                     .map(|n| n + 4)
             } else {
-                (b.get(i + 2) == Some(&b'\'')).then_some(3)
+                // A char literal holds one character, which may take up to
+                // four bytes.
+                (2..=5)
+                    .find(|&n| b.get(i + n) == Some(&b'\'') && code.is_char_boundary(i + n))
+                    .filter(|&n| code[i + 1..i + n].chars().count() == 1)
+                    .map(|n| n + 1)
             };
+            if let Some(len) = len {
+                out[i + 1..i + len - 1].fill(b' ');
+            }
             i += len.unwrap_or(1);
             continue;
         }
@@ -1342,14 +1346,70 @@ fn scan_text(body: &str) -> String {
     String::from_utf8(out).expect("whole characters are blanked")
 }
 
-/// Whether the statement that starts at `from` sends a request at its own
-/// level, up to its `;`, with the text of nested blocks left out, so a send
-/// inside `{ tx.send(1)?; Command::new("x") }` does not count; and the
-/// offset where the statement ends.
-fn statement_sends(code: &str, from: usize) -> (bool, usize) {
+/// The offset of the `}` that closes the block holding `from`, or the end
+/// of `code`.
+fn block_end(code: &str, from: usize) -> usize {
+    let mut depth = 0usize;
+    for (at, c) in code[from..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return from + at,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// The offset of the `}` that closes the first block opened after `from`
+/// outside brackets (the body of an `if let`, `while let` or `for`), or
+/// the end of `code`.
+fn block_after(code: &str, from: usize) -> usize {
+    let mut brackets = 0usize;
+    for (at, c) in code[from..].char_indices() {
+        match c {
+            '(' | '[' => brackets += 1,
+            ')' | ']' => brackets = brackets.saturating_sub(1),
+            '{' if brackets == 0 => return block_end(code, from + at + 1),
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// Where the expression that starts at `from` ends: at a `,` or `;`
+/// outside brackets, or at the bracket that closes one opened before
+/// `from`. A closure body and a match arm end there.
+fn expression_end(code: &str, from: usize) -> usize {
+    let mut depth = 0usize;
+    for (at, c) in code[from..].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' | ',' | ';' if depth == 0 => return from + at,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    code.len()
+}
+
+/// The last word of `text`.
+fn last_word(text: &str) -> &str {
+    text.trim_end()
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("")
+}
+
+/// Whether the `let` statement whose value starts at `from` binds an HTTP
+/// answer, and the offset where the statement ends. It is one when it
+/// sends a request (`HTTP_SEND`) and builds no `Command` anywhere in it
+/// (`Command::new(`, `command(`, `git_command(`), so
+/// `let resp = { let resp = req.send()?; resp };` is one and a `Command`
+/// whose argument or `if` condition sends is not.
+fn statement_answers(code: &str, from: usize) -> (bool, usize) {
     use crate::test_helpers::test_sources::cached_regex;
     let mut depth = 0usize;
-    let mut top = String::new();
     let mut end = code.len();
     for (at, c) in code[from..].char_indices() {
         match c {
@@ -1361,9 +1421,11 @@ fn statement_sends(code: &str, from: usize) -> (bool, usize) {
             '}' => depth -= 1,
             _ => {}
         }
-        top.push(if depth == 0 && c != '}' { c } else { ' ' });
     }
-    (cached_regex(HTTP_SEND).is_match(&top), end)
+    let text = &code[from..end];
+    let answer = cached_regex(HTTP_SEND).is_match(text)
+        && !cached_regex(r"\bCommand\s*::\s*new\b|\w*command\s*\(").is_match(text);
+    (answer, end)
 }
 
 /// The brace depth at `at` counted from the `{` at `open`, or `None` when
@@ -1382,70 +1444,120 @@ fn depth_inside(code: &str, open: usize, at: usize) -> Option<usize> {
 }
 
 /// Whether `code` (as `scan_text` returns it) holds an HTTP answer in
-/// `name` at offset `at`. The last binding of `name` that starts before
-/// `at` decides:
+/// `name` at offset `at`. Of the bindings of `name` whose scope holds
+/// `at`, the one that starts last decides:
 ///
 /// - a parameter, typed `let` or closure argument (`name:` followed by a
 ///   type, not a `name::` path) is an answer when its type names `Response`
 ///   or `Download` (`resp: &reqwest::Response`, `|download: &Download|`);
 /// - `let [mut] <name> = …` binds where its statement ends, so the old
 ///   binding is still read inside it, and is an answer when the statement
-///   sends a request at its own level (`let resp = req.send()?;`,
-///   `let resp = match req.send() { … };`);
-/// - an untyped closure argument `|<name>|` is not one, unless it is the
-///   argument of a `.map(` on a name holding an answer
-///   (`resp.map(|r| r.status())`);
-/// - `Ok(<name>)` after `let` (`if let`, `while let`) is not one; as an arm
-///   at brace depth 1 of a `match` whose scrutinee sends a request or is a
-///   name holding an answer (`match resp {`, `match fut.await {`) it is one.
+///   sends a request and builds no `Command` (`statement_answers`);
+/// - an untyped closure argument (`|resp|`, `|x, mut resp|`, `|(_, r)|`)
+///   is not one, unless it is the argument of a `.map(` on a name holding
+///   an answer (`resp.map(|r| r.status())`);
+/// - `Ok(<name>)` as an arm at brace depth 1 of a `match` whose scrutinee
+///   sends a request or is a name holding an answer (`match resp {`,
+///   `match fut.await {`) is one;
+/// - the name anywhere else in a pattern (`if let Ok(resp) =`,
+///   `if let Some(resp) =`, `let (resp, _) =`, `for resp in`,
+///   `Some(resp) =>`) is not one.
 ///
-/// The scrutinee and `.map(` receivers are followed `depth` bindings deep.
-/// Apart from these, a function that returns a `StatusCode` and whose whole
-/// body is `self.<name>.status()` reads an answer, which a process status
-/// never is.
+/// A `let` holds to the end of its block, a closure argument or arm to the
+/// end of its expression, an `if let`, `while let` or `for` binding to the
+/// end of the block that follows. The scrutinee and `.map(` receivers are
+/// followed `depth` bindings deep.
 fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
     use crate::test_helpers::test_sources::cached_regex;
-    if cached_regex(format!(
-        r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\s*\{{\s*self\s*\.\s*{name}\s*\.\s*status\s*\(\s*\)\s*\}}\s*$"
-    ))
-    .is_match(code)
-    {
-        return true;
-    }
     let follows = |receiver: &str, from: usize| {
         depth > 0 && holds_an_http_answer(code, receiver, from, depth - 1)
     };
-    // (start, is an answer); the latest start before `at` decides, and of
-    // two at one offset (`.map(|r|` is also `|r|`) the answer.
-    let mut bindings: Vec<(usize, bool)> = Vec::new();
+    let word = cached_regex(format!(r"\b{name}\b"));
+    let typed = cached_regex(format!(r"\b{name}\s*:[^:]"));
+    // (start, end of scope, is an answer)
+    let mut bindings: Vec<(usize, usize, bool)> = Vec::new();
+    // (opening `|`, where the body starts, the argument list)
+    let closures: Vec<(usize, usize, &str)> = cached_regex(r"(?:[(,=]|\bmove)\s*(\|)([^|]*)\|")
+        .captures_iter(code)
+        .filter_map(|c| {
+            let args = c.get(2)?;
+            Some((c.get(1)?.start(), args.end() + 1, args.as_str()))
+        })
+        .collect();
     for c in cached_regex(format!(r"\b{name}\s*:([^:][^,)=;{{|]*)")).captures_iter(code) {
-        let ty = &c[1];
+        let start = c.get(0).map_or(0, |m| m.start());
+        let end = closures
+            .iter()
+            .find(|(open, body, _)| (*open..*body).contains(&start))
+            .map_or_else(
+                || block_end(code, start),
+                |(_, body, _)| expression_end(code, *body),
+            );
         bindings.push((
-            c.get(0).map_or(0, |m| m.start()),
-            cached_regex(r"\b(?:Response|Download)\b").is_match(ty),
+            start,
+            end,
+            cached_regex(r"\b(?:Response|Download)\b").is_match(&c[1]),
         ));
     }
+    for (open, body, args) in &closures {
+        if word.is_match(args) && !typed.is_match(args) {
+            let answer = cached_regex(r"(\w+)\s*\.\s*map\s*\(\s*$")
+                .captures(&code[..*open])
+                .is_some_and(|r| follows(&r[1], *open));
+            bindings.push((*open, expression_end(code, *body), answer));
+        }
+    }
     for m in cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=")).find_iter(code) {
-        let (sends, end) = statement_sends(code, m.end());
-        bindings.push((end, sends));
+        let (answer, end) = statement_answers(code, m.end());
+        bindings.push((end, block_end(code, m.start()), answer));
     }
-    for m in cached_regex(format!(r"\|\s*{name}\s*\|")).find_iter(code) {
-        bindings.push((m.start(), false));
-    }
-    for c in
-        cached_regex(format!(r"(\w+)\s*\.\s*map\s*\(\s*(\|)\s*{name}\s*\|")).captures_iter(code)
-    {
-        let pipe = c.get(2).map_or(0, |m| m.start());
-        bindings.push((pipe, follows(&c[1], pipe)));
-    }
-    let scrutinee = cached_regex(r#"\bmatch\s+((?:[^{"]|"(?:[^"\\]|\\.)*")*)\{"#);
-    let after_let = cached_regex(r"\blet\s*$");
-    for arm in cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)")).find_iter(code) {
-        let start = arm.start();
-        if after_let.is_match(&code[..start]) {
-            bindings.push((start, false));
+    let plain = cached_regex(format!(r"^(?:mut\s+)?{name}\s*(?::|$)"));
+    for c in cached_regex(r"\blet\s+([^=;]*?)\s*=").captures_iter(code) {
+        let (Some(whole), Some(pattern)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        let Some(bound) = word.find(pattern.as_str()) else {
+            continue;
+        };
+        if plain.is_match(pattern.as_str()) {
             continue;
         }
+        let end = if matches!(last_word(&code[..whole.start()]), "if" | "while") {
+            block_after(code, whole.end())
+        } else {
+            block_end(code, whole.start())
+        };
+        bindings.push((pattern.start() + bound.start(), end, false));
+    }
+    for c in cached_regex(r"\bfor\s+([^{;]*?)\s+in\b").captures_iter(code) {
+        let (Some(whole), Some(pattern)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        if let Some(bound) = word.find(pattern.as_str()) {
+            bindings.push((
+                pattern.start() + bound.start(),
+                block_after(code, whole.end()),
+                false,
+            ));
+        }
+    }
+    let after_ok = |start: usize| {
+        code[..start]
+            .trim_end()
+            .strip_suffix('(')
+            .is_some_and(|before| last_word(before) == "Ok")
+    };
+    for c in cached_regex(format!(r"\b{name}\s*(?:\)\s*)*(=>|\bif\b)")).captures_iter(code) {
+        let (Some(whole), Some(arrow)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        if !after_ok(whole.start()) {
+            bindings.push((whole.start(), expression_end(code, arrow.end()), false));
+        }
+    }
+    let scrutinee = cached_regex(r#"\bmatch\s+((?:[^{"]|"(?:[^"\\]|\\.)*")*)\{"#);
+    for arm in cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)")).find_iter(code) {
+        let start = arm.start();
         let enclosing = scrutinee
             .captures_iter(&code[..start])
             .filter_map(|c| {
@@ -1462,20 +1574,36 @@ fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
             || cached_regex(r"^(\w+)(?:\s*\.\s*await)?$")
                 .captures(head)
                 .is_some_and(|n| follows(&n[1], from));
-        bindings.push((start, answer));
+        bindings.push((start, expression_end(code, start), answer));
     }
     bindings
         .into_iter()
-        .filter(|(start, _)| *start < at)
-        .max()
-        .is_some_and(|(_, answer)| answer)
+        .filter(|(start, end, _)| *start < at && at < *end)
+        .max_by_key(|(start, _, answer)| (*start, *answer))
+        .is_some_and(|(_, _, answer)| answer)
+}
+
+/// Whether the `.status()` call on `name` at `at` reads an HTTP answer. A
+/// field (`self.response`) is judged on its own: it reads one only in a
+/// function that returns a `StatusCode` and whose whole body is
+/// `self.<name>.status()`, which a process status never is. A local or a
+/// parameter reads one where it holds one (`holds_an_http_answer`).
+fn reads_an_http_answer(code: &str, name: &str, at: usize) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    if code[..at].trim_end().ends_with('.') {
+        return cached_regex(format!(
+            r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\s*\{{\s*self\s*\.\s*{name}\s*\.\s*status\s*\(\s*\)\s*\}}\s*$"
+        ))
+        .is_match(code);
+    }
+    holds_an_http_answer(code, name, at, 1)
 }
 
 /// The spawns in one function body that bypass the recorded path: every
 /// `.output()`, `.spawn()` and `.status()` call with no argument, whatever
 /// built its receiver, and `Command::output/status/spawn(` in UFCS form.
 /// A `.status()` on an HTTP response (`HTTP_RESPONSE_RECEIVERS`) is not one.
-/// Comment lines and the text of string literals are skipped.
+/// Comments and the text of string and char literals are skipped.
 fn unrecorded_spawns(body: &str) -> Vec<String> {
     use crate::test_helpers::test_sources::cached_regex;
     let code = scan_text(body);
@@ -1492,7 +1620,7 @@ fn unrecorded_spawns(body: &str) -> Vec<String> {
         let a_response = HTTP_RESPONSE_RECEIVERS
             .iter()
             .any(|(name, _)| *name == receiver.as_str())
-            && holds_an_http_answer(&code, receiver.as_str(), receiver.start(), 1);
+            && reads_an_http_answer(&code, receiver.as_str(), receiver.start());
         if !a_response {
             found.push(format!("{}.status()", receiver.as_str()));
         }
@@ -1502,6 +1630,8 @@ fn unrecorded_spawns(body: &str) -> Vec<String> {
 
 #[test]
 fn an_unrecorded_spawn_is_found_in_every_spelling() {
+    let mut missed = Vec::new();
+    let mut reported = Vec::new();
     for body in [
         "fn a() { let o = Command::new(\"git\").arg(\"x\").output(); }",
         "fn a() { let c = command(\"npm\")\n    .arg(\"x\")\n    .spawn()?; }",
@@ -1535,8 +1665,35 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() { let r = { tx.send(1)?; Command::new(\"x\") }; r.status(); }",
         "fn a(&self) -> StatusCode { self.response.status().ok(); StatusCode::OK }",
         "fn a() { let resp = req.send()?; run(|resp| resp.status()) }",
+        "fn a() { if x { let resp = req.send()?; } else { let resp = Command::new(\"x\"); resp.status(); } }",
+        "fn a() { let resp = Command::new(\"x\"); if x { let resp = req.send()?; } resp.status(); }",
+        "fn a() { let r = Command::new(\"x\"); match c.get(u).send() { Ok(r) => {} _ => {} } r.status(); }",
+        "fn a() { let resp = c.send(); let r = Command::new(\"x\"); resp.map(|r| 1); r.status(); }",
+        "fn a() { let r = Command::new(\"x\"); f(|r: &Response| 1); r.status(); }",
+        "fn a() { let resp = req.send()?; run(|x, resp| resp.status()) }",
+        "fn a() { let resp = req.send()?; run(|mut resp| resp.status()) }",
+        "fn a() { let resp = req.send()?; for resp in cmds { resp.status(); } }",
+        "fn a() { let resp = req.send()?; if let Some(resp) = cmd { resp.status(); } }",
+        "fn a() { let r = req.send()?; cmds.iter_mut().for_each(|(_, r)| { r.status(); }) }",
+        "fn a() { let resp = req.send()?; let (resp, _) = mk(); resp.status(); }",
+        "fn a() { let resp = req.send()?; match cmd { Some(resp) => resp.status(), None => 0 } }",
+        "fn a() { let r = Command::new(\"x\").arg(tx.send(1).is_ok().to_string()); r.status(); }",
+        "fn a() { let resp = if tx.send(1).is_ok() { Command::new(\"x\") } else { Command::new(\"y\") }; resp.status(); }",
+        "fn a() { let resp = req.send()?; let resp = Command::new(\"x\").arg(if c == '{' { \"a\" } else { \"b\" }); resp.status(); }",
+        "fn a() { f(); // a \"quote\n Command::new(\"x\").status(); }",
+        "fn a() { /* \" */ Command::new(\"y\").status(); }",
+        "fn a() { let s = \"a\n// b\";\n Command::new(\"x\").status(); }",
+        "fn a(&mut self) { let response = c.send()?; self.response.status(); }",
+        "fn a() { let resp = req.send()?; if let Ok(resp) = mk_cmd() { resp.status(); } }",
+        "fn a() { match c.get(u).send() { Ok(x) => 1, _ => if let Ok(r) = mk_cmd() { r.status() } else { 0 } } }",
+        "fn a(r: Command) { match c.get(u).send() { Err(_) => { keep(Ok(r)); r.status() } _ => 0 } }",
+        "fn a(r: Command) { match c.get(u).send() { Err(_) => { keep(Ok(r).map(|_| r.status())) } _ => 0 } }",
+        "fn a(download: Command) { let t = x::download::Download::new(); download.status() }",
+        "fn a() { let q = '\"'; Command::new(\"x\").status(); }",
     ] {
-        assert!(!unrecorded_spawns(body).is_empty(), "not found: {body}");
+        if unrecorded_spawns(body).is_empty() {
+            missed.push(body);
+        }
     }
     for body in [
         "fn a() { let resp = client.get(u).send()?; let s = resp.status(); }",
@@ -1563,9 +1720,16 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a<'b>(x: &'b str) { let q = '\"'; let resp = req.send()?; let s = resp.status(); }",
         "fn a() { let resp = req.send()?; log(\"x.output()\"); resp.status() }",
         "fn a() { let resp = c.send()?; let resp = if resp.status() == 401 { retry(resp) } else { resp }; }",
+        "fn a() { if x { let resp = Command::new(\"x\"); } else { let resp = req.send()?; resp.status(); } }",
+        "fn a() { let resp = { let resp = req.send()?; resp }; resp.status(); }",
+        "fn a() { let resp = req.send()?; if x { let resp = mk_cmd(); } resp.status(); }",
     ] {
-        assert!(unrecorded_spawns(body).is_empty(), "reported: {body}");
+        if !unrecorded_spawns(body).is_empty() {
+            reported.push(body);
+        }
     }
+    assert!(missed.is_empty(), "not found: {missed:#?}");
+    assert!(reported.is_empty(), "reported: {reported:#?}");
 }
 
 /// Every production `Command` that is run goes through
@@ -1662,7 +1826,7 @@ fn every_production_spawn_is_recorded() {
             source.bodies.iter().any(|body| {
                 let code = scan_text(body);
                 call.find_iter(&code)
-                    .any(|at| holds_an_http_answer(&code, receiver, at.start(), 1))
+                    .any(|at| reads_an_http_answer(&code, receiver, at.start()))
             })
         });
         assert!(
