@@ -1282,78 +1282,203 @@ const HTTP_RESPONSE_RECEIVERS: &[(&str, &str)] = &[
 /// (`.send(`, `.download(`) or as a call of a function so named (`send(`).
 const HTTP_SEND: &str = r"(?:\.\s*|\b)(?:send|download)\s*\(";
 
-/// Whether `code` binds `name` to an HTTP answer:
-///
-/// - a parameter, typed `let` or closure argument whose type names
-///   `Response` or `Download` (`resp: &reqwest::Response`,
-///   `|download: &Download|`);
-/// - `let [mut] <name> = …` whose statement sends a request
-///   (`let resp = req.send()?;`, `let resp = match req.send() { … };`);
-/// - a field `self.<name>` read by a function that returns a `StatusCode`,
-///   which a process status never is;
-///
-/// and, with `depth` left, through one more binding:
-///
-/// - `Ok(<name>)` in a `match` whose scrutinee sends a request or is a name
-///   bound to an answer (`match resp {`, `match fut.await {`); a string in
-///   the scrutinee (`format!("{base}/x")`) does not end it;
-/// - `|<name>|` in a `.map(` on a name bound to an answer
-///   (`resp.map(|r| r.status())`).
-fn holds_an_http_answer(code: &str, name: &str, depth: u8) -> bool {
-    use crate::test_helpers::test_sources::cached_regex;
-    let send = cached_regex(HTTP_SEND);
-    if cached_regex(format!(r"\b{name}\s*:[^,)=;{{|]*\b(?:Response|Download)\b")).is_match(code) {
-        return true;
+/// `body` as the spawn scan reads it: comment lines left out and the inside
+/// of every string literal, raw strings included, replaced by spaces, so a
+/// word in a message (`"send(1)"`) is not read as code. Char literals are
+/// stepped over, so `'"'` opens no string.
+fn scan_text(body: &str) -> String {
+    let code = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let ident_before = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if b[i] == b'\'' {
+            // A lifetime has no closing quote and is stepped over as one byte.
+            let len = if b.get(i + 1) == Some(&b'\\') {
+                b.get(i + 3..)
+                    .and_then(|rest| rest.iter().position(|&c| c == b'\''))
+                    .map(|n| n + 4)
+            } else {
+                (b.get(i + 2) == Some(&b'\'')).then_some(3)
+            };
+            i += len.unwrap_or(1);
+            continue;
+        }
+        let raw_from = match b[i] {
+            b'r' if !ident_before => Some(i + 1),
+            b'b' if !ident_before && b.get(i + 1) == Some(&b'r') => Some(i + 2),
+            _ => None,
+        };
+        if let Some(mut j) = raw_from {
+            let hashes = j;
+            while b.get(j) == Some(&b'#') {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'"') {
+                let close = format!("\"{}", "#".repeat(j - hashes));
+                let end = code[j + 1..].find(&close).map_or(b.len(), |n| j + 1 + n);
+                out[j + 1..end].fill(b' ');
+                i = end + close.len();
+                continue;
+            }
+        }
+        if b[i] == b'"' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let end = j.min(b.len());
+            out[i + 1..end].fill(b' ');
+            i = end + 1;
+            continue;
+        }
+        i += 1;
     }
+    String::from_utf8(out).expect("whole characters are blanked")
+}
+
+/// Whether the statement that starts at `from` sends a request at its own
+/// level, up to its `;`, with the text of nested blocks left out, so a send
+/// inside `{ tx.send(1)?; Command::new("x") }` does not count; and the
+/// offset where the statement ends.
+fn statement_sends(code: &str, from: usize) -> (bool, usize) {
+    use crate::test_helpers::test_sources::cached_regex;
+    let mut depth = 0usize;
+    let mut top = String::new();
+    let mut end = code.len();
+    for (at, c) in code[from..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' | ';' if depth == 0 => {
+                end = from + at;
+                break;
+            }
+            '}' => depth -= 1,
+            _ => {}
+        }
+        top.push(if depth == 0 && c != '}' { c } else { ' ' });
+    }
+    (cached_regex(HTTP_SEND).is_match(&top), end)
+}
+
+/// The brace depth at `at` counted from the `{` at `open`, or `None` when
+/// the block closes first.
+fn depth_inside(code: &str, open: usize, at: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    for c in code[open + 1..at].chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 1 => return None,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    Some(depth)
+}
+
+/// Whether `code` (as `scan_text` returns it) holds an HTTP answer in
+/// `name` at offset `at`. The last binding of `name` that starts before
+/// `at` decides:
+///
+/// - a parameter, typed `let` or closure argument (`name:` followed by a
+///   type, not a `name::` path) is an answer when its type names `Response`
+///   or `Download` (`resp: &reqwest::Response`, `|download: &Download|`);
+/// - `let [mut] <name> = …` binds where its statement ends, so the old
+///   binding is still read inside it, and is an answer when the statement
+///   sends a request at its own level (`let resp = req.send()?;`,
+///   `let resp = match req.send() { … };`);
+/// - an untyped closure argument `|<name>|` is not one, unless it is the
+///   argument of a `.map(` on a name holding an answer
+///   (`resp.map(|r| r.status())`);
+/// - `Ok(<name>)` after `let` (`if let`, `while let`) is not one; as an arm
+///   at brace depth 1 of a `match` whose scrutinee sends a request or is a
+///   name holding an answer (`match resp {`, `match fut.await {`) it is one.
+///
+/// The scrutinee and `.map(` receivers are followed `depth` bindings deep.
+/// Apart from these, a function that returns a `StatusCode` and whose whole
+/// body is `self.<name>.status()` reads an answer, which a process status
+/// never is.
+fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
     if cached_regex(format!(
-        r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\b.*\bself\s*\.\s*{name}\s*\.\s*status\s*\("
+        r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\s*\{{\s*self\s*\.\s*{name}\s*\.\s*status\s*\(\s*\)\s*\}}\s*$"
     ))
     .is_match(code)
     {
         return true;
     }
-    if cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=([^;]*)"))
-        .captures_iter(code)
-        .any(|c| send.is_match(&c[1]))
-    {
-        return true;
-    }
-    if depth == 0 {
-        return false;
-    }
-    let bound = |scrutinee: &str| {
-        send.is_match(scrutinee)
-            || cached_regex(r"^(\w+)(?:\s*\.\s*await)?$")
-                .captures(scrutinee.trim())
-                .is_some_and(|c| holds_an_http_answer(code, &c[1], depth - 1))
+    let follows = |receiver: &str, from: usize| {
+        depth > 0 && holds_an_http_answer(code, receiver, from, depth - 1)
     };
+    // (start, is an answer); the latest start before `at` decides, and of
+    // two at one offset (`.map(|r|` is also `|r|`) the answer.
+    let mut bindings: Vec<(usize, bool)> = Vec::new();
+    for c in cached_regex(format!(r"\b{name}\s*:([^:][^,)=;{{|]*)")).captures_iter(code) {
+        let ty = &c[1];
+        bindings.push((
+            c.get(0).map_or(0, |m| m.start()),
+            cached_regex(r"\b(?:Response|Download)\b").is_match(ty),
+        ));
+    }
+    for m in cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=")).find_iter(code) {
+        let (sends, end) = statement_sends(code, m.end());
+        bindings.push((end, sends));
+    }
+    for m in cached_regex(format!(r"\|\s*{name}\s*\|")).find_iter(code) {
+        bindings.push((m.start(), false));
+    }
+    for c in
+        cached_regex(format!(r"(\w+)\s*\.\s*map\s*\(\s*(\|)\s*{name}\s*\|")).captures_iter(code)
+    {
+        let pipe = c.get(2).map_or(0, |m| m.start());
+        bindings.push((pipe, follows(&c[1], pipe)));
+    }
     let scrutinee = cached_regex(r#"\bmatch\s+((?:[^{"]|"(?:[^"\\]|\\.)*")*)\{"#);
-    let arm_on_an_answer = cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)"))
-        .find_iter(code)
-        .any(|arm| {
-            scrutinee
-                .captures_iter(&code[..arm.start()])
-                .last()
-                .is_some_and(|c| bound(&c[1]))
-        });
-    arm_on_an_answer
-        || cached_regex(format!(r"(\w+)\s*\.\s*map\s*\(\s*\|\s*{name}\s*\|"))
-            .captures_iter(code)
-            .any(|c| holds_an_http_answer(code, &c[1], depth - 1))
+    let after_let = cached_regex(r"\blet\s*$");
+    for arm in cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)")).find_iter(code) {
+        let start = arm.start();
+        if after_let.is_match(&code[..start]) {
+            bindings.push((start, false));
+            continue;
+        }
+        let enclosing = scrutinee
+            .captures_iter(&code[..start])
+            .filter_map(|c| {
+                let open = c.get(0).map_or(0, |m| m.end() - 1);
+                depth_inside(code, open, start).map(|d| (c, d))
+            })
+            .last();
+        let Some((c, 1)) = enclosing else {
+            continue;
+        };
+        let head = c[1].trim();
+        let from = c.get(0).map_or(0, |m| m.start());
+        let answer = cached_regex(HTTP_SEND).is_match(head)
+            || cached_regex(r"^(\w+)(?:\s*\.\s*await)?$")
+                .captures(head)
+                .is_some_and(|n| follows(&n[1], from));
+        bindings.push((start, answer));
+    }
+    bindings
+        .into_iter()
+        .filter(|(start, _)| *start < at)
+        .max()
+        .is_some_and(|(_, answer)| answer)
 }
 
 /// The spawns in one function body that bypass the recorded path: every
 /// `.output()`, `.spawn()` and `.status()` call with no argument, whatever
 /// built its receiver, and `Command::output/status/spawn(` in UFCS form.
 /// A `.status()` on an HTTP response (`HTTP_RESPONSE_RECEIVERS`) is not one.
-/// Comment lines are skipped.
+/// Comment lines and the text of string literals are skipped.
 fn unrecorded_spawns(body: &str) -> Vec<String> {
     use crate::test_helpers::test_sources::cached_regex;
-    let code: String = body
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let code = scan_text(body);
     let mut found: Vec<String> = cached_regex(
         r"\.\s*(?:output|spawn)\s*\(\s*\)|\bCommand\s*::\s*(?:output|status|spawn)\s*\(",
     )
@@ -1361,13 +1486,15 @@ fn unrecorded_spawns(body: &str) -> Vec<String> {
     .map(|m| m.as_str().to_string())
     .collect();
     for captures in cached_regex(r"(\w*)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
-        let receiver = &captures[1];
+        let Some(receiver) = captures.get(1) else {
+            continue;
+        };
         let a_response = HTTP_RESPONSE_RECEIVERS
             .iter()
-            .any(|(name, _)| *name == receiver)
-            && holds_an_http_answer(&code, receiver, 1);
+            .any(|(name, _)| *name == receiver.as_str())
+            && holds_an_http_answer(&code, receiver.as_str(), receiver.start(), 1);
         if !a_response {
-            found.push(format!("{receiver}.status()"));
+            found.push(format!("{}.status()", receiver.as_str()));
         }
     }
     found
@@ -1397,6 +1524,17 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() { let resp = client.get(u).send()?; let p = mk(); p.map(|r| r.status()) }",
         "fn a(&self) -> ExitStatus { self.response.status() }",
         "fn a() -> reqwest::StatusCode { let response = mk(); response.status() }",
+        "fn a() { let resp = req.send()?; let resp = Command::new(\"x\"); resp.status(); }",
+        "fn a() { let resp = req.send()?; { let resp = mk_cmd(); resp.status(); } }",
+        "fn a() { f(|r: &Response| 1); let r = Command::new(\"x\"); r.status(); }",
+        "fn a() { match c.get(u).send() { _ => 0 }; if let Ok(r) = mk_cmd() { r.status(); } }",
+        "fn a() { match c.get(u).send() { Ok(x) => { if let Ok(r) = mk_cmd() { r.status(); } } _ => {} } }",
+        "fn a() { use x::download::Download; let download = Command::new(\"x\"); download.status(); }",
+        "fn a() { let r = Command::new(\"curl\").arg(\"send(1)\"); r.status(); }",
+        "fn a() { let r = Command::new(r#\"curl send(1)\"#); r.status(); }",
+        "fn a() { let r = { tx.send(1)?; Command::new(\"x\") }; r.status(); }",
+        "fn a(&self) -> StatusCode { self.response.status().ok(); StatusCode::OK }",
+        "fn a() { let resp = req.send()?; run(|resp| resp.status()) }",
     ] {
         assert!(!unrecorded_spawns(body).is_empty(), "not found: {body}");
     }
@@ -1422,6 +1560,9 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() { std::thread::Builder::new().spawn(move || {}); s.spawn(|| 1); }",
         "fn a() { log.status(\"x\"); out.status.success(); }",
         "fn a() {\n    // cmd.output()\n}",
+        "fn a<'b>(x: &'b str) { let q = '\"'; let resp = req.send()?; let s = resp.status(); }",
+        "fn a() { let resp = req.send()?; log(\"x.output()\"); resp.status() }",
+        "fn a() { let resp = c.send()?; let resp = if resp.status() == 401 { retry(resp) } else { resp }; }",
     ] {
         assert!(unrecorded_spawns(body).is_empty(), "reported: {body}");
     }
@@ -1518,10 +1659,11 @@ fn every_production_spawn_is_recorded() {
     for (receiver, _) in HTTP_RESPONSE_RECEIVERS {
         let call = cached_regex(format!(r"\b{receiver}\s*\.\s*status\s*\(\s*\)"));
         let used = production_corpus().iter().any(|source| {
-            source
-                .bodies
-                .iter()
-                .any(|body| call.is_match(body) && holds_an_http_answer(body, receiver, 1))
+            source.bodies.iter().any(|body| {
+                let code = scan_text(body);
+                call.find_iter(&code)
+                    .any(|at| holds_an_http_answer(&code, receiver, at.start(), 1))
+            })
         });
         assert!(
             used,
