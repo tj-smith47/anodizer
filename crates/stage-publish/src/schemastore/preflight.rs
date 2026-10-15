@@ -41,7 +41,7 @@ pub(crate) fn preflight_checks(ctx: &Context) -> anyhow::Result<PreflightCheck> 
 
         if let Err(e) = entry.validate() {
             return Ok(PreflightCheck::Blocker(format!(
-                "{}: {e}",
+                "{}: {e:#}",
                 entry_label(&entry.name)
             )));
         }
@@ -60,7 +60,7 @@ pub(crate) fn preflight_checks(ctx: &Context) -> anyhow::Result<PreflightCheck> 
             } else {
                 ""
             };
-            return Ok(PreflightCheck::Blocker(format!("{e}{hint}")));
+            return Ok(PreflightCheck::Blocker(format!("{e:#}{hint}")));
         }
 
         match entry.mode()? {
@@ -183,7 +183,7 @@ fn preflight_vendor(
     let id = json.get("$id").and_then(serde_json::Value::as_str);
     if let Err(e) = manifest::check_id(id) {
         return Some(PreflightCheck::Blocker(format!(
-            "{}: {e}",
+            "{}: {e:#}",
             entry_label(&entry.name)
         )));
     }

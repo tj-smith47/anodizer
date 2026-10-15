@@ -206,10 +206,10 @@ pub(crate) fn render_winget_commit_msg(
         Ok(rendered) => Ok(rendered),
         Err(e) => {
             if is_strict {
-                anyhow::bail!("failed to render winget.commit_msg_template {tmpl:?}: {e}");
+                anyhow::bail!("failed to render winget.commit_msg_template {tmpl:?}: {e:#}");
             }
             log.warn(&format!(
-                "failed to render winget.commit_msg_template {tmpl:?}: {e}; \
+                "failed to render winget.commit_msg_template {tmpl:?}: {e:#}; \
                  falling back to default commit message"
             ));
             Ok(format!("New version: {} {}", package_id, version))

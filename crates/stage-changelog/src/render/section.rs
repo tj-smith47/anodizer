@@ -163,7 +163,7 @@ pub(crate) fn render_field(
 ) -> String {
     template::render(raw, vars).unwrap_or_else(|e| {
         log.warn(&format!(
-            "changelog write path: failed to render templated {field} {raw:?}: {e}; keeping it verbatim"
+            "changelog write path: failed to render templated {field} {raw:?}: {e:#}; keeping it verbatim"
         ));
         raw.to_string()
     })

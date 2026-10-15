@@ -41,7 +41,7 @@ fn exit_clap_error(e: clap::Error) -> ! {
 /// Parse a --timeout value or exit with an error message.
 fn parse_timeout_or_exit(timeout: &str) -> std::time::Duration {
     timeout::parse_timeout(timeout).unwrap_or_else(|e| {
-        exit_usage_error(&format!("invalid --timeout value '{timeout}': {e}"));
+        exit_usage_error(&format!("invalid --timeout value '{timeout}': {e:#}"));
     })
 }
 
@@ -98,7 +98,7 @@ fn resolve_single_target(single_target: bool) -> Option<String> {
         Err(e) => {
             eprintln!(
                 "{}",
-                anodizer_core::log::render_error(&format!("failed to detect host target: {e}"))
+                anodizer_core::log::render_error(&format!("failed to detect host target: {e:#}"))
             );
             anodizer_core::run::exit_ending_children(1);
         }

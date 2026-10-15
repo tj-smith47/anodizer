@@ -438,7 +438,7 @@ pub(crate) fn close_pr_via_api_with_env<E: EnvSource + ?Sized>(
         .context("github_pr: build blocking HTTP client")
     {
         Ok(c) => c,
-        Err(e) => return CloseOutcome::Failed(format!("transport: {}", e)),
+        Err(e) => return CloseOutcome::Failed(format!("transport: {:#}", e)),
     };
     let payload = serde_json::json!({ "state": "closed" });
     let resp = client

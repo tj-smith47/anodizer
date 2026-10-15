@@ -134,7 +134,7 @@ impl TestArtifactSet {
                 .unwrap_or_else(|e| panic!("write {} failed: {e}", path.display()));
 
             let digest = sha256_file(&path)
-                .unwrap_or_else(|e| panic!("sha256_file({}) failed: {e}", path.display()));
+                .unwrap_or_else(|e| panic!("sha256_file({}) failed: {e:#}", path.display()));
 
             let mut metadata: HashMap<String, String> = HashMap::new();
             metadata.insert("sha256".to_string(), digest.clone());

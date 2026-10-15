@@ -92,7 +92,7 @@ pub(super) fn check_no_published_releases(
             // parse-failure message, so `e` is safe to show.
             log.warn(&format!(
                 "skipped the published-release probe — origin is not a github.com \
-                 remote ({e}); no github.com release can exist there \
+                 remote ({e:#}); no github.com release can exist there \
                  (run-summary evidence still applies)"
             ));
             return Ok(());
@@ -100,7 +100,7 @@ pub(super) fn check_no_published_releases(
         Err(e) => {
             bail!(
                 "refusing to roll back: could not resolve the 'origin' remote to run the \
-                 published-release guard ({e}).\n\
+                 published-release guard ({e:#}).\n\
                  No run summary covers {} and without a remote there is no evidence \
                  that deleting {} is safe. Configure the 'origin' remote and retry, \
                  or pass --force if you are certain nothing irreversible shipped.",

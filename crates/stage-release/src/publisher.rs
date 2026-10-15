@@ -543,8 +543,8 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                     ) {
                         Ok(outcome) => outcome,
                         Err(err) => {
-                            log.warn(&format!("{err}"));
-                            ReleaseDeleteOutcome::Failed(format!("{err}"))
+                            log.warn(&format!("{err:#}"));
+                            ReleaseDeleteOutcome::Failed(format!("{err:#}"))
                         }
                     };
                     match r {

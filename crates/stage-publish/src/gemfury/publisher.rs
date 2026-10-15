@@ -377,7 +377,7 @@ impl anodizer_core::Publisher for GemFuryPublisher {
                     acc = merge(
                         acc,
                         PreflightCheck::Warning(format!(
-                            "gemfury: could not build HTTP client for preflight ({e})"
+                            "gemfury: could not build HTTP client for preflight ({e:#})"
                         )),
                     );
                     continue;

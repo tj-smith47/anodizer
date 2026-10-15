@@ -232,7 +232,7 @@ pub(crate) fn verify_one_crate(
                 // Failing to fetch the live release is itself a post-publish
                 // signal worth reporting.
                 issues.push(format!(
-                    "could not fetch published release assets for crate '{}': {e}",
+                    "could not fetch published release assets for crate '{}': {e:#}",
                     crate_cfg.name
                 ));
             }
@@ -309,7 +309,7 @@ pub(crate) fn verify_one_crate(
                 }
                 Err(e) => {
                     issues.push(format!(
-                        "install smoke-test could not run for crate '{}' ({name}): {e}",
+                        "install smoke-test could not run for crate '{}' ({name}): {e:#}",
                         crate_cfg.name
                     ));
                 }

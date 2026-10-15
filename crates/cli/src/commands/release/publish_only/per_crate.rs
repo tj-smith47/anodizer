@@ -345,7 +345,7 @@ pub(super) fn apply_per_crate_version(
         Err(e) => {
             log.verbose(&format!(
                 "preserved version '{version}' for crate '{crate_name}' \
-                 is not strict semver ({e}); leaving Version vars unchanged"
+                 is not strict semver ({e:#}); leaving Version vars unchanged"
             ));
             return;
         }
@@ -402,7 +402,7 @@ pub(super) fn apply_per_crate_tag(
         Ok(t) => t,
         Err(e) => {
             log.warn(&format!(
-                "failed to resolve the release tag for crate '{crate_name}': {e}"
+                "failed to resolve the release tag for crate '{crate_name}': {e:#}"
             ));
             return;
         }

@@ -96,7 +96,7 @@ impl PlannedOutputs {
                 .map(String::as_str)
                 .unwrap_or("an earlier job");
             bail!(
-                "{e} The two jobs are {prior} and {owner}, both writing '{}'.",
+                "{e:#} The two jobs are {prior} and {owner}, both writing '{}'.",
                 path.display()
             );
         }

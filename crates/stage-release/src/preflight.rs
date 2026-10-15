@@ -261,7 +261,7 @@ fn existing_release_check(
         Err(e) => {
             return indeterminate_check(
                 strict,
-                format!("could not check {owner}/{repo} for an existing release {tag} ({e})"),
+                format!("could not check {owner}/{repo} for an existing release {tag} ({e:#})"),
             );
         }
     };

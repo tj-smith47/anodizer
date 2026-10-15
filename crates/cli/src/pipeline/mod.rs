@@ -221,7 +221,7 @@ impl Pipeline {
             if name == "release"
                 && let Err(e) = write_pre_release_metadata(ctx)
             {
-                log.warn(&format!("failed to write pre-release metadata: {}", e));
+                log.warn(&format!("failed to write pre-release metadata: {:#}", e));
             }
 
             // One collapsible section per stage: `::group::<name>` under
@@ -272,7 +272,7 @@ impl Pipeline {
                 Err(e) => {
                     // The message names the failing stage; the section header
                     // already scopes it inside `::group::<name>`.
-                    log.error(&format!("{name} failed: {e}"));
+                    log.error(&format!("{name} failed: {e:#}"));
                     return Err(e);
                 }
             }

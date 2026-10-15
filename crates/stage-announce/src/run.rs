@@ -350,7 +350,7 @@ pub fn emit_summary(ctx: &mut Context) {
                 "preserved existing {} (this run carries no publisher results)",
                 path.display()
             )),
-            Err(err) => log.warn(&format!("failed to write {}: {err}", path.display())),
+            Err(err) => log.warn(&format!("failed to write {}: {err:#}", path.display())),
         }
         // The blob, snapcraft-publish and release stages record rows whether
         // or not the publish stage runs, and `anodizer tag rollback` reads

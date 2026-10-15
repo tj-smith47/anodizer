@@ -122,7 +122,7 @@ pub(super) fn build_archive_tuples(
                 Ok(h) => h,
                 Err(e) => {
                     log.warn(&format!(
-                        "failed to convert SHA256 to nix base32 for {}: {}; using raw hex",
+                        "failed to convert SHA256 to nix base32 for {}: {:#}; using raw hex",
                         a.url, e
                     ));
                     a.sha256.clone()

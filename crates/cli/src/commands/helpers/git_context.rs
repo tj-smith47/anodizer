@@ -87,7 +87,7 @@ fn newest_tag_across_crates(
         ) {
             Ok(found) => found,
             Err(e) => {
-                log.warn(&format!("error finding tags matching template: {e}"));
+                log.warn(&format!("error finding tags matching template: {e:#}"));
                 continue;
             }
         };
@@ -214,7 +214,7 @@ pub fn resolve_git_context(
                 ) {
                     Ok(found) => found,
                     Err(e) => {
-                        log.warn(&format!("error finding tags matching template: {e}"));
+                        log.warn(&format!("error finding tags matching template: {e:#}"));
                         None
                     }
                 }
@@ -350,7 +350,7 @@ pub fn resolve_git_context(
                 };
                 if let Some(mode) = lenient_mode {
                     log.warn(&format!(
-                        "could not detect git info in {mode} mode, using defaults: {e}"
+                        "could not detect git info in {mode} mode, using defaults: {e:#}"
                     ));
                     ctx.git_info = Some(git::GitInfo {
                         tag: tag.clone(),
@@ -378,7 +378,7 @@ pub fn resolve_git_context(
                     });
                     ctx.populate_git_vars();
                 } else {
-                    return Err(anyhow::anyhow!("could not detect git info: {e}"));
+                    return Err(anyhow::anyhow!("could not detect git info: {e:#}"));
                 }
             }
         }

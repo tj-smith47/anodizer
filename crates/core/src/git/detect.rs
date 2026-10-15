@@ -182,7 +182,7 @@ pub fn detect_git_info_in(cwd: &Path, tag: &str, skip_validate: bool) -> Result<
             // (from `git_output_in`), so a second "failed" lead-in would
             // double up; render the wrapped error verbatim with a trailing
             // note about the empty fallback.
-            tracing::warn!("git remote URL detection: {e}; remote_url left empty");
+            tracing::warn!("git remote URL detection: {e:#}; remote_url left empty");
             String::new()
         }
     };

@@ -261,7 +261,7 @@ pub(crate) fn probe_package_existence(
         Ok(c) => c,
         Err(e) => {
             log.warn(&format!(
-                "npm: could not build HTTP client to probe '{}' existence ({}); \
+                "npm: could not build HTTP client to probe '{}' existence ({:#}); \
                  treating existence as unknown",
                 name, e
             ));
@@ -311,7 +311,7 @@ pub(crate) fn probe_dist_tag_latest(
         Ok(c) => c,
         Err(e) => {
             log.warn(&format!(
-                "npm: could not build HTTP client to probe '{}' latest dist-tag ({}); \
+                "npm: could not build HTTP client to probe '{}' latest dist-tag ({:#}); \
                  leaving the configured tag unguarded",
                 name, e
             ));

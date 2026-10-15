@@ -502,7 +502,7 @@ pub(super) fn check_target_variant_calls(config: &Config, errors: &mut Vec<Strin
         match value {
             serde_json::Value::String(text) => {
                 if let Err(e) = anodizer_core::template::check_target_variant_calls(text) {
-                    errors.push(format!("{path}: {e}"));
+                    errors.push(format!("{path}: {e:#}"));
                 }
             }
             serde_json::Value::Array(items) => {

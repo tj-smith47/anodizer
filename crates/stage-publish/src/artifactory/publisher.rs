@@ -176,7 +176,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             Ok(c) => c,
             Err(e) => {
                 log.warn(&format!(
-                    "artifactory rollback failed to build HTTP client: {}; manual cleanup required",
+                    "artifactory rollback failed to build HTTP client: {:#}; manual cleanup required",
                     e
                 ));
                 return Ok(());

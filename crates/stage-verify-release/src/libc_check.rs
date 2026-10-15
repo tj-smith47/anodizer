@@ -25,7 +25,7 @@ pub(crate) fn check_one_package_libc(
         }
         Err(e) => {
             issues.push(format!(
-                "could not read {} of crate '{crate_name}' for the libc check: {e}",
+                "could not read {} of crate '{crate_name}' for the libc check: {e:#}",
                 pkg_path.display()
             ));
             return true;
@@ -54,7 +54,7 @@ pub(crate) fn check_one_package_libc(
         }
         Err(e) => {
             issues.push(format!(
-                "libc check failed for {} of crate '{crate_name}': {e}",
+                "libc check failed for {} of crate '{crate_name}': {e:#}",
                 pkg_path.display()
             ));
         }

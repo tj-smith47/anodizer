@@ -134,7 +134,7 @@ pub(crate) fn apply_nightly_template_vars(
             crate_cfg.release_tag_override(),
         ) {
             Ok(tag) => ctx.template_vars_mut().set("Tag", &tag),
-            Err(e) => log.verbose(&format!("nightly tag not resolvable yet: {e}")),
+            Err(e) => log.verbose(&format!("nightly tag not resolvable yet: {e:#}")),
         }
     }
 

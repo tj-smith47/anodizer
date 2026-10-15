@@ -169,9 +169,13 @@ impl Context {
             Ok(rendered) => Ok(rendered),
             Err(e) => {
                 if self.options.strict {
-                    anyhow::bail!("{}: failed to render template: {} (strict mode)", label, e);
+                    anyhow::bail!(
+                        "{}: failed to render template: {:#} (strict mode)",
+                        label,
+                        e
+                    );
                 }
-                log.warn(&format!("failed to render template for {}: {}", label, e));
+                log.warn(&format!("failed to render template for {}: {:#}", label, e));
                 Ok(template.to_string())
             }
         }

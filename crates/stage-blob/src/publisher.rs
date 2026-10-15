@@ -354,7 +354,7 @@ fn rollback_via_object_store(
             Ok(p) => p,
             Err(e) => {
                 log.warn(&format!(
-                    "blob rollback skipped {}://{} — unknown provider in evidence: {}",
+                    "blob rollback skipped {}://{} — unknown provider in evidence: {:#}",
                     provider_str, bucket, e
                 ));
                 failed += group_targets.len();

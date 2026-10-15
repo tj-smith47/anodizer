@@ -58,7 +58,7 @@ pub(super) fn delete_tags(
             match git::delete_remote_tag_in(cwd, tag) {
                 Ok(()) => log.status(&format!("deleted remote tag {tag}")),
                 Err(e) => log.warn(&format!(
-                    "remote tag delete failed for {tag}: {e} (continuing)"
+                    "remote tag delete failed for {tag}: {e:#} (continuing)"
                 )),
             }
         } else {
@@ -67,7 +67,7 @@ pub(super) fn delete_tags(
         match git::delete_local_tag_in(cwd, tag) {
             Ok(()) => log.status(&format!("deleted local tag {tag}")),
             Err(e) => log.warn(&format!(
-                "local tag delete failed for {tag}: {e} (continuing)"
+                "local tag delete failed for {tag}: {e:#} (continuing)"
             )),
         }
     }

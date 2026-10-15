@@ -158,7 +158,7 @@ pub fn commit_author_login_with_binary(
             .map(str::to_string),
         Err(e) => {
             tracing::debug!(
-                "commit_author_login: lookup for {} failed (keeping name-based rendering): {}",
+                "commit_author_login: lookup for {} failed (keeping name-based rendering): {:#}",
                 email,
                 e
             );

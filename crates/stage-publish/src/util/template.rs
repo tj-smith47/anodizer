@@ -217,10 +217,10 @@ pub(crate) fn render_or_warn_with_vars(
         Ok(rendered) => Ok(rendered),
         Err(e) => {
             if is_strict {
-                bail!("failed to render {field} template {raw:?}: {e}");
+                bail!("failed to render {field} template {raw:?}: {e:#}");
             }
             log.warn(&format!(
-                "failed to render {field} template {raw:?}: {e}; \
+                "failed to render {field} template {raw:?}: {e:#}; \
                  falling back to raw value"
             ));
             Ok(raw.to_string())

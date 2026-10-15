@@ -204,7 +204,7 @@ pub(crate) fn build_nfpm_job(
         match anodizer_core::util::parse_mod_timestamp(&rendered_mtime) {
             Ok(mt) => (Some(mt), Some(rendered_mtime)),
             Err(e) => {
-                log.warn(&format!("invalid nfpm mtime '{rendered_mtime}': {e}"));
+                log.warn(&format!("invalid nfpm mtime '{rendered_mtime}': {e:#}"));
                 (None, None)
             }
         }

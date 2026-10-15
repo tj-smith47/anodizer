@@ -87,7 +87,7 @@ pub fn is_git_repo_in(cwd: &Path) -> bool {
     match git_output_in(cwd, &["rev-parse", "--git-dir"]) {
         Ok(_) => true,
         Err(e) => {
-            tracing::warn!("git repository check failed: {e}");
+            tracing::warn!("git repository check failed: {e:#}");
             false
         }
     }

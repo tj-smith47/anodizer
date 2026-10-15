@@ -60,10 +60,10 @@ pub(crate) fn render_commit_msg_with_prev(
         Ok(rendered) => Ok(rendered),
         Err(e) => {
             if is_strict {
-                anyhow::bail!("failed to render {kind}.commit_msg_template {tmpl:?}: {e}");
+                anyhow::bail!("failed to render {kind}.commit_msg_template {tmpl:?}: {e:#}");
             }
             log.warn(&format!(
-                "failed to render {kind}.commit_msg_template {tmpl:?}: {e}; \
+                "failed to render {kind}.commit_msg_template {tmpl:?}: {e:#}; \
                  falling back to default commit message"
             ));
             Ok(format!("{} update for {} version {}", kind, name, version))

@@ -74,7 +74,7 @@ pub(super) fn probe_remote_all_noop(
             // Never abort the release on a probe failure; fall through to the
             // clone, which is the source of truth.
             log.status(&format!(
-                "schemastore pre-clone catalog probe skipped ({e}); proceeding to clone"
+                "schemastore pre-clone catalog probe skipped ({e:#}); proceeding to clone"
             ));
             false
         }

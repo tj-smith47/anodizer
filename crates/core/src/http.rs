@@ -1421,7 +1421,7 @@ mod tests {
     /// `while let` pattern, a `for` pattern, a closure parameter (a `|`
     /// where a closure can open: after `(`, `[`, `,`, `=`, `{`, `&`, `;`,
     /// `:` (a struct field), `>` (a match arm's `=>`), `move`, `return`,
-    /// `break` or `async`, so a match alternation or a bitwise or is not
+    /// `break` (labeled or not) or `async`, so a match alternation or a bitwise or is not
     /// one; a `|` right after a closure's parameter list opens the
     /// parameters of the closure that is its body, as in `|_| |d| …` or
     /// `|| |d| …`) or a
@@ -1444,7 +1444,7 @@ mod tests {
             (r"\b(?:if|while)\s+let\s+([^=;]*)=", Scope::NextBlock),
             (r"\bfor\s+([^;{]*?)\s+in\b", Scope::NextBlock),
             (
-                r"(?:[(\[,={&;:>]|\bmove|\breturn|\bbreak|\basync)\s*((?:\|[^|]*\|\s*)+)",
+                r"(?:[(\[,={&;:>]|\bmove|\breturn|\bbreak(?:\s+'\w+)?|\basync)\s*((?:\|[^|]*\|\s*)+)",
                 Scope::Expression,
             ),
             (r"([^;{}=]*)=>", Scope::Arm),
@@ -2093,12 +2093,19 @@ mod tests {
     /// `blocking::get(` call in a file that imports `reqwest::blocking`
     /// (`use reqwest::blocking;`, `use reqwest::{blocking, …}`,
     /// `use reqwest::blocking::{self}`, nested or not), a `<b>::get(` call
-    /// after `use reqwest::blocking as <b>`, and a `<r>::get(` or
-    /// `<r>::blocking::get(` call after `use reqwest as <r>` or
-    /// `extern crate reqwest as <r>`. A path may start with `::`. Comments
-    /// are left out first, so a word in a comment inside a `use` list is not
-    /// an import.
-    fn client_aliases(code: &str) -> Vec<usize> {
+    /// after `use reqwest::blocking as <b>` or a `self as <b>` in a
+    /// `reqwest::blocking::{…}` list, and a `<r>::get(` or
+    /// `<r>::blocking::get(` call after `use reqwest as <r>`, a
+    /// `self as <r>` in a `reqwest::{…}` list, `extern crate reqwest as <r>`
+    /// in the file, or a crate alias in `crate_aliases`. A path may start
+    /// with `::`. Comments are left out first, so a word in a comment inside
+    /// a `use` list is not an import.
+    ///
+    /// The `use` names are read per file, which covers every function of
+    /// the file. An `extern crate … as <r>` puts `<r>` in every module of
+    /// its crate, so the caller hands the crate root's aliases
+    /// ([`extern_crate_aliases`]) to every file of that crate.
+    fn client_aliases(code: &str, crate_aliases: &[String]) -> Vec<usize> {
         use crate::test_helpers::test_sources::cached_regex;
         let code = &without_comments(code);
         let mut found: Vec<usize> = [
@@ -2110,26 +2117,20 @@ mod tests {
         .flat_map(|pattern| cached_regex(pattern.to_string()).find_iter(code))
         .map(|found| found.start())
         .collect();
-        let names = |pattern: &str| -> Vec<String> {
-            cached_regex(pattern.to_string())
-                .captures_iter(code)
-                .filter_map(|c| c.get(1).map(|name| name.as_str().to_string()))
-                .collect()
-        };
-        let mut calls: Vec<String> =
-            names(r"\buse\s+(?:::)?reqwest::[^;]*?\bblocking\s+as\s+(\w+)")
-                .into_iter()
-                .map(|module| format!("{module}::get("))
-                .collect();
-        if cached_regex(
-            r"\buse\s+(?:::)?reqwest::[^;]*?\bblocking\s*(?:[,};]|::\s*\{\s*self\s*[,}])"
-                .to_string(),
-        )
-        .is_match(code)
-        {
-            calls.push("blocking::get(".to_string());
+        let mut calls = Vec::new();
+        let mut krates: Vec<String> = extern_crate_aliases(code);
+        krates.extend(crate_aliases.iter().cloned());
+        for (path, alias) in use_paths(code) {
+            match (path.as_slice(), alias) {
+                ([reqwest, blocking], alias) if reqwest == "reqwest" && blocking == "blocking" => {
+                    let module = alias.unwrap_or_else(|| "blocking".to_string());
+                    calls.push(format!("{module}::get("));
+                }
+                ([reqwest], Some(alias)) if reqwest == "reqwest" => krates.push(alias),
+                _ => {}
+            }
         }
-        for krate in names(r"\b(?:use\s+(?:::)?|extern\s+crate\s+)reqwest\s+as\s+(\w+)") {
+        for krate in krates {
             calls.push(format!("{krate}::get("));
             calls.push(format!("{krate}::blocking::get("));
         }
@@ -2148,6 +2149,106 @@ mod tests {
         found.sort_unstable();
         found.dedup();
         found
+    }
+
+    /// The `<r>` of each `extern crate reqwest as <r>` in `code`.
+    fn extern_crate_aliases(code: &str) -> Vec<String> {
+        crate::test_helpers::test_sources::cached_regex(
+            r"\bextern\s+crate\s+reqwest\s+as\s+(\w+)".to_string(),
+        )
+        .captures_iter(&without_comments(code))
+        .filter_map(|c| c.get(1).map(|name| name.as_str().to_string()))
+        .collect()
+    }
+
+    /// Every path a `use` in `code` imports, with its `as` name: the use
+    /// tree flattened, so `use a::{b::{self as c}, d}` gives `a::b` as `c`
+    /// and `a::d`. A `self` in a list names the path the list sits under,
+    /// and a leading `::` is dropped.
+    fn use_paths(code: &str) -> Vec<(Vec<String>, Option<String>)> {
+        fn tree(
+            tokens: &[&str],
+            at: &mut usize,
+            mut prefix: Vec<String>,
+            out: &mut Vec<(Vec<String>, Option<String>)>,
+        ) {
+            while let Some(&token) = tokens.get(*at) {
+                *at += 1;
+                match token {
+                    "::" => {}
+                    "{" => {
+                        while tokens.get(*at).is_some_and(|t| *t != "}") {
+                            tree(tokens, at, prefix.clone(), out);
+                            if tokens.get(*at) == Some(&",") {
+                                *at += 1;
+                            }
+                        }
+                        *at += 1;
+                        return;
+                    }
+                    "*" => return,
+                    "," | "}" => {
+                        *at -= 1;
+                        out.push((prefix, None));
+                        return;
+                    }
+                    name => {
+                        if name != "self" {
+                            prefix.push(name.to_string());
+                        }
+                        match tokens.get(*at) {
+                            Some(&"::") => {}
+                            Some(&"as") => {
+                                let alias = tokens.get(*at + 1).map(|a| a.to_string());
+                                *at += 2;
+                                out.push((prefix, alias));
+                                return;
+                            }
+                            _ => {
+                                out.push((prefix, None));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let word = crate::test_helpers::test_sources::cached_regex(r"::|[{},*]|\w+".to_string());
+        let mut out = Vec::new();
+        for statement in
+            crate::test_helpers::test_sources::cached_regex(r"\buse\s+([^;]*);".to_string())
+                .captures_iter(code)
+        {
+            let tokens: Vec<&str> = word.find_iter(&statement[1]).map(|t| t.as_str()).collect();
+            tree(&tokens, &mut 0, Vec::new(), &mut out);
+        }
+        out
+    }
+
+    /// The `client_aliases` findings of `sources` (path, production text),
+    /// with each crate root's `extern crate reqwest as <r>` applied to every
+    /// file of the crate (`crates/<name>/`).
+    fn alias_findings(sources: &[(String, &str)]) -> Vec<String> {
+        let crate_of =
+            |path: &str| -> String { path.splitn(3, '/').take(2).collect::<Vec<_>>().join("/") };
+        let mut roots: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (path, text) in sources {
+            if path.ends_with("/src/lib.rs") || path.ends_with("/src/main.rs") {
+                roots
+                    .entry(crate_of(path))
+                    .or_default()
+                    .extend(extern_crate_aliases(text));
+            }
+        }
+        let mut findings = Vec::new();
+        for (path, text) in sources {
+            let inherited = roots.get(&crate_of(path)).map_or(&[][..], Vec::as_slice);
+            for at in client_aliases(text, inherited) {
+                findings.push(format!("{path}: an alias of a reqwest client type at {at}"));
+            }
+        }
+        findings
     }
 
     /// Every reqwest client in production has a request limit: it is built
@@ -2169,14 +2270,13 @@ mod tests {
         let mut unlimited = Vec::new();
         let mut limited = Vec::new();
         let mut policy = Vec::new();
+        let mut alias_sources = Vec::new();
         for source in production_corpus() {
             let path = relative(&source.path);
             if path.contains("/test_helpers/") || path.starts_with("crates/xtask/") {
                 continue;
             }
-            for at in client_aliases(&source.text) {
-                unlimited.push(format!("{path}: an alias of a reqwest client type at {at}"));
-            }
+            alias_sources.push((path.clone(), source.text.as_str()));
             for code in source.bodies.iter().chain(&source.items) {
                 let name = fn_name(code);
                 let code = without_comments(code);
@@ -2192,6 +2292,7 @@ mod tests {
                 }
             }
         }
+        unlimited.extend(alias_findings(&alias_sources));
         assert!(
             unlimited.is_empty(),
             "a reqwest client is built by `UPLOAD_POLICY.blocking_builder` or `async_builder` with \
@@ -2231,13 +2332,19 @@ mod tests {
             "use reqwest::blocking::{self};\nfn f() {\n    let r = blocking::get(url)?;\n}",
             "use reqwest::{blocking::{self, Client}};\nfn f() {\n    let r = blocking::get(url)?;\n}",
             "use reqwest::{\n    // the header type\n    blocking,\n};\nfn f() {\n    let r = blocking::get(url)?;\n}",
+            "use reqwest::{self as r};\nasync fn f() {\n    let x = r::get(url).await?;\n}",
+            "use reqwest::{self as r, header};\nasync fn f() {\n    let x = r::get(url).await?;\n}",
+            "use reqwest::{header::{self, HeaderMap}, self as r};\nasync fn f() {\n    let x = r::get(url).await?;\n}",
+            "use reqwest::blocking::{self as b};\nfn f() {\n    let r = b::get(url)?;\n}",
+            "use reqwest::{blocking::{self as b}};\nfn f() {\n    let r = b::get(url)?;\n}",
+            "use reqwest::blocking::{Client, self as b};\nfn f() {\n    let r = b::get(url)?;\n}",
         ] {
             assert_eq!(
                 client_builds(code)
                     .iter()
                     .filter(|(_, limited)| !limited)
                     .count()
-                    + client_aliases(code).len(),
+                    + client_aliases(code, &[]).len(),
                 1,
                 "{code}"
             );
@@ -2261,13 +2368,31 @@ mod tests {
             "use reqwest::{blocking::Client, header};\nfn f() {\n    let r = blocking::get(url);\n}",
             "use reqwest::blocking::{Client};\nfn f() {\n    let r = blocking::get(url);\n}",
             "use reqwest::{\n    // get the header type\n    header,\n};\nfn f() {\n    let v = map.get(key);\n}",
+            "use reqwest::{header::{self as h}};\nfn f() {\n    let v = h::get(key);\n}",
+            "use reqwest::{self as r};\nfn f() {\n    let v = cache::r::get(key);\n}",
+            "use reqwest::{self};\nfn f() {\n    let v = r::get(key);\n}",
         ] {
             assert!(
                 client_builds(code).iter().all(|(_, limited)| *limited)
-                    && client_aliases(code).is_empty(),
+                    && client_aliases(code, &[]).is_empty(),
                 "{code}"
             );
         }
+        let call = "async fn f() {\n    let v = r::get(url).await?;\n}";
+        let sources = [
+            (
+                "crates/x/src/lib.rs".to_string(),
+                "extern crate reqwest as r;\nmod a;",
+            ),
+            ("crates/x/src/a.rs".to_string(), call),
+            ("crates/y/src/b.rs".to_string(), call),
+        ];
+        let findings = alias_findings(&sources);
+        assert_eq!(findings.len(), 1, "{findings:#?}");
+        assert!(
+            findings[0].starts_with("crates/x/src/a.rs:"),
+            "the crate root's extern crate alias reaches its other files only: {findings:#?}"
+        );
     }
 
     #[test]
@@ -2376,6 +2501,7 @@ mod tests {
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(|_| |d| client.put(url).timeout(d).body(data).send());\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(|| |d| client.put(url).timeout(d).body(data).send());\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    let f = loop { break |d| client.put(url).timeout(d).body(data).send(); };\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let f = 'a: loop { break 'a |d| client.put(url).timeout(d).body(data).send(); };\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, unbounded),

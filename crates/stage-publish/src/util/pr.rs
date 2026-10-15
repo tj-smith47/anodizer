@@ -91,7 +91,7 @@ fn sync_fork(
         GIT_FETCH_UPSTREAM_TIMEOUT,
     ) {
         log.warn(&format!(
-            "failed to fetch upstream for {label} fork sync; continuing without sync: {e}"
+            "failed to fetch upstream for {label} fork sync; continuing without sync: {e:#}"
         ));
         return;
     }
@@ -104,7 +104,7 @@ fn sync_fork(
         &format!("{label}: git rebase upstream"),
     ) {
         log.warn(&format!(
-            "failed to rebase {label} fork onto upstream; aborting rebase and continuing: {e}"
+            "failed to rebase {label} fork onto upstream; aborting rebase and continuing: {e:#}"
         ));
         // Abort the failed rebase so the repo is in a clean state.
         let _ = run_git_in(
@@ -127,7 +127,7 @@ fn gh_is_available(log: &StageLogger) -> bool {
         anodizer_core::tool_detect::ToolProbe::Unavailable => false,
         anodizer_core::tool_detect::ToolProbe::ProbeFailed(e) => {
             log.warn(&format!(
-                "could not probe gh availability ({e}); falling back to the \
+                "could not probe gh availability ({e:#}); falling back to the \
                  token/API transport"
             ));
             false
@@ -313,7 +313,7 @@ fn create_pr_via_gh_cli(
                                 },
                             ) {
                                 log.warn(&format!(
-                                    "failed to force-push {label} PR branch (update_existing_pr=true): {e}"
+                                    "failed to force-push {label} PR branch (update_existing_pr=true): {e:#}"
                                 ));
                             } else {
                                 log.status(&pr_exists_update_status_message(label, head));
@@ -366,7 +366,7 @@ fn create_pr_via_gh_cli(
                         // into a `Failed` outcome so the report tells the truth
                         // (non-required publishers won't gate the release).
                         RetryStep::Fail(PrCreateFailure::Spawn(format!(
-                            "could not run gh to create the {label} PR: {e} -- you may need to create the PR manually"
+                            "could not run gh to create the {label} PR: {e:#} -- you may need to create the PR manually"
                         )))
                     }
                 }
@@ -446,7 +446,7 @@ fn create_pr_via_api_with_env<E: EnvSource + ?Sized>(
     let client = match anodizer_core::http::blocking_client(std::time::Duration::from_secs(30)) {
         Ok(c) => c,
         Err(e) => {
-            let msg = format!("failed to build HTTP client for {label}: {e}");
+            let msg = format!("failed to build HTTP client for {label}: {e:#}");
             log.warn(&msg);
             // Silent-fail = dispatch records Succeeded; return Failed instead.
             return PrSubmission::failed(msg);
@@ -749,7 +749,7 @@ pub(crate) fn maybe_submit_pr_with_env<E: EnvSource + ?Sized>(
             },
         ) {
             log.warn(&format!(
-                "failed to force-push {label} fork after rebase; PR may have conflicts: {e}"
+                "failed to force-push {label} fork after rebase; PR may have conflicts: {e:#}"
             ));
         }
     }

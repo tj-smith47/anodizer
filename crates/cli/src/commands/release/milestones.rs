@@ -1839,21 +1839,96 @@ mod tests {
         );
     }
 
-    /// A failed client build is not kept: the next milestone builds again.
-    /// The first milestone warns with the build error and the second, whose
-    /// build succeeds, closes.
+    /// The list GET and close PUT answers for each of `names`, in order.
+    fn closing_answers(names: &[&str]) -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .enumerate()
+            .flat_map(|(i, name)| {
+                let list = format!("[{{\"id\":{},\"title\":\"{name}\"}}]", 40 + i);
+                [
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{list}",
+                        list.len()
+                    ),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{\"state\":\"closed\"}".to_string(),
+                ]
+            })
+            .map(String::into_bytes)
+            .collect()
+    }
+
+    /// `gitlab_close`'s `v1.0.0` milestone followed by one per extra name.
+    fn gitlab_close_named(api: String, extra: &[&str]) -> (Context, Vec<MilestoneConfig>) {
+        let (ctx, mut milestones) = gitlab_close(api, false, fast_retry());
+        for name in extra {
+            milestones.push(MilestoneConfig {
+                name_template: Some((*name).into()),
+                ..milestones[0].clone()
+            });
+        }
+        (ctx, milestones)
+    }
+
+    /// One runtime and client serve every close of the run: two milestones
+    /// that both close build the client once.
+    #[test]
+    fn two_closed_milestones_build_the_client_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (addr, calls) =
+            anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_bytes(
+                closing_answers(&["v1.0.0", "v2.0.0"]),
+            );
+        let (mut ctx, milestones) = gitlab_close_named(format!("http://{addr}"), &["v2.0.0"]);
+        let builds = AtomicUsize::new(0);
+        let counting = || -> Result<reqwest::Client> {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Ok(milestone_client())
+        };
+        let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+            "milestone",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        close_milestones_with(&milestones, &mut ctx, false, &log, &counting)
+            .expect("both milestones close");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            1,
+            "the client is built once per run"
+        );
+        assert!(
+            capture.warn_messages().is_empty(),
+            "{:#?}",
+            capture.warn_messages()
+        );
+        for name in ["v1.0.0", "v2.0.0"] {
+            let closed = format!("milestone '{name}' closed");
+            assert!(
+                capture.all_messages().iter().any(|(_, m)| *m == closed),
+                "{:#?}",
+                capture.all_messages()
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "a list GET + close PUT per milestone"
+        );
+    }
+
+    /// A failed client build is not kept: the next milestone builds again,
+    /// and the client that build gives is kept for the milestone after it.
+    /// The first milestone warns with the build error and the other two
+    /// close.
     #[test]
     fn a_failed_client_build_is_tried_again_on_the_next_milestone() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let (addr, calls) = spawn_oneshot_http_responder(vec![
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\r\n[{\"id\":42,\"title\":\"v2.0.0\"}]",
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{\"state\":\"closed\"}",
-        ]);
-        let (mut ctx, mut milestones) = gitlab_close(format!("http://{addr}"), false, fast_retry());
-        milestones.push(MilestoneConfig {
-            name_template: Some("v2.0.0".into()),
-            ..milestones[0].clone()
-        });
+        let (addr, calls) =
+            anodizer_core::test_helpers::responder::spawn_oneshot_http_responder_bytes(
+                closing_answers(&["v2.0.0", "v3.0.0"]),
+            );
+        let (mut ctx, milestones) =
+            gitlab_close_named(format!("http://{addr}"), &["v2.0.0", "v3.0.0"]);
         let builds = AtomicUsize::new(0);
         let fails_once = || -> Result<reqwest::Client> {
             if builds.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -1876,15 +1951,19 @@ mod tests {
             "unexpected warning: {}",
             warnings[0]
         );
-        assert!(
-            capture
-                .all_messages()
-                .iter()
-                .any(|(_, m)| m == "milestone 'v2.0.0' closed"),
-            "{:#?}",
-            capture.all_messages()
+        for name in ["v2.0.0", "v3.0.0"] {
+            let closed = format!("milestone '{name}' closed");
+            assert!(
+                capture.all_messages().iter().any(|(_, m)| *m == closed),
+                "{:#?}",
+                capture.all_messages()
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "a list GET + close PUT per closed milestone"
         );
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "list GET + close PUT");
     }
 
     #[test]

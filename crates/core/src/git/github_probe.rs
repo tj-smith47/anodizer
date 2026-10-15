@@ -194,7 +194,7 @@ pub fn github_repo_push_check(
             return indeterminate_check(
                 strict,
                 format!(
-                    "could not probe {owner}/{repo} write access ({e}); verify the repo and token manually"
+                    "could not probe {owner}/{repo} write access ({e:#}); verify the repo and token manually"
                 ),
             );
         }
@@ -346,7 +346,7 @@ pub fn repo_probe(
                 }
             }
             Err(e) => {
-                let msg = format!("network failure: {e}");
+                let msg = format!("network failure: {e:#}");
                 if is_retriable(&e) {
                     Err(ControlFlow::Continue(RepoProbe::Inconclusive(msg)))
                 } else {

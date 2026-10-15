@@ -290,7 +290,7 @@ pub(super) fn render_msi_extensions(
             }
             Err(e) => {
                 log.warn(&format!(
-                    "failed to render extension template '{}': {}",
+                    "failed to render extension template '{}': {:#}",
                     ext_tmpl, e
                 ));
                 None

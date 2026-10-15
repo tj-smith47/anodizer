@@ -377,7 +377,7 @@ impl anodizer_core::Publisher for IruPublisher {
             Ok(c) => c,
             Err(e) => {
                 return Ok(PreflightCheck::Warning(format!(
-                    "{label}: could not build HTTP client for preflight ({e})"
+                    "{label}: could not build HTTP client for preflight ({e:#})"
                 )));
             }
         };

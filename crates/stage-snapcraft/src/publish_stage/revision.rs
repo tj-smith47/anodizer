@@ -120,7 +120,7 @@ pub(crate) fn revision_missing_channels(
             // falsely skip; a real auth/network fault appears again (bounded) from
             // the upload itself.
             log.debug(&format!(
-                "snapcraft list-revisions for '{}' could not run ({}); proceeding with upload",
+                "snapcraft list-revisions for '{}' could not run ({:#}); proceeding with upload",
                 snap_name, e
             ));
             return None;

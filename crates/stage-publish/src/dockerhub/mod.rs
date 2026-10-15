@@ -866,7 +866,7 @@ impl anodizer_core::Publisher for DockerhubPublisher {
                     acc = merge(
                         acc,
                         PreflightCheck::Warning(format!(
-                            "dockerhub: could not build HTTP client for preflight ({e})"
+                            "dockerhub: could not build HTTP client for preflight ({e:#})"
                         )),
                     );
                     continue;

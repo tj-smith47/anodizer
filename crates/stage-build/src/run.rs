@@ -503,7 +503,7 @@ fn plan_build_jobs(
                 // Render binary name with per-target template vars available
                 let binary_name = ctx.render_template(binary_name_raw).unwrap_or_else(|e| {
                     log.warn(&format!(
-                        "failed to render binary template '{}': {}, using raw value",
+                        "failed to render binary template '{}': {:#}, using raw value",
                         binary_name_raw, e
                     ));
                     binary_name_raw.to_string()
@@ -633,7 +633,7 @@ fn plan_build_jobs(
                     let v = &target_env[k];
                     let rendered_val = ctx.render_template(v).unwrap_or_else(|e| {
                         log.warn(&format!(
-                            "failed to render env value for '{}': {}, using raw value",
+                            "failed to render env value for '{}': {:#}, using raw value",
                             k, e
                         ));
                         v.clone()
@@ -659,7 +659,7 @@ fn plan_build_jobs(
                         for (k, v) in &parsed {
                             let rendered_val = ctx.render_template(v).unwrap_or_else(|e| {
                                 log.warn(&format!(
-                                    "failed to render override env value for '{}': {}, using raw value",
+                                    "failed to render override env value for '{}': {:#}, using raw value",
                                     k, e
                                 ));
                                 v.clone()

@@ -611,7 +611,7 @@ fn probe_choco_key(
     };
     let client = match anodizer_core::http::blocking_client(CHOCO_PROBE_TIMEOUT) {
         Ok(c) => c,
-        Err(e) => return ChocoKeyProbe::Unreachable(format!("could not build HTTP client: {e}")),
+        Err(e) => return ChocoKeyProbe::Unreachable(format!("could not build HTTP client: {e:#}")),
     };
     let key = api_key.to_string();
     let result = retry_http_blocking_best_effort_deadline(
@@ -637,7 +637,7 @@ fn probe_choco_key(
         Ok(_) => ChocoKeyProbe::Valid,
         Err(err) => match http_status(&err) {
             401 | 403 => ChocoKeyProbe::Rejected,
-            0 => ChocoKeyProbe::Unreachable(format!("network failure: {err}")),
+            0 => ChocoKeyProbe::Unreachable(format!("network failure: {err:#}")),
             other => ChocoKeyProbe::Ambiguous(format!("unexpected HTTP {other}")),
         },
     }

@@ -333,7 +333,7 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     // path — the operator loses replay; the release is unaffected.
     if let Err(e) = rollback::validate_run_id(&run_id) {
         log.warn(&format!(
-            "skipped run-report write — derived run_id '{}' failed validation: {}",
+            "skipped run-report write — derived run_id '{}' failed validation: {:#}",
             run_id, e,
         ));
         return;

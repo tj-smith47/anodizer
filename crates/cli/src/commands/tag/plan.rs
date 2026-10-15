@@ -179,7 +179,7 @@ pub(crate) fn plan_next_version(
                 Ok(names) => Some(names.into_iter().collect()),
                 Err(e) => {
                     log.verbose(&format!(
-                        "could not list tags on remote '{remote}' ({e}); the plan reads \
+                        "could not list tags on remote '{remote}' ({e:#}); the plan reads \
                          local tags, so a tag deleted on the remote may still count"
                     ));
                     None

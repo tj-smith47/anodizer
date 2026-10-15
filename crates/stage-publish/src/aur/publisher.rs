@@ -544,7 +544,7 @@ pub(crate) fn aur_ssh_auth_preflight(
             &format!("preflight: {publisher} ssh"),
             &log,
         ) {
-            log.verbose(&format!("{publisher} ssh auth probe failed: {e}"));
+            log.verbose(&format!("{publisher} ssh auth probe failed: {e:#}"));
             acc = crate::publisher_preflight::merge(
                 acc,
                 anodizer_core::PreflightCheck::Warning(format!(

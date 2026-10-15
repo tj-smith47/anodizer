@@ -230,7 +230,7 @@ pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, l
             // changelog range spanning two tracks.
             ctx.template_vars_mut().unset("PreviousTag");
             log.verbose(&format!(
-                "previous-tag lookup for crate '{}' failed: {e}",
+                "previous-tag lookup for crate '{}' failed: {e:#}",
                 crate_cfg.name
             ));
         }

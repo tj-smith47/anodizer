@@ -429,7 +429,7 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                     acc = merge(
                         acc,
                         PreflightCheck::Warning(format!(
-                            "cloudsmith: could not build HTTP client for preflight ({e})"
+                            "cloudsmith: could not build HTTP client for preflight ({e:#})"
                         )),
                     );
                     continue;

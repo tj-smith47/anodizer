@@ -237,7 +237,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 Ok(names) => Some(names.into_iter().collect()),
                 Err(e) => {
                     log.warn(&format!(
-                        "could not list tags on remote '{remote}' ({e}); previous-tag \
+                        "could not list tags on remote '{remote}' ({e:#}); previous-tag \
                          resolution is falling back to LOCAL tags — a local tag that was \
                          deleted on the remote may resolve the wrong next version"
                     ));

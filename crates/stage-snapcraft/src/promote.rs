@@ -399,7 +399,7 @@ pub fn preflight() -> Result<()> {
         // auth fault honestly.
         Err(e) => {
             log.debug(&format!(
-                "snapcraft whoami credential probe could not run ({e}); proceeding"
+                "snapcraft whoami credential probe could not run ({e:#}); proceeding"
             ));
             Ok(())
         }

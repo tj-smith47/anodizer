@@ -630,7 +630,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             Ok(c) => c,
             Err(e) => {
                 log.warn(&format!(
-                    "uploads rollback failed to build HTTP client: {}; manual cleanup required",
+                    "uploads rollback failed to build HTTP client: {:#}; manual cleanup required",
                     e
                 ));
                 return Ok(());

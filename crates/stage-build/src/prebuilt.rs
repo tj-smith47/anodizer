@@ -140,7 +140,7 @@ pub(crate) fn plan_prebuilt_build(
         );
         let binary_name = ctx.render_template(&binary_field).unwrap_or_else(|e| {
             log.warn(&format!(
-                "failed to render binary template '{}': {}, using raw value",
+                "failed to render binary template '{}': {:#}, using raw value",
                 binary_field, e
             ));
             binary_field.clone()

@@ -96,7 +96,7 @@ pub(crate) fn probe_token_auth(
 ) -> TokenAuth {
     let client = match blocking_client(PROBE_TIMEOUT) {
         Ok(c) => c,
-        Err(e) => return TokenAuth::Indeterminate(format!("could not build HTTP client: {e}")),
+        Err(e) => return TokenAuth::Indeterminate(format!("could not build HTTP client: {e:#}")),
     };
     let auth = authorization.to_string();
     let result = retry_http_blocking_best_effort_deadline(
@@ -127,7 +127,7 @@ pub(crate) fn probe_token_auth(
                     TokenAuth::Invalid
                 }
             }
-            0 => TokenAuth::Indeterminate(format!("network failure: {err}")),
+            0 => TokenAuth::Indeterminate(format!("network failure: {err:#}")),
             other => TokenAuth::Indeterminate(format!("unexpected HTTP {other}")),
         },
     }
@@ -336,7 +336,7 @@ pub(crate) fn classify_http_endpoint(
         Err(err) => match http_status(&err) {
             401 | 403 => EndpointStatus::AuthRejected,
             404 => EndpointStatus::NotFound,
-            0 => EndpointStatus::Unreachable(format!("{err}")),
+            0 => EndpointStatus::Unreachable(format!("{err:#}")),
             other => EndpointStatus::Indeterminate(format!("HTTP {other}")),
         },
     }
