@@ -16,8 +16,13 @@
 #      post-tag publish consumes), plus identical gpg/apk key `with:` inputs.
 #   3. Release trigger gate: ci.yml's RELEASE_BOOTSTRAP env equals the
 #      snapshot job's own if:.
-#   4. Release/nightly mutex: both concurrency groups are identical AND both
-#      set cancel-in-progress: false.
+#   4. Release/nightly mutex: the group release.yml's publishing runs fall
+#      back to renders the same name as nightly.yml's group, both set
+#      cancel-in-progress: false, AND release.yml sends the run on its own
+#      version-bump commit to a group of its own. Inside the shared group that
+#      run waits as the pending one while the release that pushed the bump
+#      publishes; the next nightly displaces it as cancelled, and the cancelled
+#      run turns the README Release badge red.
 #   5. CI-bootstrap artifact: every literal `from-artifact:` and the
 #      resolve-release-target default equal the producer's upload name, AND
 #      every literal `artifact-workflow:` names the producer workflow's own
@@ -152,11 +157,31 @@ else
 fi
 
 # --- 4. Release/nightly mutex ----------------------------------------------
+# A group is compared by the name it renders to: `${{ github.repository }}`
+# and `format('…{0}…', github.repository)` are both written as <repo>.
+render_group() {
+    local g="$1" re_fmt re_var
+    re_fmt="format\('([^'{]*)\{0\}([^']*)',[[:space:]]*github\.repository\)[[:space:]]*\}\}$"
+    re_var='^(.*)\$\{\{[[:space:]]*github\.repository[[:space:]]*\}\}(.*)$'
+    if [[ "$g" =~ \|\|[[:space:]]*$re_fmt ]]; then
+        printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    elif [[ "$g" =~ $re_var ]]; then
+        printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    else
+        printf '%s' "$g"
+    fi
+}
 rel_grp=$(yqr -r '.concurrency.group' "$REL")
 ngt_grp=$(yqr -r '.concurrency.group' "$NIGHTLY")
-if [[ "$rel_grp" != "$ngt_grp" ]]; then
-    fail "mutex drift: release concurrency group [${rel_grp}] != nightly [${ngt_grp}] — the serialization stops locking."
+rel_shared=$(render_group "$rel_grp")
+ngt_shared=$(render_group "$ngt_grp")
+if [[ "$rel_shared" != "$ngt_shared" ]]; then
+    fail "mutex drift: release concurrency group [${rel_grp}] falls back to [${rel_shared}], nightly [${ngt_grp}] renders [${ngt_shared}] — the serialization stops locking."
 fi
+case "$rel_grp" in
+    *"startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')"*"github.run_id"*"||"*) ;;
+    *) fail "bump-commit displacement: release concurrency group [${rel_grp}] puts the run on the version-bump commit in the shared group. That run waits there as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red. Send it to a group of its own keyed on github.run_id." ;;
+esac
 rel_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$REL")
 ngt_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$NIGHTLY")
 if [[ "$rel_cip" != "false" || "$ngt_cip" != "false" ]]; then

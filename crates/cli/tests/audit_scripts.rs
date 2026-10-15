@@ -2754,6 +2754,59 @@ fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
     );
 }
 
+/// release.yml and nightly.yml share one concurrency group so a nightly
+/// publish never runs beside a release. The run CI starts for the version-bump
+/// commit goes to a group of its own: inside the shared one it waits as the
+/// pending run, a nightly cancels it, and the cancelled run turns the README
+/// Release badge red. The audit holds both halves.
+#[test]
+fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
+    if Command::new("yq").arg("--version").output().is_err() {
+        eprintln!("yq not on PATH; skipping");
+        return;
+    }
+    let root = lockstep_root();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 0, "the unaltered copy must pass:\n{output}");
+
+    let nightly = root.path().join(".github/workflows/nightly.yml");
+    let original_nightly = std::fs::read_to_string(&nightly).unwrap();
+    let shared = "group: release-${{ github.repository }}";
+    assert!(
+        original_nightly.contains(shared),
+        "nightly.yml no longer spells {shared}"
+    );
+    std::fs::write(
+        &nightly,
+        original_nightly.replace(shared, "group: nightly-${{ github.repository }}"),
+    )
+    .unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("mutex drift"), "{output}");
+    assert!(!output.contains("bump-commit displacement"), "{output}");
+    std::fs::write(&nightly, &original_nightly).unwrap();
+
+    let release = root.path().join(".github/workflows/release.yml");
+    let text = std::fs::read_to_string(&release).unwrap();
+    let start = text
+        .find("  group: >-\n")
+        .expect("release.yml folded group");
+    let end = start
+        + text[start..]
+            .find("  cancel-in-progress:")
+            .expect("cancel-in-progress after the group");
+    let reverted = format!("{}  {shared}\n{}", &text[..start], &text[end..]);
+    std::fs::write(&release, reverted).unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 1, "{output}");
+    assert!(
+        output.contains("bump-commit displacement"),
+        "a release group without the bump-commit branch must be reported:\n{output}"
+    );
+    assert!(!output.contains("mutex drift"), "{output}");
+}
+
 /// `.gitignore` ignores `.claude/scripts/*` and re-includes scripts one by
 /// one, so a script the Taskfile runs is absent from a fresh clone until
 /// somebody adds its line. Three audit scripts wired into `task lint` and

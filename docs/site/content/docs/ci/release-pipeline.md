@@ -120,6 +120,8 @@ The tag job runs `anodizer tag --push --changelog`: it scans the commit range si
 
 The `tagged` output gates everything downstream: `'false'` (a chore/docs/ci-only or `#none` range) skips the rest of the pipeline. `head-sha` is the commit the tag points at — check **that** out in later jobs so the tree matches the tag. The consumer-level bump model is summarized [below](#the-version-bump-model-consumer-level); the full precedence table is in [Auto-Tagging](@/docs/advanced/auto-tagging.md).
 
+The pushed bump commit runs CI again, and CI's completion starts one more Release run, whose jobs are gated off by its `chore(release): bump` subject. anodizer's own `release.yml` gives that run a concurrency group of its own (`release-bump-<run id>`) and a one-step job that reports success. Inside the shared `release-<repo>` group it would wait as the pending run behind the release still publishing, and GitHub keeps one pending run per group, so the next nightly would cancel it and the README Release badge would show the cancelled run.
+
 ### 3. `determinism-check` — 4 sharded reproducibility proofs
 
 A reusable workflow fans the determinism harness across four shards (one per host/target family). Each shard builds the release N times, asserts every produced byte is identical across runs, and uploads its hermetic `dist-<shard>` artifact for the publish job to consume. Manifests carry a `-<shard-label>` suffix so the four uploads merge without collision.

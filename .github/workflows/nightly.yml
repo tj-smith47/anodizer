@@ -26,8 +26,9 @@ permissions:
 
 concurrency:
   # Mutually exclusive with release.yml's publish (see its concurrency note):
-  # this group + cancel-in-progress: false MUST match release.yml byte-for-byte,
-  # enforced by audit-workflow-lockstep.sh.
+  # this group MUST render the same name as the group release.yml's publishing
+  # runs fall back to, with cancel-in-progress: false on both, enforced by
+  # audit-workflow-lockstep.sh.
   group: release-${{ github.repository }}
   cancel-in-progress: false
 

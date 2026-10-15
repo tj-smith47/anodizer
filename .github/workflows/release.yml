@@ -34,11 +34,22 @@ permissions:
   actions: read
 
 concurrency:
-  # Mutually exclusive with nightly.yml's publish: both MUST declare this exact
-  # group with cancel-in-progress: false, or a nightly publish races a release
-  # on the irreversible leg. GHA has no cross-file constant, so the two literals
-  # are held byte-equal by audit-workflow-lockstep.sh.
-  group: release-${{ github.repository }}
+  # Mutually exclusive with nightly.yml's publish: every run that can publish
+  # MUST run in release-<repo> with cancel-in-progress: false, or a nightly
+  # publish races a release on the irreversible leg. GHA has no cross-file
+  # constant, so audit-workflow-lockstep.sh holds the fallback branch below
+  # equal to nightly.yml's group.
+  #
+  # The run CI starts for the tool's own version-bump commit publishes nothing,
+  # and it is created while the release that pushed the bump still holds the
+  # group. Inside the group it would wait as the pending run, and GitHub keeps
+  # one pending run per group: the next nightly cancels it, and that cancelled
+  # run becomes the newest Release run on master, which turns the README badge
+  # red. A group of its own lets it finish at once.
+  group: >-
+    ${{ startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')
+    && format('release-bump-{0}', github.run_id)
+    || format('release-{0}', github.repository) }}
   cancel-in-progress: false
 
 env:
@@ -424,3 +435,17 @@ jobs:
             dist_run_id=${{ needs.tag.outputs.dist_run_id || github.run_id }}
             publish_from_artifact=${{ needs.tag.outputs.publish_from_artifact }}
             publish_version=${{ needs.tag.outputs.publish_version }}
+
+  # The run CI starts for the tool's own version-bump commit gates every job
+  # above off. A run whose jobs are all skipped has no documented badge state,
+  # so this job gives it a success to report.
+  bump-commit:
+    name: Skip the version-bump commit
+    if: >-
+      startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report that there is nothing to release
+        run: echo "This commit is anodizer's own version bump; the release that pushed it already published, so there is nothing to release."

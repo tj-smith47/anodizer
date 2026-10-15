@@ -813,6 +813,17 @@ jobs:
 
 The `cancel-in-progress: false` requirement for release is non-negotiable: publishing to crates.io, signing artifacts, and creating GitHub Releases are partially irreversible. Killing a run mid-flight leaves artifacts in an inconsistent state.
 
+A `workflow_run` release that a version-bump commit also triggers should send that run to a group of its own. GitHub keeps one pending run per group, so a bump-commit run waiting behind the release in flight is cancelled by the next run to queue (a nightly in the same group, say), and a cancelled run is what the workflow's status badge then shows:
+
+```yaml
+concurrency:
+  group: >-
+    ${{ startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')
+    && format('release-bump-{0}', github.run_id)
+    || format('release-{0}', github.repository) }}
+  cancel-in-progress: false
+```
+
 ## Permissions
 
 Every release workflow needs at least `contents: write` (release creation +
