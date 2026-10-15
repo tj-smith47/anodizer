@@ -214,6 +214,8 @@ pub(crate) enum ProbeAuth {
     None,
     /// `Authorization: Token <token>` (Cloudsmith API scheme).
     Token(String),
+    /// `Authorization: Bearer <token>` (Iru API scheme).
+    Bearer(String),
     /// HTTP Basic — username + password (generic uploads / Artifactory) or
     /// Gemfury's token-as-username, empty-password scheme.
     Basic { username: String, password: String },
@@ -322,6 +324,7 @@ pub(crate) fn classify_http_endpoint(
             req = match auth {
                 ProbeAuth::None => req,
                 ProbeAuth::Token(t) => req.header("Authorization", format!("Token {t}")),
+                ProbeAuth::Bearer(t) => req.bearer_auth(t),
                 ProbeAuth::Basic { username, password } => req.basic_auth(username, Some(password)),
             };
             req.send()

@@ -1,0 +1,408 @@
+//! `IruPublisher`: the Manager-group `Publisher` for the `iru:` block.
+//!
+//! * **Group**: Manager. A Custom App is mutable state in Iru that the API
+//!   can delete or point back at its previous file.
+//! * **Required default**: `true`. A failed upload leaves the devices Iru
+//!   manages on the previous release.
+//! * **Rollback scope**: `IRU_API_TOKEN delete`. A created item is deleted
+//!   and an updated one is pointed back at the file it held before.
+//!
+//! Evidence: one [`IruTargetSnapshot`] per Custom App created, updated or
+//! found already holding the file.
+
+use anodizer_core::context::Context;
+use anodizer_core::publish_evidence::{IruExtra, IruMode, IruTargetSnapshot};
+use anodizer_core::{PublishEvidence, PublishEvidenceExtra, ReconcileState};
+
+use super::api::IruApi;
+use super::publish::{
+    Remote, TOKEN_ENV, check_artifacts, existing, gate, jobs, probe_remote, publish_to_iru,
+    resolve, resolve_token, select,
+};
+use crate::publisher_helpers::count_noun;
+
+simple_publisher!(
+    IruPublisher,
+    "iru",
+    anodizer_core::PublisherGroup::Manager,
+    true,
+    Some("IRU_API_TOKEN delete"),
+);
+
+/// The evidence for the Custom Apps in `targets`.
+fn evidence(targets: &[IruTargetSnapshot]) -> PublishEvidence {
+    let mut evidence = PublishEvidence::new("iru");
+    if let Some(first) = targets.first() {
+        evidence.primary_ref = Some(first.target.clone());
+        evidence.extra = PublishEvidenceExtra::Iru(IruExtra {
+            iru_targets: targets.to_vec(),
+        });
+    }
+    evidence
+}
+
+/// `true` when the `iru:` block is off: no `url`, a truthy `skip`, or a
+/// falsy `if`. Shared by `config_fully_inactive` and `requirements`.
+fn iru_config_inactive(ctx: &Context) -> bool {
+    let cfg = &ctx.config.iru;
+    cfg.url.as_deref().unwrap_or("").trim().is_empty()
+        || crate::publisher_helpers::entry_inactive(
+            ctx,
+            cfg.skip.as_ref(),
+            None,
+            cfg.if_condition.as_deref(),
+        )
+}
+
+/// The config fields an update rollback leaves as the run set them.
+fn fields_left_changed(cfg: &anodizer_core::config::IruConfig) -> Vec<&'static str> {
+    [
+        ("install_type", cfg.install_type.is_some()),
+        ("install_enforcement", cfg.install_enforcement.is_some()),
+        ("unzip_location", cfg.unzip_location.is_some()),
+        ("audit_script", cfg.audit_script.is_some()),
+        ("preinstall_script", cfg.preinstall_script.is_some()),
+        ("postinstall_script", cfg.postinstall_script.is_some()),
+        ("show_in_self_service", cfg.show_in_self_service.is_some()),
+        (
+            "self_service_category_id",
+            cfg.self_service_category_id.is_some(),
+        ),
+        (
+            "self_service_recommended",
+            cfg.self_service_recommended.is_some(),
+        ),
+        ("active", cfg.active.is_some()),
+        ("restart", cfg.restart.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(field, set)| set.then_some(field))
+    .collect()
+}
+
+impl anodizer_core::Publisher for IruPublisher {
+    fn name(&self) -> &str {
+        Self::PUBLISHER_NAME
+    }
+
+    fn group(&self) -> anodizer_core::PublisherGroup {
+        Self::PUBLISHER_GROUP
+    }
+
+    fn required(&self) -> bool {
+        Self::resolved_required(self)
+    }
+
+    fn rollback_scope_needed(&self) -> Option<&'static str> {
+        Self::ROLLBACK_SCOPE
+    }
+
+    fn skips_on_nightly(&self) -> bool {
+        false
+    }
+
+    fn retain_on_rollback(&self) -> bool {
+        Self::resolved_retain_on_rollback(self)
+    }
+
+    fn config_fully_inactive(&self, ctx: &Context) -> bool {
+        iru_config_inactive(ctx)
+    }
+
+    fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
+        if iru_config_inactive(ctx) {
+            return Vec::new();
+        }
+        let cfg = &ctx.config.iru;
+        let mut out: Vec<anodizer_core::EnvRequirement> =
+            crate::publisher_helpers::secret_requirement(cfg.api_token.as_deref(), &[TOKEN_ENV])
+                .into_iter()
+                .collect();
+        let url_refs =
+            anodizer_core::env_preflight::template_env_refs(cfg.url.as_deref().unwrap_or_default());
+        if !url_refs.is_empty() {
+            out.push(anodizer_core::EnvRequirement::EnvAllOf { vars: url_refs });
+        }
+        out
+    }
+
+    fn run(&self, ctx: &mut Context) -> anyhow::Result<PublishEvidence> {
+        let log = ctx.logger("publish");
+        let mut done = Vec::new();
+        let result = publish_to_iru(ctx, &log, &mut done);
+        crate::publisher_helpers::keep_committed_on_failure(ctx, result, |_| {
+            done.iter()
+                .any(|t| t.mode != IruMode::Existing)
+                .then(|| evidence(&done))
+        })?;
+        Ok(evidence(&done))
+    }
+
+    /// Whether Iru already holds this release's files, compared by sha256.
+    /// Update mode reads the library item; create mode reads the library's
+    /// Custom Apps of the rendered names. A file Iru reports no sha256 for
+    /// cannot be compared, so the answer is `Unknown`. Never `Diverged`: a
+    /// Custom App is mutable, and different content is an update.
+    fn reconcile(&self, ctx: &mut Context) -> anyhow::Result<ReconcileState> {
+        let unknown = |reason: String| Ok(ReconcileState::Unknown { reason });
+        let cfg = ctx.config.iru.clone();
+        match gate(ctx, &cfg) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(ReconcileState::Absent),
+            Err(e) => return unknown(format!("{e:#}")),
+        }
+        let resolved = match resolve(ctx, &cfg) {
+            Ok(r) if !r.token.is_empty() => r,
+            Ok(_) => return unknown("no API token".to_string()),
+            Err(e) => return unknown(format!("{e:#}")),
+        };
+        let Ok(artifacts) = select(ctx, &cfg) else {
+            return Ok(ReconcileState::Absent);
+        };
+        let jobs = match check_artifacts(&cfg, &resolved, &artifacts)
+            .and_then(|types| jobs(ctx, &cfg, &artifacts, &types))
+        {
+            Ok(jobs) => jobs,
+            Err(e) => return unknown(format!("{e:#}")),
+        };
+        let mut hashes = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            match anodizer_core::hashing::sha256_file(&job.path) {
+                Ok(sha) => hashes.push(sha),
+                Err(e) => return unknown(format!("{e:#}")),
+            }
+        }
+        let log = ctx.logger("publish");
+        let api = match IruApi::new(
+            &resolved.url,
+            &resolved.token,
+            anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            ctx.retry_deadline(),
+            &log,
+        ) {
+            Ok(api) => api,
+            Err(e) => return unknown(format!("{e:#}")),
+        };
+        let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
+        let remote = probe_remote(&api, &resolved, &names);
+        let candidates: Vec<&super::api::CustomApp> = match &remote {
+            Remote::Unknown(reason) => return unknown(reason.clone()),
+            Remote::Item(None) => return Ok(ReconcileState::Absent),
+            Remote::Item(Some(app)) => vec![app],
+            Remote::Listed(apps) => apps
+                .iter()
+                .filter(|a| names.contains(&a.name.as_str()))
+                .collect(),
+        };
+        let found: Vec<_> = jobs
+            .iter()
+            .zip(&hashes)
+            .filter_map(|(job, sha)| existing(&remote, job, sha).map(|app| (job, app)))
+            .collect();
+        if found.len() == jobs.len() {
+            let held: Vec<String> = found
+                .iter()
+                .map(|(job, app)| format!("{} ({})", job.name, app.id))
+                .collect();
+            return Ok(ReconcileState::Complete {
+                note: format!("Iru already holds {}", held.join(", ")),
+            });
+        }
+        if found.is_empty()
+            && !candidates.is_empty()
+            && candidates.iter().all(|a| a.sha256.is_none())
+        {
+            return unknown(
+                "Iru reports no sha256 for the Custom Apps of these names, so their files cannot be compared"
+                    .to_string(),
+            );
+        }
+        Ok(ReconcileState::Absent)
+    }
+
+    fn rollback(&self, ctx: &mut Context, evidence: &PublishEvidence) -> anyhow::Result<()> {
+        let log = ctx.logger("publish");
+        let targets = match &evidence.extra {
+            PublishEvidenceExtra::Iru(x) => x.iru_targets.clone(),
+            _ => Vec::new(),
+        };
+        if targets.is_empty() {
+            log.warn(&crate::publisher_helpers::rollback_empty_warning_msg(
+                ctx,
+                "iru",
+                "Custom Apps",
+            ));
+            return Ok(());
+        }
+        let cfg = ctx.config.iru.clone();
+        let token = match resolve_token(ctx, &cfg) {
+            Ok(Some((token, _))) => token,
+            Ok(None) => {
+                log.warn(&format!(
+                    "iru rollback skipped: set iru.api_token or ${TOKEN_ENV}; undo {} by hand in Iru",
+                    count_noun(targets.len(), "Custom App", "Custom Apps")
+                ));
+                return Ok(());
+            }
+            Err(e) => {
+                log.warn(&format!("iru rollback skipped: {e:#}"));
+                return Ok(());
+            }
+        };
+        let policy = ctx.retry_policy();
+        let deadline = ctx.retry_deadline();
+        let mut undone = 0usize;
+        let mut failed = 0usize;
+        for t in &targets {
+            let item = format!("Custom App {} ({})", t.name, t.library_item_id);
+            let api = match IruApi::new(&t.url, &token, policy, deadline, &log) {
+                Ok(api) => api,
+                Err(e) => {
+                    log.warn(&format!("could not roll back {item}: {e:#}"));
+                    failed += 1;
+                    continue;
+                }
+            };
+            match t.mode {
+                IruMode::Existing => {
+                    log.verbose(&format!("{item} was already on Iru; nothing to undo"));
+                }
+                IruMode::Created => match api.delete(&t.library_item_id) {
+                    Ok(true) => {
+                        log.status(&format!("deleted {item} from Iru {}", t.url));
+                        undone += 1;
+                    }
+                    Ok(false) => {
+                        log.warn(&format!("{item} is already gone from Iru {}", t.url));
+                        undone += 1;
+                    }
+                    Err(e) => {
+                        log.warn(&format!(
+                            "could not delete {item} from Iru {}: {e:#}; delete it by hand",
+                            t.url
+                        ));
+                        failed += 1;
+                    }
+                },
+                IruMode::Updated => {
+                    let Some(previous) = t.previous_file_key.as_deref() else {
+                        log.warn(&format!(
+                            "could not restore {item}: the file it held before was not recorded; point it back by hand in Iru"
+                        ));
+                        failed += 1;
+                        continue;
+                    };
+                    let mut form = vec![("file_key".to_string(), previous.to_string())];
+                    if let Some(name) = &t.previous_name {
+                        form.push(("name".to_string(), name.clone()));
+                    }
+                    match api.patch(&t.library_item_id, &form) {
+                        Ok(_) => {
+                            log.status(&format!(
+                                "restored {item} on Iru {} to file key {previous}",
+                                t.url
+                            ));
+                            undone += 1;
+                        }
+                        Err(e) => {
+                            let left = fields_left_changed(&cfg);
+                            let left = if left.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "; these fields also stay as the release set them: {}",
+                                    left.join(", ")
+                                )
+                            };
+                            log.warn(&format!(
+                                "could not restore {item} to file key {previous}: {e:#}; it still holds the release's file{left}"
+                            ));
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        log.status(&format!(
+            "iru rollback complete: {} undone, {} failed",
+            count_noun(undone, "Custom App", "Custom Apps"),
+            failed
+        ));
+        Ok(())
+    }
+
+    /// Authenticated read of the library before anything is uploaded:
+    /// `GET .../custom-apps?limit=1` when creating, the library item when
+    /// updating. A rejected token is a Blocker for a required publisher and
+    /// a Warning otherwise; a missing library item is a Blocker when
+    /// required; an unreachable host is a Warning.
+    fn preflight(&self, ctx: &Context) -> anyhow::Result<anodizer_core::PreflightCheck> {
+        use crate::publisher_preflight::{
+            EndpointStatus, FailSeverity, ProbeAuth, ProbeMethod, classify_http_endpoint,
+            default_probe_client, reachability_outcome,
+        };
+        use anodizer_core::PreflightCheck;
+
+        if iru_config_inactive(ctx) {
+            return Ok(PreflightCheck::Pass);
+        }
+        let cfg = &ctx.config.iru;
+        let label = "preflight: iru";
+        let token = match resolve_token(ctx, cfg) {
+            Ok(Some((token, _))) => token,
+            // A missing token is reported by `requirements()`.
+            Ok(None) => return Ok(PreflightCheck::Pass),
+            Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
+        };
+        let render = |raw: &str| ctx.render_template(raw);
+        let url = match render(cfg.url.as_deref().unwrap_or_default()) {
+            Ok(u) => u.trim().trim_end_matches('/').to_string(),
+            Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
+        };
+        let id = match cfg.library_item_id.as_deref().filter(|v| !v.is_empty()) {
+            Some(raw) => match render(raw) {
+                Ok(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
+                Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
+            },
+            None => None,
+        };
+        let probe = match &id {
+            Some(id) => format!(
+                "{url}{}/{}",
+                super::api::CUSTOM_APPS,
+                anodizer_core::url::percent_encode_path_segment(id)
+            ),
+            None => format!("{url}{}?limit=1", super::api::CUSTOM_APPS),
+        };
+        let client = match default_probe_client() {
+            Ok(c) => c,
+            Err(e) => {
+                return Ok(PreflightCheck::Warning(format!(
+                    "{label}: could not build HTTP client for preflight ({e})"
+                )));
+            }
+        };
+        let fail = FailSeverity::for_required(Self::resolved_required(self));
+        let status = classify_http_endpoint(
+            &client,
+            ProbeMethod::Get,
+            &probe,
+            &ProbeAuth::Bearer(token),
+            label,
+            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            ctx.retry_deadline(),
+            &ctx.logger("preflight"),
+        );
+        Ok(match (status, &id) {
+            (EndpointStatus::NotFound, Some(id)) => {
+                fail.apply(format!("{label}: library item {id} not found at {url}"))
+            }
+            (EndpointStatus::Unreachable(e), _) => PreflightCheck::Warning(format!(
+                "{label}: endpoint {probe} unreachable ({e}); the publish would fail to connect"
+            )),
+            (status, _) => {
+                reachability_outcome(status, &probe, label, fail, ctx.preflight_is_strict())
+            }
+        })
+    }
+}

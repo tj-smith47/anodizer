@@ -302,6 +302,9 @@ pub(crate) fn load_config_from_str(path: &Path, content: &str) -> Result<Config>
     // config-load; a malformed pattern would otherwise silently no-op or drop every asset.
     anodizer_core::config::validate_exclude_globs(&config)
         .map_err(anodizer_core::error_class::deterministic_msg)?;
+    // The `iru:` field combinations Iru's API refuses, before anything runs.
+    anodizer_core::config::validate_iru_config(&config)
+        .map_err(anodizer_core::error_class::deterministic_msg)?;
     anodizer_core::config::warn_on_legacy_homebrew_formula(&config);
     // The deprecated nested `dockers_v2[].retry:` / `docker_manifests[].retry:`
     // in favour of the top-level `retry:` block.

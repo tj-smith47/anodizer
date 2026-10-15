@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+mod iru;
+pub use iru::*;
+
 /// One entry in [`HomebrewExtra::homebrew_targets`] — the operator-public
 /// snapshot of a single tap push. Mirrors the serialized field set of
 /// `HomebrewTarget` in `stage-publish/src/homebrew/publisher.rs`.
@@ -739,6 +742,7 @@ pub enum PublishEvidenceExtra {
     GithubRelease(GithubReleaseExtra),
     Npm(NpmExtra),
     GemFury(GemFuryExtra),
+    Iru(IruExtra),
     Pypi(PypiExtra),
     Schemastore(SchemastoreExtra),
     HomebrewCore(HomebrewCoreExtra),
@@ -829,9 +833,10 @@ impl PublishEvidence {
     /// rollback could act on.
     ///
     /// A typed `extra` answers through its own list, so an empty list is no
-    /// work whatever `primary_ref` says. Two kinds list entries that are not
-    /// this run's work: a PyPI file the index already held
-    /// (`skipped_existing`) and a snap entry with no uploaded revision.
+    /// work whatever `primary_ref` says. Three kinds list entries that are
+    /// not this run's work: a PyPI file the index already held
+    /// (`skipped_existing`), a snap entry with no uploaded revision and an
+    /// Iru Custom App found already in place (`IruMode::Existing`).
     pub fn records_published_work(&self) -> bool {
         use PublishEvidenceExtra as E;
         match &self.extra {
@@ -854,6 +859,7 @@ impl PublishEvidence {
             E::GithubRelease(x) => !x.github_release_targets.is_empty(),
             E::Npm(x) => !x.npm_targets.is_empty(),
             E::GemFury(x) => !x.gemfury_targets.is_empty(),
+            E::Iru(x) => x.iru_targets.iter().any(|t| t.mode != IruMode::Existing),
             E::Pypi(x) => x.pypi_files.iter().any(|f| !f.skipped_existing),
             E::Schemastore(x) => !x.schemastore_targets.is_empty(),
             E::HomebrewCore(x) => !x.homebrew_core_targets.is_empty(),
@@ -939,6 +945,7 @@ impl PublishEvidence {
             (E::GemFury(m), E::GemFury(t)) => {
                 union_into(&mut m.gemfury_targets, &t.gemfury_targets)
             }
+            (E::Iru(m), E::Iru(t)) => union_into(&mut m.iru_targets, &t.iru_targets),
             (E::Pypi(m), E::Pypi(t)) => union_into(&mut m.pypi_files, &t.pypi_files),
             (E::Schemastore(m), E::Schemastore(t)) => {
                 union_into(&mut m.schemastore_targets, &t.schemastore_targets)
@@ -1014,6 +1021,7 @@ mod tests {
             E::GithubRelease(Default::default()),
             E::Npm(Default::default()),
             E::GemFury(Default::default()),
+            E::Iru(Default::default()),
             E::Pypi(Default::default()),
             E::Schemastore(Default::default()),
             E::HomebrewCore(Default::default()),
@@ -1063,6 +1071,22 @@ mod tests {
             snapcraft_targets: vec![entry(None), entry(Some("7"))],
         });
         assert!(snap.records_published_work());
+
+        let mut iru = PublishEvidence::new("iru");
+        let app = |mode| IruTargetSnapshot {
+            mode,
+            ..Default::default()
+        };
+        iru.extra = PublishEvidenceExtra::Iru(IruExtra {
+            iru_targets: vec![app(IruMode::Existing)],
+        });
+        assert!(!iru.records_published_work());
+        for mode in [IruMode::Created, IruMode::Updated] {
+            iru.extra = PublishEvidenceExtra::Iru(IruExtra {
+                iru_targets: vec![app(IruMode::Existing), app(mode)],
+            });
+            assert!(iru.records_published_work(), "{mode:?}");
+        }
     }
 
     #[test]
@@ -1311,6 +1335,35 @@ mod tests {
         let json = serde_json::to_string(&extra).expect("serialize");
         let back: KrewExtra = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, extra);
+    }
+
+    #[test]
+    fn iru_extra_roundtrips_and_refuses_an_unknown_field() {
+        let extra = IruExtra {
+            iru_targets: vec![IruTargetSnapshot {
+                target: "MyApp 1.4.0 (0f3c)".into(),
+                url: "https://acme.api.kandji.io".into(),
+                library_item_id: "0f3c".into(),
+                name: "MyApp 1.4.0".into(),
+                artifact: "myapp-1.4.0.pkg".into(),
+                sha256: "ab".repeat(32),
+                mode: IruMode::Updated,
+                previous_file_key: Some("companies/x/library/custom_apps/old.pkg".into()),
+                previous_name: Some("MyApp 1.3.0".into()),
+                api_token_env_var: "IRU_API_TOKEN".into(),
+            }],
+        };
+        let json = serde_json::to_string(&extra).expect("serialize");
+        assert!(json.contains(r#""mode":"updated""#), "{json}");
+        let back: IruExtra = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, extra);
+
+        let created = IruTargetSnapshot::default();
+        let json = serde_json::to_string(&created).expect("serialize");
+        assert!(!json.contains("previous_"), "{json}");
+
+        let unknown = json.replacen('{', r#"{"api_token":"secret","#, 1);
+        assert!(serde_json::from_str::<IruTargetSnapshot>(&unknown).is_err());
     }
 
     #[test]

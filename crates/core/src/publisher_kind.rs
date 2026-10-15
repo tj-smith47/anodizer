@@ -69,6 +69,8 @@ pub enum PublisherKind {
     Npm,
     /// Gemfury package push.
     Gemfury,
+    /// Iru (Kandji) Custom App upload.
+    Iru,
     /// PyPI binary-wheel (+ optional sdist) upload.
     Pypi,
     /// homebrew-core formula-bump PR.
@@ -117,6 +119,7 @@ impl PublisherKind {
             Self::Schemastore => "schemastore",
             Self::Npm => "npm",
             Self::Gemfury => "gemfury",
+            Self::Iru => "iru",
             Self::Pypi => "pypi",
             Self::HomebrewCore => "homebrew-core",
             Self::Chocolatey => "chocolatey",
@@ -167,6 +170,7 @@ impl PublisherKind {
             | Self::Krew
             | Self::Schemastore
             | Self::Npm
+            | Self::Iru
             | Self::Pypi
             | Self::HomebrewCore
             | Self::Chocolatey
@@ -209,6 +213,7 @@ impl PublisherKind {
             | Self::Schemastore
             | Self::Npm
             | Self::Gemfury
+            | Self::Iru
             | Self::Pypi
             | Self::HomebrewCore
             | Self::Chocolatey
@@ -288,6 +293,6 @@ mod tests {
         let trait_count = PublisherKind::iter()
             .filter(|k| !k.is_publish_stage())
             .count();
-        assert_eq!(trait_count, 20, "expected 20 trait-dispatched publishers");
+        assert_eq!(trait_count, 21, "expected 21 trait-dispatched publishers");
     }
 }

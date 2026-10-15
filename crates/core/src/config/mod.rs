@@ -380,6 +380,11 @@ pub struct Config {
     /// skipped. The `mcp:` publisher block.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Iru (formerly Kandji) Custom App publishing configuration. When
+    /// `url` is empty (the default), the publisher is skipped. The `iru:`
+    /// publisher block.
+    #[serde(default)]
+    pub iru: IruConfig,
     /// SchemaStore publisher. Registers the project's JSON Schemas on
     /// SchemaStore at release time. When `schemas` is empty (the default),
     /// the publisher is skipped. The `schemastore:` publisher block.
@@ -533,6 +538,7 @@ impl Default for Config {
             aur_sources: None,
             retry: None,
             mcp: McpConfig::default(),
+            iru: IruConfig::default(),
             schemastore: crate::config::publishers::SchemastoreConfig::default(),
             npms: None,
             gemfury: None,
@@ -849,6 +855,11 @@ pub use aur_source::*;
 
 mod mcp;
 pub use mcp::*;
+
+// IruConfig (Iru Custom App publisher)
+
+mod iru;
+pub use iru::*;
 
 // NpmConfig (NPM package registry publisher)
 

@@ -20,7 +20,7 @@ pub fn gh_api_get(endpoint: &str, token: Option<&str>) -> Result<serde_json::Val
 /// Path-taking sibling of [`gh_api_get`] so tests can point at a missing or
 /// stub binary inside a `tempfile::tempdir()` without mutating `PATH`.
 /// When `gh_binary` has no separator (e.g. `Path::new("gh")`),
-/// [`Command::new`] falls back to a PATH lookup — the production
+/// [`Command::new`](std::process::Command::new) falls back to a PATH lookup — the production
 /// behavior — so the wrapper is a true no-op in normal use.
 pub fn gh_api_get_with_binary(
     gh_binary: &Path,

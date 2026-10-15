@@ -307,6 +307,7 @@ pub(crate) fn legacy_disable_alias_warnings(raw_yaml: &serde_yaml_ng::Value) -> 
     // `gemfury` and its legacy `furies` alias both map to GemFuryConfig.
     const ALLOWLIST: &[&str] = &[
         "mcp",
+        "iru",
         "makeselfs",
         "makeselves",
         "install_scripts",

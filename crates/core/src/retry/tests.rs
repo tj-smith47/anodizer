@@ -2454,7 +2454,7 @@ fn every_http_error_built_from_a_response_carries_its_wait_headers() {
     );
     assert_eq!(
         converted.len(),
-        12,
+        13,
         "the population of converted bodies (reddit builds its two errors in one function, \
          gitlab's link upload carries the create failure's wait onto its cleanup error): \
          {converted:#?}"

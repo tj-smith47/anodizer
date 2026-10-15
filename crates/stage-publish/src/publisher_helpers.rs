@@ -1460,7 +1460,7 @@ mod tests {
             "every exemption must still match a publisher"
         );
         assert_eq!(
-            handing_over, 18,
+            handing_over, 19,
             "the publisher population changed; a rename likely slipped the scan"
         );
     }

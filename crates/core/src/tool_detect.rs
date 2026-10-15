@@ -50,7 +50,7 @@ pub enum ToolProbe {
 ///
 /// For absolute or relative paths (containing `/`), checks if the file
 /// exists. For bare names, searches each non-empty directory of the `PATH`
-/// environment variable (see [`search_dirs`]) for an executable with the
+/// environment variable (see `search_dirs`) for an executable with the
 /// given name. This is a
 /// pure-Rust implementation that avoids shelling out to `which` or
 /// `command -v`, making it portable across all platforms.

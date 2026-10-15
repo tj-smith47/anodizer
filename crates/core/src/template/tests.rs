@@ -5130,7 +5130,7 @@ fn every_artifact_scope_hands_the_seeder_its_optional_target() {
 /// How many production function bodies write `Arch`.
 const ARCH_WRITERS: usize = 17;
 /// How many production function bodies call `seed_artifact_target_vars`.
-const ARTIFACT_SCOPE_CALLERS: usize = 7;
+const ARTIFACT_SCOPE_CALLERS: usize = 8;
 /// How many production function bodies seed `Target` from a real triple.
 const REAL_TARGET_WRITERS: usize = 14;
 

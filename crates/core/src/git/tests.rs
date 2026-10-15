@@ -3551,6 +3551,7 @@ mod secret_renders {
         ("GemFuryConfig.token", &["gemfury.token"]),
         ("GitRepoConfig.private_key", &["repository.git.private_key"]),
         ("GitRepoConfig.url", &["repository.git.url"]),
+        ("IruConfig.api_token", &["iru.api_token"]),
         (
             "MacOSNotarizeApiConfig.issuer_id",
             &["notarize.macos[*].notarize.issuer_id"],
@@ -3662,6 +3663,10 @@ mod secret_renders {
         (
             "IncludeUrlConfig.url",
             "the address fetched; a credential goes in `headers`",
+        ),
+        (
+            "IruConfig.url",
+            "the Iru API base address; api_token authenticates",
         ),
         (
             "McpRepository.url",

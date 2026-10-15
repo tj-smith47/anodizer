@@ -243,6 +243,14 @@ pub fn configured_publishers(ctx: &Context) -> Vec<Box<dyn Publisher>> {
             req, retain,
         )));
     }
+    if is_iru_configured(ctx) {
+        // iru is single top-level config — no precedence to resolve.
+        let req = ctx.config.iru.required;
+        let retain = ctx.config.iru.retain_on_rollback;
+        v.push(Box::new(crate::iru::IruPublisher::with_overrides(
+            req, retain,
+        )));
+    }
     if is_pypi_configured(ctx) {
         let (req, retain) = collapse_entry_overrides(ctx.config.pypis.as_ref());
         v.push(Box::new(
@@ -392,6 +400,7 @@ fn new_trait_publisher(kind: PublisherKind) -> Option<Box<dyn Publisher>> {
         PublisherKind::Schemastore => Box::new(crate::schemastore::SchemastorePublisher::new()),
         PublisherKind::Npm => Box::new(crate::npm::NpmPublisher::new()),
         PublisherKind::Gemfury => Box::new(crate::gemfury::GemFuryPublisher::new()),
+        PublisherKind::Iru => Box::new(crate::iru::IruPublisher::new()),
         PublisherKind::Pypi => Box::new(crate::pypi::publisher::PypiPublisher::new()),
         PublisherKind::HomebrewCore => {
             Box::new(crate::homebrew_core::publisher::HomebrewCorePublisher::new())
@@ -490,6 +499,17 @@ fn is_pypi_configured(ctx: &Context) -> bool {
 /// True when the top-level `homebrew_cores:` block has at least one entry.
 fn is_homebrew_core_configured(ctx: &Context) -> bool {
     crate::publisher_helpers::is_top_level_block_configured(ctx.config.homebrew_cores.as_ref())
+}
+
+/// True when the top-level `iru.url` is set and non-empty, the state the
+/// publisher treats as configured.
+fn is_iru_configured(ctx: &Context) -> bool {
+    ctx.config
+        .iru
+        .url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
 }
 
 /// True when the top-level `mcp.name` is set and non-empty. Mirrors
@@ -2082,6 +2102,40 @@ mod tests {
             "registry entry count {} != trait PublisherKind variant count {}",
             registered.len(),
             trait_tokens.len(),
+        );
+    }
+
+    /// The nightlies page names, in two sentences, which publishers skip a
+    /// nightly run and which run on one. Each list is the registry's
+    /// `skips_on_nightly` answer, in the registry's order.
+    #[test]
+    fn the_nightly_publisher_lists_on_the_docs_page_are_the_registry_values() {
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/nightlies.md");
+        let listed = |lead: &str| -> Vec<String> {
+            let line = page
+                .lines()
+                .find(|l| l.starts_with(lead))
+                .unwrap_or_else(|| panic!("nightlies.md has no line starting {lead:?}"));
+            line.split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let registry = |skips: bool| -> Vec<String> {
+            all_publishers()
+                .iter()
+                .filter(|p| p.skips_on_nightly() == skips)
+                .map(|p| p.name().to_string())
+                .collect()
+        };
+        assert_eq!(
+            listed("These publishers skip on every nightly run:"),
+            registry(true)
+        );
+        assert_eq!(
+            listed("These publishers run on nightly runs:"),
+            registry(false)
         );
     }
 

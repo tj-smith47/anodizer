@@ -319,6 +319,35 @@
         "$ref": "#/definitions/InstallScriptConfig"
       }
     },
+    "iru": {
+      "description": "Iru (formerly Kandji) Custom App publishing configuration. When `url` is empty (the default), the publisher is skipped. The `iru:` publisher block.",
+      "default": {
+        "url": null,
+        "name": null,
+        "ids": null,
+        "api_token": null,
+        "library_item_id": null,
+        "install_type": null,
+        "install_enforcement": null,
+        "unzip_location": null,
+        "audit_script": null,
+        "preinstall_script": null,
+        "postinstall_script": null,
+        "show_in_self_service": null,
+        "self_service_category_id": null,
+        "self_service_recommended": null,
+        "active": null,
+        "restart": null,
+        "skip": null,
+        "if": null,
+        "retain_on_rollback": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/IruConfig"
+        }
+      ]
+    },
     "makeselfs": {
       "description": "Makeself self-extracting archive configurations.",
       "default": [],
@@ -8363,6 +8392,227 @@
         }
       },
       "additionalProperties": false
+    },
+    "IruConfig": {
+      "description": "Iru (formerly Kandji) Custom App publisher configuration.\n\nUploads each selected macOS artifact (`.pkg`, `.dmg` or `.zip`) to an Iru library as a Custom App: the file goes to the pre-signed S3 location Iru hands out, then a Custom App library item is created, or the one named by `library_item_id` is updated to point at the new file.\n\n```yaml\niru:\n  url: \"https://acme.api.kandji.io\"\n  name: \"MyApp {{ Version }}\"\n  ids: [macos-pkg]\n```",
+      "type": "object",
+      "properties": {
+        "active": {
+          "description": "Whether the Custom App is active and installable. Unset is not sent.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "api_token": {
+          "description": "Iru API token. Templated. Default: the `IRU_API_TOKEN` environment variable. A value that renders blank counts as unset.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audit_script": {
+          "description": "Audit script, sent as written. Required when `install_enforcement` is `continuously_enforce`, and only allowed with it. An empty value clears it on the library item.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "Artifact ids to publish. Default: every macOS archive, binary, universal binary, disk image and installer package.",
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "if": {
+          "description": "Template-conditional gate: when the rendered result is falsy (`\"false\"` / `\"0\"` / `\"no\"` / empty), the Iru publisher is skipped. Render failure hard-errors. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "install_enforcement": {
+          "description": "Installation enforcement: `install_once`, `continuously_enforce` or `no_enforcement`. Default when creating: `install_once`. When updating and unset, it is not sent.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IruInstallEnforcement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "install_type": {
+          "description": "How the file is installed: `package` (`.pkg`), `zip` (`.zip`) or `image` (`.dmg`). When creating and unset, it is derived from each artifact's extension. When updating and unset, it is not sent and the library item keeps its type.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IruInstallType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "library_item_id": {
+          "description": "ID of an existing Custom App library item to update instead of creating a new one on every release. Templated. A Custom App holds a single file, so exactly one artifact must match when this is set.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Name of the Custom App in the library. Rendered once per artifact, so `{{ Os }}`, `{{ Arch }}` and `{{ ArtifactName }}` are available; each artifact in create mode becomes its own Custom App, so the name should differ per artifact when more than one matches. Default: the project name. On update the name is sent only when this field is set.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "postinstall_script": {
+          "description": "Script run after the install, sent as written. An empty value clears it on the library item.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preinstall_script": {
+          "description": "Script run before the install, sent as written. An empty value clears it on the library item.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "description": "Override whether this publisher failing should fail the overall release.\n\nDefault: `true` — a failed upload fails the release.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "restart": {
+          "description": "Whether the device restarts after a successful install. Unset is not sent.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "retain_on_rollback": {
+          "description": "When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "self_service_category_id": {
+          "description": "Self Service category ID. Templated. Required when `show_in_self_service` is `true`, and only allowed with it.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "self_service_recommended": {
+          "description": "Whether the app is flagged as recommended in Self Service. Requires `show_in_self_service: true`. Unset is not sent.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "show_in_self_service": {
+          "description": "Whether the app is shown in Self Service. Required to be `true` when `install_enforcement` is `no_enforcement`. Unset is not sent.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "skip": {
+          "description": "Skip this publisher when the value is, or a Tera template renders, `true` or `1` (any letter case); `false`, `0` or empty runs it (e.g. `\"{{ if .IsSnapshot }}true{{ endif }}\"`). Accepts the legacy `disable:` spelling.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StringOrBool"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unzip_location": {
+          "description": "Path a zip file is extracted to, e.g. `/Applications`. Required when the install type is `zip`, and only allowed with it. An empty value is sent as empty, which clears it on the library item.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Iru API base URL, e.g. `https://acme.api.kandji.io` (US) or `https://acme.api.eu.kandji.io` (EU). Templated; a trailing `/` is removed. Unset or empty leaves the publisher off.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IruInstallEnforcement": {
+      "description": "Installation enforcement of an Iru Custom App.",
+      "oneOf": [
+        {
+          "description": "Install once.",
+          "type": "string",
+          "const": "install_once"
+        },
+        {
+          "description": "Install, and reinstall whenever `audit_script` fails.",
+          "type": "string",
+          "const": "continuously_enforce"
+        },
+        {
+          "description": "Offer the app in Self Service only.",
+          "type": "string",
+          "const": "no_enforcement"
+        }
+      ]
+    },
+    "IruInstallType": {
+      "description": "Install type of an Iru Custom App.",
+      "oneOf": [
+        {
+          "description": "An installer package (`.pkg`).",
+          "type": "string",
+          "const": "package"
+        },
+        {
+          "description": "A zip archive (`.zip`), extracted to `unzip_location`.",
+          "type": "string",
+          "const": "zip"
+        },
+        {
+          "description": "A disk image (`.dmg`).",
+          "type": "string",
+          "const": "image"
+        }
+      ]
     },
     "KrewConfig": {
       "type": "object",

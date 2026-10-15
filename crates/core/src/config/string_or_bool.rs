@@ -1402,7 +1402,7 @@ mod tests {
              configuration reference: {silent:?}"
         );
         assert_eq!(
-            documented, 35,
+            documented, 36,
             "the scan found a different number of documented `if:` fields than \
              it expects; a new one must carry the sentence and be counted here"
         );

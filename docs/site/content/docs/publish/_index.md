@@ -37,6 +37,8 @@ identically.
 |-----------|---------|-----------|
 | GitHub Releases (`release:`) | `true` | Core delivery artifact; a failed release upload is always a blocker. |
 | crates.io (`cargo`) | `true` | Registry publish is the primary artifact for library crates. |
+| npm, PyPI, GemFury (`npm`, `pypi`, `gemfury`) | `true` | Package registries consumers install from. |
+| Iru (`iru`) | `true` | A failed upload leaves the Macs Iru manages on the previous release. |
 | All others | `false` | Secondary distribution channels; partial failures should not block the release. |
 
 Each per-publisher page lists its default in the Classification table and includes a
@@ -47,7 +49,7 @@ publisher; [deprecated Formula](./homebrew.md) is documented separately),
 [Homebrew Core](./homebrew-core.md) (bump an existing `homebrew-core` formula), [Scoop](./scoop.md),
 [Chocolatey](./chocolatey.md), [Winget](./winget.md), [AUR](./aur.md), [Krew](./krew.md),
 [MCP registry](./mcp-registry.md), [SchemaStore](./schemastore.md), [crates.io](./crates-io.md),
-[NPM](./npm.md), [PyPI](./pypi.md), [Docker Hub](./dockerhub.md), and others — are documented in their own pages.
+[NPM](./npm.md), [PyPI](./pypi.md), [Docker Hub](./dockerhub.md), [Iru Custom Apps](./iru.md), and others — are documented in their own pages.
 
 ### Submitter publishers
 

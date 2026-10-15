@@ -122,7 +122,7 @@ a failure is:
 | Group | Property | Examples |
 |---|---|---|
 | Assets | Writes uploadable bytes to systems anodizer controls end-to-end. Reversible via API delete. | github-release, dockerhub, artifactory, uploads, cloudsmith, blob |
-| Manager | Writes to package-manager state. Server-side deletable, but consumer machines may already have pulled the artifact. | homebrew, scoop, nix, aur, krew, mcp, schemastore, gemfury |
+| Manager | Writes to package-manager state. Server-side deletable, but consumer machines may already have pulled the artifact. | homebrew, scoop, nix, aur, krew, mcp, schemastore, gemfury, iru |
 | Submitter | Writes to a third-party submission queue, an immutable registry slot, or a channel position that cannot be reclaimed. | cargo, npm, pypi, homebrew-core, chocolatey, winget, snapcraft, upstream-aur |
 
 Within `PublishStage`, dispatch order is Assets, then Manager, then Submitter.
@@ -162,6 +162,7 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | mcp | Manager | false | PATCH the server's registry status; degrades to a warn when the registry rejects it | `MCP_GITHUB_TOKEN status-mutation` |
 | schemastore | Manager | false | close the SchemaStore PR anodizer opened | `GITHUB_TOKEN pull_request:write` |
 | gemfury | Manager | **true** | DELETE each pushed package version | `FURY_API_TOKEN delete` |
+| iru | Manager | **true** | DELETE each Custom App the run created; PATCH each one it updated back to the file it held before | `IRU_API_TOKEN delete` |
 | cargo | Submitter | **true** | `cargo yank` per crate this run published (the version slot stays reserved) | `CARGO_REGISTRY_TOKEN yank` |
 | npm | Submitter | **true** | `npm unpublish` per published target; outside npm's unpublish window it warns for manual cleanup | `NPM_TOKEN unpublish` |
 | pypi | Submitter | **true** | none — a PyPI filename can never be re-uploaded, so the unwind warns per uploaded file | n/a |
@@ -182,7 +183,7 @@ anything; everything else is opportunistic:
 
 | Default `required: true` | Default `required: false` |
 |---|---|
-| github-release, cargo, npm, pypi, gemfury | every other publisher |
+| github-release, cargo, npm, pypi, gemfury, iru | every other publisher |
 
 Override per-publisher in your config:
 
@@ -917,6 +918,7 @@ krew            list open PRs by head=<fork>:<branch>, PATCH state=closed per ma
 schemastore     close the SchemaStore PR anodizer opened
 mcp             PATCH the server's registry status; degrades to a warn on rejection
 gemfury         DELETE each pushed package version
+iru             DELETE each created Custom App; PATCH each updated one back to its previous file
 cargo           cargo yank (version stays reserved; consumers cannot install fresh)
 npm             npm unpublish per target; warn once outside npm's unpublish window
 homebrew-core   close the bump PR; warn when the bump was pushed as a direct commit
@@ -1026,6 +1028,7 @@ What each publisher records when it fails part way:
 | cargo, npm, pypi, homebrew-core | each crate / package / file / pull request published before the failure |
 | chocolatey, winget, upstream-aur, snapcraft | each package pushed before the failure, for the warn-only rollback to name |
 | gemfury | nothing — it deletes its own partial push before reporting the failure |
+| iru | each Custom App created or updated before the failure |
 | mcp, schemastore | nothing — one request, so nothing exists until it succeeds |
 
 Re-running the release and then withdrawing it still removes everything. A

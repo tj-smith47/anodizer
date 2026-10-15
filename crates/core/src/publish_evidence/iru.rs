@@ -1,0 +1,62 @@
+//! Evidence the Iru publisher records: one entry per Custom App it created,
+//! updated or found already in place.
+
+use serde::{Deserialize, Serialize};
+
+/// What the run did to an Iru Custom App library item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IruMode {
+    /// The run created the library item; a rollback deletes it.
+    #[default]
+    Created,
+    /// The run pointed an existing library item at a new file; a rollback
+    /// points it back at the file it held before.
+    Updated,
+    /// The library item already held this exact file; the run changed
+    /// nothing and a rollback leaves it alone.
+    Existing,
+}
+
+/// Operator-public snapshot of one Custom App upload. Stored in
+/// [`IruExtra::iru_targets`].
+///
+/// **CREDENTIAL CONTRACT**: no token field. The rollback resolves the API
+/// token again from `iru.api_token` or the variable named by
+/// `api_token_env_var`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct IruTargetSnapshot {
+    /// Per-target label, `<name> (<library item id>)`, for log lines.
+    pub target: String,
+    /// Iru API base URL, without a trailing `/`.
+    pub url: String,
+    /// ID of the Custom App library item.
+    pub library_item_id: String,
+    /// Name of the Custom App.
+    pub name: String,
+    /// File name of the uploaded artifact.
+    pub artifact: String,
+    /// sha256 of the uploaded file, lowercase hex.
+    pub sha256: String,
+    /// Whether the run created, updated or only found the item.
+    pub mode: IruMode,
+    /// The `file_key` the item held before an update, which a rollback
+    /// restores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_file_key: Option<String>,
+    /// The name the item had before an update that changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
+    /// Where the token came from: the variable NAME (`IRU_API_TOKEN`) or
+    /// `iru.api_token`. NEVER the token VALUE.
+    pub api_token_env_var: String,
+}
+
+/// Typed `extra` payload of the Iru publisher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct IruExtra {
+    /// One entry per Custom App the run created, updated or found.
+    pub iru_targets: Vec<IruTargetSnapshot>,
+}

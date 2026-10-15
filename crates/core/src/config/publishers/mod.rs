@@ -602,6 +602,7 @@ impl_publisher_gate_overrides!(
     super::GemFuryConfig,
     super::PypiConfig,
     super::HomebrewCoreConfig,
+    super::IruConfig,
 );
 
 #[cfg(test)]

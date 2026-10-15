@@ -42,6 +42,7 @@ Anodizer uses `.anodizer.yaml` (or `.anodizer.toml`) in your project root.
 | `homebrew_cores` | list of [object](#homebrew-cores) | — | homebrew-core formula-bump configurations. One entry per formula. Bumps an existing formula in `Homebrew/homebrew-core` (or a formula repository override) via the GitHub API and opens a pull request. The `homebrew_cores:` block. |
 | `includes` | list of (object \| string) | — | Additional config files to merge into this config. Supports plain string paths, `from_file:` for structured file paths, and `from_url:` for fetching configs from URLs with optional headers. |
 | `install_scripts` | list of [object](#install-scripts) | `[]` | `curl \| sh` installer-script configurations. Each entry emits a deterministic POSIX `install.sh` release asset that detects the host OS + arch, downloads and sha256-verifies the matching archive, and installs the binary. |
+| `iru` | [object](#iru) | [per field](#iru) | Iru (formerly Kandji) Custom App publishing configuration. When `url` is empty (the default), the publisher is skipped. The `iru:` publisher block. |
 | `makeselfs` | list of [object](#makeselfs) | `[]` | Makeself self-extracting archive configurations. |
 | `mcp` | [object](#mcp) | [per field](#mcp) | MCP (Model Context Protocol) server registry publishing configuration. When `name` is empty (the default), the publisher is skipped. The `mcp:` publisher block. |
 | `metadata` | [object](#metadata) | — | Project metadata configuration (applied to metadata.json output files). |
@@ -590,6 +591,40 @@ Every field is optional: the repository slug is derived from the git `origin` re
 | `repo` | string | — | GitHub `owner/name` slug the script downloads releases from (default: derived from the git `origin` remote). |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
 | `verify_checksum` | bool | — | Whether the script verifies each download's sha256 checksum before installing (default: `true`). Set `false` only for repos that publish no checksums file or `.sha256` sidecars. |
+
+## `iru` {#iru}
+Iru (formerly Kandji) Custom App publisher configuration.
+
+Uploads each selected macOS artifact (`.pkg`, `.dmg` or `.zip`) to an Iru library as a Custom App: the file goes to the pre-signed S3 location Iru hands out, then a Custom App library item is created, or the one named by `library_item_id` is updated to point at the new file.
+
+```yaml
+iru:
+  url: "https://acme.api.kandji.io"
+  name: "MyApp {{ Version }}"
+  ids: [macos-pkg]
+```
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `active` | bool | — | Whether the Custom App is active and installable. Unset is not sent. |
+| `api_token` | string | — | Iru API token. Templated. Default: the `IRU_API_TOKEN` environment variable. A value that renders blank counts as unset. |
+| `audit_script` | string | — | Audit script, sent as written. Required when `install_enforcement` is `continuously_enforce`, and only allowed with it. An empty value clears it on the library item. |
+| `ids` | list of string | — | Artifact ids to publish. Default: every macOS archive, binary, universal binary, disk image and installer package. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Iru publisher is skipped. Render failure hard-errors. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install_enforcement` | "continuously_enforce" \| "install_once" \| "no_enforcement" | — | Installation enforcement: `install_once`, `continuously_enforce` or `no_enforcement`. Default when creating: `install_once`. When updating and unset, it is not sent. |
+| `install_type` | "image" \| "package" \| "zip" | — | How the file is installed: `package` (`.pkg`), `zip` (`.zip`) or `image` (`.dmg`). When creating and unset, it is derived from each artifact's extension. When updating and unset, it is not sent and the library item keeps its type. |
+| `library_item_id` | string | — | ID of an existing Custom App library item to update instead of creating a new one on every release. Templated. A Custom App holds a single file, so exactly one artifact must match when this is set. |
+| `name` | string | — | Name of the Custom App in the library. Rendered once per artifact, so `{{ Os }}`, `{{ Arch }}` and `{{ ArtifactName }}` are available; each artifact in create mode becomes its own Custom App, so the name should differ per artifact when more than one matches. Default: the project name. On update the name is sent only when this field is set. |
+| `postinstall_script` | string | — | Script run after the install, sent as written. An empty value clears it on the library item. |
+| `preinstall_script` | string | — | Script run before the install, sent as written. An empty value clears it on the library item. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `true` — a failed upload fails the release. |
+| `restart` | bool | — | Whether the device restarts after a successful install. Unset is not sent. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `self_service_category_id` | string | — | Self Service category ID. Templated. Required when `show_in_self_service` is `true`, and only allowed with it. |
+| `self_service_recommended` | bool | — | Whether the app is flagged as recommended in Self Service. Requires `show_in_self_service: true`. Unset is not sent. |
+| `show_in_self_service` | bool | — | Whether the app is shown in Self Service. Required to be `true` when `install_enforcement` is `no_enforcement`. Unset is not sent. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this publisher when the value is, or a Tera template renders, `true` or `1` (any letter case); `false`, `0` or empty runs it (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"`). Accepts the legacy `disable:` spelling. |
+| `unzip_location` | string | — | Path a zip file is extracted to, e.g. `/Applications`. Required when the install type is `zip`, and only allowed with it. An empty value is sent as empty, which clears it on the library item. |
+| `url` | string | — | Iru API base URL, e.g. `https://acme.api.kandji.io` (US) or `https://acme.api.eu.kandji.io` (EU). Templated; a trailing `/` is removed. Unset or empty leaves the publisher off. |
 
 ## `makeselfs` {#makeselfs}
 | Field | Type | Default | Description |

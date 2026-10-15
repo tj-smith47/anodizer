@@ -54,13 +54,14 @@ nightly:
 ## Publisher skip behavior
 
 Most package-manager publishers skip on nightly runs to avoid polluting stable
-indexes. The following skip automatically: `homebrew`, `homebrew_casks`, `homebrew-core`,
-`scoop`, `aur`, `aur_source`, `krew`, `nix`, `cargo`, `npm`, `pypi`, `chocolatey`, `winget`.
+indexes.
 
-Docker and private registry publishers (`dockerhub`, `dockers_v2`, `cloudsmith`,
-`artifactory`, `blob`, `mcp`) do not skip — they accept clobber by design.
+These publishers skip on every nightly run: `cargo`, `homebrew`, `scoop`, `nix`, `aur`, `krew`, `schemastore`, `npm`, `gemfury`, `pypi`, `homebrew-core`, `chocolatey`, `winget`, `upstream-aur`.
 
-To override, set `skips_on_nightly: false` in the publisher block.
+These publishers run on nightly runs: `dockerhub`, `artifactory`, `uploads`, `cloudsmith`, `github-release`, `mcp`, `iru`.
+
+The `blob` and `docker` stages are not publishers and run on nightly runs too.
+A publisher's nightly behavior is fixed; no config field changes it.
 
 ## Authentication
 

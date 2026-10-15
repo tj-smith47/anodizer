@@ -20,6 +20,7 @@ pub mod gemfury;
 pub mod homebrew;
 pub mod homebrew_core;
 pub(crate) mod http_upload;
+pub mod iru;
 pub mod krew;
 pub mod mcp;
 pub mod nix;

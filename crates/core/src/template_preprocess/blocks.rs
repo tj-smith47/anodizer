@@ -30,7 +30,7 @@ static ENDRAW_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{%-?\s*end
 /// or the block never closes.
 ///
 /// The block is lexed the way the engine lexes it: a string literal (`"…"`,
-/// `'…'` or a backtick pair, closed by the rules in [`super::string_lit`]) is
+/// `'…'` or a backtick pair, closed by the rules in `string_lit`) is
 /// skipped whole, so a `}}` inside one does not end the block, and a `}`
 /// that closes an inline map literal (`{'a': 1}`) does not count toward the
 /// close delimiter. `{{ "{{version}}" }}` is therefore one block whose value

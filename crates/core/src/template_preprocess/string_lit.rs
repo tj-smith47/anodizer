@@ -42,7 +42,7 @@ pub(super) fn copy_raw_string(out: &mut String, s: &str, i: usize) -> usize {
 
 /// `text` with the inside of every string literal replaced by one space per
 /// character, its delimiters kept, each literal bounded by
-/// [`raw_string_end`]. An unterminated literal is blank to the end.
+/// `raw_string_end`. An unterminated literal is blank to the end.
 ///
 /// The engine reads a literal as text, so a scan asking which names a block
 /// reads blanks the literals first: `{{ "Artifact" }}` names no variable.

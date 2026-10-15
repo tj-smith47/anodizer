@@ -9,7 +9,7 @@
 
 use crate::context::Context;
 use crate::log::StageLogger;
-use crate::publish_evidence::{PublishEvidence, PublishEvidenceExtra};
+use crate::publish_evidence::{IruMode, PublishEvidence, PublishEvidenceExtra};
 use crate::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
 use std::collections::BTreeMap;
 
@@ -280,6 +280,21 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
             .gemfury_targets
             .iter()
             .map(|t| format!("Pushed `{}` to GemFury `{}`", t.package, t.account))
+            .collect(),
+        E::Iru(x) => x
+            .iru_targets
+            .iter()
+            .map(|t| {
+                let (verb, place) = match t.mode {
+                    IruMode::Created => ("Published", "to"),
+                    IruMode::Updated => ("Updated", "on"),
+                    IruMode::Existing => ("Found", "already on"),
+                };
+                format!(
+                    "{verb} Custom App `{}` {place} Iru (`{}`), library item `{}`",
+                    t.name, t.url, t.library_item_id
+                )
+            })
             .collect(),
         E::Pypi(x) => uploaded_per(
             x.pypi_files
@@ -603,6 +618,14 @@ mod tests {
                     ..Default::default()
                 }],
             })),
+            evidence(E::Iru(IruExtra {
+                iru_targets: vec![IruTargetSnapshot {
+                    name: s("MyApp 1.2.3"),
+                    url: s("https://acme.api.kandji.io"),
+                    library_item_id: s("0f3c"),
+                    ..Default::default()
+                }],
+            })),
             evidence(E::Pypi(PypiExtra {
                 pypi_files: vec![PypiFileSnapshot {
                     filename: s("app-1.2.3.tar.gz"),
@@ -662,6 +685,37 @@ mod tests {
             );
             assert!(!lines[0].trim().is_empty());
         }
+    }
+
+    #[test]
+    fn an_iru_line_names_what_the_run_did_to_each_custom_app() {
+        let ctx = TestContextBuilder::new().build();
+        let app = |mode| IruTargetSnapshot {
+            name: "MyApp 1.4.0".into(),
+            url: "https://acme.api.kandji.io".into(),
+            library_item_id: "0f3c".into(),
+            mode,
+            ..Default::default()
+        };
+        let e = evidence(PublishEvidenceExtra::Iru(IruExtra {
+            iru_targets: vec![
+                app(IruMode::Created),
+                app(IruMode::Updated),
+                app(IruMode::Existing),
+            ],
+        }));
+        let lines: Vec<String> = evidence_lines(&e, &ctx)
+            .into_iter()
+            .map(|l| l.trim().to_string())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Published Custom App `MyApp 1.4.0` to Iru (`https://acme.api.kandji.io`), library item `0f3c`",
+                "Updated Custom App `MyApp 1.4.0` on Iru (`https://acme.api.kandji.io`), library item `0f3c`",
+                "Found Custom App `MyApp 1.4.0` already on Iru (`https://acme.api.kandji.io`), library item `0f3c`",
+            ]
+        );
     }
 
     #[test]
