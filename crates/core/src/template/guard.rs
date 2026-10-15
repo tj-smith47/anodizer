@@ -3,7 +3,7 @@
 //! After a publisher renders a manifest to its final text, that text MUST NOT
 //! still contain unrendered Go/Tera `{{ … }}` template delimiters. A residual
 //! delimiter means a user-supplied config string field was emitted verbatim
-//! instead of being run through the template engine — the bug class this guard
+//! without being run through the template engine — the bug class this guard
 //! exists to make unrepresentable (cfgd v0.4.0 shipped a Chocolatey `docs_url`
 //! containing URL-encoded `{{ .Tag }}`).
 //!
@@ -38,13 +38,12 @@ const MAX_SNIPPET: usize = 120;
 /// redact first; prefer [`assert_no_unrendered`], which redacts for you.
 fn find_unrendered_raw(text: &str) -> Option<String> {
     let open = text.find("{{")?;
-    // Bound the captured region: prefer the matching `}}`, but never exceed
+    // Bound the captured region: prefer the block's own close, but never exceed
     // MAX_SNIPPET so a missing close delimiter can't dump the whole manifest.
     let rest = &text[open..];
-    let mut end = match rest.find("}}") {
-        Some(close) => (close + 2).min(MAX_SNIPPET),
-        None => rest.len().min(MAX_SNIPPET),
-    };
+    let mut end = crate::template_preprocess::block_len(rest)
+        .unwrap_or(rest.len())
+        .min(MAX_SNIPPET);
     // `end` is a raw byte index that the MAX_SNIPPET clamp can cut mid-codepoint
     // when an unbalanced `{{` is followed by multibyte content (emoji/CJK/accent)
     // — slicing there would panic. Step back to the nearest char boundary first.

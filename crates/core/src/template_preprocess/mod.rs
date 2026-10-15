@@ -31,7 +31,8 @@ mod tokens;
 mod tests;
 
 use blocks::live_blocks;
-pub(crate) use blocks::{block_len, raw_span_at, raw_spans};
+pub use blocks::{block_len, live_block_ranges};
+pub(crate) use blocks::{raw_span_at, raw_spans};
 use builtins::{preprocess_go_builtins, preprocess_list_subexpr};
 use dots_dollars::{preprocess_strip_dots, rewrite_numeric_index_segments};
 use go_blocks::{extract_block_parts, preprocess_go_blocks};
@@ -39,12 +40,13 @@ pub use methods::check_target_variant_calls;
 use methods::preprocess_method_calls;
 use positional::{preprocess_map_syntax, preprocess_positional_syntax};
 pub(crate) use shell_guard::{protect_shell_param_length, restore_shell_param_length};
+pub use string_lit::blank_string_literals;
 use tokens::{MAX_EXPR_NESTING, ParenImbalance, scan_parens};
 
 /// Compile a regex from a static literal. Panics with a diagnostic if the
 /// literal fails to parse. Every call site is a `LazyLock::new(…)` initializer
 /// over a hardcoded pattern, so failure is a programmer bug caught the first
-/// time the static is touched, not a runtime-path crash. Exists because the project-wide
+/// time the static is touched. Exists because the project-wide
 /// anti-pattern hook forbids bare panicking error helpers in lib code, and
 /// `regex::Regex::new` on a hardcoded literal is inherently infallible.
 fn static_regex(pattern: &str) -> Regex {
@@ -124,7 +126,7 @@ fn quote_block(block: &str) -> String {
 ///
 /// Text between `{% raw %}` and `{% endraw %}` is exempt from every pass: the
 /// engine emits it literally, so it must reach the engine byte-identical. The
-/// exemption is structural rather than per-pass — see [`blocks`].
+/// exemption is structural, shared by every pass — see [`blocks`].
 ///
 /// Pass 0: convert Go template block syntax (`{{ if }}`, `{{ range }}`, `{{ end }}`, etc.)
 ///         to Tera block syntax (`{% if %}`, `{% for %}`, `{% endif %}`, etc.).

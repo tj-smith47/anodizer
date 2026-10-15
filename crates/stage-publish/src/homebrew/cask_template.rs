@@ -2,33 +2,14 @@
 //! lifecycle hooks, and the check a finished cask passes before it is
 //! written: Homebrew's install steps tokens (`{{staged_path}}`, `{{appdir}}`,
 //! …) share the template engine's `{{ }}` delimiters.
-use anodizer_core::config::HomebrewCaskHooks;
+use anodizer_core::config::{HomebrewCaskConfig, HomebrewCaskHooks};
 use anodizer_core::context::Context;
+use anodizer_core::log::StageLogger;
 use anodizer_core::template::TemplateVars;
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
+use std::ops::Range;
 
-use super::cask::{CaskFlight, STANZA_INDENT, non_blank};
-
-/// A hook body after rendering, owned by the builder that lends it to
-/// [`super::cask::CaskParams`] through [`RenderedCaskHook::flight`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RenderedCaskHook {
-    body: String,
-    steps: bool,
-}
-
-impl RenderedCaskHook {
-    pub(super) fn flight(&self) -> CaskFlight<'_> {
-        CaskFlight {
-            body: &self.body,
-            steps: self.steps,
-        }
-    }
-}
-
-/// The four hooks of a cask in stanza order: `preflight`, `postflight`,
-/// `uninstall_preflight`, `uninstall_postflight`.
-pub(super) type RenderedCaskHooks = [Option<RenderedCaskHook>; 4];
+use super::cask::{CaskFlight, GeneratedCask, non_blank};
 
 /// Homebrew's install steps tokens, offered to every templated cask field as
 /// template variables. Homebrew writes them with the same `{{ }}` delimiters
@@ -37,6 +18,10 @@ pub(super) type RenderedCaskHooks = [Option<RenderedCaskHook>; 4];
 pub(super) const CASK_STEP_TOKENS: [(&str, &str); 2] =
     [("StagedPath", "{{staged_path}}"), ("AppDir", "{{appdir}}")];
 
+/// The private-use characters a token variable's stand-in opens and closes
+/// with. No config value may hold them.
+const STAND_IN_MARKS: [char; 2] = ['\u{E000}', '\u{E001}'];
+
 /// The variables every templated cask field renders against: the context's
 /// variables with [`CASK_STEP_TOKENS`] on top.
 ///
@@ -44,97 +29,248 @@ pub(super) const CASK_STEP_TOKENS: [(&str, &str); 2] =
 /// [`finish_cask_text`] writes the token in its place once the residual
 /// delimiter guard has passed, so the guard can tell a token a template
 /// produced, which is valid in any field, from a `{{…}}` that escaped
-/// rendering.
-pub(super) fn cask_template_vars(ctx: &Context) -> TemplateVars {
+/// rendering. A second variable set binds each token variable to a
+/// different stand-in, so [`CaskVars::render_with`] can tell when a filter
+/// or a function changed one.
+pub(super) struct CaskVars {
+    vars: TemplateVars,
+    probe: TemplateVars,
+}
+
+/// Build the [`CaskVars`] of `ctx`.
+pub(super) fn cask_template_vars(ctx: &Context) -> CaskVars {
     let mut vars = ctx.template_vars().clone();
+    let mut probe = vars.clone();
     for (name, _) in CASK_STEP_TOKENS {
         vars.set(name, &stand_in(name));
+        probe.set(name, &probe_stand_in(name));
     }
-    vars
+    CaskVars { vars, probe }
 }
 
 /// The text the token variable `name` renders to until [`finish_cask_text`]
 /// replaces it: the name between two private-use characters, which no config
 /// value or cask stanza holds and no escaping step rewrites.
 fn stand_in(name: &str) -> String {
-    format!("\u{E000}{name}\u{E001}")
+    format!("{}{name}{}", STAND_IN_MARKS[0], STAND_IN_MARKS[1])
 }
 
-/// Render one cask field against `vars` (see [`cask_template_vars`]): a
-/// failure is an error on a strict render and a warning with the raw value
-/// kept otherwise.
-pub(super) fn render_cask_field(
+/// The probe set's stand-in for `name`, of a different length and spelling
+/// from [`stand_in`], so any filter or function applied to it answers
+/// differently.
+fn probe_stand_in(name: &str) -> String {
+    format!("{}{name}{name}{}", STAND_IN_MARKS[0], STAND_IN_MARKS[1])
+}
+
+/// `text` with each stand-in `spell` produces replaced by its Homebrew token.
+fn with_tokens(text: &str, spell: fn(&str) -> String) -> String {
+    CASK_STEP_TOKENS
+        .iter()
+        .fold(text.to_string(), |text, (name, token)| {
+            text.replace(&spell(name), token)
+        })
+}
+
+/// Fail when `text`, the value of `field`, holds a stand-in character.
+pub(super) fn refuse_stand_in_marks(field: &str, text: &str) -> Result<()> {
+    if text.contains(STAND_IN_MARKS) {
+        bail!(
+            "homebrew cask: {field} holds U+E000 or U+E001, the private-use characters \
+             anodizer reserves for the StagedPath and AppDir variables; remove them"
+        );
+    }
+    Ok(())
+}
+
+impl CaskVars {
+    /// Render `raw`, the value of `field`, through `render` against the cask
+    /// variables.
+    ///
+    /// When `raw` names a token variable and renders, it is rendered once
+    /// more against the probe set. Homebrew expands the token itself at
+    /// install time, so the variable must reach the cask unchanged: a filter
+    /// or a function applied to it (`{{ .AppDir | upper }}`, `| lower`,
+    /// `| truncate`) makes the two renders disagree or leaves a stand-in
+    /// character behind, and both fail naming `field`. A value that already
+    /// holds a stand-in character fails as well.
+    pub(super) fn render_with(
+        &self,
+        field: &str,
+        raw: &str,
+        render: impl Fn(&TemplateVars) -> Result<String>,
+    ) -> Result<String> {
+        refuse_stand_in_marks(field, raw)?;
+        let out = render(&self.vars)?;
+        if out == raw || !CASK_STEP_TOKENS.iter().any(|(name, _)| raw.contains(name)) {
+            return Ok(out);
+        }
+        let finished = with_tokens(&out, stand_in);
+        let changed = with_tokens(&render(&self.probe)?, probe_stand_in) != finished;
+        if changed || finished.contains(STAND_IN_MARKS) {
+            bail!(
+                "homebrew cask: {field} template {raw:?} changes StagedPath or AppDir; \
+                 they stand for Homebrew's own staged_path and appdir, \
+                 which Homebrew expands at install time, so write the variable without a \
+                 filter or a function"
+            );
+        }
+        Ok(out)
+    }
+
+    /// Render one cask field (see [`Self::render_with`]): a template that
+    /// does not render is an error on a strict render and a warning with the
+    /// raw value kept otherwise.
+    pub(super) fn render_field(
+        &self,
+        ctx: &Context,
+        log: &StageLogger,
+        field: &str,
+        raw: &str,
+    ) -> Result<String> {
+        self.render_with(field, raw, |vars| {
+            crate::util::render_or_warn_with_vars(vars, log, field, raw, ctx.render_is_strict())
+        })
+    }
+}
+
+/// A cask's `name:` rendered against the context's variables. It is the
+/// display name of the `name` stanza, and [`super::cask::cask_name_for`] of
+/// it is the cask token and file name, so it is a name and offers no token
+/// variable.
+pub(crate) fn rendered_cask_name(
     ctx: &Context,
-    vars: &TemplateVars,
-    log: &anodizer_core::log::StageLogger,
+    log: &StageLogger,
     field: &str,
     raw: &str,
 ) -> Result<String> {
-    crate::util::render_or_warn_with_vars(vars, log, field, raw, ctx.render_is_strict())
+    let name = crate::util::render_or_warn(ctx, log, field, raw)?;
+    refuse_stand_in_marks(field, &name)?;
+    Ok(name)
 }
 
-/// Pick and render the four hooks of a cask.
+/// The paths of the cask config values that are not cask text rendered by
+/// [`render_cask_config`]:
+///
+/// - `name` and `alternative_names` are cask tokens and file names, rendered
+///   against the context's variables ([`rendered_cask_name`],
+///   [`super::cask::render_alternative_names`]);
+/// - `url_template` and `url.template` are rendered once per download with
+///   that artifact's variables;
+/// - `repository`, `commit_author`, `commit_msg_template` and `directory`
+///   are rendered by the tap push;
+/// - `skip_upload`, `update_existing_pr` and `if` are gates, read before the
+///   cask is built;
+/// - `ids` selects artifacts, `license` and the deprecated `url.verified`
+///   are not written to a cask.
+pub(super) const NOT_CASK_TEXT: [&str; 14] = [
+    "name",
+    "alternative_names",
+    "url_template",
+    "url.template",
+    "repository",
+    "commit_author",
+    "commit_msg_template",
+    "directory",
+    "skip_upload",
+    "update_existing_pr",
+    "if",
+    "ids",
+    "license",
+    "url.verified",
+];
+
+/// `cfg` with every string it writes into the cask rendered through
+/// [`CaskVars::render_field`]: each string value, list entry and map key
+/// outside [`NOT_CASK_TEXT`], named by its path (`cask.zap.trash[0]`). A
+/// field added to the config is rendered here without a change to this
+/// function. Every hook body is rendered, the deprecated one beside a
+/// `*_steps` sibling included, so a broken template in it still fails.
+pub(super) fn render_cask_config(
+    ctx: &Context,
+    vars: &CaskVars,
+    log: &StageLogger,
+    cfg: &HomebrewCaskConfig,
+) -> Result<HomebrewCaskConfig> {
+    let mut value = serde_json::to_value(cfg).context("homebrew cask: read the cask config")?;
+    render_strings(&mut value, "", &mut |path, raw| {
+        vars.render_field(ctx, log, &format!("cask.{path}"), raw)
+    })?;
+    let mut rendered: HomebrewCaskConfig =
+        serde_json::from_value(value).context("homebrew cask: rebuild the rendered cask config")?;
+    rendered.legacy_binary.clone_from(&cfg.legacy_binary);
+    rendered.legacy_manpage.clone_from(&cfg.legacy_manpage);
+    Ok(rendered)
+}
+
+/// Render every string under `value`, whose config path is `path`, except
+/// under a path in [`NOT_CASK_TEXT`].
+fn render_strings(
+    value: &mut serde_json::Value,
+    path: &str,
+    render: &mut impl FnMut(&str, &str) -> Result<String>,
+) -> Result<()> {
+    use serde_json::Value;
+    if NOT_CASK_TEXT.contains(&path) {
+        return Ok(());
+    }
+    match value {
+        Value::String(text) => *text = render(path, text)?,
+        Value::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                render_strings(item, &format!("{path}[{index}]"), render)?;
+            }
+        }
+        Value::Object(map) => {
+            for (key, mut item) in std::mem::take(map) {
+                let child = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                render_strings(&mut item, &child, render)?;
+                // A map key (a `url.cookies` name) is cask text too; a
+                // struct's field name renders to itself.
+                map.insert(render(&format!("{child} key"), &key)?, item);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The four hooks of a rendered cask config in stanza order: `preflight`,
+/// `postflight`, `uninstall_preflight`, `uninstall_postflight`.
 ///
 /// Per hook, a non-blank `*_steps` body is written under the `_steps`
-/// stanza, else the deprecated raw Ruby body under the old stanza. Every
-/// body is rendered against `vars`, and a deprecated body is rendered even
-/// when its `_steps` sibling is the one written, so a broken template in it
-/// still fails.
-pub(super) fn render_cask_hooks(
-    ctx: &Context,
-    vars: &TemplateVars,
-    log: &anodizer_core::log::StageLogger,
-    hooks: Option<&HomebrewCaskHooks>,
-) -> Result<RenderedCaskHooks> {
-    let render = |field: &str, raw: &str| render_cask_field(ctx, vars, log, field, raw);
+/// stanza, else the deprecated raw Ruby body under the old stanza.
+pub(super) fn cask_hooks(hooks: Option<&HomebrewCaskHooks>) -> [Option<CaskFlight<'_>>; 4] {
     let pre = hooks.and_then(|h| h.pre.as_ref());
     let post = hooks.and_then(|h| h.post.as_ref());
-    let slots: [(&str, Option<&str>, Option<&str>); 4] = [
-        (
-            "pre.install",
-            pre.and_then(|h| h.install_steps.as_deref()),
-            pre.and_then(|h| h.install.as_deref()),
-        ),
-        (
-            "post.install",
-            post.and_then(|h| h.install_steps.as_deref()),
-            post.and_then(|h| h.install.as_deref()),
-        ),
-        (
-            "pre.uninstall",
-            pre.and_then(|h| h.uninstall_steps.as_deref()),
-            pre.and_then(|h| h.uninstall.as_deref()),
-        ),
-        (
-            "post.uninstall",
-            post.and_then(|h| h.uninstall_steps.as_deref()),
-            post.and_then(|h| h.uninstall.as_deref()),
-        ),
-    ];
-    let mut out: RenderedCaskHooks = Default::default();
-    for (slot, (field, steps, legacy)) in out.iter_mut().zip(slots) {
-        let legacy = legacy
-            .map(|raw| render(&format!("cask.hooks.{field}"), raw))
-            .transpose()?;
-        *slot = match non_blank(steps) {
-            Some(raw) => Some(RenderedCaskHook {
-                body: render(&format!("cask.hooks.{field}_steps"), raw)?,
-                steps: true,
-            }),
-            None => legacy.map(|body| RenderedCaskHook { body, steps: false }),
-        };
+    fn pick<'a>(steps: Option<&'a String>, legacy: Option<&'a String>) -> Option<CaskFlight<'a>> {
+        match non_blank(steps.map(String::as_str)) {
+            Some(body) => Some(CaskFlight { body, steps: true }),
+            None => legacy.map(|body| CaskFlight { body, steps: false }),
+        }
     }
-    Ok(out)
+    [
+        pick(
+            pre.and_then(|h| h.install_steps.as_ref()),
+            pre.and_then(|h| h.install.as_ref()),
+        ),
+        pick(
+            post.and_then(|h| h.install_steps.as_ref()),
+            post.and_then(|h| h.install.as_ref()),
+        ),
+        pick(
+            pre.and_then(|h| h.uninstall_steps.as_ref()),
+            pre.and_then(|h| h.uninstall.as_ref()),
+        ),
+        pick(
+            post.and_then(|h| h.uninstall_steps.as_ref()),
+            post.and_then(|h| h.uninstall.as_ref()),
+        ),
+    ]
 }
-
-/// The stanzas written in Homebrew's install steps form, the only part of a
-/// cask where Homebrew expands its `{{token}}` placeholders.
-const STEP_STANZAS: [&str; 4] = [
-    "preflight_steps",
-    "postflight_steps",
-    "uninstall_preflight_steps",
-    "uninstall_postflight_steps",
-];
 
 /// The placeholders Homebrew expands in an install steps body: the names
 /// `template_token_value` and `CONTENT_PATH_TOKENS` handle in Homebrew's
@@ -174,52 +310,90 @@ const HOMEBREW_STEP_TOKENS: [&str; 31] = [
 ];
 
 /// Finish a generated cask: run the residual-delimiter guard, then write
-/// each [`CASK_STEP_TOKENS`] token where its variable was rendered.
+/// each [`CASK_STEP_TOKENS`] token where its variable was rendered, as the
+/// install steps placeholder inside a steps body and as a Ruby
+/// interpolation elsewhere (see [`with_written_tokens`]).
 ///
 /// The guard sees a token variable's stand-in, which carries no delimiter,
 /// so `{{ .AppDir }}` may be used in any templated field. A `{{…}}` written
 /// literally (`{{ "{{version}}" }}` or a `{% raw %}` span) passes only when
 /// it is one of Homebrew's own placeholders ([`HOMEBREW_STEP_TOKENS`])
-/// inside an install steps stanza, the one place Homebrew expands it.
-/// Anywhere else, and for any other name, it fails the guard.
+/// inside the body of an install steps stanza, the one place Homebrew
+/// expands it. Anywhere else, and for any other name, it fails the guard. A
+/// stand-in character left once the tokens are written is an error.
 pub(super) fn finish_cask_text(
     ctx: &Context,
-    log: &anodizer_core::log::StageLogger,
-    text: String,
+    log: &StageLogger,
+    cask: GeneratedCask,
 ) -> Result<String> {
-    crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &without_step_tokens(&text))?;
-    Ok(CASK_STEP_TOKENS.iter().fold(text, |text, (name, token)| {
-        text.replace(&stand_in(name), token)
-    }))
+    crate::util::guard_no_unrendered(
+        ctx,
+        log,
+        "homebrew cask",
+        &without_step_tokens(&cask.text, &cask.step_bodies),
+    )?;
+    let text = with_written_tokens(&cask.text, &cask.step_bodies);
+    refuse_stand_in_marks("the generated cask", &text)?;
+    Ok(text)
 }
 
-/// `text` with every Homebrew placeholder inside an install steps stanza
-/// removed. A stanza opens on its `  <name> do` line and closes on the next
-/// line that is exactly `  end`; its body is indented deeper, so a nested
-/// `end` never closes it.
-fn without_step_tokens(text: &str) -> String {
-    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        anodizer_core::util::static_regex(r"\{\{([A-Za-z_][\w.]*)\}\}")
-    });
+/// `text` with each token variable's stand-in written as Homebrew reads it
+/// at that spot: the install steps placeholder (`{{appdir}}`) inside one of
+/// the `step_bodies` ranges, and the Ruby interpolation of the same cask
+/// method (`#{appdir}`) everywhere else, where the cask is Ruby.
+fn with_written_tokens(text: &str, step_bodies: &[Range<usize>]) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_steps = false;
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim_end();
-        if in_steps && bare != format!("{STANZA_INDENT}end") {
-            out.push_str(&TOKEN.replace_all(line, |caps: &regex::Captures<'_>| {
-                if HOMEBREW_STEP_TOKENS.contains(&&caps[1]) {
-                    String::new()
-                } else {
-                    caps[0].to_string()
-                }
-            }));
+    let mut copied = 0;
+    while let Some(open) = text[copied..].find(STAND_IN_MARKS[0]) {
+        let start = copied + open;
+        let found = CASK_STEP_TOKENS
+            .iter()
+            .find(|(name, _)| text[start..].starts_with(&stand_in(name)));
+        let Some((name, token)) = found else {
+            out.push_str(&text[copied..start + STAND_IN_MARKS[0].len_utf8()]);
+            copied = start + STAND_IN_MARKS[0].len_utf8();
             continue;
+        };
+        let end = start + stand_in(name).len();
+        out.push_str(&text[copied..start]);
+        if step_bodies
+            .iter()
+            .any(|body| body.start <= start && end <= body.end)
+        {
+            out.push_str(token);
+        } else {
+            out.push_str(&format!("#{{{}}}", &token[2..token.len() - 2]));
         }
-        in_steps = !in_steps
-            && STEP_STANZAS
-                .iter()
-                .any(|stanza| bare == format!("{STANZA_INDENT}{stanza} do"));
-        out.push_str(line);
+        copied = end;
     }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// `text` with every Homebrew placeholder that lies inside one of the
+/// `step_bodies` ranges removed. The ranges come from the cask writer, so a
+/// heredoc or a nested `end` in a body cannot move a stanza's bounds.
+fn without_step_tokens(text: &str, step_bodies: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(open) = text[at..].find("{{") {
+        let start = at + open;
+        at = start + 2;
+        let Some(len) = anodizer_core::template::block_len(&text[start..]) else {
+            break;
+        };
+        let end = start + len;
+        let name = &text[start + 2..end - 2];
+        let in_steps = step_bodies
+            .iter()
+            .any(|body| body.start <= start && end <= body.end);
+        if in_steps && HOMEBREW_STEP_TOKENS.contains(&name) {
+            out.push_str(&text[copied..start]);
+            copied = end;
+            at = end;
+        }
+    }
+    out.push_str(&text[copied..]);
     out
 }

@@ -201,8 +201,9 @@ fn steps_hooks_render_with(version_token: &str) {
 }
 
 /// The deprecated raw Ruby bodies keep the old stanzas, rendered through the
-/// template engine with the same two variables, and Ruby's own `#{…}`
-/// interpolation passes through untouched.
+/// template engine with the same two variables, which a raw Ruby body
+/// writes as Ruby's own `#{staged_path}` and `#{appdir}` interpolation, and
+/// an interpolation written in the body passes through untouched.
 #[test]
 fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
     let hooks = HomebrewCaskHooks {
@@ -230,11 +231,11 @@ fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
   end
 
   uninstall_preflight do
-    system_command \"/bin/rm\", args: [\"{{appdir}}/x\"]
+    system_command \"/bin/rm\", args: [\"#{appdir}/x\"]
   end
 
   uninstall_postflight do
-    system_command \"/bin/echo\", args: [\"{{staged_path}}\"]
+    system_command \"/bin/echo\", args: [\"#{staged_path}\"]
   end
 ";
     for mode in MODES {
@@ -323,6 +324,38 @@ fn a_deprecated_body_beside_a_steps_body_is_still_rendered() {
     }
 }
 
+/// A generated cask whose four hooks are the given bodies, each written
+/// under its `_steps` stanza when `steps` is set, with `caveats`.
+fn generated(
+    hooks: [Option<&str>; 4],
+    steps: bool,
+    caveats: Option<&str>,
+) -> super::cask::GeneratedCask {
+    let [
+        preflight,
+        postflight,
+        uninstall_preflight,
+        uninstall_postflight,
+    ] = hooks.map(|body| body.map(|body| super::cask::CaskFlight { body, steps }));
+    super::cask::generate_cask_parts(&super::cask::CaskParams {
+        preflight,
+        postflight,
+        uninstall_preflight,
+        uninstall_postflight,
+        caveats,
+        ..super::tests::empty_cask_params("x", "1.2.3")
+    })
+    .expect("cask generates")
+}
+
+/// A cask with no steps stanza, holding only `text`.
+fn text_only(text: &str) -> super::cask::GeneratedCask {
+    super::cask::GeneratedCask {
+        text: text.to_string(),
+        step_bodies: Vec::new(),
+    }
+}
+
 /// The cask guard lets Homebrew's install steps tokens through and still
 /// fails a template the engine left unrendered.
 #[test]
@@ -332,8 +365,18 @@ fn the_cask_guard_passes_homebrew_tokens_and_fails_a_leaked_template() {
     super::cask_template::finish_cask_text(
         &ctx,
         &log,
-        "  postflight_steps do\n    on_macos do\n      run \"{{staged_path}}/x\"\n    end\n    run \"{{appdir}}\", args: [\"{{version.major}}\", \"{{HOMEBREW_PREFIX}}\"]\n  end\n\n  uninstall_preflight_steps do\n    remove \"{{appdir}}/x.app\"\n  end\n"
-            .to_string(),
+        generated(
+            [
+                None,
+                Some(
+                    "on_macos do\n  run \"{{staged_path}}/x\"\nend\nrun \"{{appdir}}\", args: [\"{{version.major}}\", \"{{HOMEBREW_PREFIX}}\"]",
+                ),
+                Some("remove \"{{appdir}}/x.app\""),
+                None,
+            ],
+            true,
+            None,
+        ),
     )
     .expect("Homebrew tokens are cask text inside a steps stanza");
     for leaked in [
@@ -342,8 +385,12 @@ fn the_cask_guard_passes_homebrew_tokens_and_fails_a_leaked_template() {
         "{{ staged_path }}",
         "{{ \"{{version}}\" }}",
     ] {
-        let err = super::cask_template::finish_cask_text(&ctx, &log, format!("url \"{leaked}\"\n"))
-            .expect_err(leaked);
+        let err = super::cask_template::finish_cask_text(
+            &ctx,
+            &log,
+            text_only(&format!("url \"{leaked}\"\n")),
+        )
+        .expect_err(leaked);
         assert!(
             format!("{err:#}").contains("homebrew cask: unrendered template delimiter"),
             "{leaked}: {err:#}"
@@ -359,44 +406,345 @@ fn the_cask_guard_passes_homebrew_tokens_and_fails_a_leaked_template() {
 fn the_cask_guard_allows_homebrew_tokens_only_inside_a_steps_stanza() {
     let ctx = ctx_in(Mode::SingleCrate, None, None);
     let log = ctx.logger("publish");
-    for text in [
-        "  url \"https://e.com/{{version}}/x.tgz\"\n",
-        "  caveats <<~EOS\n    see {{appdir}}\n  EOS\n",
-        "  def helper\n    \"{{staged_path}}\"\n  end\n",
-        "  postflight do\n    system_command \"{{staged_path}}/x\"\n  end\n",
-        "  postflight_steps do\n    run \"{{staged_path}}/x\"\n  end\n  caveats <<~EOS\n    {{version}}\n  EOS\n",
-        "  postflight_steps do\n    run \"{{project_name}}\"\n  end\n",
+    let staged = Some("run \"{{staged_path}}/x\"");
+    for (label, cask) in [
+        (
+            "url",
+            text_only("  url \"https://e.com/{{version}}/x.tgz\"\n"),
+        ),
+        (
+            "caveats",
+            generated([None; 4], true, Some("see {{appdir}}")),
+        ),
+        (
+            "custom block",
+            text_only("  def helper\n    \"{{staged_path}}\"\n  end\n"),
+        ),
+        (
+            "raw Ruby hook",
+            generated(
+                [
+                    None,
+                    Some("system_command \"{{staged_path}}/x\""),
+                    None,
+                    None,
+                ],
+                false,
+                None,
+            ),
+        ),
+        (
+            "caveats after a steps stanza",
+            generated([None, staged, None, None], true, Some("{{version}}")),
+        ),
+        (
+            "a name Homebrew does not expand",
+            generated(
+                [None, Some("run \"{{project_name}}\""), None, None],
+                true,
+                None,
+            ),
+        ),
     ] {
-        let err =
-            super::cask_template::finish_cask_text(&ctx, &log, text.to_string()).expect_err(text);
+        let err = super::cask_template::finish_cask_text(&ctx, &log, cask).expect_err(label);
         assert!(
             format!("{err:#}").contains("homebrew cask: unrendered template delimiter"),
-            "{text}: {err:#}"
+            "{label}: {err:#}"
         );
     }
 }
 
-/// `StagedPath` and `AppDir` render in every templated cask field, not only
-/// in a hook body, on the crate cask and the top-level cask in every mode,
-/// and pass the guard on a live release.
+/// A steps body keeps its bounds whatever Ruby it holds: an `end` at any
+/// indent inside a heredoc, a nested `do … end` and a line that is exactly
+/// the stanza's own `  end` do not close the stanza, so a Homebrew token
+/// after them still passes, and one in the caveats after the stanza still
+/// fails.
 #[test]
-fn every_templated_cask_field_can_use_staged_path_and_app_dir() {
-    use anodizer_core::config::HomebrewCaskURL;
-    let cask = HomebrewCaskConfig {
-        caveats: Some("Installed in {{ .AppDir }}/{{ .ProjectName }}.app".to_string()),
-        custom_block: Some("STAGED = \"{{ .StagedPath }}\".freeze".to_string()),
-        description: Some("Lives in {{ .AppDir }}".to_string()),
-        url_template: Some(
-            "https://e.com/{{ .Tag }}/{{ .ArtifactName }}?d={{ .AppDir }}".to_string(),
+fn a_steps_body_keeps_its_bounds_through_an_end_a_heredoc_and_a_nested_block() {
+    let ctx = ctx_in(Mode::SingleCrate, None, None);
+    let log = ctx.logger("publish");
+    for (label, body) in [
+        ("a bare end", "end\nsymlink \"{{version}}\""),
+        (
+            "an end at the stanza's indent",
+            "  end\nsymlink \"{{version}}\"",
         ),
+        (
+            "a nested do block",
+            "[1].each do |x|\n  puts x\nend\nsymlink \"{{version}}\"",
+        ),
+        (
+            "a heredoc",
+            "write_file \"x.rb\", <<~RUBY\n  def f\n  end\nend\nRUBY\nsymlink \"{{version}}\"",
+        ),
+    ] {
+        let cask = generated([None, Some(body), None, None], true, None);
+        let text = super::cask_template::finish_cask_text(&ctx, &log, cask)
+            .unwrap_or_else(|e| panic!("{label}: {e:#}"));
+        assert!(
+            text.contains("    symlink \"{{version}}\"\n  end\n"),
+            "{label}:\n{text}"
+        );
+        let after = generated([None, Some(body), None, None], true, Some("{{version}}"));
+        let err = super::cask_template::finish_cask_text(&ctx, &log, after).expect_err(label);
+        assert!(
+            format!("{err:#}").contains("unrendered template delimiter"),
+            "{label}: {err:#}"
+        );
+    }
+}
+
+/// A filter or a function applied to `StagedPath` or `AppDir` fails naming
+/// the field, since Homebrew expands the token itself; so does a config
+/// value holding a stand-in character, and an alternative name that uses
+/// either variable, which names a cask and is no path.
+#[test]
+fn a_changed_or_misplaced_step_token_variable_fails_naming_the_field() {
+    for (label, cask, field) in [
+        (
+            "upper",
+            HomebrewCaskConfig {
+                caveats: Some("see {{ .AppDir | upper }}".to_string()),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.caveats",
+        ),
+        (
+            "lower",
+            HomebrewCaskConfig {
+                binaries: Some(vec![anodizer_core::config::HomebrewCaskBinary::Name(
+                    "{{ .StagedPath | lower }}/x".to_string(),
+                )]),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.binaries[0]",
+        ),
+        (
+            "truncate",
+            HomebrewCaskConfig {
+                hooks: Some(HomebrewCaskHooks {
+                    pre: hook(
+                        Some("remove \"{{ .AppDir | truncate(length=3) }}\""),
+                        None,
+                        None,
+                        None,
+                    ),
+                    post: None,
+                }),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.hooks.pre.install_steps",
+        ),
+        (
+            "a stand-in character",
+            HomebrewCaskConfig {
+                description: Some("odd \u{E000}AppDir\u{E001}".to_string()),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.description",
+        ),
+        (
+            "an alternative name",
+            HomebrewCaskConfig {
+                alternative_names: Some(vec!["mytool@{{ .AppDir }}".to_string()]),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "alternative_names",
+        ),
+    ] {
+        for mode in MODES {
+            let crate_ctx = ctx_in(mode, Some(&cask), None);
+            let top_ctx = ctx_in(mode, None, Some(&cask));
+            let errors = [
+                super::render_homebrew_cask_for_crate(
+                    &crate_ctx,
+                    "mytool",
+                    &crate_ctx.logger("publish"),
+                )
+                .map(|_| ())
+                .expect_err(label),
+                super::publish_top::render_top_level_cask_entry(
+                    &top_ctx,
+                    0,
+                    &cask,
+                    &top_ctx.logger("publish"),
+                )
+                .map(|_| ())
+                .expect_err(label),
+            ];
+            for err in errors {
+                let err = format!("{err:#}");
+                assert!(err.contains(field), "{mode:?} {label}: {err}");
+            }
+        }
+    }
+}
+
+/// A fully populated cask config with `{{ .AppDir }}`, `{{ .StagedPath }}`
+/// and `{{ .ProjectName }}` in every string the cask writes, and the line
+/// each renders to. Every key of the config and of each nested section is
+/// either set here or listed in [`super::cask_template::NOT_CASK_TEXT`],
+/// which [`every_cask_config_key_is_rendered_or_listed`] checks.
+fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
+    use anodizer_core::config::{
+        HomebrewCaskBinary, HomebrewCaskCompletions, HomebrewCaskConflictEntry,
+        HomebrewCaskDependencyEntry, HomebrewCaskGeneratedCompletions, HomebrewCaskURL,
+        HomebrewCaskUninstall, HomebrewLivecheck,
+    };
+    let list = |items: &[&str]| Some(items.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let removal = |kind: &str| HomebrewCaskUninstall {
+        launchctl: list(&[&format!("{kind}.launchctl.{{{{ .ProjectName }}}}")]),
+        quit: list(&[&format!("{kind}.quit.{{{{ .ProjectName }}}}")]),
+        login_item: list(&[&format!("{kind} login {{{{ .ProjectName }}}}")]),
+        delete: list(&[&format!("{{{{ .AppDir }}}}/{kind}-delete")]),
+        trash: list(&[&format!("{{{{ .StagedPath }}}}/{kind}-trash")]),
+    };
+    let cask = HomebrewCaskConfig {
+        name: Some("mytool".to_string()),
+        alternative_names: list(&["{{ .ProjectName }}-alias"]),
         url: Some(HomebrewCaskURL {
             template: Some(
                 "https://e.com/{{ .Tag }}/{{ .ArtifactName }}?d={{ .AppDir }}".to_string(),
             ),
+            using: Some(":{{ .ProjectName }}".to_string()),
+            cookies: Some(
+                [(
+                    "c-{{ .ProjectName }}".to_string(),
+                    "{{ .AppDir }}".to_string(),
+                )]
+                .into(),
+            ),
+            referer: Some("https://r.example/{{ .ProjectName }}".to_string()),
+            headers: list(&["X-Dir: {{ .StagedPath }}"]),
+            user_agent: Some("{{ .ProjectName }}-agent".to_string()),
+            data: Some(
+                [(
+                    "d-{{ .ProjectName }}".to_string(),
+                    "{{ .StagedPath }}".to_string(),
+                )]
+                .into(),
+            ),
             ..Default::default()
         }),
-        ..cask_with(HomebrewCaskHooks::default())
+        url_template: Some(
+            "https://e.com/{{ .Tag }}/{{ .ArtifactName }}?d={{ .AppDir }}".to_string(),
+        ),
+        app: Some("{{ .ProjectName }}.app".to_string()),
+        binaries: Some(vec![HomebrewCaskBinary::WithTarget {
+            name: "{{ .AppDir }}/{{ .ProjectName }}.app/bin/x".to_string(),
+            target: Some("{{ .ProjectName }}-t".to_string()),
+        }]),
+        description: Some("Lives in {{ .AppDir }}".to_string()),
+        homepage: Some("https://h.example/{{ .ProjectName }}".to_string()),
+        caveats: Some("Installed in {{ .AppDir }}/{{ .ProjectName }}.app".to_string()),
+        custom_block: Some("STAGED = \"{{ .StagedPath }}\".freeze".to_string()),
+        service: Some("{{ .ProjectName }}.service".to_string()),
+        livecheck: Some(HomebrewLivecheck {
+            skip: Some(false),
+            skip_reason: Some("unused {{ .ProjectName }}".to_string()),
+            strategy: Some(":{{ .ProjectName }}".to_string()),
+            url: Some("https://l.example/{{ .ProjectName }}".to_string()),
+            regex: Some("/{{ .ProjectName }}-v?(\\d+)/i".to_string()),
+        }),
+        manpages: list(&["man/{{ .ProjectName }}.1"]),
+        completions: Some(HomebrewCaskCompletions {
+            bash: Some("{{ .StagedPath }}/c.bash".to_string()),
+            zsh: Some("{{ .StagedPath }}/c.zsh".to_string()),
+            fish: Some("{{ .StagedPath }}/c.fish".to_string()),
+        }),
+        generate_completions_from_executable: Some(HomebrewCaskGeneratedCompletions {
+            executable: Some("{{ .StagedPath }}/{{ .ProjectName }}".to_string()),
+            args: list(&["completion-{{ .ProjectName }}"]),
+            base_name: Some("{{ .ProjectName }}".to_string()),
+            shell_parameter_format: Some("{{ \"cobra\" }}".to_string()),
+            shells: list(&["{{ \"bash\" }}"]),
+        }),
+        dependencies: Some(vec![
+            HomebrewCaskDependencyEntry {
+                cask: Some("{{ .ProjectName }}-dep".to_string()),
+                formula: None,
+            },
+            HomebrewCaskDependencyEntry {
+                cask: None,
+                formula: Some("{{ .ProjectName }}-f".to_string()),
+            },
+        ]),
+        conflicts: Some(vec![
+            HomebrewCaskConflictEntry {
+                cask: Some("{{ .ProjectName }}-old".to_string()),
+                formula: None,
+            },
+            HomebrewCaskConflictEntry {
+                cask: None,
+                formula: Some("{{ .ProjectName }}-oldf".to_string()),
+            },
+        ]),
+        depends_on_macos: Some(true),
+        retain_on_rollback: Some(false),
+        hooks: Some(HomebrewCaskHooks {
+            pre: hook(
+                None,
+                Some("system_command \"{{ .StagedPath }}/pre\""),
+                Some("remove \"{{ .AppDir }}/pre.app\""),
+                None,
+            ),
+            post: hook(
+                Some("run \"{{ .StagedPath }}/post\""),
+                Some("system_command \"{{ .ProjectName }}-beside-steps\""),
+                None,
+                Some("system_command \"{{ .AppDir }}/post-uninstall\""),
+            ),
+        }),
+        uninstall: Some(removal("uninstall")),
+        zap: Some(removal("zap")),
+        ..Default::default()
     };
+    let want = vec![
+        "?d=#{appdir}\"",
+        "using:      :mytool,",
+        "\"c-mytool\" => \"#{appdir}\",",
+        "referer:    \"https://r.example/mytool\",",
+        "header:     [\"X-Dir: #{staged_path}\"],",
+        "user_agent: \"mytool-agent\",",
+        "\"d-mytool\" => \"#{staged_path}\",",
+        "  name \"mytool-alias\"\n",
+        "  desc \"Lives in #{appdir}\"\n",
+        "  homepage \"https://h.example/mytool\"\n",
+        "    url \"https://l.example/mytool\"\n    strategy :mytool\n    regex(/mytool-v?(\\d+)/i)\n",
+        "  conflicts_with cask: \"mytool-old\"\n",
+        "  depends_on cask: \"mytool-dep\"\n  depends_on formula: \"mytool-f\"\n",
+        "  app \"mytool.app\"\n",
+        "  binary \"#{appdir}/mytool.app/bin/x\", target: \"mytool-t\"\n",
+        "  manpage \"man/mytool.1\"\n",
+        "  bash_completion \"#{staged_path}/c.bash\"\n",
+        "  zsh_completion \"#{staged_path}/c.zsh\"\n",
+        "  fish_completion \"#{staged_path}/c.fish\"\n",
+        "  generate_completions_from_executable \"#{staged_path}/mytool\", \"completion-mytool\",\n",
+        "base_name:              \"mytool\",",
+        "shell_parameter_format: :cobra,",
+        "shells:                 [:bash]",
+        "  service \"mytool.service\"\n",
+        "  preflight do\n    system_command \"#{staged_path}/pre\"\n  end\n",
+        "  postflight_steps do\n    run \"{{staged_path}}/post\"\n  end\n",
+        "  uninstall_preflight_steps do\n    remove \"{{appdir}}/pre.app\"\n  end\n",
+        "  uninstall_postflight do\n    system_command \"#{appdir}/post-uninstall\"\n  end\n",
+        "  uninstall launchctl:  \"uninstall.launchctl.mytool\",\n            quit:       \"uninstall.quit.mytool\",\n            login_item: \"uninstall login mytool\",\n            delete:     \"#{appdir}/uninstall-delete\",\n            trash:      \"#{staged_path}/uninstall-trash\"\n",
+        "  zap launchctl:  \"zap.launchctl.mytool\",\n      quit:       \"zap.quit.mytool\",\n      login_item: \"zap login mytool\",\n      delete:     \"#{appdir}/zap-delete\",\n      trash:      \"#{staged_path}/zap-trash\"\n",
+        "    Installed in #{appdir}/mytool.app\n",
+        "  STAGED = \"#{staged_path}\".freeze\n",
+    ];
+    (cask, want)
+}
+
+/// `StagedPath` and `AppDir` render in every templated cask field: the url
+/// and its options, the names, description and homepage, the livecheck,
+/// the relations, every artifact stanza, the hooks (the deprecated bodies
+/// included), uninstall, zap, caveats and the custom block. Each field is
+/// rendered on the crate cask and the top-level cask in every mode, and
+/// passes the guard on a live release with no stand-in left behind.
+#[test]
+fn every_templated_cask_field_can_use_staged_path_and_app_dir() {
+    let (cask, want) = every_field_cask();
     for mode in MODES {
         let crate_ctx = ctx_in(mode, Some(&cask), None);
         let top_ctx = ctx_in(mode, None, Some(&cask));
@@ -418,18 +766,121 @@ fn every_templated_cask_field_can_use_staged_path_and_app_dir() {
         .expect("top-level cask applies")
         .content;
         for (label, text) in [("crate cask", crate_cask), ("top-level cask", top_cask)] {
-            for want in [
-                "    Installed in {{appdir}}/mytool.app\n",
-                "  STAGED = \"{{staged_path}}\".freeze\n",
-                "  desc \"Lives in {{appdir}}\"\n",
-                "?d={{appdir}}\"",
-            ] {
+            for want in &want {
                 assert!(text.contains(want), "{mode:?} {label}: {want}\n{text}");
             }
+            assert!(!text.contains("beside-steps"), "{mode:?} {label}:\n{text}");
             assert!(
-                !text.contains('\u{E000}') && !text.contains('\u{E001}'),
-                "{mode:?} {label}: a stand-in was left in the cask\n{text}"
+                !text.contains('\u{E000}') && !text.contains('\u{E001}') && !text.contains("{{ "),
+                "{mode:?} {label}: a stand-in or a template was left in the cask\n{text}"
             );
         }
+    }
+}
+
+/// Every key of the cask config, and of each of its nested sections, is
+/// either set by [`every_field_cask`], so the field's rendering is asserted,
+/// or named in [`super::cask_template::NOT_CASK_TEXT`]. A field added to the
+/// config fails here until it is one or the other, and every listed path
+/// names a real key.
+#[test]
+fn every_cask_config_key_is_rendered_or_listed() {
+    use anodizer_core::config::{
+        HomebrewCaskCompletions, HomebrewCaskConflictEntry, HomebrewCaskDependencyEntry,
+        HomebrewCaskGeneratedCompletions, HomebrewCaskHook, HomebrewCaskURL, HomebrewCaskUninstall,
+        HomebrewLivecheck,
+    };
+    use serde_json::{Value, to_value};
+    fn keys(section: Value) -> Vec<String> {
+        match section {
+            Value::Object(map) => map.into_iter().map(|(k, _)| k).collect(),
+            other => panic!("not a section: {other}"),
+        }
+    }
+    let (cask, _) = every_field_cask();
+    let set = to_value(&cask).expect("serialize");
+    // Each section with the paths its keys are listed under and the JSON
+    // pointers of the values that may set them: a hook key is set on either
+    // hook, a dependency or conflict key on either entry.
+    let sections: [(&str, &[&str], Vec<String>); 10] = [
+        (
+            "",
+            &[""],
+            keys(to_value(HomebrewCaskConfig::default()).unwrap()),
+        ),
+        (
+            "url",
+            &["/url"],
+            keys(to_value(HomebrewCaskURL::default()).unwrap()),
+        ),
+        (
+            "uninstall",
+            &["/uninstall"],
+            keys(to_value(HomebrewCaskUninstall::default()).unwrap()),
+        ),
+        (
+            "zap",
+            &["/zap"],
+            keys(to_value(HomebrewCaskUninstall::default()).unwrap()),
+        ),
+        (
+            "hooks",
+            &["/hooks/pre", "/hooks/post"],
+            keys(to_value(HomebrewCaskHook::default()).unwrap()),
+        ),
+        (
+            "completions",
+            &["/completions"],
+            keys(to_value(HomebrewCaskCompletions::default()).unwrap()),
+        ),
+        (
+            "generate_completions_from_executable",
+            &["/generate_completions_from_executable"],
+            keys(to_value(HomebrewCaskGeneratedCompletions::default()).unwrap()),
+        ),
+        (
+            "livecheck",
+            &["/livecheck"],
+            keys(to_value(HomebrewLivecheck::default()).unwrap()),
+        ),
+        (
+            "dependencies",
+            &["/dependencies/0", "/dependencies/1"],
+            keys(to_value(HomebrewCaskDependencyEntry::default()).unwrap()),
+        ),
+        (
+            "conflicts",
+            &["/conflicts/0", "/conflicts/1"],
+            keys(to_value(HomebrewCaskConflictEntry::default()).unwrap()),
+        ),
+    ];
+    let mut missing = Vec::new();
+    let mut real = Vec::new();
+    for (section, pointers, names) in sections {
+        for key in names {
+            let path = if section.is_empty() {
+                key.clone()
+            } else {
+                format!("{section}.{key}")
+            };
+            let set_somewhere = pointers.iter().any(|pointer| {
+                set.pointer(&format!("{pointer}/{key}"))
+                    .is_some_and(|value| !value.is_null())
+            });
+            if !set_somewhere && !super::cask_template::NOT_CASK_TEXT.contains(&path.as_str()) {
+                missing.push(path.clone());
+            }
+            real.push(path);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "cask config keys neither set in every_field_cask nor listed in NOT_CASK_TEXT: {missing:?}"
+    );
+    for listed in super::cask_template::NOT_CASK_TEXT {
+        assert!(
+            real.iter().any(|path| path == listed),
+            "NOT_CASK_TEXT names no config key: {listed}"
+        );
     }
 }

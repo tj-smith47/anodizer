@@ -11,8 +11,8 @@
 // Silently falling back to the raw template string (or to an empty value) on a
 // render failure has burned users repeatedly: a typo like `{{ .Teg }}` in a
 // signature path is rendered-as-literal and the signer is invoked with a path
-// that doesn't exist, producing a confusing downstream error rather than a
-// clear template diagnostic.
+// that doesn't exist, producing a confusing downstream error with no
+// template diagnostic.
 //
 // Callers that render user-supplied templates (config fields, hook commands,
 // signing args, release header/footer, etc.) MUST propagate the
@@ -37,7 +37,9 @@ mod vars;
 #[cfg(test)]
 mod tests;
 
-pub use crate::template_preprocess::check_target_variant_calls;
+pub use crate::template_preprocess::{
+    blank_string_literals, block_len, check_target_variant_calls, live_block_ranges,
+};
 #[cfg(test)]
 pub(crate) use base_tera::registered_builtin_names;
 pub use base_tera::ruby_escape_str;

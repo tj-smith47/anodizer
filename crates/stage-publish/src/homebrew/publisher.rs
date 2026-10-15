@@ -357,12 +357,9 @@ pub(crate) fn build_homebrew_crate_reconcile_target(
             )? =>
         {
             let raw = cask_cfg.name.as_deref().unwrap_or(crate_name);
-            Some(super::cask::cask_name_for(&crate::util::render_or_warn(
-                ctx,
-                log,
-                "brew.cask.name",
-                raw,
-            )?))
+            Some(super::cask::cask_name_for(
+                &super::cask_template::rendered_cask_name(ctx, log, "brew.cask.name", raw)?,
+            ))
         }
         _ => None,
     };
@@ -437,7 +434,7 @@ fn cask_reconcile_target(
         crate::util::resolve_upstream_coords(repository, &fork_owner, &fork_name, &|s| {
             ctx.render_template(s).unwrap_or_else(|_| s.to_string())
         });
-    let package = super::cask::cask_name_for(&crate::util::render_or_warn(
+    let package = super::cask::cask_name_for(&super::cask_template::rendered_cask_name(
         ctx,
         log,
         name_field,
@@ -511,7 +508,7 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         // absence only degrades the publish: the schema check's `ruby -c`
         // pass over rendered formulas/casks warn+skips without ruby, and
         // `gh pr create` is the preferred PR transport with a full REST-API
-        // fallback — so both are recommendations, never gate failures.
+        // fallback — so both are recommendations that cannot fail the gate.
         let formula_repos = active_homebrew_formula_configs(ctx)
             .into_iter()
             .map(|h| h.repository.as_ref());
@@ -650,7 +647,7 @@ impl anodizer_core::Publisher for HomebrewPublisher {
         ));
         // `processed` counts crates whose configured predicate passed and
         // whose `publish_to_homebrew` invocation was reached — NOT crates that
-        // pushed, and not only crates that got past their own gate: a crate
+        // pushed, and also crates stopped by their own gate: a crate
         // that disqualified itself inside the call is still counted, which is
         // why the done line says "considered". The dry-run / skip_upload paths
         // inside `publish_to_homebrew` return Ok(false) without pushing; that

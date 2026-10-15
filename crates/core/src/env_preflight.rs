@@ -7,7 +7,7 @@
 //! [`crate::Publisher::requirements`], stages via their crate's
 //! `env_requirements` function). The engine checks every requirement in one
 //! pass and reports **all** failures together, so one run shows the complete
-//! environment state instead of failing on the first missing secret.
+//! environment state and keeps going past the first missing secret.
 //!
 //! Failure messages never include env-var *values* — only names, tool names,
 //! configured URLs, and structural descriptions of key material.
@@ -72,7 +72,7 @@ pub struct SourcedRequirement {
     /// Declaring stage or publisher, e.g. `"publish:aur"` or `"stage:nfpm"`.
     pub source: String,
     pub requirement: EnvRequirement,
-    /// When `true`, a failed probe is a non-fatal WARNING rather than a gate
+    /// When `true`, a failed probe is a non-fatal WARNING and no gate
     /// failure: the declaring stage degrades gracefully without it. The
     /// canonical case is the build stage's cross-compilation toolchain, which
     /// falls back `zigbuild → cargo → system gcc` per target — so a missing
@@ -92,7 +92,7 @@ impl SourcedRequirement {
         }
     }
 
-    /// An advisory requirement: a failed probe WARNS instead of failing the
+    /// An advisory requirement: a failed probe WARNS and does not fail the
     /// gate, because the declaring stage degrades gracefully without it (see
     /// [`SourcedRequirement::advisory`]).
     pub fn new_advisory(source: impl Into<String>, requirement: EnvRequirement) -> Self {
@@ -526,7 +526,7 @@ pub fn template_env_refs(s: &str) -> Vec<String> {
 /// guards). The always-on stages (`build` / `source` / `archive` / `checksum`
 /// / `sbom` / `sign` / `upx`) are deliberately NOT enumerated: they carry no
 /// installer tool and emit nothing when unconfigured, so the determinism
-/// default keeps them unconditionally rather than gating on config.
+/// default keeps them unconditionally, with no config gate.
 pub fn configured_producer_stages(
     config: &crate::config::Config,
 ) -> std::collections::BTreeSet<&'static str> {
@@ -585,7 +585,7 @@ struct ConfiguredProducer {
 /// source `.app`. The always-on base stages (`build` / `source` / `archive` /
 /// `checksum` / `sbom` / `sign` / `upx`) are deliberately absent — they carry
 /// no installer tool and emit nothing when unconfigured, so the harness keeps
-/// them unconditionally rather than gating on config or OS.
+/// them unconditionally, with no config or OS gate.
 const CONFIGURED_PRODUCERS: &[ConfiguredProducer] = &[
     ConfiguredProducer {
         token: "nfpm",
@@ -667,7 +667,10 @@ const CONFIGURED_PRODUCERS: &[ConfiguredProducer] = &[
 /// where only presence of the referenced vars can be required).
 pub fn sole_env_ref(s: &str) -> Option<String> {
     let t = s.trim();
-    if !(t.starts_with("{{") && t.ends_with("}}")) || t[2..].contains("{{") {
+    if !t.starts_with("{{")
+        || crate::template_preprocess::block_len(t) != Some(t.len())
+        || t[2..].contains("{{")
+    {
         return None;
     }
     let refs = template_env_refs(t);
@@ -745,7 +748,7 @@ pub fn env_ref_requirements(source: &str, value: &str) -> Vec<SourcedRequirement
 /// renders falsy. Mirrors the run-path gating for requirement derivation —
 /// a `skip: true` entry must not demand tools or credentials from
 /// preflight. Anything unrenderable is treated as ACTIVE so preflight
-/// over-collects rather than silently under-collecting.
+/// over-collects and never silently drops a requirement.
 pub fn entry_inactive(
     ctx: &crate::context::Context,
     skip: Option<&crate::config::StringOrBool>,
@@ -1423,7 +1426,7 @@ mod tests {
     }
 
     /// Preflight's union must be the enumeration SSOT's answer, crate by
-    /// crate, not a second reading of the same rule. A copy stops moving the
+    /// crate, read from that rule itself. A copy stops moving the
     /// moment the SSOT learns anything — a new gate, a different reading of an
     /// explicitly empty `targets:` — and preflight then demands (or omits)
     /// toolchains for a matrix the build stage does not compile.

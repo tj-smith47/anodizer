@@ -9,7 +9,7 @@
 //!   * `postinstall`: packs + publishes a single package whose `postinstall.js`
 //!     downloads the matching archive at install time.
 //!
-//! Auth handling — two mutually exclusive credentials, never anonymous:
+//! Auth handling — two mutually exclusive credentials, one of them required:
 //!   * **Token** (`cfg.token` templated, else the `NPM_TOKEN` env var): npm
 //!     reads `_authToken` from a process-private `.npmrc` in a `TempDir`; the
 //!     token never touches the `npm publish` argv.
@@ -19,7 +19,7 @@
 //!     the registry. anodizer writes a token-less `.npmrc` (registry + access)
 //!     and threads the `ACTIONS_ID_TOKEN_REQUEST_*` env into the `npm publish`
 //!     subprocess so the CLI performs the exchange itself.
-//!   * Neither present → hard error (never publish anonymously, never skip).
+//!   * Neither present → hard error (no anonymous publish and no skip).
 //!
 //! The credential is chosen **per published package** under
 //! [`anodizer_core::config::NpmAuthMode`] (`cfg.auth`):
@@ -251,8 +251,8 @@ pub fn publish_to_npm(
 ///
 /// Staging up front reads each platform binary and packs its tarball before the
 /// first `npm publish` fires, so a missing/unbuilt binary aborts with nothing
-/// published instead of half-shipping the earlier platforms to a 72h-
-/// irreversible registry. Once publishing begins, each success is pushed onto
+/// published, and the earlier platforms never reach a 72h-irreversible
+/// registry on their own. Once publishing begins, each success is pushed onto
 /// `targets` immediately so a mid-sequence failure still records the already-
 /// live packages for rollback.
 fn publish_optional_deps(
@@ -326,8 +326,8 @@ fn publish_optional_deps(
     // first irreversible `npm publish`. Reading each platform binary and
     // packing its tarball validates that all artifacts exist and assemble
     // cleanly — so a missing binary for platform N aborts here with NOTHING
-    // published, rather than half-shipping platforms 1..N-1 to a registry
-    // whose unpublish window closes after 72h.
+    // published, so platforms 1..N-1 never reach a registry whose unpublish
+    // window closes after 72h on their own.
     let mut staged_all: Vec<StagedTarball> = Vec::with_capacity(layout.platforms.len() + 1);
     for plat in &layout.platforms {
         // Embed every binary the package carries — one for a single-command
@@ -428,7 +428,7 @@ enum ModeGate {
 /// legacy fields (`scope`/`metapackage`/`bin`/`libc_aware`) keep their
 /// documented silent-ignore for back-compat, while the two newer fields
 /// (`skip_metapackage`/`platform_name_template`) hard-error. The gate
-/// evaluates VALUES, not presence: `skip_metapackage: false` (or a template
+/// evaluates VALUES: `skip_metapackage: false` (or a template
 /// rendering falsey/empty) and an empty/whitespace `platform_name_template`
 /// are inert — no error.
 fn gate_optional_deps_only_fields(ctx: &Context, cfg: &NpmConfig) -> Result<()> {
@@ -758,7 +758,7 @@ pub(crate) fn npm_config_flags(npmrc: &Path, registry: &str) -> [String; 4] {
 /// whether the publish happens at all. Flags precede the subcommand, which npm
 /// accepts wherever they appear.
 pub(crate) fn npm_command(cfg_dir: &Path, registry: &str) -> Command {
-    let mut cmd = Command::new("npm");
+    let mut cmd = anodizer_core::tool_detect::command("npm");
     cmd.args(npm_config_flags(&cfg_dir.join(".npmrc"), registry));
     strip_ambient_npm_config(&mut cmd);
     cmd
@@ -776,8 +776,8 @@ pub(crate) fn strip_ambient_npm_config(cmd: &mut Command) {
 /// Build the `npm publish` command for one tarball. Under [`NpmAuth::Oidc`] the
 /// resolved `ACTIONS_ID_TOKEN_REQUEST_*` pairs are threaded onto the subprocess
 /// env so the npm CLI performs the Trusted Publishing token exchange itself; a
-/// token credential reaches npm only via the `.npmrc` `--userconfig`, never the
-/// subprocess env or argv.
+/// token credential reaches npm only via the `.npmrc` `--userconfig`; the
+/// subprocess env and argv never carry it.
 ///
 /// Ambient `npm_config_*` credential / config-path variables are dropped from
 /// the child env in EVERY auth mode: npm ranks them above `--userconfig`, so an
@@ -810,7 +810,7 @@ pub(crate) fn build_npm_publish_command(
 /// registry failures retry until either the attempt count is exhausted or the
 /// optional wall-clock `deadline` (from `retry.max_elapsed`) would be crossed
 /// by the next backoff. A token is read from
-/// `.npmrc`, never argv; under OIDC the npm CLI creates a short-lived credential
+/// `.npmrc` and kept out of argv; under OIDC the npm CLI creates a short-lived credential
 /// from the threaded `ACTIONS_ID_TOKEN_REQUEST_*` env. Transient registry
 /// failures retry; others break.
 #[allow(clippy::too_many_arguments)]
@@ -900,7 +900,7 @@ where
     // op returning Continue + fewer than max_attempts used: attempts-exhausted
     // ends at last_attempt == max_attempts, and a fatal Break sets
     // last_was_continue = false. Distinguish it so the failure reads as
-    // resumable rather than a hard npm error.
+    // resumable.
     if result.is_err() && deadline.is_some() && last_was_continue && last_attempt < max_attempts {
         log.warn(
             "npm retry budget (retry.max_elapsed) exhausted before the job timeout; \
@@ -957,7 +957,9 @@ mod npm_command_pin {
     /// this run wrote, the registry it is talking to and the ambient
     /// `npm_config_*` credential variables npm ranks above both are one
     /// decision; a second spawn site answered it differently and probed one
-    /// registry while publishing to another.
+    /// registry while publishing to another. Every spawn is built by
+    /// `anodizer_core::tool_detect::command`, so npm, which Windows installs
+    /// as `npm.cmd`, runs there too.
     #[test]
     fn every_npm_spawn_is_built_by_the_shared_command() {
         let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/npm"));
@@ -965,6 +967,7 @@ mod npm_command_pin {
         let mut unstripped = Vec::new();
         let mut unflagged = Vec::new();
         let mut argv_builders = Vec::new();
+        let mut raw = Vec::new();
         let mut spawners = 0usize;
         for source in rust_sources(src) {
             let text = std::fs::read_to_string(&source).expect("read source");
@@ -985,11 +988,14 @@ mod npm_command_pin {
                         unflagged.push(name.clone());
                     }
                 }
-                if !body.contains("Command::new(") {
+                if body.contains("Command::new(") {
+                    raw.push(name.clone());
+                }
+                if !body.contains("tool_detect::command(") {
                     continue;
                 }
                 spawners += 1;
-                if body.contains(r#"Command::new("npm")"#) {
+                if body.contains(r#"tool_detect::command("npm")"#) {
                     literal.push(name.clone());
                 }
                 if !body.contains("npm_command(") && !body.contains("strip_ambient_npm_config(") {
@@ -1022,6 +1028,12 @@ mod npm_command_pin {
             literal[0].contains("fn npm_command"),
             "unexpected npm spawn site: {}",
             literal[0]
+        );
+        assert!(
+            raw.is_empty(),
+            "an npm spawn is built by anodizer_core::tool_detect::command, \
+             which finds npm.cmd on Windows; Command::new(\"npm\") looks \
+             for npm.exe alone: {raw:?}"
         );
         assert!(
             unstripped.is_empty(),

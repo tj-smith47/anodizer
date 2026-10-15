@@ -82,12 +82,15 @@ pub(crate) fn preflight_kms_cli(provider: KmsProvider) -> Result<()> {
         KmsProvider::Azure => "az",
         KmsProvider::ServerSide => return Ok(()),
     };
-    preflight_kms_cli_with_binary(std::path::Path::new(tool), tool)
+    let program = anodizer_core::tool_detect::program(tool);
+    preflight_kms_cli_with_binary(std::path::Path::new(&program), tool)
 }
 
 /// Path-taking sibling of [`preflight_kms_cli`]: `binary` is what gets
 /// spawned, `tool` the operator-facing CLI name for diagnostics.
-/// Production passes `Path::new(<tool>)` (PATH lookup); tests point at
+/// Production passes the tool's program from
+/// [`anodizer_core::tool_detect::program`] (a `PATH` lookup that finds
+/// `az.cmd` on Windows too); tests point at
 /// a nonexistent path to exercise the missing-CLI branch without
 /// clobbering the process-wide `PATH` (which would make every
 /// concurrent PATH-resolved spawn in the test binary flaky). Same injection point
@@ -120,7 +123,7 @@ fn preflight_kms_cli_with_binary(binary: &std::path::Path, tool: &str) -> Result
 /// `program` is one of `aws` / `gcloud` / `az` — the binary presence is
 /// validated by [`preflight_kms_cli`] before any caller reaches this
 /// helper, so a missing tool fails fast at upload-config validation
-/// rather than per-artifact during fan-out.
+/// once, before the per-artifact fan-out.
 pub(crate) fn run_kms_cli_with_stdin(
     program: &str,
     args: &[&str],
@@ -128,7 +131,7 @@ pub(crate) fn run_kms_cli_with_stdin(
     label: &str,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<Vec<u8>> {
-    let mut cmd = std::process::Command::new(program);
+    let mut cmd = anodizer_core::tool_detect::command(program);
     cmd.args(args);
     // KMS output is raw/ciphertext bytes; never tee it live. The helper keys
     // its live-stream on the logger's verbosity, so route through a
@@ -212,7 +215,7 @@ pub(crate) fn validate_kms_plaintext_size(kms_key: &str, size: usize) -> Result<
 /// unchanged — the S3 builder handles SSE-KMS configuration at the transport
 /// level.
 /// The prefixes the `aws` CLI reads as "load this parameter from
-/// elsewhere" rather than as the value itself: `file://` and `fileb://` read
+/// elsewhere": `file://` and `fileb://` read
 /// a local file, `http://` and `https://` fetch a URL.
 const AWS_CLI_INDIRECT_PREFIXES: [&str; 4] = ["file://", "fileb://", "http://", "https://"];
 
@@ -358,8 +361,8 @@ pub(crate) fn encrypt_with_kms(
             // (no file or stdin form, checked against the az reference), so
             // the plaintext is on the command line for the call's duration;
             // the docs page says so. Like the stdin arms, ciphertext is
-            // captured silently (quiet logger) rather than teed at verbose.
-            let mut cmd = std::process::Command::new("az");
+            // captured silently (quiet logger) and is never teed at verbose.
+            let mut cmd = anodizer_core::tool_detect::command("az");
             cmd.args([
                 "keyvault",
                 "key",
@@ -531,7 +534,7 @@ mod tests {
     #[serial_test::serial(path_env)]
     fn preflight_errors_on_nonzero_version_exit() {
         // A present-but-broken CLI (exits nonzero on --version) must also be
-        // rejected — repaired/installed wording, not the not-found wording.
+        // rejected, with the repaired/installed wording.
         let tools = FakeToolDir::new();
         tools.tool("gcloud").exit(3).install();
         let _guard = tools.activate();
@@ -653,7 +656,7 @@ mod tests {
     #[test]
     #[serial_test::serial(path_env)]
     fn encrypt_aws_errors_on_malformed_json() {
-        // Non-JSON tool output must produce a parse error, not a panic.
+        // Non-JSON tool output must produce a parse error.
         let tools = FakeToolDir::new();
         tools.tool("aws").stdout("not json at all").install();
         let _guard = tools.activate();

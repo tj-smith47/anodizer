@@ -213,7 +213,12 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
     };
 
     let version = ctx.version();
-    let cask_name = super::cask::cask_name_for(cask_cfg.name.as_deref().unwrap_or(crate_name));
+    let cask_name = super::cask::cask_name_for(&super::cask_template::rendered_cask_name(
+        ctx,
+        log,
+        "homebrew_cask.name",
+        cask_cfg.name.as_deref().unwrap_or(crate_name),
+    )?);
 
     if ctx.is_dry_run() {
         log.status(&format!(
@@ -249,8 +254,7 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
     )?;
 
     // Honor `cask_cfg.directory:` so the tap can place casks in a sub-tree
-    // (e.g. `Casks/versioned/`) instead of always ending up under `Casks/`.
-    // Directory defaults to "Casks".
+    // (e.g. `Casks/versioned/`). Directory defaults to "Casks".
     let directory = super::resolve_cask_directory(cask_cfg.directory.as_deref(), ctx)?;
     let casks_dir = repo_path.join(&directory);
     std::fs::create_dir_all(&casks_dir).with_context(|| {

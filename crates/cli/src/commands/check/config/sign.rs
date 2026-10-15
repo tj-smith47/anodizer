@@ -138,6 +138,17 @@ fn writes_detached_outputs(cfg: &anodizer_core::config::SignConfig) -> bool {
     cfg.authenticode.is_none() && cfg.artifacts.as_deref() != Some("none")
 }
 
+/// The inside of the `{{ … }}` run that opens at the start of `tail` and the
+/// text after the run, or `None` for the text after an unterminated run. The
+/// run ends where [`anodizer_core::template::block_len`] says it does, so a
+/// `}}` inside a quoted literal (`{{ printf "}}" }}`) stays inside the run.
+fn expression_run(tail: &str) -> (&str, Option<&str>) {
+    match anodizer_core::template::block_len(tail) {
+        Some(len) => (&tail[2..len - 2], Some(&tail[len..])),
+        None => (&tail[2..], None),
+    }
+}
+
 /// `template`'s `{{ … }}` runs reduced to one opaque path component each.
 ///
 /// The separators inside a run are mapped to an opaque character, which
@@ -148,12 +159,10 @@ fn writes_detached_outputs(cfg: &anodizer_core::config::SignConfig) -> bool {
 /// braces is trimmed as well, so `{{ Version }}` and `{{Version}}` — which
 /// render identically — are one placeholder.
 ///
-/// The scan is not a template parser, and two malformed spellings answer
-/// approximately. An unterminated `{{` masks to the end of the string, so
-/// two spellings differing anywhere after it read as two files — the
-/// direction a missed advisory warning lies in. A `}}` inside a quoted
-/// literal (`{{ printf "}}" }}`) closes the run early instead, which leaves
-/// the tail unmasked and its separators read as real path components.
+/// The scan is not a template parser. A run is bounded by
+/// [`expression_run`], and an unterminated `{{` masks to the end of the
+/// string, so two spellings differing anywhere after it read as two files —
+/// the direction a missed advisory warning lies in.
 fn mask_placeholder_separators(template: &str) -> String {
     const OPAQUE: char = '\u{1}';
     let hide = |run: &str| -> String {
@@ -168,25 +177,23 @@ fn mask_placeholder_separators(template: &str) -> String {
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
         masked.push_str(&rest[..open]);
-        let tail = &rest[open..];
-        masked.push_str("{{");
-        match tail.find("}}") {
-            Some(close) => {
-                masked.push_str(&hide(tail[2..close].trim()));
-                masked.push_str("}}");
-                rest = &tail[close + 2..];
+        let (inner, next) = expression_run(&rest[open..]);
+        masked.push_str(&rest[open..open + 2]);
+        masked.push_str(&hide(inner.trim()));
+        match next {
+            Some(next) => {
+                let close = rest.len() - next.len();
+                masked.push_str(&rest[close - 2..close]);
+                rest = next;
             }
-            None => {
-                masked.push_str(&hide(tail[2..].trim()));
-                rest = "";
-            }
+            None => rest = "",
         }
     }
     masked.push_str(rest);
     masked
 }
 
-/// Placeholders whose expansion is a whole PATH the run resolves, not a name.
+/// Placeholders whose expansion is a whole PATH the run resolves.
 ///
 /// `{{ .Artifact }}` is substituted before the render
 /// (`stage-sign::helpers::resolve_signature_path`), and it already carries
@@ -237,7 +244,7 @@ fn names_whole_word(text: &str, name: &str) -> bool {
 ///
 /// `expand_with_preserve` reads a bare `$` name to the end of its
 /// alphanumeric run, so `$artifactName` and `$artifactID` are variables of
-/// those names — each expanding to a NAME, not a path — and a prefix match
+/// those names — each expanding to a NAME — and a prefix match
 /// would read both as `$artifact`.
 fn names_shell_var(text: &str, name: &str) -> bool {
     if text.contains(&format!("${{{name}}}")) {
@@ -253,7 +260,7 @@ fn names_shell_var(text: &str, name: &str) -> bool {
 }
 
 /// The variables whose rendering the `dist` join stays correct for: one that
-/// is RELATIVE, never absolute and never already under `dist`.
+/// is RELATIVE and outside `dist`.
 ///
 /// Both sides of a comparison are joined onto `dist`, so a rendering holding
 /// a separator is still one file on both sides — `Tag` is the git tag with
@@ -293,15 +300,11 @@ fn renders_an_unbounded_path(masked: &str) -> bool {
     }
     let mut rest = masked;
     while let Some(open) = rest.find("{{") {
-        let tail = &rest[open + 2..];
-        let (inner, next) = match tail.find("}}") {
-            Some(close) => (&tail[..close], &tail[close + 2..]),
-            None => (tail, ""),
-        };
+        let (inner, next) = expression_run(&rest[open..]);
         if !BOUNDED_VARIABLES.contains(&inner.trim_start_matches('.')) {
             return true;
         }
-        rest = next;
+        rest = next.unwrap_or("");
     }
     false
 }
@@ -505,50 +508,6 @@ const ARTIFACT_PLACEHOLDER_ONLY: &[&str] = &["Artifact"];
 /// `stdin:` is handed to the template engine with nothing substituted.
 const NO_SIGN_PLACEHOLDERS: &[&str] = &[];
 
-/// `core` with the text inside its quoted literals blanked out.
-///
-/// Tera evaluates a quoted literal as text and never as a variable
-/// reference, so a name written inside one renders fine: `{{ "Artifact" }}`
-/// and `{{ Version | replace(from="Artifact", to="x") }}` both succeed. Its
-/// lexer opens a literal on `'`, `"` or a backtick and closes it on the same
-/// character, and a backslash inside one escapes the next character — so
-/// `{{ "he said \"Artifact\"" }}` is ONE literal and closing at the escaped
-/// quote would expose its text to the question this masks it for. An
-/// unterminated quote blanks the rest of the run, which is the direction
-/// that stays silent rather than warning about text that works.
-///
-/// The run this is handed ends at the first `}}`, which is found before the
-/// mask runs — so a `}}` written inside a literal (`{{ "}}" ~ Artifact }}`)
-/// ends the run early and a name after it goes unwarned.
-fn mask_string_literals(core: &str) -> String {
-    let mut masked = String::with_capacity(core.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for c in core.chars() {
-        match quote {
-            Some(_) if escaped => {
-                escaped = false;
-                masked.push(' ');
-            }
-            Some(_) if c == '\\' => {
-                escaped = true;
-                masked.push(' ');
-            }
-            Some(open) if c == open => {
-                quote = None;
-                masked.push(c);
-            }
-            Some(_) => masked.push(' '),
-            None if c == '"' || c == '\'' || c == '`' => {
-                quote = Some(c);
-                masked.push(c);
-            }
-            None => masked.push(c),
-        }
-    }
-    masked
-}
-
 /// Every `{{ … }}` expression and `{% … %}` statement in `template` that
 /// names `name` — dot prefix, padding and any expression around it included
 /// — as it is written.
@@ -563,7 +522,11 @@ fn mask_string_literals(core: &str) -> String {
 ///
 /// A `{# … #}` comment is skipped, and so is the inside of a quoted literal:
 /// Tera strips the first before evaluating the template and reads the second
-/// as text, so neither can fail the render.
+/// as text, so neither can fail the render. A block ends where
+/// [`anodizer_core::template::block_len`] says it does and its literals are
+/// blanked by [`anodizer_core::template::blank_string_literals`], the
+/// engine's own rules, so a `}}` inside a literal
+/// (`{{ "}}" ~ Artifact }}`) does not end the block before the name.
 ///
 /// An opener whose closing delimiter is absent from the rest of the template
 /// is stepped over and the scan continues after it, because the three
@@ -573,7 +536,7 @@ fn mask_string_literals(core: &str) -> String {
 /// after an unterminated `{#` is warned about even though the comment, not
 /// the name, is what fails the parse.
 ///
-/// A name a statement BINDS rather than reads (`{% set Artifact = "x" %}`,
+/// A name a statement BINDS (`{% set Artifact = "x" %}`,
 /// `{% for Artifact in items %}`) is matched the same way a lookup is. Both
 /// render, so the warning is wrong about them; the spellings are contrived
 /// inside a sign template and telling them apart would need a Tera parser
@@ -583,24 +546,23 @@ fn placeholder_spellings<'a>(template: &'a str, name: &str) -> Vec<&'a str> {
     let mut at = 0usize;
     while at < template.len() {
         let rest = &template[at..];
-        let run = rest.find("{{").map(|open| (open, "}}"));
-        let statement = rest.find("{%").map(|open| (open, "%}"));
-        let comment = rest.find("{#");
-        let block = match (run, statement) {
-            (Some(run), Some(statement)) => Some(std::cmp::min_by_key(run, statement, |b| b.0)),
+        let block = match (rest.find("{{"), rest.find("{%")) {
+            (Some(run), Some(statement)) => Some(run.min(statement)),
             (run, statement) => run.or(statement),
         };
+        let comment = rest.find("{#");
         match (block, comment) {
-            (Some((open, closer)), c) if c.is_none_or(|c| open < c) => {
-                let after = &rest[open + 2..];
-                let Some(close) = after.find(closer) else {
+            (Some(open), c) if c.is_none_or(|c| open < c) => {
+                let Some(len) = anodizer_core::template::block_len(&rest[open..]) else {
                     at += open + 2;
                     continue;
                 };
-                if names_whole_word(mask_string_literals(after[..close].trim()).trim(), name) {
-                    found.push(&rest[open..open + close + 4]);
+                let core = &rest[open + 2..open + len - 2];
+                let core = anodizer_core::template::blank_string_literals(core.trim());
+                if names_whole_word(core.trim(), name) {
+                    found.push(&rest[open..open + len]);
                 }
-                at += open + close + 4;
+                at += open + len;
             }
             (_, Some(open)) => {
                 let Some(end) = rest[open + 2..].find("#}") else {
@@ -752,7 +714,7 @@ fn docker_sign_templates(cfg: &DockerSignConfig) -> Vec<(&'static str, &str)> {
 }
 
 /// Warn when a docker sign template writes something the docker path hands
-/// to the signing command as text rather than resolving.
+/// to the signing command as unresolved text.
 ///
 /// The docker path renders its templates and substitutes `{{ .Artifact }}`
 /// and `{{ .Signature }}` by literal, and that is all: it never expands the

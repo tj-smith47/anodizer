@@ -424,7 +424,7 @@ fn check_workspace_membership_discriminates_distinct_cargo_workspace_roots() {
     let root = tmp.path();
     // Two SEPARATE physical Cargo workspaces, each rooted below `root`
     // (no Cargo.toml at `root` itself) — proves `find_cargo_workspace_root`
-    // climbs per-crate rather than coincidentally reaching `base_dir`,
+    // climbs per crate and reaches `base_dir` by design,
     // and that `member_cache` keys on the resolved root without
     // cross-contaminating the two workspaces' member sets.
     write_disk_workspace(
@@ -534,7 +534,7 @@ fn command_workspace_scoped_run_ignores_sibling_errors() {
     let config_path = root.join(".anodizer.yaml");
     // `path: .` throughout — the crate-path existence check resolves
     // against the PROCESS cwd (which a unit test must not change), and
-    // the sibling-isolation subject here is the cycle, not the paths.
+    // the sibling-isolation subject here is the cycle.
     std::fs::write(
         &config_path,
         r#"project_name: fixture
@@ -714,7 +714,7 @@ fn test_check_changelog_disabled_with_other_fields_passes() {
         }]),
         ..Default::default()
     });
-    // Should pass (warnings only, not errors)
+    // Should pass (warnings only)
     assert!(run_checks(&config, false, &test_logger(), Path::new(NO_WORKSPACE_BASE)).is_ok());
 }
 
@@ -730,7 +730,7 @@ fn test_check_checksum_disabled_with_other_fields_passes() {
         }),
         ..Default::default()
     });
-    // Should pass (warnings only, not errors)
+    // Should pass (warnings only)
     assert!(run_checks(&config, false, &test_logger(), Path::new(NO_WORKSPACE_BASE)).is_ok());
 }
 
@@ -830,7 +830,7 @@ fn test_check_per_crate_checksum_disabled_with_other_fields_passes() {
         ..Default::default()
     });
     let config = make_config(vec![c]);
-    // Should pass (warnings only, not errors)
+    // Should pass (warnings only)
     assert!(run_checks(&config, false, &test_logger(), Path::new(NO_WORKSPACE_BASE)).is_ok());
 }
 
@@ -1270,6 +1270,21 @@ fn test_announce_secret_warns_on_go_style_dotted_env() {
     assert!(warnings[0].contains("Env.CARGO_REGISTRY_TOKEN"));
 }
 
+/// A `}}` inside a string literal does not end the block it sits in, so a
+/// secret named after it in the same block is still warned about.
+#[test]
+fn test_announce_secret_warns_after_a_quoted_close_delimiter() {
+    let warnings = collect_announce_warnings(AnnounceConfig {
+        twitter: Some(TwitterAnnounce {
+            message_template: Some(r#"{{ "}}" ~ Env.GITHUB_TOKEN }}"#.to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert_eq!(warnings.len(), 1, "got: {:?}", warnings);
+    assert!(warnings[0].contains("Env.GITHUB_TOKEN"));
+}
+
 #[test]
 fn test_announce_secret_warns_in_slack_blocks_and_attachments() {
     let warnings = collect_announce_warnings(AnnounceConfig {
@@ -1610,7 +1625,7 @@ fn no_asset_name_template_warns_nothing() {
 
 /// The duplicate-output warning as `check_sign_duplicate_outputs` prints it,
 /// spelled out here so a broken continuation in the production format string
-/// fails a test instead of an operator's terminal.
+/// fails a test before it reaches an operator's terminal.
 fn one_file_warning(first: &str, second: &str, field: &str) -> String {
     format!(
         "{first} and {second} resolve one {field} file for the artifacts both \
@@ -1843,7 +1858,7 @@ fn entries_under_different_gates_warn_nothing() {
         1
     );
     // An empty `if:` always runs, exactly like an absent one, so it pairs
-    // with a real gate rather than reading as a second gate.
+    // with a real gate and is no second gate.
     assert_eq!(
         warnings_for(vec![entry(""), entry("{{ IsSnapshot }}")]).len(),
         1
@@ -2051,7 +2066,7 @@ fn placeholder_spacing_does_not_split_one_template_in_two() {
     }
 }
 
-/// An unterminated `{{` is answered, not parsed: the run is opaque to the
+/// An unterminated `{{` is answered without a parse: the run is opaque to the
 /// end of the string, so the pair still compares and a `..` inside it cannot
 /// climb out of the placeholder.
 #[test]
@@ -2177,28 +2192,38 @@ fn a_spelling_that_renders_a_path_is_compared_without_the_dist_join() {
     );
 }
 
-/// A `}}` inside a quoted literal closes the run early, so the tail it
-/// leaves behind is read as real path components rather than as part of the
-/// placeholder.
+/// A `}}` inside a quoted literal stays inside its placeholder, so the
+/// separators and the `..` after it are part of the opaque placeholder and
+/// cannot fold a literal path component away.
 #[test]
-fn a_placeholder_closed_by_a_quoted_brace_leaves_its_tail_unmasked() {
+fn a_quoted_brace_stays_inside_its_placeholder() {
     use anodizer_core::config::SignConfig;
     let entry = |signature: &str| SignConfig {
         cmd: Some("cosign".to_string()),
         signature: Some(signature.to_string()),
         ..Default::default()
     };
-    let config = Config {
-        binary_signs: vec![
-            entry(r#"dist/{{ printf "}}" }}/sigs/app.sig"#),
-            entry(r#"./dist/{{ printf "}}" }}/sigs/../sigs/app.sig"#),
-        ],
-        ..Default::default()
+    let warnings_for = |left: &str, right: &str| {
+        let config = Config {
+            binary_signs: vec![entry(left), entry(right)],
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        check_sign_duplicate_outputs(&config, &mut warnings);
+        warnings
     };
-    let mut warnings = Vec::new();
-    check_sign_duplicate_outputs(&config, &mut warnings);
     assert_eq!(
-        warnings,
+        warnings_for(
+            r#"dist/{{ "}}" ~ "/../" ~ Os }}/app.sig"#,
+            r#"dist/" ~ Os }}/app.sig"#,
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        warnings_for(
+            r#"dist/{{ printf "}}" }}/sigs/app.sig"#,
+            r#"./dist/{{ printf "}}" }}/sigs/../sigs/app.sig"#,
+        ),
         vec![one_file_warning(
             "binary_signs[0]",
             "binary_signs[1]",
@@ -2519,7 +2544,7 @@ fn a_placeholder_inside_a_statement_block_warns() {
 }
 
 /// The three openers close on three different delimiters, so an opener
-/// whose own closer is missing is stepped over rather than ending the scan:
+/// whose own closer is missing is stepped over and the scan goes on:
 /// a `{{` with no `}}` can still be followed by a complete `{% … %}`, and
 /// breaking there would leave that statement unread. A run that closes
 /// AFTER another opener is still one run, and still warned about.
@@ -2571,15 +2596,15 @@ fn an_unclosed_run_does_not_hide_the_runs_after_it() {
 }
 
 /// Tera opens a string literal on a single quote, a double quote or a
-/// backtick, and a backslash inside one escapes the next character. So all
-/// three spellings are text it never looks a name up in, and an escaped
-/// quote does not end the literal it sits in.
+/// backtick and closes it on the next copy of the same character. So all
+/// three spellings are text it never looks a name up in, and a quote of
+/// another kind does not end the literal it sits in.
 #[test]
 fn a_name_inside_any_tera_string_literal_warns_nothing() {
     use anodizer_core::config::SignConfig;
     for spelling in [
         "{{ `Artifact` }}",
-        "{{ \"he said \\\"Artifact\\\"\" }}",
+        "{{ 'he said \"Artifact\"' }}",
         "{{ Version | replace(from=`Artifact`, to=\"x\") }}",
     ] {
         let config = Config {
@@ -2594,17 +2619,23 @@ fn a_name_inside_any_tera_string_literal_warns_nothing() {
         assert!(warnings.is_empty(), "{spelling}: {warnings:?}");
     }
 
-    // A name OUTSIDE the literal is still found.
-    let config = Config {
-        binary_signs: vec![SignConfig {
-            signature: Some("{{ `x` }}{{ Artifact | upper }}.sig".to_string()),
+    // A name OUTSIDE the literal is still found, one after a `}}` written
+    // inside a literal of the same block included.
+    for spelling in [
+        "{{ `x` }}{{ Artifact | upper }}.sig",
+        "{{ \"}}\" ~ Artifact | upper }}.sig",
+    ] {
+        let config = Config {
+            binary_signs: vec![SignConfig {
+                signature: Some(spelling.to_string()),
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let mut warnings = Vec::new();
-    check_unpadded_sign_placeholders(&config, &mut warnings);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
+        };
+        let mut warnings = Vec::new();
+        check_unpadded_sign_placeholders(&config, &mut warnings);
+        assert_eq!(warnings.len(), 1, "{spelling}: {warnings:?}");
+    }
 }
 
 /// Tera strips a `{# … #}` comment before evaluating the template, so a
@@ -2804,7 +2835,7 @@ fn message_literals(src: &str) -> Vec<String> {
             continue;
         }
         // A raw string processes no escape, so it is read to its own
-        // terminator rather than through the escape rules below.
+        // terminator, with none of the escape rules below.
         if chars[i] == 'r' {
             let mut j = i + 1;
             while chars.get(j) == Some(&'#') {
@@ -2864,11 +2895,10 @@ fn message_literals(src: &str) -> Vec<String> {
 /// shaped like `starts_with(…)` reads straight past.
 ///
 /// So no message this module builds may carry a run of three spaces —
-/// asked of every production source under `check/config/`, not just the one
-/// that happened to hold the defect.
+/// asked of every production source under `check/config/`, the one that
+/// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
-/// so a rename or a move that empties the scan fails instead of passing
-/// with nothing to ask.
+/// so a rename or a move that empties the scan fails.
 const MESSAGE_BUILDING_BODIES: usize = 35;
 
 #[test]
@@ -3049,7 +3079,7 @@ fn a_docker_shell_variable_warns_that_it_is_never_expanded() {
 
 /// `${digest}` and `${artifactID}` expand nowhere either — the docker path
 /// seeds those two as TEMPLATE variables — so each is warned about with the
-/// spelling that renders instead of the one that is substituted, on `stdin:`
+/// spelling that renders in place of the one that is substituted, on `stdin:`
 /// as well as on `args:` because `stdin:` is rendered too.
 #[test]
 fn a_docker_digest_shell_variable_warns_with_the_template_spelling() {
@@ -3630,14 +3660,14 @@ fn signing_tools_silent_when_no_signing_configured() {
 /// quoted line produced, and every produced line quoted, in that order.
 ///
 /// Every yaml block has to load, and the count of `Warning ` lines is taken
-/// over the WHOLE page rather than over the fixtures: a line quoted in a
+/// over the WHOLE page, fixtures or not: a line quoted in a
 /// block no fixture reaches would otherwise be counted by neither side.
 ///
 /// What this covers is `check config`'s own sign warnings. The command also
 /// runs the announce, structure and tooling checks, so a page block that
 /// ever quotes one of THEIR warnings needs that check driven here too. The
-/// page's `Error sign:` blocks come from the sign stage rather than from a
-/// check function and are tested in `crates/stage-sign/src/tests.rs`.
+/// page's `Error sign:` blocks come from the sign stage, which no check
+/// function produces, and are tested in `crates/stage-sign/src/tests.rs`.
 #[test]
 fn every_warning_quoted_in_the_sign_docs_is_a_message_the_checks_produce() {
     let page = read_docs_page("sign/binaries-archives.md");
@@ -3651,7 +3681,7 @@ fn every_warning_quoted_in_the_sign_docs_is_a_message_the_checks_produce() {
         }
         // A fragment the loader refuses is not a config the page claims to
         // show output for. The count is checked below, so one arriving is a
-        // failure rather than a silent skip.
+        // failure and never a silent skip.
         let Ok(mut config) = serde_yaml_ng::from_str::<Config>(&block.body) else {
             refused += 1;
             continue;
@@ -3692,7 +3722,7 @@ fn every_warning_quoted_in_the_sign_docs_is_a_message_the_checks_produce() {
 /// block is the config, and the `text` block under it is what the check has
 /// to produce for it.
 ///
-/// The count is taken over the whole page, not over that section, so a
+/// The count is taken over the whole page, so a
 /// `Warning ` quoted anywhere else on it fails until a test checks it too.
 #[test]
 fn the_warning_quoted_in_the_resilience_docs_is_a_message_the_check_produces() {

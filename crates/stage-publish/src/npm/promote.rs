@@ -3,7 +3,7 @@
 //! Moves an already-published npm version onto a more stable dist-tag with
 //! `npm dist-tag add <pkg>@<version> <tag>` — a pointer move, no republish and
 //! no 72-hour irreversibility. A promotion re-tags **every** package the npm
-//! publisher published, not just the user-facing metapackage: in
+//! publisher published, the platform packages as well as the metapackage: in
 //! `optional-deps` mode the metapackage's `optionalDependencies` pin each
 //! per-platform package at an exact version, so leaving the platform packages
 //! on the old dist-tag while the metapackage moves would desync the family.
@@ -22,7 +22,6 @@
 use crate::publisher_helpers::count_noun;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anodizer_core::config::{NpmConfig, NpmMode};
 use anodizer_core::context::Context;
@@ -100,12 +99,12 @@ impl Promotable for NpmPromoter {
         }
 
         // The `from` shown in the folded outcome names the source the selector
-        // actually targets (`--version`/`--from-run`), not the canonical track.
+        // actually targets (`--version`/`--from-run`).
         let from_label = req.selector.source_label(&req.from);
 
         // Dry-run: name the plan and spawn nothing. Concrete version / family
         // resolution needs a registry round-trip, so dry-run names the selector
-        // rather than the exact packages, mirroring the snapcraft promoter.
+        // and leaves the exact packages unnamed, as the snapcraft promoter does.
         if req.dry_run {
             log.status(&format!(
                 "(dry-run) would promote npm {} {}→{}",
@@ -225,7 +224,7 @@ impl<'a> ReTagger<'a> {
     /// authoritative family, including every per-platform package. Each target
     /// carries its OWN registry + `token_env_var`, so a multi-registry family
     /// authenticates each package against the right registry. Best-effort: a
-    /// per-target setup or re-tag failure is recorded, not aborted.
+    /// per-target setup or re-tag failure is recorded and the run goes on.
     fn retag_recorded(&mut self, report: &PublishReport) {
         for (package, version, registry, token_env_var) in recorded_npm_targets(report) {
             let label = format!("{package}@{version}");
@@ -259,7 +258,7 @@ impl<'a> ReTagger<'a> {
 
         // Re-tag the metapackage first, then each per-platform package the
         // metapackage depends on (optional-deps only; postinstall is a single
-        // package). Per-package re-tags are best-effort (recorded, not aborted);
+        // package). Per-package re-tags are best-effort (a failure is recorded);
         // the platform-package *listing* is family setup and still hard-fails.
         self.dist_tag_add(&metapackage, &version, &registry, &npmrc);
         if matches!(cfg.mode, NpmMode::OptionalDeps) {
@@ -344,7 +343,7 @@ impl<'a> ReTagger<'a> {
         let label = format!("{package}@{version}");
         let args = npm_dist_tag_add_command(package, version, &self.req.to, npmrc, registry);
         self.log.verbose(&format!("running {}", args.join(" ")));
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
         match run_checked(&mut cmd, self.log, "npm dist-tag add")
@@ -356,7 +355,7 @@ impl<'a> ReTagger<'a> {
     }
 
     fn capture(&self, args: &[String], label: &'static str) -> Result<String> {
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
         let out = run_checked(&mut cmd, self.log, label)?;

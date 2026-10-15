@@ -40,6 +40,37 @@ pub(super) fn copy_raw_string(out: &mut String, s: &str, i: usize) -> usize {
     end
 }
 
+/// `text` with the inside of every string literal replaced by one space per
+/// character, its delimiters kept, each literal bounded by
+/// [`raw_string_end`]. An unterminated literal is blank to the end.
+///
+/// The engine reads a literal as text, so a scan asking which names a block
+/// reads blanks the literals first: `{{ "Artifact" }}` names no variable.
+pub fn blank_string_literals(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut skip_to = 0;
+    for (i, c) in text.char_indices() {
+        if i < skip_to {
+            continue;
+        }
+        if !c.is_ascii() || !is_string_delim(bytes[i]) {
+            out.push(c);
+            continue;
+        }
+        let end = raw_string_end(bytes, i);
+        let closed = bytes[i + 1..].contains(&bytes[i]);
+        let body_end = if closed { end - 1 } else { end };
+        out.push(c);
+        out.extend(text[i + 1..body_end].chars().map(|_| ' '));
+        if closed {
+            out.push(c);
+        }
+        skip_to = end;
+    }
+    out
+}
+
 /// Regex alternation matching one complete raw string literal, for the
 /// regex-based passes. Semantically identical to [`raw_string_end`]:
 /// three delimiters, first-occurrence close, no escape awareness. Embed as
@@ -99,5 +130,15 @@ mod tests {
                 "boundary drift for sample: {s}"
             );
         }
+    }
+
+    #[test]
+    fn blank_string_literals_keeps_delimiters_and_code() {
+        assert_eq!(
+            blank_string_literals(r#" "Artifact" ~ Artifact ~ `x` ~ 'é' "#),
+            r#" "        " ~ Artifact ~ ` ` ~ ' ' "#
+        );
+        assert_eq!(blank_string_literals(r#"a "b\" c"#), r#"a "  " c"#);
+        assert_eq!(blank_string_literals(r#"a "open"#), r#"a "    "#);
     }
 }

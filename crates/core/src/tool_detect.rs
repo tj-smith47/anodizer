@@ -58,19 +58,7 @@ pub fn on_path(name: &str) -> bool {
         return Path::new(name).exists();
     }
 
-    // On Windows, PATHEXT lists extensions to try (e.g., .COM;.EXE;.BAT;.CMD).
-    // When the caller asks for "upx", "upx.exe" and friends are tried too.
-    let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
-            .split(';')
-            .filter(|e| !e.is_empty())
-            .map(|e| e.to_string())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
+    let extensions = path_extensions();
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(name);
@@ -87,6 +75,70 @@ pub fn on_path(name: &str) -> bool {
     }
 
     false
+}
+
+/// The extensions Windows tries on a bare program name, from `PATHEXT`
+/// (`.COM;.EXE;.BAT;.CMD` when it is unset). Empty elsewhere.
+fn path_extensions() -> Vec<String> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_string())
+        .collect()
+}
+
+/// The program to spawn for the tool `name`.
+///
+/// On Windows a bare name is looked up on `PATH` with each `PATHEXT`
+/// extension a process can be started from (`.com`, `.exe`, `.bat`, `.cmd`)
+/// in turn, directory by directory, the way `cmd.exe` finds it, so
+/// a tool installed as a `.cmd` or `.bat` script (`npm.cmd`, `az.cmd`,
+/// `gcloud.cmd`) is found: `Command::new("npm")` looks for `npm.exe` alone and
+/// fails with "program not found". A name whose first match is a `.com` or
+/// `.exe`, a name with a path separator or an extension, a name found
+/// nowhere, and every name on other platforms are returned as given.
+pub fn program(name: &str) -> std::ffi::OsString {
+    if cfg!(windows)
+        && !name.contains(['/', '\\'])
+        && Path::new(name).extension().is_none()
+        && let Some(path_var) = std::env::var_os("PATH")
+    {
+        // `PATHEXT` also lists script types (`.JS`, `.VBS`, `.PS1`) that a
+        // process spawn cannot start; only these four start.
+        let extensions: Vec<String> = path_extensions()
+            .into_iter()
+            .filter(|ext| {
+                [".com", ".exe", ".bat", ".cmd"]
+                    .iter()
+                    .any(|runs| ext.eq_ignore_ascii_case(runs))
+            })
+            .collect();
+        for dir in std::env::split_paths(&path_var) {
+            for ext in &extensions {
+                let candidate = dir.join(format!("{name}{ext}"));
+                if candidate.is_file() {
+                    // A `.com` or `.exe` found first is what the plain
+                    // spawn would start, so the name stays as given.
+                    if ext.eq_ignore_ascii_case(".com") || ext.eq_ignore_ascii_case(".exe") {
+                        return name.into();
+                    }
+                    return candidate.into_os_string();
+                }
+            }
+        }
+    }
+    name.into()
+}
+
+/// A [`Command`] for the tool `name`, its program resolved by [`program`].
+/// Every spawn of a tool named by its bare name is built here, so a tool
+/// that Windows installs as a `.cmd` script runs on Windows as well.
+pub fn command(name: &str) -> Command {
+    Command::new(program(name))
 }
 
 /// The version flag `<name>` answers with a zero exit. `--version` for
@@ -110,7 +162,7 @@ fn version_flag(name: &str) -> &'static str {
 /// [`ToolProbe::ProbeFailed`] and must be reported by the caller.
 /// stdout/stderr are silenced so a missing tool doesn't pollute the log.
 pub fn runs(name: &str) -> ToolProbe {
-    match Command::new(name)
+    match command(name)
         .arg(version_flag(name))
         .current_dir(crate::path_util::probe_dir())
         // A version probe reads nothing; `status()` would still hand the child
@@ -136,8 +188,8 @@ const VERSION_SCAN_LINES: usize = 15;
 /// Pick the first version-looking line — non-empty and carrying at least
 /// one digit — from the leading [`VERSION_SCAN_LINES`] lines of `stdout`,
 /// falling back to `stderr` (ssh prints its version there). `None` when
-/// neither stream yields one, so callers omit the version instead of
-/// rendering banner art (cosign leads with a digit-free ASCII banner that
+/// neither stream yields one, so callers omit the version and never
+/// render banner art (cosign leads with a digit-free ASCII banner that
 /// a naive first-line grab would report as its version).
 fn extract_version_line(stdout: &str, stderr: &str) -> Option<String> {
     let versionish = |text: &str| {
@@ -161,7 +213,7 @@ fn extract_version_line(stdout: &str, stderr: &str) -> Option<String> {
 ///   callers can log why the probe itself failed at trace level rather
 ///   than collapsing every failure to "tool missing".
 pub fn tool_version(name: &str) -> io::Result<Option<String>> {
-    let output = Command::new(name)
+    let output = command(name)
         .arg(version_flag(name))
         .current_dir(crate::path_util::probe_dir())
         .output()?;
@@ -183,7 +235,7 @@ pub fn tool_version(name: &str) -> io::Result<Option<String>> {
 /// and "exited non-zero" — callers that need to distinguish those two
 /// cases should use [`runs`] / [`tool_version`] instead.
 pub fn tool_runs_with_args(name: &str, args: &[&str]) -> bool {
-    Command::new(name)
+    command(name)
         .args(args)
         .current_dir(crate::path_util::probe_dir())
         .stdin(std::process::Stdio::null())
@@ -208,7 +260,7 @@ mod tests {
     }
 
     /// A binary that definitively does not exist on PATH must collapse
-    /// to `false` (not panic, not return `Err`) — the public contract
+    /// to `false`, with no panic and no `Err` — the public contract
     /// is "Err and exit-non-zero both fold to false".
     #[test]
     fn tool_runs_with_args_returns_false_for_missing_binary() {
@@ -276,6 +328,64 @@ mod tests {
         }
     }
 
+    /// A tool stub is a `.cmd` script on Windows and a bare executable
+    /// elsewhere. Spawned by its bare name through [`command`], both run, and
+    /// the version probe finds both.
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_tool_installed_as_a_script_runs_by_its_bare_name() {
+        let tools = crate::test_helpers::fake_tool::FakeToolDir::new();
+        tools.tool("findme").stdout("findme 1.0\n").install();
+        let _path = tools.activate();
+        let resolved = std::path::PathBuf::from(program("findme"));
+        if cfg!(windows) {
+            assert!(
+                resolved
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cmd")),
+                "{resolved:?}"
+            );
+            assert_eq!(resolved.parent(), Some(tools.bin_dir()));
+        } else {
+            assert_eq!(resolved, std::path::PathBuf::from("findme"));
+        }
+        let out = command("findme").arg("x").output().expect("spawn findme");
+        assert!(out.status.success(), "{out:?}");
+        assert!(matches!(runs("findme"), ToolProbe::Available));
+        assert_eq!(tools.calls("findme")[0], ["x"]);
+    }
+
+    /// Production code spawns the tools Windows installs as a `.cmd` script
+    /// through [`command`]. `Command::new("<name>")` finds `<name>.exe`
+    /// alone there.
+    #[test]
+    fn no_windows_script_tool_is_spawned_by_command_new() {
+        use crate::test_helpers::test_sources::production_corpus;
+        const SCRIPT_TOOLS: &[&str] = &["npm", "npx", "corepack", "pnpm", "yarn", "az", "gcloud"];
+        let mut offenders = Vec::new();
+        for source in production_corpus() {
+            for tool in SCRIPT_TOOLS {
+                let raw = format!("Command::new(\"{tool}\")");
+                if source.bodies.iter().any(|body| body.contains(&raw)) {
+                    offenders.push(format!("{}: {raw}", source.path.display()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "spawn these through anodizer_core::tool_detect::command: {offenders:#?}"
+        );
+    }
+
+    /// A name with a separator or an extension, and a name found nowhere,
+    /// are spawned as given.
+    #[test]
+    fn a_qualified_or_unknown_name_is_spawned_as_given() {
+        for name in ["dir/tool", "tool.exe", "this-tool-does-not-exist-12345"] {
+            assert_eq!(program(name), name);
+        }
+    }
+
     #[test]
     fn on_path_bare_name_not_on_path() {
         assert!(!on_path("nonexistent-binary-xyz-12345"));
@@ -283,7 +393,7 @@ mod tests {
 
     /// cosign leads its `version` output with a digit-free ASCII banner;
     /// the extractor must skip past it to the first version-looking line
-    /// instead of reporting banner art as the version.
+    /// and never report banner art as the version.
     #[test]
     fn extract_version_line_skips_cosign_banner() {
         let stdout = [
@@ -320,7 +430,7 @@ mod tests {
     }
 
     /// No digit anywhere in the scanned window → no version to report;
-    /// callers omit the parenthetical rather than print garbage.
+    /// callers omit the parenthetical.
     #[test]
     fn extract_version_line_returns_none_without_digits() {
         assert_eq!(extract_version_line("all prose, no version\n", ""), None);

@@ -4,7 +4,7 @@
 //! produced signature actually validates against the artifact. After each
 //! signature is written, the stage re-verifies it with the matching
 //! verifier so a corrupted signature, a wrong key, or a mismatched keyless
-//! certificate fails the release at the sign stage instead of shipping:
+//! certificate fails the release at the sign stage before it ships:
 //!
 //! - keyed cosign → `cosign verify-blob --key <pubkey> …` against a public
 //!   key derived once per config via `cosign public-key --key <ref>`,
@@ -15,10 +15,10 @@
 //!   signed.
 //!
 //! Verification inputs that cannot be derived produce an *honest skip* (a
-//! verbose line naming exactly what was missing), never a silent pass and
-//! never a spurious failure.
+//! verbose line naming exactly what was missing), with no silent pass and
+//! no spurious failure.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context as _, Result};
 
@@ -61,7 +61,7 @@ pub(crate) enum ConfigVerifyMode {
         /// `env://COSIGN_KEY`), from which the public key is derived.
         key_ref: String,
         /// The sign argv wrote a sigstore bundle (`--bundle`), so verify
-        /// consumes `--bundle <sig>` instead of `--signature <sig>`.
+        /// consumes `--bundle <sig>` in place of `--signature <sig>`.
         bundle: bool,
         /// The sign argv disabled the transparency-log upload
         /// (`--tlog-upload=false`), so no tlog entry exists to check —
@@ -190,7 +190,7 @@ fn is_gpg_cmd(cmd: &str) -> bool {
 /// derived but the issuer was resolved *ambiently* from GitHub Actions, fall
 /// back to matching any identity under that issuer — strictly weaker, but
 /// still proves the certificate chains to Fulcio via GitHub's OIDC. A
-/// *config-set* issuer with no identity is refused instead of widened to
+/// *config-set* issuer with no identity is refused and never widened to
 /// `.*`, since silently accepting any certificate under a set issuer
 /// inverts the operator's intent. When even the issuer is unknown, return the
 /// skip reason naming what was missing.
@@ -440,14 +440,14 @@ pub(crate) fn build_docker_verify_args(
 /// uses in `keyload.rs`) — no network, no tlog. Runs under the sign
 /// config's rendered env so `env://VAR` refs and `COSIGN_PASSWORD` resolve
 /// exactly as they did for signing; ambient process env still applies for
-/// anything not overridden. Called once per sign config, not per artifact.
+/// anything not overridden. Called once per sign config.
 pub(crate) fn derive_cosign_public_key(
     cmd: &str,
     key_ref: &str,
     env: Option<&[(String, String)]>,
     out_path: &std::path::Path,
 ) -> Result<()> {
-    let mut command = Command::new(cmd);
+    let mut command = anodizer_core::tool_detect::command(cmd);
     command
         .arg("public-key")
         .arg(format!("--key={key_ref}"))
@@ -497,13 +497,13 @@ const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 /// stdio before either can reach a log line or an error message. A verifier
 /// that outlives the deadline is killed (whole subtree) and reported as an
 /// error — which the classified caller maps to
-/// [`VerifyRunVerdict::Inconclusive`], never a positive rejection.
+/// [`VerifyRunVerdict::Inconclusive`].
 fn run_verify_command_with_timeout(
     job: &VerifyJob,
     log: &StageLogger,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output> {
-    let mut command = Command::new(&job.cmd);
+    let mut command = anodizer_core::tool_detect::command(&job.cmd);
     command.args(&job.args).stdin(Stdio::null());
     if let Some(ref env_vars) = job.env {
         for (k, v) in env_vars {
@@ -572,12 +572,12 @@ pub(crate) enum VerifyRunVerdict {
     Invalid(String),
     /// The verifier failed for a reason that does NOT prove the signature
     /// bad (missing public key, unreachable transparency log, malformed
-    /// invocation): the caller must fall back, never fail.
+    /// invocation): the caller must fall back.
     Inconclusive(String),
 }
 
 /// Substrings (matched case-insensitively) that identify a verifier failure
-/// as a POSITIVE cryptographic rejection rather than an environmental one.
+/// as a POSITIVE cryptographic rejection, as opposed to an environmental one.
 ///
 /// Restricted to gpg's bad-signature wording plus cosign's LOCAL-crypto-layer
 /// wordings only. Broader phrases that cosign also emits on transient
@@ -599,8 +599,8 @@ const INVALID_SIGNATURE_MARKERS: &[&str] = &[
     "failed to verify signature using ecdsa",
 ];
 
-/// Execute one verification job and classify the outcome instead of
-/// hard-failing on any non-zero exit — the contract the post-publish
+/// Execute one verification job and classify the outcome, so a non-zero
+/// exit does not hard-fail by itself — the contract the post-publish
 /// re-verification path needs, where only a POSITIVE rejection may fail the
 /// gate. gpg reserves exit code 1 for a bad signature (other errors exit 2),
 /// so it classifies by code as well as by message.
@@ -1495,8 +1495,8 @@ mod tests {
     }
 
     /// A verifier that outlives the deadline is killed and classified
-    /// Inconclusive — a stalled tlog connection must fall back, never hang
-    /// the gate or count as a rejection.
+    /// Inconclusive — a stalled tlog connection must fall back; it may neither
+    /// hang the gate nor count as a rejection.
     #[cfg(unix)]
     #[test]
     fn timed_out_verifier_classifies_inconclusive() {

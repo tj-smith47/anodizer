@@ -159,6 +159,29 @@ Cask files are updated in-place on each release; no recovery flag is required fo
 | `commit_author` | object | none | Git commit author (`name`, `email`) |
 | `commit_msg_template` | string | auto-generated | Custom commit message (template) |
 
+### Templated fields {#templated-fields}
+
+Every string a cask entry writes into the cask is a template: `description`,
+`homepage`, `app`, `caveats`, `service`, `custom_block`, each entry and key of
+`binaries`, `manpages`, `completions`, `dependencies`, `conflicts`,
+`uninstall` and `zap`, the `url` options (`using`, `referer`, `user_agent`,
+`headers`, `cookies`, `data`), `livecheck`, and every hook body. Each of them
+can use `{{ .StagedPath }}` and `{{ .AppDir }}`, written as `{{staged_path}}`
+and `{{appdir}}` in a `*_steps` body and as `#{staged_path}` and `#{appdir}`
+elsewhere (see [Hooks](#hooks)).
+
+| Field | Rendered | `StagedPath` / `AppDir` |
+|-------|----------|-------------------------|
+| every field written into the cask | once per cask | yes |
+| `name`, `alternative_names` | once per cask | no: they name the cask file, so a Homebrew token there is an error |
+| `url.template` / `url_template` | once per artifact, with the artifact's `Os`, `Arch` and `Target` | yes |
+| `repository`, `commit_author`, `commit_msg_template`, `directory`, `skip_upload`, `update_existing_pr`, `if` | where the publisher reads them | no: they never reach the cask |
+| `license`, `ids`, `url.verified` | not rendered | no |
+
+`StagedPath` and `AppDir` must be written as they are. A filter or a function
+applied to one (`{{ .AppDir | upper }}`) is an error naming the field, since
+the value stands for a token Homebrew expands at install time.
+
 ### URL config (`url`)
 
 | Field | Type | Default | Description |
@@ -215,8 +238,11 @@ A `*_steps` body uses Homebrew's install steps (`run`, `remove`, `mkdir_p`,
 `write_file`, `on_macos`, … listed in the
 [Cask Cookbook](https://docs.brew.sh/Cask-Cookbook)) and cannot hold
 arbitrary Ruby. Every hook body is a template. `{{ .StagedPath }}` and
-`{{ .AppDir }}` render Homebrew's own `{{staged_path}}` and `{{appdir}}`
-tokens, in a hook body and in every other templated cask field:
+`{{ .AppDir }}` stand for Homebrew's own staged path and app directory. In a
+`*_steps` body they render the install steps tokens `{{staged_path}}` and
+`{{appdir}}`. Everywhere else in the cask, which is Ruby (a deprecated hook
+body, `binary`, `caveats` and every other templated field), they render the
+interpolations `#{staged_path}` and `#{appdir}`:
 
 ```yaml
 homebrew_casks:

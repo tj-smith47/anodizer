@@ -5,11 +5,10 @@
 //! once, and the block iterator is private to this module: the only ways to
 //! reach a template's blocks are [`replace_live_blocks`] and [`live_blocks`], and
 //! both skip raw spans. A pass added later inherits the exemption from the API
-//! it is obliged to use, instead of from its author remembering to re-derive
-//! it — a per-pass check is what let raw content be rewritten in the first
-//! place.
+//! it is obliged to use, so its author has nothing to remember. A per-pass
+//! check is what let raw content be rewritten in the first place.
 //!
-//! Rewrites that scan characters rather than blocks — Pass 0's Go-block
+//! Rewrites that scan characters one at a time — Pass 0's Go-block
 //! converter and the engine adapter's backslash shim — cannot go through those
 //! two entry points, so they consume [`raw_spans`] / [`raw_span_at`] directly,
 //! and Pass 0 bounds each block it converts with [`block_len`], the one rule
@@ -40,7 +39,7 @@ static ENDRAW_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{%-?\s*end
 /// A block holding an unterminated string literal, or a map literal that
 /// never closes, ends at the first close delimiter after its opener, so the
 /// imbalance check still sees it and reports the real problem.
-pub(crate) fn block_len(s: &str) -> Option<usize> {
+pub fn block_len(s: &str) -> Option<usize> {
     let close = if s.starts_with("{{") {
         b'}'
     } else if s.starts_with("{%") {
@@ -159,15 +158,20 @@ pub(super) fn replace_live_blocks(
 }
 
 /// Every live (non-raw) block, for the inspection-only checks that validate a
-/// template rather than rewriting it.
+/// template and leave it as written.
 pub(super) fn live_blocks(template: &str) -> impl Iterator<Item = &str> {
     live_block_ranges(template).map(move |range| &template[range])
 }
 
-/// Byte range of every block outside the raw spans. The search resumes at the
-/// end of each raw span, so a block is never lexed from inside one: a quote in
-/// raw text cannot swallow the live block after `{% endraw %}`.
-fn live_block_ranges(template: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+/// Byte range of every `{{ … }}` and `{% … %}` block of `template` outside its
+/// `{% raw %}` spans, in order, each bounded by [`block_len`].
+///
+/// The search resumes at the end of each raw span, so a block is never lexed
+/// from inside one: a quote in raw text cannot swallow the live block after
+/// `{% endraw %}`. A scan that asks a question of each block a template
+/// renders reads the blocks from here, so a `}}` inside a string literal
+/// (`{{ "}}" ~ Env.TOKEN }}`) does not end the block it sits in.
+pub fn live_block_ranges(template: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let spans = raw_spans(template);
     let mut pos = 0;
     std::iter::from_fn(move || {

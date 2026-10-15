@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -300,7 +299,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
             rendered_args.push(rendered_arg);
         }
 
-        let mut command = Command::new(cmd);
+        let mut command = anodizer_core::tool_detect::command(cmd);
         command.args(&rendered_args);
         command.current_dir(dist);
         command.env_clear();

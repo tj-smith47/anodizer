@@ -15,7 +15,7 @@ use anyhow::Result;
 
 use super::cask::{
     CaskArchEntry, CaskBinaryEntry, CaskParams, CaskPlatformBlock, UNIVERSAL_ARCH_BLOCK,
-    cask_name_for, generate_cask, render_additional_url_params, render_alternative_names,
+    cask_name_for, generate_cask_parts, render_additional_url_params, render_alternative_names,
     render_generate_completions, render_uninstall_block, render_zap_block, split_alternative_names,
 };
 
@@ -105,7 +105,7 @@ impl CaskArtifactScope<'_> {
 /// is logged at verbose.
 pub(super) fn build_cask_platform_blocks(
     ctx: &Context,
-    vars: &anodizer_core::template::TemplateVars,
+    vars: &super::cask_template::CaskVars,
     scope: &CaskArtifactScope<'_>,
     version: &str,
     url_template: Option<&str>,
@@ -160,14 +160,16 @@ pub(super) fn build_cask_platform_blocks(
                 continue;
             }
             let url = if let Some(tmpl) = url_template {
-                crate::util::render_url_template_with_vars(
-                    vars,
-                    tmpl,
-                    art.name(),
-                    None,
-                    version,
-                    crate::util::UrlTarget::of(art, &os, &arch),
-                )
+                vars.render_with("cask url template", tmpl, |vars| {
+                    Ok(crate::util::render_url_template_with_vars(
+                        vars,
+                        tmpl,
+                        art.name(),
+                        None,
+                        version,
+                        crate::util::UrlTarget::of(art, &os, &arch),
+                    ))
+                })?
             } else if let Some(u) = art.metadata.get("url") {
                 u.clone()
             } else {
@@ -318,8 +320,35 @@ pub(super) fn generate_cask_from_context(
     log: &StageLogger,
 ) -> Result<CaskGenResult> {
     let version = ctx.version();
-    let cask_name = cask_name_for(cask_cfg.name.as_deref().unwrap_or(crate_name));
+    // The token is normalised; the `name "..."` stanza is the human-readable
+    // name, so it carries the spelling the user wrote.
+    let display_name = super::cask_template::rendered_cask_name(
+        ctx,
+        log,
+        "homebrew_cask.name",
+        cask_cfg.name.as_deref().unwrap_or(crate_name),
+    )?;
+    let cask_name = cask_name_for(&display_name);
     let vars = super::cask_template::cask_template_vars(ctx);
+    // The homepage and description fall back to the formula's and then the
+    // project metadata before the config is rendered, so the chosen value is
+    // rendered once.
+    let resolved = anodizer_core::config::HomebrewCaskConfig {
+        homepage: cask_cfg
+            .homepage
+            .as_deref()
+            .or(hb_cfg.homepage.as_deref())
+            .or_else(|| ctx.config.meta_homepage_for(crate_name))
+            .map(str::to_string),
+        description: cask_cfg
+            .description
+            .as_deref()
+            .or(hb_cfg.description.as_deref())
+            .or_else(|| ctx.config.meta_description_for(crate_name))
+            .map(str::to_string),
+        ..cask_cfg.clone()
+    };
+    let rendered = super::cask_template::render_cask_config(ctx, &vars, log, &resolved)?;
 
     let url_template = cask_cfg
         .url_template
@@ -354,7 +383,6 @@ pub(super) fn generate_cask_from_context(
         (only.url.clone(), only.sha256.clone())
     };
 
-    let display_name = cask_cfg.name.as_deref().unwrap_or(crate_name);
     let empty_vec: Vec<String> = Vec::new();
 
     // Map config-side `HomebrewCaskBinary` entries (untagged enum: bare string
@@ -366,7 +394,7 @@ pub(super) fn generate_cask_from_context(
     // `binary "<cask_name>"` so the cask declares at least one artifact stanza
     // — a cask with no artifact directive fails `brew audit` and installs
     // nothing. Mirrors the top-level `homebrew_casks:` path's default.
-    let mut cask_binaries: Vec<CaskBinaryEntry> = cask_cfg
+    let mut cask_binaries: Vec<CaskBinaryEntry> = rendered
         .binaries
         .as_deref()
         .unwrap_or(&[])
@@ -376,7 +404,7 @@ pub(super) fn generate_cask_from_context(
             target: b.target().map(str::to_string),
         })
         .collect();
-    if cask_binaries.is_empty() && cask_cfg.app.is_none() {
+    if cask_binaries.is_empty() && rendered.app.is_none() {
         cask_binaries.push(CaskBinaryEntry {
             name: cask_name.to_string(),
             target: None,
@@ -384,26 +412,26 @@ pub(super) fn generate_cask_from_context(
     }
 
     // Build dependency directives and the conflicting cask names
-    let cask_depends = super::formula::build_depends_directives(cask_cfg.dependencies.as_deref());
-    let cask_conflicts = super::cask::conflicting_casks(cask_cfg.conflicts.as_deref());
+    let cask_depends = super::formula::build_depends_directives(rendered.dependencies.as_deref());
+    let cask_conflicts = super::cask::conflicting_casks(rendered.conflicts.as_deref());
 
     // Each `uninstall` / `zap` sub-key (`launchctl`, `quit`, `login_item`,
     // `delete`, `trash`) renders as its own keyed argument: Homebrew reads
     // each key as a different removal method, so the entries of one key
     // cannot be listed under another.
-    let uninstall_block = render_uninstall_block(cask_cfg.uninstall.as_ref());
-    let zap_block = render_zap_block(cask_cfg.zap.as_ref());
+    let uninstall_block = render_uninstall_block(rendered.uninstall.as_ref());
+    let zap_block = render_zap_block(rendered.zap.as_ref());
 
     // Pre-rendered Ruby kwargs continuation for the `url` line. When the
     // cask config does not set `url:` (a `url_template` was used instead),
     // there are no kwargs to splice — empty string emits `url "..."` with
     // no trailing kwargs, which is valid Cask DSL.
-    let url_extras_top = cask_cfg
+    let url_extras_top = rendered
         .url
         .as_ref()
         .map(|u| render_additional_url_params(u, super::cask::URL_ARGS_INDENT))
         .unwrap_or_default();
-    let url_extras_arch = cask_cfg
+    let url_extras_arch = rendered
         .url
         .as_ref()
         .map(|u| render_additional_url_params(u, super::cask::ARCH_URL_ARGS_INDENT))
@@ -411,93 +439,48 @@ pub(super) fn generate_cask_from_context(
 
     // Pre-render every `alternative_names` entry through the user's
     // template engine. Entries like `myproject@{{ .Version }}` are
-    // templated, not literal. Without this pass the rendered Ruby would
+    // templates. Without this pass the rendered Ruby would
     // carry the unresolved `{{ .Version }}` substring and `brew style`
     // would reject it.
     let rendered_alts = render_alternative_names(
-        &vars,
+        ctx.template_vars(),
         cask_cfg.alternative_names.as_deref().unwrap_or(&empty_vec),
     )?;
     let (alias_alts, versioned_alts) = split_alternative_names(&rendered_alts, &cask_name);
 
-    // Template-render the user-supplied free-text fields here — the scope with
-    // the real `Context`+`log` — so a value like `caveats: "see {{ .Tag }}"`
-    // resolves before reaching `generate_cask` (which holds only a bare
-    // `tera::Context`). Mirrors the formula publisher's `resolve_homebrew_metadata`.
-    // Fallback chain (per-cask → per-formula → project metadata) is resolved
-    // first, then the chosen value rendered.
-    let homepage = cask_cfg
-        .homepage
-        .as_deref()
-        .or(hb_cfg.homepage.as_deref())
-        .or_else(|| ctx.config.meta_homepage_for(crate_name))
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.homepage", s))
-        .transpose()?;
-    let description = cask_cfg
-        .description
-        .as_deref()
-        .or(hb_cfg.description.as_deref())
-        .or_else(|| ctx.config.meta_description_for(crate_name))
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.description", s))
-        .transpose()?;
-    let caveats = cask_cfg
-        .caveats
-        .as_deref()
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.caveats", s))
-        .transpose()?;
-    let custom_block = cask_cfg
-        .custom_block
-        .as_deref()
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.custom_block", s))
-        .transpose()?;
-    let app = cask_cfg
-        .app
-        .as_deref()
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.app", s))
-        .transpose()?;
-    let service = cask_cfg
-        .service
-        .as_deref()
-        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.service", s))
-        .transpose()?;
-
-    let hooks = super::cask_template::render_cask_hooks(ctx, &vars, log, cask_cfg.hooks.as_ref())?;
     let [
         preflight,
         postflight,
         uninstall_preflight,
         uninstall_postflight,
-    ] = hooks.each_ref().map(|h| {
-        h.as_ref()
-            .map(super::cask_template::RenderedCaskHook::flight)
-    });
+    ] = super::cask_template::cask_hooks(rendered.hooks.as_ref());
 
     let params = CaskParams {
         name: &cask_name,
-        display_name,
+        display_name: &display_name,
         alternative_names: &alias_alts,
         version: &version,
         sha256: &sha256,
         url: &url,
         url_extras: &url_extras_top,
         url_extras_indented: &url_extras_arch,
-        homepage: homepage.as_deref(),
-        description: description.as_deref(),
-        app: app.as_deref(),
+        homepage: rendered.homepage.as_deref(),
+        description: rendered.description.as_deref(),
+        app: rendered.app.as_deref(),
         binaries: &cask_binaries,
-        caveats: caveats.as_deref(),
+        caveats: rendered.caveats.as_deref(),
         zap_block: &zap_block,
         uninstall_block: &uninstall_block,
-        custom_block: custom_block.as_deref(),
-        service: service.as_deref(),
-        livecheck: super::livecheck::render_cask_livecheck(cask_cfg.livecheck.as_ref(), log)?,
-        manpages: cask_cfg.manpages.as_deref().unwrap_or(&empty_vec),
-        completions_bash: cask_cfg
+        custom_block: rendered.custom_block.as_deref(),
+        service: rendered.service.as_deref(),
+        livecheck: super::livecheck::render_cask_livecheck(rendered.livecheck.as_ref(), log)?,
+        manpages: rendered.manpages.as_deref().unwrap_or(&empty_vec),
+        completions_bash: rendered
             .completions
             .as_ref()
             .and_then(|c| c.bash.as_deref()),
-        completions_zsh: cask_cfg.completions.as_ref().and_then(|c| c.zsh.as_deref()),
-        completions_fish: cask_cfg
+        completions_zsh: rendered.completions.as_ref().and_then(|c| c.zsh.as_deref()),
+        completions_fish: rendered
             .completions
             .as_ref()
             .and_then(|c| c.fish.as_deref()),
@@ -508,12 +491,12 @@ pub(super) fn generate_cask_from_context(
         },
         depends_on: &cask_depends,
         conflicts_with: &cask_conflicts,
-        depends_on_macos: cask_cfg.depends_on_macos,
+        depends_on_macos: rendered.depends_on_macos,
         preflight,
         postflight,
         uninstall_preflight,
         uninstall_postflight,
-        generate_completions: cask_cfg
+        generate_completions: rendered
             .generate_completions_from_executable
             .as_ref()
             .and_then(render_generate_completions),
@@ -523,7 +506,7 @@ pub(super) fn generate_cask_from_context(
     // Final-text chokepoint: a residual `{{ … }}` means a config field escaped
     // rendering — fail strict, warn lenient — before the cask is written or
     // pushed. Ruby `#{}` interpolation is not scanned, so `#{version}` is safe.
-    let content = super::cask_template::finish_cask_text(ctx, log, generate_cask(&params)?)?;
+    let content = super::cask_template::finish_cask_text(ctx, log, generate_cask_parts(&params)?)?;
 
     // For each versioned alt-name, emit a second .rb whose body re-keys
     // the `cask "<name>" do` header to the alt-name and drops the
@@ -541,7 +524,8 @@ pub(super) fn generate_cask_from_context(
             alternative_names: &[],
             ..clone_cask_params(&params)
         };
-        let body = super::cask_template::finish_cask_text(ctx, log, generate_cask(&alt_params)?)?;
+        let body =
+            super::cask_template::finish_cask_text(ctx, log, generate_cask_parts(&alt_params)?)?;
         versioned_files.push((alt.clone(), body));
     }
 
@@ -632,7 +616,7 @@ pub(super) fn has_top_level_cask_artifact(ctx: &Context, ids: Option<&[String]>)
 /// same [`is_macos_cask_download`] question, so a validator can gate a
 /// not-applicable skip on artifact presence, then call the render and
 /// propagate any `Err` (a present-but-broken artifact, missing url/sha256),
-/// instead of collapsing every render `bail!` to "skip".
+/// so a render `bail!` is reported and never read as "skip".
 pub(crate) fn crate_has_macos_cask_artifact(ctx: &Context, crate_name: &str) -> bool {
     let scope = CaskArtifactScope::Crate { crate_name };
     CASK_DOWNLOAD_KINDS.iter().any(|kind| {

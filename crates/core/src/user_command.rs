@@ -44,8 +44,8 @@ pub fn whitelisted<S: AsRef<OsStr>>(argv: &[S]) -> Result<Command> {
 
 /// [`EnvSource`](crate::EnvSource)-injecting form of [`whitelisted`].
 ///
-/// The [`ENV_WHITELIST`] subset is copied from `env` rather than the process
-/// environment, so tests can prove the forward-whitelisted / drop-everything-
+/// The [`ENV_WHITELIST`] subset is copied from `env`, a stand-in for the
+/// process environment, so tests can prove the forward-whitelisted / drop-everything-
 /// else contract against a closed fixture map without mutating global env.
 pub fn whitelisted_with_env<S: AsRef<OsStr>, E: crate::EnvSource + ?Sized>(
     argv: &[S],
@@ -53,7 +53,10 @@ pub fn whitelisted_with_env<S: AsRef<OsStr>, E: crate::EnvSource + ?Sized>(
 ) -> Result<Command> {
     anyhow::ensure!(!argv.is_empty(), "user command argv cannot be empty");
     let program = argv[0].as_ref();
-    let mut cmd = Command::new(program);
+    let mut cmd = match program.to_str() {
+        Some(name) => crate::tool_detect::command(name),
+        None => Command::new(program),
+    };
     if argv.len() > 1 {
         cmd.args(&argv[1..]);
     }

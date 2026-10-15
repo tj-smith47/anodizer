@@ -2,6 +2,7 @@
 //! cask body builder used by both per-crate and top-level publishers.
 use anodizer_core::template::{TemplateVars, ruby_escape_str};
 use anyhow::{Context as _, Result};
+use std::ops::Range;
 
 use super::cask_custom_block::custom_block_os_facts;
 use super::formula::{reindent, reindent_code};
@@ -127,7 +128,7 @@ pub struct CaskParams<'a> {
     pub conflicts_with: &'a [String],
     /// The `preflight` hook. Each hook body is re-indented under its `do`
     /// line, so it may be written with or without leading indentation.
-    /// Build the four hooks with `render_cask_hooks`.
+    /// Build the four hooks with `cask_hooks`.
     pub preflight: Option<CaskFlight<'a>>,
     /// The `postflight` hook.
     pub postflight: Option<CaskFlight<'a>>,
@@ -504,15 +505,21 @@ pub(super) fn split_alternative_names(
     (aliases, versioned)
 }
 
-/// Pre-render every `alternative_names` entry through the user's template
-/// engine. A failure returns `Err` so a typo in the template doesn't
-/// silently degrade the rendered cask body.
+/// Pre-render every `alternative_names` entry against the context's
+/// variables. An entry is a cask name, and a versioned one a cask token and
+/// file name, so the cask's `StagedPath` and `AppDir` are not offered. A
+/// failure returns `Err` so a typo in the template doesn't silently degrade
+/// the rendered cask body.
 pub(super) fn render_alternative_names(vars: &TemplateVars, raw: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
-    for entry in raw {
+    for (index, entry) in raw.iter().enumerate() {
         let rendered = anodizer_core::template::render(entry, vars).with_context(|| {
             format!("homebrew cask: render alternative_names entry '{}'", entry)
         })?;
+        super::cask_template::refuse_stand_in_marks(
+            &format!("cask.alternative_names[{index}]"),
+            &rendered,
+        )?;
         out.push(rendered);
     }
     Ok(out)
@@ -598,12 +605,24 @@ fn render_platform_blocks(
     lines.join("\n")
 }
 
-/// A `<name> do … end` stanza around a user-supplied Ruby body.
-fn render_do_block(name: &str, body: &str) -> String {
-    format!(
-        "{STANZA_INDENT}{name} do\n{}\n{STANZA_INDENT}end",
-        reindent_code(body, BLOCK_INDENT)
-    )
+/// A `<name> do … end` stanza around a user-supplied Ruby body, and the
+/// byte range of the body within it.
+fn render_do_block(name: &str, body: &str) -> (String, Range<usize>) {
+    let head = format!("{STANZA_INDENT}{name} do\n");
+    let body = reindent_code(body, BLOCK_INDENT);
+    let span = head.len()..head.len() + body.len();
+    (format!("{head}{body}\n{STANZA_INDENT}end"), span)
+}
+
+/// A generated cask: its text, and the byte range of the body of every
+/// install steps stanza (`preflight_steps`, …) in it, the one place
+/// Homebrew expands its `{{token}}` placeholders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedCask {
+    /// The cask's Ruby source.
+    pub text: String,
+    /// Where each install steps body sits in [`Self::text`].
+    pub step_bodies: Vec<Range<usize>>,
 }
 
 /// Generate a Homebrew Cask Ruby file string from the given parameters.
@@ -614,6 +633,11 @@ fn render_do_block(name: &str, body: &str) -> String {
 /// line, and nothing precedes the closing `end`. That is the layout
 /// `brew style` accepts.
 pub fn generate_cask(params: &CaskParams<'_>) -> Result<String> {
+    generate_cask_parts(params).map(|cask| cask.text)
+}
+
+/// [`generate_cask`], with the place of every install steps body.
+pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
     let custom = custom_block_os_facts(non_blank(params.custom_block));
     // `depends_on_macos: false` declares a Linux side the scan cannot see,
     // such as one a `custom_block` builds at runtime, and `true` says the
@@ -656,6 +680,8 @@ pub fn generate_cask(params: &CaskParams<'_>) -> Result<String> {
         .depends_on_macos
         .unwrap_or(!has_linux_block && !custom.os_dependency);
     let mut groups: Vec<String> = Vec::new();
+    // `(group index, body range within the group)` of each steps stanza.
+    let mut step_groups: Vec<(usize, Range<usize>)> = Vec::new();
 
     if let Some(block) = non_blank(params.custom_block) {
         groups.push(reindent_code(block, STANZA_INDENT));
@@ -775,7 +801,11 @@ pub fn generate_cask(params: &CaskParams<'_>) -> Result<String> {
             } else {
                 stanza.to_string()
             };
-            groups.push(render_do_block(&stanza, body));
+            let (block, span) = render_do_block(&stanza, body);
+            if flight.steps {
+                step_groups.push((groups.len(), span));
+            }
+            groups.push(block);
         }
     }
 
@@ -792,12 +822,26 @@ pub fn generate_cask(params: &CaskParams<'_>) -> Result<String> {
         ));
     }
 
-    Ok(format!(
-        "{}\ncask {} do\n{}\nend\n",
+    const GROUP_SEPARATOR: &str = "\n\n";
+    let head = format!(
+        "{}\ncask {} do\n",
         crate::util::GENERATED_FILE_HEADER,
-        ruby_string(params.name),
-        groups.join("\n\n")
-    ))
+        ruby_string(params.name)
+    );
+    let mut group_starts = Vec::with_capacity(groups.len());
+    let mut at = head.len();
+    for group in &groups {
+        group_starts.push(at);
+        at += group.len() + GROUP_SEPARATOR.len();
+    }
+    let step_bodies = step_groups
+        .into_iter()
+        .map(|(group, span)| group_starts[group] + span.start..group_starts[group] + span.end)
+        .collect();
+    Ok(GeneratedCask {
+        text: format!("{head}{}\nend\n", groups.join(GROUP_SEPARATOR)),
+        step_bodies,
+    })
 }
 
 #[cfg(test)]

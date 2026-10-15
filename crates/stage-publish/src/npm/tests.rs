@@ -377,7 +377,7 @@ fn render_package_json_metadata_fallback() {
 fn compound_spdx_license_emitted_verbatim() {
     // npm passes the SPDX license through unchanged: a dual `MIT OR Apache-2.0`
     // expression derived from project metadata must end up in package.json's
-    // `license` field as the exact string, not split or reshaped.
+    // `license` field as the exact string, unsplit and unreshaped.
     let cfg_top = Config {
         project_name: "demo".to_string(),
         metadata: Some(MetadataConfig {
@@ -677,7 +677,7 @@ fn optional_deps_libc_aware_false_collapses_linux() {
 fn optional_deps_libc_aware_false_collapse_keeps_glibc_deterministically() {
     // Insertion order favors musl (added first), yet the not-libc-aware
     // collapse must deterministically retain the GLIBC binary — the winner is
-    // defined by libc rank, not artifact-insertion order. On the pre-fix code
+    // defined by libc rank, whatever the artifact-insertion order. On the pre-fix code
     // (stable sort + dedup-keep-first) the musl binary would survive here.
     let tmp = tempfile::TempDir::new().expect("tmp");
     let mut ctx = TestContextBuilder::new()
@@ -962,7 +962,7 @@ fn optional_deps_layout_is_deterministic() {
 }
 
 // Completeness gate — a configured target with no matching artifact must
-// hard-error before any npm publish, not silently narrow optionalDependencies
+// hard-error before any npm publish and never silently narrow optionalDependencies
 // (npm versions are immutable; a partial platform set at version X can never
 // be repaired at X).
 
@@ -1382,7 +1382,7 @@ fn optional_deps_universal_default_ids_resolve_to_non_matching_build_still_expec
 /// rendered); an `ids:` list naming the RENDERED form of that template can
 /// therefore never match this build in production, so lipo's `ids:`
 /// narrowing never selects it and `replace` never fires. The gate must
-/// compare the same raw string, not a rendered one, or it would retire the
+/// compare the same raw, unrendered string, or it would retire the
 /// darwin pair on a match production itself can never make.
 #[test]
 fn optional_deps_universal_ids_compares_raw_explicit_build_id_not_rendered() {
@@ -1667,7 +1667,7 @@ fn platform_name_template_names_packages_git_cliff_style() {
     let layout =
         generate_layout(&ctx, &cfg, "demo", "1.2.3", None, &ctx.logger("publish")).expect("layout");
     let names: Vec<&str> = layout.platforms.iter().map(|p| p.name.as_str()).collect();
-    // `Os` is anodizer's target mapping (windows, not win32); `NpmCpu` is npm's.
+    // `Os` is anodizer's target mapping (windows; npm says win32); `NpmCpu` is npm's.
     assert!(names.contains(&"git-cliff-linux-x64"), "{names:?}");
     assert!(names.contains(&"git-cliff-darwin-x64"), "{names:?}");
     assert!(names.contains(&"git-cliff-darwin-arm64"), "{names:?}");
@@ -1857,7 +1857,7 @@ fn static_published_name_fails_closed_under_skip_metapackage() {
 
     // skip_metapackage: true → the metapackage is NEVER published; the probe
     // cannot name the per-platform packages context-free, so it must fail
-    // closed (None → the rollback guard refuses) rather than probe a
+    // closed (None → the rollback guard refuses) and never probe a
     // never-published metapackage and read a false 'clean'.
     let skipped_bool = NpmConfig {
         mode: NpmMode::OptionalDeps,
@@ -1932,7 +1932,7 @@ fn platform_name_template_rejected_in_postinstall_mode() {
 
 #[test]
 fn postinstall_inert_optional_deps_only_values_do_not_error() {
-    // The mode gate evaluates VALUES, not presence: `skip_metapackage: false`
+    // The mode gate evaluates VALUES: `skip_metapackage: false`
     // and a whitespace-only `platform_name_template` are inert in postinstall
     // mode. With no archive artifacts the publish warns and returns Ok — any
     // Err here means the gate fired on mere presence.
@@ -2754,9 +2754,9 @@ fn preflight_unrenderable_token_is_inert_under_auth_oidc() {
     }
 }
 
-/// `auth: oidc` is a config-level choice, not a runner-detected one: with a
+/// `auth: oidc` is a config-level choice the runner does not detect: with a
 /// token set and NO OIDC context the token still goes unvalidated, so the
-/// operator gets the note rather than a probe of a credential the publish
+/// operator gets the note and no probe of a credential the publish
 /// refuses to use.
 #[test]
 fn preflight_under_auth_oidc_skips_the_token_even_without_an_oidc_context() {
@@ -2852,7 +2852,7 @@ fn npm_config_credential_vars_are_classified_by_key_not_by_case() {
     for name in [
         "NPM_CONFIG_REGISTRY",
         "npm_config_loglevel",
-        // Contains `ca`, but names a directory, not a trust decision.
+        // Contains `ca`, but names a directory with no trust decision in it.
         "npm_config_cache",
         "NPM_TOKEN",
         "PATH",
@@ -3050,8 +3050,8 @@ fn publish_optional_deps_residual_description_template_errors_before_staging() {
 
 /// The same residual `description` template stays lenient in dry-run:
 /// `publish_optional_deps` early-returns before staging (and therefore
-/// before the guard), so the call must still report no targets rather than
-/// report the residual as an error.
+/// before the guard), so the call must still report no targets and no
+/// residual error.
 #[test]
 fn publish_optional_deps_residual_description_template_dry_run_stays_lenient() {
     let (_tmp, mut ctx) = optional_deps_ctx();
@@ -3109,7 +3109,7 @@ fn metapackage_package_json_guard_rejects_residual_in_generated_output() {
 }
 
 /// Same splice, but on a lenient (dry-run) `Context`: the guard must
-/// warn-and-continue rather than fail.
+/// warn and continue.
 #[test]
 fn metapackage_package_json_guard_dry_run_stays_lenient_on_residual() {
     let (_tmp, mut ctx) = optional_deps_ctx();
@@ -3351,8 +3351,8 @@ fn auth_oidc_mode_writes_no_token_and_threads_env() {
 
 #[test]
 fn auth_no_token_no_oidc_is_clear_error_not_panic_or_skip() {
-    // Neither credential present (auto mode) → hard error, never anonymous
-    // publish, never silent skip, and no network probe (the verdict is
+    // Neither credential present (auto mode) → hard error, with no anonymous
+    // publish, no silent skip and no network probe (the verdict is
     // ErrorNoAuth regardless of existence). A sealed (closed, empty) env
     // ensures the dev/CI host's real NPM_TOKEN / OIDC vars cannot leak in.
     let ctx = TestContextBuilder::new()
@@ -3382,7 +3382,7 @@ fn auth_no_token_no_oidc_is_clear_error_not_panic_or_skip() {
 #[test]
 fn auth_oidc_mode_requires_both_vars_present() {
     // Only the URL var set (no request token) is NOT an OIDC context — `oidc`
-    // mode must error, not authorize a partial/anonymous publish.
+    // mode must error and authorize no partial/anonymous publish.
     let ctx = TestContextBuilder::new()
         .project_name("demo")
         .env(OIDC_URL_VAR, "https://token.actions.example/req")
@@ -3523,8 +3523,8 @@ fn probe_existence_maps_5xx_to_unknown() {
 
 #[test]
 fn probe_existence_transport_error_is_unknown() {
-    // The probe's GET hits connection-refused (a transport error, not an
-    // HTTP status) and must degrade to Unknown rather than panic.
+    // The probe's GET hits connection-refused (a transport error with no
+    // HTTP status) and must degrade to Unknown without a panic.
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
     let registry = format!("http://{addr}");
     let ctx = TestContextBuilder::new().project_name("demo").build();
@@ -3610,7 +3610,7 @@ fn guard_fails_open_when_registry_latest_is_absent() {
 #[test]
 fn guard_fails_open_on_unparseable_versions() {
     // A non-semver publish version or registry value cannot be compared → keep
-    // `latest` rather than guess.
+    // `latest`.
     assert_eq!(
         guard_latest_regression("latest", "not-semver", Some("0.21.0")),
         "latest"
@@ -3748,7 +3748,7 @@ fn guarded_helper_skips_the_probe_for_an_explicit_tag() {
 fn probe_existence_url_encodes_scoped_name_on_the_wire() {
     // A scoped name's `/` must be `%2F` in the live URL path. The capturing
     // responder records the request line, proving `encode_package_path` is
-    // wired into the GET, not just unit-tested in isolation.
+    // wired into the GET, beyond its unit tests in isolation.
     let (addr, captured) =
         anodizer_core::test_helpers::responder::spawn_request_capturing_responder(
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
@@ -3870,12 +3870,12 @@ fn resolve_auth_auto_renders_cfg_token_template() {
         .tag("v1.0.0")
         // Seal the env so a host/runner that exports the OIDC request vars
         // (ACTIONS_ID_TOKEN_REQUEST_*) cannot flip the auto verdict from Token
-        // to Oidc — this asserts the cfg.token path, not the ambient env.
+        // to Oidc — this asserts the cfg.token path.
         .sealed_env()
         .build();
     let cfg = NpmConfig {
-        // A `{{ .Version }}` token proves the template render fires rather than
-        // the raw string passing through.
+        // A `{{ .Version }}` token proves the template render fires and the
+        // raw string does not pass through.
         token: Some("tok-{{ .Version }}".into()),
         ..opt_cfg_auth(NpmAuthMode::Auto)
     };
@@ -4144,10 +4144,6 @@ fn npm_publish_stderr_classifier_names_every_transient_shape() {
 /// It is neither retried nor a failure: the attempt ends as `Staged`, the
 /// `auto`-mode token fallback never fires (its warning would claim Trusted
 /// Publishing failed), and the status line says what npm is doing.
-///
-/// Unix only: the `npm` stub on PATH is a `.cmd` file on Windows, and the
-/// publisher's bare `Command::new("npm")` looks for `npm.exe` there.
-#[cfg(unix)]
 #[test]
 #[serial_test::serial(path_env)]
 fn a_staged_version_conflict_is_accepted_without_retry_or_token_fallback() {
@@ -4230,8 +4226,8 @@ npm error 409 Conflict - PUT https://registry.npmjs.org/@tj-smith47%2fanodizer-l
 fn npm_publish_retry_honors_already_elapsed_deadline() {
     // A large base_delay proves the pre-attempt sleep is SKIPPED: with the
     // wall-clock budget already spent, the npm publish ladder must abort after
-    // the FIRST transient attempt instead of running the full attempt count and
-    // being SIGKILLed mid-loop by the outer job timeout.
+    // the FIRST transient attempt, before the full attempt count runs and is
+    // SIGKILLed mid-loop by the outer job timeout.
     use std::ops::ControlFlow;
     use std::sync::atomic::AtomicU32;
 
@@ -4362,7 +4358,7 @@ fn config_auth_field_parses_and_defaults_to_auto() {
 fn optional_deps_warns_on_unsupported_target_and_skips_it() {
     // A supported binary plus a darwin-universal binary (arch "all" → npm has
     // no universal selector). The universal one must be excluded WITH a warning
-    // rather than silently dropped.
+    // and never silently dropped.
     let tmp = tempfile::TempDir::new().expect("tmp");
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
@@ -4480,7 +4476,7 @@ fn assemble_optional_deps_tarball_is_reproducible_and_binary_is_0o755() {
 /// on PATH succeeds for the first `publish` and fails for the second; the
 /// publisher must still return `Ok(evidence)` carrying the first package as an
 /// `npm_targets` entry and record a `Failed` outcome (so dispatch keeps the
-/// evidence instead of dropping it to `None`).
+/// evidence and never drops it to `None`).
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(npm_counter, path_env)]
@@ -4573,7 +4569,7 @@ esac
     );
 
     // The publisher recorded a Failed outcome (so dispatch maps it Failed but
-    // keeps the evidence) rather than bubbling Err (which would drop it).
+    // keeps the evidence); bubbling Err would drop it.
     let outcome = ctx
         .take_pending_outcome()
         .expect("a Failed outcome override must be recorded");
@@ -4681,7 +4677,7 @@ esac
     }
 
     // The failure is reported as a Failed outcome (the publisher catches the
-    // staging error and records it rather than bubbling Err).
+    // staging error and records it; no Err bubbles up).
     let outcome = ctx
         .take_pending_outcome()
         .expect("a Failed outcome must be recorded for the aborted publish");
@@ -5236,8 +5232,8 @@ fn postinstall_js_uses_one_consistent_function_name_no_referenceerror() {
 #[test]
 fn postinstall_js_executes_redirect_without_referenceerror() {
     // spawn-retry-ok: this probes node *availability* to skip-or-run; an Err
-    // here means node is absent (skip the test), not a transient spawn-init
-    // failure to retry — the retry helper would be the wrong tool here.
+    // here means node is absent (skip the test); there is no transient
+    // spawn-init failure to retry — the retry helper would be the wrong tool here.
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -6051,5 +6047,40 @@ fn npm_platform_name_template_renders_the_target_variant() {
     assert_eq!(
         names(&[("x86_64-unknown-linux-gnu", Some("v3"))]),
         ["app-linux-amd64v3_gnu"]
+    );
+}
+
+/// npm installs as `npm.cmd` on Windows, with no `npm.exe`. The publisher's
+/// shared command runs it there by its bare name: this spawns the host's real
+/// npm, skipped where none is installed.
+#[cfg(windows)]
+#[test]
+#[serial_test::serial(path_env)]
+fn the_npm_command_runs_the_windows_npm_script() {
+    if !anodizer_core::tool_detect::on_path("npm") {
+        eprintln!("npm is not installed; nothing to spawn");
+        return;
+    }
+    let program = std::path::PathBuf::from(anodizer_core::tool_detect::program("npm"));
+    assert!(
+        program
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd")),
+        "npm resolves to {program:?}"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let out = super::publish::npm_command(tmp.path(), "https://registry.npmjs.org")
+        .arg("--version")
+        .output()
+        .expect("spawn npm through the shared command");
+    assert!(out.status.success(), "{out:?}");
+    let version = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        version
+            .trim()
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit()),
+        "npm --version printed {version:?}"
     );
 }

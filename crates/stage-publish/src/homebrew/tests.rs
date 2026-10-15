@@ -325,8 +325,8 @@ fn test_integration_formula_no_archives() {
 }
 
 /// Regression: empty
-/// archive set must hard-fail with an actionable error instead of
-/// silently writing a broken formula with empty url/sha256.
+/// archive set must hard-fail with an actionable error and never
+/// silently write a broken formula with empty url/sha256.
 #[test]
 fn test_integration_formula_multiline_install() {
     let formula = generate_formula(
@@ -1079,7 +1079,7 @@ fn test_formula_all_new_fields_together() {
 #[test]
 fn test_formula_name_override() {
     // When HomebrewConfig.name is set, the formula should use the override
-    // name for the class, not the crate name.
+    // name for the class.
     let formula = generate_formula(
         &super::formula::FormulaCore {
             name: "my-custom-name",
@@ -1133,7 +1133,7 @@ use super::cask::{
 };
 use anodizer_core::config::HomebrewCaskGeneratedCompletions;
 
-fn empty_cask_params<'a>(name: &'a str, version: &'a str) -> CaskParams<'a> {
+pub(super) fn empty_cask_params<'a>(name: &'a str, version: &'a str) -> CaskParams<'a> {
     CaskParams {
         name,
         display_name: name,
@@ -1968,7 +1968,7 @@ fn test_disambiguate_homebrew_archives_ids_set_no_duplicates_passes() {
 
 #[test]
 fn test_disambiguate_homebrew_archives_empty_input() {
-    // Empty input yields empty output, never an error.
+    // Empty input yields empty output and no error.
     let result = super::publish_formula::disambiguate_homebrew_archives(
         vec![],
         false,
@@ -2142,7 +2142,7 @@ fn resolve_cask_directory_defaults_and_renders() {
 }
 
 /// `resolve_cask_directory`: an invalid `directory` template PROPAGATES the
-/// render error instead of swallowing it into a literal-braces path that would
+/// render error and never swallows it into a literal-braces path that would
 /// be committed + pushed to the tap.
 #[test]
 fn resolve_cask_directory_invalid_template_errors() {
@@ -2534,7 +2534,7 @@ fn publish_top_level_homebrew_casks_skip_upload_returns_false() {
 
 /// publish_top_level_homebrew_casks: an `ids:` filter that matches no macOS
 /// artifact WHILE other macOS artifacts exist is a typo signal — the publisher
-/// errors instead of silently skipping (which would let `brew install` 404).
+/// errors (a silent skip would let `brew install` 404).
 #[test]
 fn publish_top_level_homebrew_casks_ids_typo_errors() {
     let config = Config {
@@ -3040,7 +3040,7 @@ fn generate_cask_configured_livecheck_emits_active_block() {
 
 /// `skip: false` with no `strategy`/`url`/`regex` is an invalid active
 /// livecheck (empty `livecheck do … end`), so the shared renderer falls back
-/// to `skip` rather than emitting broken Ruby — same discipline the formula
+/// to `skip` and emits no broken Ruby — same discipline the formula
 /// path uses.
 #[test]
 fn generate_cask_livecheck_skip_false_without_strategy_falls_back_to_skip() {
@@ -3064,7 +3064,7 @@ fn generate_cask_livecheck_skip_false_without_strategy_falls_back_to_skip() {
 
 /// End-to-end through `generate_cask_from_context`: a `homebrew_casks`-shaped
 /// `HomebrewCaskConfig` carrying `livecheck` renders the active block in the
-/// final cask file (proves the field is wired from config to output, not just
+/// final cask file (proves the field is wired from config to output, beyond
 /// the param-level renderer).
 #[test]
 fn generate_cask_from_context_renders_configured_livecheck() {
@@ -4324,7 +4324,7 @@ fn homebrew_cask_sha256_empty_metadata_bails_with_actionable_error() {
 
 /// `publish_top_level_homebrew_casks`: when the macOS artifact has no `url`
 /// metadata AND the cask config specifies a `url:` block without
-/// `template`, the publisher must bail rather than silently emit an empty
+/// `template`, the publisher must bail and never silently emit an empty
 /// `url ""` line (which `brew style` rejects and which fails on `brew
 /// install` because there's no download endpoint).
 #[test]
@@ -4544,7 +4544,7 @@ fn publish_top_level_homebrew_casks_no_sha256_errors_with_cask_name() {
 
 /// publish_top_level_homebrew_casks: a list with a `skip_upload:true` entry
 /// followed by a missing-repository entry continues past both and records the
-/// second entry's skip against its own cask name, not the first-by-index.
+/// second entry's skip against its own cask name.
 #[test]
 fn publish_top_level_homebrew_casks_skip_then_missing_repository_records_both() {
     let config = Config {
@@ -5034,7 +5034,7 @@ fn publish_cask_name_override_does_not_mask_crate_in_errors() {
 
 /// Run `ruby -c` on rendered Ruby source, asserting exit 0. Gated on `ruby`
 /// being on `PATH`; prints a visible skip marker and returns when absent so a
-/// machine without ruby reports SKIP rather than a false PASS.
+/// machine without ruby reports SKIP and no false PASS.
 fn assert_ruby_syntax_ok(label: &str, source: &str) {
     match anodizer_core::tool_detect::runs("ruby") {
         anodizer_core::tool_detect::ToolProbe::Available => {}
@@ -5247,7 +5247,7 @@ fn generate_completions_ruby_escape_passes_ruby_c() {
         directive.contains(r#"base_name:              "my\"app\\x""#),
         "base_name should be ruby-escaped; got:\n{directive}"
     );
-    // Known shell_parameter_format renders as a symbol — raw, not escaped.
+    // Known shell_parameter_format renders as a raw, unescaped symbol.
     assert!(
         directive.contains("shell_parameter_format: :cobra"),
         "known format must render as a raw symbol; got:\n{directive}"
@@ -5356,8 +5356,8 @@ fn assert_ruby_syntax_err(label: &str, source: &str) {
 /// Discrimination test: `ruby_escape_str` is non-vacuous. For a value carrying
 /// `"` and `\`, the escaped output differs from the naive un-escaped splice,
 /// the naive form is REJECTED by `ruby -c`, and the escaped form is ACCEPTED.
-/// This proves the escaping does real work rather than being a no-op the suite
-/// would pass even if the filter were deleted.
+/// This proves the escaping does real work: a no-op would let the suite
+/// pass even with the filter deleted.
 #[test]
 fn ruby_escape_does_real_work() {
     use anodizer_core::template::ruby_escape_str;
@@ -5888,7 +5888,7 @@ fn test_formula_macos_only_multiarch_emits_depends_on_macos() {
 }
 
 /// The `license` field is guarded by `{% if license %}`: an empty license
-/// omits the `license` stanza entirely rather than emitting `license ""`.
+/// omits the `license` stanza entirely and emits no `license ""`.
 #[test]
 fn test_formula_empty_license_omits_stanza() {
     let with_license = generate_formula(
@@ -5925,7 +5925,7 @@ fn test_formula_empty_license_omits_stanza() {
 }
 
 // Template-rendering of user-supplied config string fields: a value carrying
-// `{{ .Tag }}` must reach the rendered manifest resolved, never literal. These
+// `{{ .Tag }}` must reach the rendered manifest resolved. These
 // drive the CALLER-level entry points (the ones that hold a real Context +
 // StageLogger), matching how `resolve_homebrew_metadata` renders description /
 // homepage / license. Each asserts the resolved token IS present and the raw
@@ -6072,7 +6072,7 @@ fn cask_token_and_filename_use_the_normalised_name() {
     );
 
     // Same property on the top-level `homebrew_casks:` path, which renders
-    // through `render_top_level_cask_inner` rather than the per-crate scope.
+    // through `render_top_level_cask_inner` and skips the per-crate scope.
     let top_cfg = HomebrewCaskConfig {
         name: Some("Foo Bar".to_string()),
         ..Default::default()
@@ -6179,7 +6179,7 @@ fn per_crate_cask_string_fields_are_template_rendered() {
 /// Top-level `homebrew_casks:` `homepage` / `description` / `caveats` /
 /// `custom_block` carrying `{{ .Tag }}` are rendered before reaching the cask
 /// body. This is a DISTINCT path (`render_top_level_cask_inner` calls
-/// `generate_cask` directly, not via `generate_cask_from_context`).
+/// `generate_cask` directly, bypassing `generate_cask_from_context`).
 #[test]
 fn top_level_cask_string_fields_are_template_rendered() {
     use anodizer_core::config::HomebrewCaskConfig;

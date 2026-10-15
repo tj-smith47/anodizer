@@ -1172,14 +1172,12 @@ mod tests {
         // A `{{ … }}` expression names template variables the config can
         // read, whatever their spelling.
         let mut prose = String::new();
-        let mut rest = desc;
-        while let Some(open) = rest.find("{{") {
-            prose.push_str(&rest[..open]);
-            rest = rest[open..]
-                .find("}}")
-                .map_or("", |close| &rest[open + close + 2..]);
+        let mut copied = 0;
+        for block in anodizer_core::template::live_block_ranges(desc) {
+            prose.push_str(&desc[copied..block.start]);
+            copied = block.end;
         }
-        prose.push_str(rest);
+        prose.push_str(&desc[copied..]);
         let desc = prose.as_str();
         let mut found = Vec::new();
         for code in ["`None`", "`Some(", "src/"] {

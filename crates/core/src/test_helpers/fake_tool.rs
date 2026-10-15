@@ -59,8 +59,10 @@ use tempfile::TempDir;
 use crate::test_helpers::env::env_mutex;
 
 /// Argument separator written by stub scripts between successive argv entries.
+#[cfg(unix)]
 const ARG_SEP: char = '\u{1f}';
 /// Record separator written by stub scripts after each invocation's argv.
+#[cfg(unix)]
 const REC_SEP: char = '\u{1e}';
 
 /// A temporary directory of installed fake-tool stubs.
@@ -182,19 +184,30 @@ impl FakeToolDir {
         // after the final terminator is always an empty tail — drop it. Every
         // remaining element is one invocation (an empty one means a zero-arg
         // call, which still counts).
-        let mut records: Vec<&str> = raw.split(REC_SEP).collect();
-        if records.last() == Some(&"") {
-            records.pop();
+        #[cfg(unix)]
+        {
+            let mut records: Vec<&str> = raw.split(REC_SEP).collect();
+            if records.last() == Some(&"") {
+                records.pop();
+            }
+            records
+                .iter()
+                .map(|rec| {
+                    rec.split(ARG_SEP)
+                        .filter(|a| !a.is_empty())
+                        .map(|a| a.to_string())
+                        .collect()
+                })
+                .collect()
         }
-        records
-            .iter()
-            .map(|rec| {
-                rec.split(ARG_SEP)
-                    .filter(|a| !a.is_empty())
-                    .map(|a| a.to_string())
-                    .collect()
-            })
-            .collect()
+        // The `.cmd` stub writes one line per invocation, its arguments
+        // joined by spaces, so an argument holding a space reads back split.
+        #[cfg(not(unix))]
+        {
+            raw.lines()
+                .map(|rec| rec.split_whitespace().map(str::to_string).collect())
+                .collect()
+        }
     }
 
     /// Whether `name` was invoked at least once.
@@ -341,7 +354,9 @@ impl ToolSpec<'_> {
             "fake_tool: .script()/.creates() are unix-only"
         );
         let mut s = String::from("@echo off\r\n");
-        s.push_str(&format!(">>\"{}\" echo %*\r\n", calls.display()));
+        // `echo(` prints an empty line for a call with no arguments, where a
+        // bare `echo` prints its "ECHO is off." status.
+        s.push_str(&format!(">>\"{}\" echo(%*\r\n", calls.display()));
         if !self.stdout.is_empty() {
             s.push_str(&format!(
                 "echo|set /p=\"{}\"\r\n",

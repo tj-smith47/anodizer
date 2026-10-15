@@ -507,14 +507,15 @@ See [Global Hooks](./hooks.md) for the lane ordering.
 
 ### Homebrew Cask hooks
 
-Every templated [Homebrew Cask](../publish/homebrew-casks.md#hooks) field
-(the hook bodies under `hooks.pre.*` and `hooks.post.*`, `caveats`,
-`custom_block`, `url`, …) binds two more variables:
+Every [Homebrew Cask](../publish/homebrew-casks.md#templated-fields) field
+written into the cask (the hook bodies under `hooks.pre.*` and `hooks.post.*`,
+`caveats`, `custom_block`, `url`, `binaries`, `zap`, …) binds two more
+variables:
 
-| Variable | Value | Homebrew token |
-|----------|-------|----------------|
-| `StagedPath` | `{{staged_path}}` | where the cask's contents are staged |
-| `AppDir` | `{{appdir}}` | where `.app` bundles are installed |
+| Variable | In a `*_steps` body | Elsewhere in the cask | Stands for |
+|----------|---------------------|-----------------------|------------|
+| `StagedPath` | `{{staged_path}}` | `#{staged_path}` | where the cask's contents are staged |
+| `AppDir` | `{{appdir}}` | `#{appdir}` | where `.app` bundles are installed |
 
 Homebrew writes its install steps tokens with the same `{{ }}` delimiters as
 these templates, so the two variables write the most common ones. Any other

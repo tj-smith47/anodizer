@@ -12,7 +12,7 @@
 //! promises) and `tuf_cache` (the keyless cosign host lock).
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -342,7 +342,7 @@ impl Stage for DockerSignStage {
                 // The config's template argv. Every decision about the
                 // signer — the harness skip, the verification mode, the
                 // host TUF lock — is taken on the RENDERED per-image argv
-                // below, never on these strings: a `--key` can arrive
+                // below: a `--key` can arrive
                 // through a template.
                 let args = docker_sign_cfg.resolved_args();
 
@@ -564,7 +564,7 @@ impl Stage for DockerSignStage {
                         "docker-sign",
                     )?;
 
-                    let mut command = Command::new(&cmd);
+                    let mut command = anodizer_core::tool_detect::command(&cmd);
                     command
                         .args(fully_resolved)
                         .stdin(stdin_cfg)

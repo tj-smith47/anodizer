@@ -317,7 +317,7 @@ fn test_preprocess_list_subexpr_escaped_double_quotes_error_loudly() {
     // right after the backslash — `\"` never embedded a quote, so this
     // template was never valid. The sub-expression is passed through
     // byte-for-byte (only the enclosing `in` call is rewritten), so the engine
-    // errors loudly instead of the pass silently reinterpreting the boundaries.
+    // errors loudly and the pass never silently reinterprets the boundaries.
     use crate::template::{TemplateVars, render};
     let input = r#"{{ in (list "hello \"world\"" "plain") "plain" }}"#;
     assert_eq!(
@@ -945,7 +945,7 @@ fn test_optional_index_dot_survives_go_leading_dot_strip() {
     // `?[` is tera 2.0's optional-index operator, the sibling of `?.`
     // (same lexer family: exactly two `?` tokens exist). A `.` immediately
     // after the `]` that closes `Some?[0]` is chained field access
-    // (`Some?[0].Field`), not a Go-style leading dot — stripping it would
+    // (`Some?[0].Field`) with no Go-style leading dot — stripping it would
     // corrupt the template into the parse error `Some?[0]Field`.
     let input = "{{ Some?[0].Field or \"fallback\" }}";
     let result = preprocess(input);
@@ -1051,7 +1051,7 @@ fn test_numeric_index_outside_blocks_untouched() {
 #[test]
 fn test_numeric_index_end_to_end_render() {
     // Proves `{{ list.0 }}` renders under tera 2.0 via the public API,
-    // not just that the rewrite produces the expected text.
+    // beyond the rewrite producing the expected text.
     use crate::template::{TemplateVars, render};
     let mut vars = TemplateVars::new();
     vars.set_structured("list", serde_json::json!(["first", "second"]));
@@ -1391,7 +1391,7 @@ fn test_subexpr_standing_alone() {
     );
 }
 
-/// A parenthesis inside a string literal is string contents, never nesting.
+/// A parenthesis inside a string literal is string contents and nests nothing.
 #[test]
 fn test_parens_inside_string_literals_do_not_nest() {
     assert_eq!(
@@ -1408,7 +1408,7 @@ fn test_parens_inside_string_literals_do_not_nest() {
 }
 
 /// Tera's own named-arg call syntax must stay untouched: a `(` glued to an
-/// identifier opens a call, not a Go sub-expression.
+/// identifier opens a call.
 #[test]
 fn test_named_arg_calls_are_not_treated_as_subexpressions() {
     for template in [
@@ -1483,7 +1483,7 @@ fn test_multiple_unclosed_groups_are_counted() {
 }
 
 /// An odd quote count swallows the closing paren, so the literal is named as
-/// the cause rather than the paren count it produces.
+/// the cause in place of the paren count it produces.
 #[test]
 fn test_unterminated_string_literal_is_named_as_the_cause() {
     let err = super::check_block_expressions("{{ base (trimprefix \"a\\\"b/v1\" \"a\") }}")
@@ -1716,7 +1716,7 @@ fn test_positional_call_before_a_pipe() {
     );
 }
 
-/// Every segment of a chain is rewritten, not just the last one.
+/// Every segment of a chain is rewritten, the last one included.
 #[test]
 fn test_every_pipeline_segment_is_rewritten() {
     assert_eq!(
@@ -1789,8 +1789,7 @@ fn test_the_deepest_accepted_nesting_is_fully_rewritten() {
 }
 
 /// The rewriter's own bound keeps the pass terminating for a caller that
-/// skipped the check: past the cap a group is emitted verbatim instead of
-/// descended into.
+/// skipped the check: past the cap a group is emitted verbatim.
 #[test]
 fn test_preprocess_stops_descending_past_the_cap() {
     let past_limit = nested_calls(super::MAX_EXPR_NESTING + 20);
@@ -1915,5 +1914,50 @@ fn test_endraw_inside_a_quote_still_ends_the_raw_span() {
     assert_eq!(
         preprocess(r#"{% raw %}{{ "{% endraw %}{{ .Version }}"#),
         r#"{% raw %}{{ "{% endraw %}{{ Version }}"#
+    );
+}
+
+/// A production function that finds where a `{{ … }}` or `{% … %}` block
+/// ends asks [`super::block_len`] (or a reader built on it), which skips a
+/// string literal whole. A function's own search for `}}` closes
+/// `{{ "}}" ~ Env.TOKEN }}` at the quoted brace and reads the rest of the
+/// block as text. A body that names `{{` and spells `}}` as a string of its
+/// own (`find("}}")`, `ends_with("}}")`) or as a `\}\}` pattern fails,
+/// outside the preprocessor, which owns the lexer.
+#[test]
+fn every_block_end_is_found_by_block_len() {
+    use crate::test_helpers::test_sources::production_corpus;
+    let searches_close = |body: &str| {
+        ["\"}}\"", "\\\\}\\\\}", "\\}\\}"]
+            .iter()
+            .any(|needle| body.contains(needle))
+    };
+    let names_open = |body: &str| body.contains("{{") || body.contains("\\{\\{");
+    let mut offenders = Vec::new();
+    let mut sources = 0;
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        sources += 1;
+        if path.contains("/template_preprocess/") {
+            continue;
+        }
+        for body in &source.bodies {
+            if !(searches_close(body) && names_open(body)) {
+                continue;
+            }
+            let name = body
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split(['(', '<']).next())
+                .unwrap_or("")
+                .trim();
+            offenders.push(format!("{path}: fn {name}"));
+        }
+    }
+    assert!(sources > 500, "the scan found only {sources} sources");
+    assert!(
+        offenders.is_empty(),
+        "find a block's end with anodizer_core::template::block_len or \
+         live_block_ranges: {offenders:#?}"
     );
 }

@@ -313,26 +313,19 @@ fn scan_json_strings(path: &str, val: &serde_json::Value, warnings: &mut Vec<Str
 ///
 /// Only refs inside a `{{ ... }}` expression or a `{% ... %}` statement are
 /// considered — bare prose like `set Env.GITHUB_TOKEN first` never renders
-/// under Tera, so it cannot leak and must not warn. Each block span is
-/// scanned independently with [`anodizer_core::template::ENV_REF_PATTERN`], so
-/// multiple refs in one block (e.g. `{{ Env.A | default(Env.B_TOKEN) }}`) are
-/// all caught. Both Tera (`Env.X`) and Go-style (`.Env.X`) forms match — the
-/// capture starts after the dot, so a leading `.` is irrelevant.
+/// under Tera, so it cannot leak and must not warn. The blocks are the ones
+/// [`anodizer_core::template::live_block_ranges`] finds, so a `}}` inside a
+/// string literal (`{{ "}}" ~ Env.GITHUB_TOKEN }}`) does not end its block.
+/// Each block is scanned with [`anodizer_core::template::ENV_REF_PATTERN`],
+/// so multiple refs in one block (e.g. `{{ Env.A | default(Env.B_TOKEN) }}`)
+/// are all caught. Both Tera (`Env.X`) and Go-style (`.Env.X`) forms match —
+/// the capture starts after the dot, so a leading `.` is irrelevant.
 pub(super) fn warn_secret_env_refs(field: &str, text: &str, warnings: &mut Vec<String>) {
-    static BLOCK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        // Non-greedy inner captures so adjacent blocks stay separate spans.
-        anodizer_core::util::static_regex(r"(?s)\{\{(.*?)\}\}|\{%(.*?)%\}")
-    });
     static ENV_REF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         anodizer_core::util::static_regex(anodizer_core::template::ENV_REF_PATTERN)
     });
-    for block in BLOCK_RE.captures_iter(text) {
-        // Exactly one alternation arm matches per block; take whichever did.
-        let inner = block
-            .get(1)
-            .or_else(|| block.get(2))
-            .map(|m| m.as_str())
-            .unwrap_or("");
+    for range in anodizer_core::template::live_block_ranges(text) {
+        let inner = &text[range.start + 2..range.end - 2];
         for cap in ENV_REF.captures_iter(inner) {
             let name = &cap[1];
             let upper = name.to_uppercase();

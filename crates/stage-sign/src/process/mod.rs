@@ -7,7 +7,7 @@
 //! is independently reviewable without scrolling through SignStage glue.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context as _, Result};
 
@@ -161,7 +161,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
         }
     }
 
-    let mut command = Command::new(&job.cmd);
+    let mut command = anodizer_core::tool_detect::command(&job.cmd);
     command
         .args(&job.args)
         .stdin(stdin_cfg)
@@ -174,7 +174,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
         }
     }
     // Strip inherited secret env vars (e.g. the Authenticode `password_env`) so
-    // the secret reaches the signer only via argv, not as a child env var.
+    // the secret reaches the signer only via argv.
     for k in &job.env_remove {
         command.env_remove(k);
     }
@@ -295,8 +295,8 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     // A signer that exits 0 without writing its output leaves a registered
     // artifact pointing at nothing, which only fails much later during upload
     // with an error that no longer names the signer at fault. `std::fs::exists`
-    // rather than `Path::exists` so a permission or I/O error stays silent and
-    // only a definite absence is reported.
+    // returns an error where `Path::exists` returns `false`, so a permission or
+    // I/O error stays silent and only a definite absence is reported.
     for produced in &job.new_artifacts {
         if matches!(std::fs::exists(&produced.path), Ok(false)) {
             log.warn(&format!(
@@ -423,7 +423,7 @@ pub(crate) fn sign_retry_delay(
 /// (`open ~/.sigstore/...: no such file or directory`), which heals on
 /// retry — a substring match would fast-fail the exact race the ladder
 /// exists for. A genuinely-missing key/artifact path only costs the
-/// backoff budget, never correctness.
+/// backoff budget; the verdict stays correct.
 pub(crate) fn is_deterministic_sign_failure(err: &anyhow::Error) -> bool {
     const DETERMINISTIC_NEEDLES: &[&str] = &[
         "unknown flag",
