@@ -5133,3 +5133,29 @@ const ARCH_WRITERS: usize = 17;
 const ARTIFACT_SCOPE_CALLERS: usize = 7;
 /// How many production function bodies seed `Target` from a real triple.
 const REAL_TARGET_WRITERS: usize = 14;
+
+/// Homebrew's own lowercase tokens are written as a quoted literal, the form
+/// Go's text/template takes: the `}}` inside the string does not end the
+/// block, so the literal renders as its text.
+#[test]
+fn test_a_close_delimiter_inside_a_string_literal_renders_as_text() {
+    let vars = test_vars();
+    for (template, expected) in [
+        (r#"{{ "{{version}}" }}"#, "{{version}}"),
+        (r#"{{ "a }} b" }}-{{ .Version }}"#, "a }} b-1.2.3"),
+        ("{{ `}}` }}", "}}"),
+        ("{{ '}}' }}", "}}"),
+        (r#"{{ "{{ .Version }}" }}"#, "{{ .Version }}"),
+        (r#"{{ if eq .Os "}}" }}x{{ else }}y{{ end }}"#, "y"),
+        // A backslash does not escape the quote after it: the literal closes
+        // there and the rest is plain text, the same in the preprocessor and
+        // the engine.
+        (r#"{{ "a\"}}" }}"#, r#"a\" }}"#),
+    ] {
+        assert_eq!(
+            render(template, &vars).unwrap_or_else(|e| panic!("{template}: {e:#}")),
+            expected,
+            "template: {template}"
+        );
+    }
+}

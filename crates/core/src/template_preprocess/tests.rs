@@ -1846,3 +1846,74 @@ fn preprocess_leaves_piped_join_filter_alone() {
         assert_eq!(preprocess(template), expected, "template {template}");
     }
 }
+
+/// A `}}` inside a string literal does not end the block: the lexer skips
+/// each literal whole, for all three delimiters.
+#[test]
+fn test_block_len_skips_a_close_delimiter_inside_a_string_literal() {
+    for (template, block) in [
+        (r#"{{ "{{version}}" }} tail"#, r#"{{ "{{version}}" }}"#),
+        (r#"{{ "a }} b" }} tail"#, r#"{{ "a }} b" }}"#),
+        ("{{ `}}` }} tail", "{{ `}}` }}"),
+        ("{{ '}}' }} tail", "{{ '}}' }}"),
+        (r#"{% if x == "%}" %} tail"#, r#"{% if x == "%}" %}"#),
+        ("{{ {'a': {'b': 1}} }} tail", "{{ {'a': {'b': 1}} }}"),
+    ] {
+        assert_eq!(
+            super::block_len(template),
+            Some(block.len()),
+            "template: {template}"
+        );
+    }
+}
+
+/// A backslash never escapes a quote (the rule in `string_lit`), so the
+/// block ends where the engine ends it: the quote after the backslash closes
+/// the literal and the next `}}` closes the block.
+#[test]
+fn test_block_len_ends_a_literal_at_the_quote_after_a_backslash() {
+    let template = r#"{{ "a\"}}" }}"#;
+    assert_eq!(super::block_len(template), Some(r#"{{ "a\"}}"#.len()));
+}
+
+/// A block holding an unterminated literal ends at its first close
+/// delimiter, so the imbalance check still sees it and names the literal.
+#[test]
+fn test_unterminated_string_in_a_block_is_still_reported() {
+    assert_eq!(
+        super::block_len(r#"{{ "{{version}} }} tail"#),
+        Some(r#"{{ "{{version}}"#.len())
+    );
+    let err = super::check_block_expressions(r#"{{ "{{version}} }}"#)
+        .expect_err("an unterminated literal must be rejected")
+        .to_string();
+    assert!(err.contains("unterminated string literal"), "{err}");
+}
+
+/// Text that only looks like a block inside a string literal is not
+/// rewritten by any pass, Pass 0 included.
+#[test]
+fn test_go_syntax_inside_a_string_literal_is_left_alone() {
+    for template in [
+        r#"{{ "{{version}}" }}"#,
+        r#"{{ "{{ .Version }}" }}"#,
+        r#"{{ "{{ if .X }}" }}"#,
+        r#"{{ "{{ replace .Version \"v\" \"\" }}" }}"#,
+    ] {
+        assert_eq!(preprocess(template), template, "template: {template}");
+    }
+    assert_eq!(
+        preprocess(r#"{{ if eq .Os "}}" }}x{{ end }}"#),
+        r#"{% if Os == "}}" %}x{% endif %}"#
+    );
+}
+
+/// A `{% endraw %}` inside what would lex as a string literal still ends the
+/// raw span, as it does in the engine, so the text after it is rewritten.
+#[test]
+fn test_endraw_inside_a_quote_still_ends_the_raw_span() {
+    assert_eq!(
+        preprocess(r#"{% raw %}{{ "{% endraw %}{{ .Version }}"#),
+        r#"{% raw %}{{ "{% endraw %}{{ Version }}"#
+    );
+}

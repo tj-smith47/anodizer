@@ -2,8 +2,8 @@
 //!
 //! Text between `{% raw %}` and `{% endraw %}` is emitted literally by the
 //! engine, so no pass may rewrite it. Raw-span detection therefore lives here
-//! once, and the block regex is private to this module: the only ways to reach
-//! a template's blocks are [`replace_live_blocks`] and [`live_blocks`], and
+//! once, and the block iterator is private to this module: the only ways to
+//! reach a template's blocks are [`replace_live_blocks`] and [`live_blocks`], and
 //! both skip raw spans. A pass added later inherits the exemption from the API
 //! it is obliged to use, instead of from its author remembering to re-derive
 //! it — a per-pass check is what let raw content be rewritten in the first
@@ -11,20 +11,89 @@
 //!
 //! Rewrites that scan characters rather than blocks — Pass 0's Go-block
 //! converter and the engine adapter's backslash shim — cannot go through those
-//! two entry points, so they consume [`raw_spans`] / [`raw_span_at`] directly.
+//! two entry points, so they consume [`raw_spans`] / [`raw_span_at`] directly,
+//! and Pass 0 bounds each block it converts with [`block_len`], the one rule
+//! for where a block ends.
 
 use super::go_blocks::extract_block_parts;
 use super::static_regex;
+use super::string_lit::{is_string_delim, raw_string_end};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-/// Matches one `{{ … }}` or `{% … %}` block. `(?s)` lets `.` cross newlines: a
-/// multiline expression block (`{{\n x }}`) is valid tera and must receive
-/// every pass, not skip preprocessing.
+/// Matches a `{% endraw %}` tag (with optional trim markers) at the start of
+/// the haystack.
+static ENDRAW_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{%-?\s*endraw\s*-?%\}"));
+
+/// Byte length of the `{{ … }}` or `{% … %}` block that opens at the start of
+/// `s`, through its close delimiter, or `None` when `s` does not open a block
+/// or the block never closes.
 ///
-/// Private on purpose — see the module docs.
-static GO_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"(?s)\{\{.*?\}\}|\{%.*?%\}"));
+/// The block is lexed the way the engine lexes it: a string literal (`"…"`,
+/// `'…'` or a backtick pair, closed by the rules in [`super::string_lit`]) is
+/// skipped whole, so a `}}` inside one does not end the block, and a `}`
+/// that closes an inline map literal (`{'a': 1}`) does not count toward the
+/// close delimiter. `{{ "{{version}}" }}` is therefore one block whose value
+/// is the text `{{version}}`.
+///
+/// A block holding an unterminated string literal, or a map literal that
+/// never closes, ends at the first close delimiter after its opener, so the
+/// imbalance check still sees it and reports the real problem.
+pub(crate) fn block_len(s: &str) -> Option<usize> {
+    let close = if s.starts_with("{{") {
+        b'}'
+    } else if s.starts_with("{%") {
+        b'%'
+    } else {
+        return None;
+    };
+    let bytes = s.as_bytes();
+    let first_close = || {
+        bytes[2..]
+            .windows(2)
+            .position(|w| w[0] == close && w[1] == b'}')
+            .map(|at| 2 + at + 2)
+    };
+    let mut depth = 0u32;
+    let mut i = 2;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if is_string_delim(b) {
+            if !bytes[i + 1..].contains(&b) {
+                return first_close();
+            }
+            i = raw_string_end(bytes, i);
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' && depth > 0 {
+            depth -= 1;
+        } else if b == close && bytes.get(i + 1) == Some(&b'}') {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    first_close()
+}
+
+/// Byte range of every `{{ … }}` and `{% … %}` block in `template`, in order,
+/// starting the search at byte offset `from`, each bounded by [`block_len`].
+fn block_ranges(template: &str, from: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut pos = from;
+    std::iter::from_fn(move || {
+        while let Some(offset) = template[pos..].find('{') {
+            let start = pos + offset;
+            if let Some(len) = block_len(&template[start..]) {
+                pos = start + len;
+                return Some(start..pos);
+            }
+            pos = start + 1;
+        }
+        None
+    })
+}
 
 /// Byte ranges the template marks as raw, each covering its `{% raw %}` and
 /// `{% endraw %}` delimiters as well as the literal text between them.
@@ -36,33 +105,33 @@ static GO_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"(?s)\{\{.*
 /// is reported.
 pub(crate) fn raw_spans(template: &str) -> Vec<Range<usize>> {
     // Every raw span contains the substring in both its delimiters, so its
-    // absence rules one out without running the block regex.
+    // absence rules one out without lexing the blocks.
     if !template.contains("raw") {
         return Vec::new();
     }
     let mut spans = Vec::new();
-    let mut open: Option<usize> = None;
-    for m in GO_BLOCK_RE.find_iter(template) {
-        // Only a `{% … %}` tag delimits a span. Tera's lexer scans for the next
-        // `{%` and never inspects a `{{ … }}`, so a literal `{{ endraw }}`
-        // between the delimiters is span content — treating it as a terminator
-        // would end the exemption early and rewrite the rest of the span.
-        if !m.as_str().starts_with("{%") {
+    let mut pos = 0;
+    while let Some(range) = block_ranges(template, pos).next() {
+        pos = range.end;
+        // Only a `{% … %}` tag opens a span. Tera's lexer, once inside one,
+        // scans for the next `{%` that spells `endraw` and lexes nothing in
+        // between, so a `{{ … }}` or a quote in the raw text can neither end
+        // the span early nor hide its close.
+        let block = &template[range.clone()];
+        if !block.starts_with("{%") || extract_block_parts(block).1.trim() != "raw" {
             continue;
         }
-        let (_, inner, _) = extract_block_parts(m.as_str());
-        match inner.trim() {
-            "raw" if open.is_none() => open = Some(m.start()),
-            "endraw" => {
-                if let Some(start) = open.take() {
-                    spans.push(start..m.end());
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(start) = open {
-        spans.push(start..template.len());
+        let close = template[pos..].match_indices("{%").find_map(|(at, _)| {
+            ENDRAW_RE
+                .find(&template[pos + at..])
+                .map(|m| pos + at + m.end())
+        });
+        let Some(end) = close else {
+            spans.push(range.start..template.len());
+            break;
+        };
+        spans.push(range.start..end);
+        pos = end;
     }
     spans
 }
@@ -78,16 +147,12 @@ pub(super) fn replace_live_blocks(
     template: &str,
     mut rewrite: impl FnMut(&str) -> String,
 ) -> String {
-    let spans = raw_spans(template);
     let mut out = String::with_capacity(template.len());
     let mut copied = 0;
-    for m in GO_BLOCK_RE.find_iter(template) {
-        if raw_span_at(&spans, m.start()).is_some() {
-            continue;
-        }
-        out.push_str(&template[copied..m.start()]);
-        out.push_str(&rewrite(m.as_str()));
-        copied = m.end();
+    for range in live_block_ranges(template) {
+        out.push_str(&template[copied..range.start]);
+        out.push_str(&rewrite(&template[range.clone()]));
+        copied = range.end;
     }
     out.push_str(&template[copied..]);
     out
@@ -96,9 +161,25 @@ pub(super) fn replace_live_blocks(
 /// Every live (non-raw) block, for the inspection-only checks that validate a
 /// template rather than rewriting it.
 pub(super) fn live_blocks(template: &str) -> impl Iterator<Item = &str> {
+    live_block_ranges(template).map(move |range| &template[range])
+}
+
+/// Byte range of every block outside the raw spans. The search resumes at the
+/// end of each raw span, so a block is never lexed from inside one: a quote in
+/// raw text cannot swallow the live block after `{% endraw %}`.
+fn live_block_ranges(template: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let spans = raw_spans(template);
-    GO_BLOCK_RE
-        .find_iter(template)
-        .filter(move |m| raw_span_at(&spans, m.start()).is_none())
-        .map(|m| m.as_str())
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let range = block_ranges(template, pos).next()?;
+            match raw_span_at(&spans, range.start) {
+                Some(span) => pos = span.end,
+                None => {
+                    pos = range.end;
+                    return Some(range);
+                }
+            }
+        }
+    })
 }

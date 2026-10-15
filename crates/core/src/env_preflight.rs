@@ -489,15 +489,14 @@ pub fn template_env_refs(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;
     while let Some(open) = rest.find("{{") {
-        let after = &rest[open + 2..];
-        let Some(close) = after.find("}}") else {
+        let Some(len) = crate::template_preprocess::block_len(&rest[open..]) else {
             break;
         };
-        let expr = &after[..close];
+        let expr = &rest[open + 2..open + len - 2];
         if !expr.contains("default(") {
             collect_env_names(expr, &mut out);
         }
-        rest = &after[close + 2..];
+        rest = &rest[open + len..];
     }
     out
 }
@@ -1512,6 +1511,15 @@ mod tests {
         assert!(
             configured_build_targets(&ctx).is_empty(),
             "library crate with a binary:None template build compiles nothing",
+        );
+    }
+
+    #[test]
+    fn template_env_refs_reads_each_block_past_a_close_delimiter_in_a_string() {
+        assert_eq!(
+            template_env_refs(r#"{{ "}}" ~ .Env.A }}-{{ "}}" | default(value=.Env.B) }}"#),
+            vec!["A".to_string()],
+            "each block runs to its own close, so A is read and B keeps its default"
         );
     }
 }

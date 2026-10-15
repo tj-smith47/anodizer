@@ -5,7 +5,7 @@
 //! helper (`extract_block_parts`) and the `if`/`elif` rewrite hook
 //! (`try_rewrite_control_block`).
 
-use super::blocks::{raw_span_at, raw_spans};
+use super::blocks::{block_len, raw_span_at, raw_spans};
 use super::dots_dollars::strip_dollar_vars;
 use super::positional::rewrite_expr_tokens;
 use super::static_regex;
@@ -17,32 +17,34 @@ use std::sync::LazyLock;
 ///
 /// These match `{{ if ... }}`, `{{ else }}`, `{{ else if ... }}`, `{{ end }}`,
 /// `{{ range ... }}`, `{{ with ... }}`, and `{{ $var := ... }}` patterns.
-/// Whitespace trimming markers (`-`) are preserved. `(?s)` lets the lazy
-/// condition captures cross newlines — a block broken across lines is valid
-/// Go template syntax and must still convert; laziness keeps each capture
-/// from swallowing an adjacent block's `}}`.
+/// Whitespace trimming markers (`-`) are preserved. Each is matched against
+/// exactly one block, bounded by [`block_len`], so a `}}` inside a string
+/// literal never ends the match early and a capture never reaches an adjacent
+/// block. `(?s)` lets the condition captures cross newlines — a block broken
+/// across lines is valid Go template syntax and must still convert.
 static GO_IF_RE: LazyLock<Regex> =
-    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*if\s+(.+?)\s*(-?)\}\}"));
+    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*if\s+(.+?)\s*(-?)\}\}$"));
 static GO_ELSE_IF_RE: LazyLock<Regex> =
-    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*else\s+if\s+(.+?)\s*(-?)\}\}"));
-static GO_ELSE_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{\{(-?)\s*else\s*(-?)\}\}"));
-static GO_END_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{\{(-?)\s*end\s*(-?)\}\}"));
+    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*else\s+if\s+(.+?)\s*(-?)\}\}$"));
+static GO_ELSE_RE: LazyLock<Regex> =
+    LazyLock::new(|| static_regex(r"^\{\{(-?)\s*else\s*(-?)\}\}$"));
+static GO_END_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{\{(-?)\s*end\s*(-?)\}\}$"));
 static GO_RANGE_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
     // {{ range $k, $v := .Map }}
-    static_regex(r"(?s)^\{\{(-?)\s*range\s+\$(\w+)\s*,\s*\$(\w+)\s*:=\s*(.+?)\s*(-?)\}\}")
+    static_regex(r"(?s)^\{\{(-?)\s*range\s+\$(\w+)\s*,\s*\$(\w+)\s*:=\s*(.+?)\s*(-?)\}\}$")
 });
 static GO_RANGE_V_RE: LazyLock<Regex> = LazyLock::new(|| {
     // {{ range $v := .Slice }} or {{ range .Slice }}
-    static_regex(r"(?s)^\{\{(-?)\s*range\s+(?:\$(\w+)\s*:=\s*)?(.+?)\s*(-?)\}\}")
+    static_regex(r"(?s)^\{\{(-?)\s*range\s+(?:\$(\w+)\s*:=\s*)?(.+?)\s*(-?)\}\}$")
 });
 static GO_WITH_RE: LazyLock<Regex> =
-    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*with\s+(.+?)\s*(-?)\}\}"));
+    LazyLock::new(|| static_regex(r"(?s)^\{\{(-?)\s*with\s+(.+?)\s*(-?)\}\}$"));
 static GO_VAR_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
     // {{ $var := expr }}
-    static_regex(r"(?s)^\{\{(-?)\s*\$(\w+)\s*:=\s*(.+?)\s*(-?)\}\}")
+    static_regex(r"(?s)^\{\{(-?)\s*\$(\w+)\s*:=\s*(.+?)\s*(-?)\}\}$")
 });
 /// Match `{{ . }}` (bare dot reference to current context).
-static GO_DOT_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{\{(-?)\s*\.\s*(-?)\}\}"));
+static GO_DOT_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r"^\{\{(-?)\s*\.\s*(-?)\}\}$"));
 
 /// Push the full UTF-8 char that starts at byte index `i` of `s`, returning its
 /// byte length. Keeps multibyte chars intact instead of Latin-1-decoding each
@@ -88,8 +90,12 @@ pub(super) fn preprocess_go_blocks(template: &str) -> String {
         }
 
         // Look for `{{` at current position
-        if pos + 1 < bytes.len() && bytes[pos] == b'{' && bytes[pos + 1] == b'{' {
-            let remaining = &template[pos..];
+        if pos + 1 < bytes.len()
+            && bytes[pos] == b'{'
+            && bytes[pos + 1] == b'{'
+            && let Some(len) = block_len(&template[pos..])
+        {
+            let remaining = &template[pos..pos + len];
 
             // Try each pattern in order of specificity
 
@@ -212,6 +218,12 @@ pub(super) fn preprocess_go_blocks(template: &str) -> String {
                 pos += full.len();
                 continue;
             }
+
+            // Any other block is copied whole, so a `{{` inside one of its
+            // string literals is never read as a block of its own.
+            result.push_str(remaining);
+            pos += len;
+            continue;
         }
 
         // No match at this position — copy one full UTF-8 char and advance.

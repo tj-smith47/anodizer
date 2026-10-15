@@ -105,6 +105,7 @@ impl CaskArtifactScope<'_> {
 /// is logged at verbose.
 pub(super) fn build_cask_platform_blocks(
     ctx: &Context,
+    vars: &anodizer_core::template::TemplateVars,
     scope: &CaskArtifactScope<'_>,
     version: &str,
     url_template: Option<&str>,
@@ -159,10 +160,11 @@ pub(super) fn build_cask_platform_blocks(
                 continue;
             }
             let url = if let Some(tmpl) = url_template {
-                crate::util::render_url_template_with_ctx(
-                    ctx,
+                crate::util::render_url_template_with_vars(
+                    vars,
                     tmpl,
                     art.name(),
+                    None,
                     version,
                     crate::util::UrlTarget::of(art, &os, &arch),
                 )
@@ -317,6 +319,7 @@ pub(super) fn generate_cask_from_context(
 ) -> Result<CaskGenResult> {
     let version = ctx.version();
     let cask_name = cask_name_for(cask_cfg.name.as_deref().unwrap_or(crate_name));
+    let vars = super::cask_template::cask_template_vars(ctx);
 
     let url_template = cask_cfg
         .url_template
@@ -327,6 +330,7 @@ pub(super) fn generate_cask_from_context(
     // `on_arm` / `on_intel` entry per architecture present in the release.
     let platform_blocks = build_cask_platform_blocks(
         ctx,
+        &vars,
         &CaskArtifactScope::Crate { crate_name },
         &version,
         url_template,
@@ -411,7 +415,7 @@ pub(super) fn generate_cask_from_context(
     // carry the unresolved `{{ .Version }}` substring and `brew style`
     // would reject it.
     let rendered_alts = render_alternative_names(
-        ctx,
+        &vars,
         cask_cfg.alternative_names.as_deref().unwrap_or(&empty_vec),
     )?;
     let (alias_alts, versioned_alts) = split_alternative_names(&rendered_alts, &cask_name);
@@ -427,45 +431,46 @@ pub(super) fn generate_cask_from_context(
         .as_deref()
         .or(hb_cfg.homepage.as_deref())
         .or_else(|| ctx.config.meta_homepage_for(crate_name))
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.homepage", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.homepage", s))
         .transpose()?;
     let description = cask_cfg
         .description
         .as_deref()
         .or(hb_cfg.description.as_deref())
         .or_else(|| ctx.config.meta_description_for(crate_name))
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.description", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.description", s))
         .transpose()?;
     let caveats = cask_cfg
         .caveats
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.caveats", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.caveats", s))
         .transpose()?;
     let custom_block = cask_cfg
         .custom_block
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.custom_block", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.custom_block", s))
         .transpose()?;
     let app = cask_cfg
         .app
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.app", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.app", s))
         .transpose()?;
     let service = cask_cfg
         .service
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.service", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.service", s))
         .transpose()?;
 
-    let hooks = super::cask::render_cask_hooks(ctx, log, cask_cfg.hooks.as_ref())?;
+    let hooks = super::cask_template::render_cask_hooks(ctx, &vars, log, cask_cfg.hooks.as_ref())?;
     let [
         preflight,
         postflight,
         uninstall_preflight,
         uninstall_postflight,
-    ] = hooks
-        .each_ref()
-        .map(|h| h.as_ref().map(super::cask::RenderedCaskHook::flight));
+    ] = hooks.each_ref().map(|h| {
+        h.as_ref()
+            .map(super::cask_template::RenderedCaskHook::flight)
+    });
 
     let params = CaskParams {
         name: &cask_name,
@@ -515,11 +520,10 @@ pub(super) fn generate_cask_from_context(
     };
 
     super::cask_custom_block::warn_unread_custom_block(&params, log);
-    let content = generate_cask(&params)?;
     // Final-text chokepoint: a residual `{{ … }}` means a config field escaped
     // rendering — fail strict, warn lenient — before the cask is written or
     // pushed. Ruby `#{}` interpolation is not scanned, so `#{version}` is safe.
-    super::cask::guard_cask_text(ctx, log, &content)?;
+    let content = super::cask_template::finish_cask_text(ctx, log, generate_cask(&params)?)?;
 
     // For each versioned alt-name, emit a second .rb whose body re-keys
     // the `cask "<name>" do` header to the alt-name and drops the
@@ -537,8 +541,7 @@ pub(super) fn generate_cask_from_context(
             alternative_names: &[],
             ..clone_cask_params(&params)
         };
-        let body = generate_cask(&alt_params)?;
-        super::cask::guard_cask_text(ctx, log, &body)?;
+        let body = super::cask_template::finish_cask_text(ctx, log, generate_cask(&alt_params)?)?;
         versioned_files.push((alt.clone(), body));
     }
 

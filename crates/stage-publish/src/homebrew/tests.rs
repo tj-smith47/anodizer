@@ -4993,7 +4993,8 @@ fn render_alternative_names_runs_each_entry_through_template_engine() {
         "{{ ProjectName }}-stable".to_string(),
         "literal".to_string(),
     ];
-    let rendered = super::cask::render_alternative_names(&ctx, &entries).expect("render");
+    let rendered =
+        super::cask::render_alternative_names(ctx.template_vars(), &entries).expect("render");
     assert_eq!(
         rendered,
         vec!["myapp-stable".to_string(), "literal".to_string()]
@@ -6872,8 +6873,9 @@ fn publish_top_level_casks_with_an_unrenderable_pull_request_token_skip_before_a
 /// macOS + Linux cask carrying every optional stanza, a macOS-only cask with
 /// per-arch downloads, a flat single-url cask, a minimal one, a universal
 /// macOS download beside Linux per-arch ones, a cask whose `custom_block`
-/// declares its own macOS dependency, and a flat cask whose `custom_block`
-/// holds an `on_linux` block. Returned as `(file stem, rendered cask)`.
+/// declares its own macOS dependency, a flat cask whose `custom_block`
+/// holds an `on_linux` block, and a crate cask and a top-level cask whose
+/// hooks are all `*_steps` bodies. Returned as `(file stem, rendered cask)`.
 fn style_fixture_casks() -> Vec<(&'static str, String)> {
     use super::cask::{
         ARCH_URL_ARGS_INDENT, CaskBinaryEntry, URL_ARGS_INDENT, render_additional_url_params,
@@ -7066,7 +7068,7 @@ fn style_fixture_casks() -> Vec<(&'static str, String)> {
     custom_heredoc.app = Some("MyTool.app");
     custom_heredoc.custom_block = Some("caveats <<EOS\n  Run mytool --setup once.\nEOS");
 
-    vec![
+    let mut casks = vec![
         ("multi_platform", generate_cask(&full).unwrap()),
         ("macos_multi_arch", generate_cask(&macos).unwrap()),
         ("flat", generate_cask(&flat).unwrap()),
@@ -7084,7 +7086,16 @@ fn style_fixture_casks() -> Vec<(&'static str, String)> {
             "custom_block_plain_heredoc",
             generate_cask(&custom_heredoc).unwrap(),
         ),
-    ]
+    ];
+    // The install steps hooks go through the config render paths, so the
+    // crate cask and the top-level cask are each checked as written.
+    let [(_, steps_crate), (_, steps_top_level)] = super::cask_hooks_tests::render_both(
+        super::cask_hooks_tests::Mode::SingleCrate,
+        &super::cask_hooks_tests::upstream_steps_hooks(r#"{{ "{{version}}" }}"#),
+    );
+    casks.push(("steps_crate_cask", steps_crate));
+    casks.push(("steps_top_level_cask", steps_top_level));
+    casks
 }
 
 fn style_fixture(stem: &str) -> String {
@@ -7462,11 +7473,13 @@ fn rubocop_summary_reads_a_coloured_summary() {
 /// tap, so each fixture is written into a throwaway tap, trusted for the
 /// test, that is untrusted and removed afterwards.
 ///
-/// Two offences are allowed, each where its cause is the config's own Ruby:
+/// Two offences are allowed, each only where its cause is the config's own
+/// Ruby:
 ///
-/// - `Cask/InstallSteps` everywhere: the fixtures' hooks are the deprecated
-///   raw Ruby `install` / `uninstall` bodies, which keep the legacy
-///   `preflight do` blocks.
+/// - `Cask/InstallSteps` in `multi_platform` only: its hooks are the
+///   deprecated raw Ruby `install` / `uninstall` bodies, which keep the
+///   legacy `preflight do` blocks. The `steps_*` casks write every hook as
+///   `*_steps` and must pass with no offence.
 /// - `Cask/StanzaOrder` in the `custom_block_*` casks only: `custom_block`
 ///   is placed first in the body, so a stanza written there sits ahead of
 ///   `version`. Those fixtures are there to show brew raises no
@@ -7550,10 +7563,10 @@ fn rendered_casks_pass_brew_style_opt_in() {
             files, 1,
             "brew style inspected {files} files for the {stem} cask:\n{report}"
         );
-        let allowed: &[&str] = if stem.starts_with("custom_block_") {
-            &["Cask/InstallSteps:", "Cask/StanzaOrder:"]
-        } else {
-            &["Cask/InstallSteps:"]
+        let allowed: &[&str] = match stem {
+            "multi_platform" => &["Cask/InstallSteps:"],
+            _ if stem.starts_with("custom_block_") => &["Cask/StanzaOrder:"],
+            _ => &[],
         };
         let allowed_offences = report
             .lines()
@@ -8088,10 +8101,12 @@ fn every_ruby_example_in_the_cask_docs_is_what_the_renderer_produces() {
         "aarch64-unknown-linux-gnu",
     ];
     // The builds released beside each ```ruby block, in page order: the
-    // hooks fragment, the dependencies fragment, the `depends_on_macos:`
+    // hooks fragment, the quoted Homebrew token fragment, the dependencies
+    // fragment, the `depends_on_macos:`
     // cask, the livecheck fragment, the multi-arch cask, the single-arch
     // cask, and the universal binary beside Linux.
     let releases = [
+        both_macs,
         both_macs,
         both_macs,
         apple_silicon,

@@ -251,9 +251,11 @@ fn render_top_level_cask_inner(
     // `darwin/arm64` must emit a per-arch body so each Mac downloads the
     // binary built for its architecture; a single flat `url` would ship one
     // architecture's binary to every Mac.
+    let vars = super::cask_template::cask_template_vars(ctx);
     let url_template = cask_cfg.url.as_ref().and_then(|u| u.template.as_deref());
     let platform_blocks = super::cask_scope::build_cask_platform_blocks(
         ctx,
+        &vars,
         &super::cask_scope::CaskArtifactScope::TopLevel {
             ids: cask_cfg.ids.as_deref(),
         },
@@ -339,15 +341,16 @@ fn render_top_level_cask_inner(
     let depends_directives = build_depends_directives(cask_cfg.dependencies.as_deref());
     let conflicts_directives = super::cask::conflicting_casks(cask_cfg.conflicts.as_deref());
 
-    let hooks = super::cask::render_cask_hooks(ctx, log, cask_cfg.hooks.as_ref())?;
+    let hooks = super::cask_template::render_cask_hooks(ctx, &vars, log, cask_cfg.hooks.as_ref())?;
     let [
         preflight,
         postflight,
         uninstall_preflight,
         uninstall_postflight,
-    ] = hooks
-        .each_ref()
-        .map(|h| h.as_ref().map(super::cask::RenderedCaskHook::flight));
+    ] = hooks.each_ref().map(|h| {
+        h.as_ref()
+            .map(super::cask_template::RenderedCaskHook::flight)
+    });
 
     // Extract completions
     let completions_bash = cask_cfg
@@ -367,7 +370,7 @@ fn render_top_level_cask_inner(
     // versioned-file emission. Aliases stay inside the primary file;
     // versioned alt-names get their own `.rb`.
     let rendered_alts = super::cask::render_alternative_names(
-        ctx,
+        &vars,
         cask_cfg.alternative_names.as_deref().unwrap_or(&empty_vec),
     )?;
     let (alias_alts, versioned_alts) =
@@ -380,30 +383,30 @@ fn render_top_level_cask_inner(
     // from the per-crate `generate_cask_from_context`. Homepage / description
     // fall back to project metadata first, then the chosen value is rendered.
     let homepage = resolve_top_cask_homepage(cask_cfg, ctx)
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.homepage", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.homepage", s))
         .transpose()?;
     let description = resolve_top_cask_description(cask_cfg, ctx)
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.description", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.description", s))
         .transpose()?;
     let caveats = cask_cfg
         .caveats
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.caveats", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.caveats", s))
         .transpose()?;
     let custom_block = cask_cfg
         .custom_block
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.custom_block", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.custom_block", s))
         .transpose()?;
     let app = cask_cfg
         .app
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.app", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.app", s))
         .transpose()?;
     let service = cask_cfg
         .service
         .as_deref()
-        .map(|s| crate::util::render_or_warn(ctx, log, "cask.service", s))
+        .map(|s| super::cask_template::render_cask_field(ctx, &vars, log, "cask.service", s))
         .transpose()?;
 
     let params = CaskParams {
@@ -448,11 +451,10 @@ fn render_top_level_cask_inner(
     };
 
     super::cask_custom_block::warn_unread_custom_block(&params, log);
-    let content = generate_cask(&params)?;
     // Final-text chokepoint: a residual `{{ … }}` means a config field escaped
     // rendering — fail strict, warn lenient — before the cask is written or
     // pushed. Ruby `#{}` interpolation is not scanned, so `#{version}` is safe.
-    super::cask::guard_cask_text(ctx, log, &content)?;
+    let content = super::cask_template::finish_cask_text(ctx, log, generate_cask(&params)?)?;
 
     // Emit one extra `.rb` per versioned alt-name (e.g. `myapp@1.2.3.rb`)
     // so users can `brew install myapp@1.2.3` to pin / downgrade.
@@ -464,8 +466,8 @@ fn render_top_level_cask_inner(
             alternative_names: &[],
             ..super::cask_scope::clone_cask_params(&params)
         };
-        let alt_body = generate_cask(&alt_params)?;
-        super::cask::guard_cask_text(ctx, log, &alt_body)?;
+        let alt_body =
+            super::cask_template::finish_cask_text(ctx, log, generate_cask(&alt_params)?)?;
         versioned_files.push((alt.clone(), alt_body));
     }
 

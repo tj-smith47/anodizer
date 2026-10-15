@@ -216,7 +216,7 @@ A `*_steps` body uses Homebrew's install steps (`run`, `remove`, `mkdir_p`,
 [Cask Cookbook](https://docs.brew.sh/Cask-Cookbook)) and cannot hold
 arbitrary Ruby. Every hook body is a template. `{{ .StagedPath }}` and
 `{{ .AppDir }}` render Homebrew's own `{{staged_path}}` and `{{appdir}}`
-tokens:
+tokens, in a hook body and in every other templated cask field:
 
 ```yaml
 homebrew_casks:
@@ -256,17 +256,34 @@ homebrew_casks:
   end
 ```
 
-Homebrew's other tokens (`{{version}}`, `{{token}}`, …) have no variable;
-write them inside `{% raw %}` so the template engine leaves them alone:
+Homebrew's other tokens (`{{version}}`, `{{token}}`, …) have no variable.
+Write one as a quoted string inside a template block, so the block renders
+the token as text:
 
 ```yaml
 homebrew_casks:
   - name: myapp
     hooks:
-      post:
+      pre:
         install_steps: |
-          run "/bin/echo", args: ["{% raw %}{{version}}{% endraw %}"]
+          mkdir_p "{{ .StagedPath }}/etc"
+          write_file "{{ .StagedPath }}/v", "{{ "{{version}}" }}"
 ```
+
+```ruby
+  preflight_steps do
+    mkdir_p "{{staged_path}}/etc"
+    write_file "{{staged_path}}/v", "{{version}}"
+  end
+```
+
+`{% raw %}{{version}}{% endraw %}` writes the same text.
+
+A token written this way is accepted only inside a `*_steps` stanza, and only
+when it is one Homebrew expands there (`version`, `token`, `arch`, `appdir`,
+`staged_path`, `HOMEBREW_PREFIX`, …). Anywhere else in the cask, a `{{…}}`
+fails the check for unrendered templates, the same as a template that was
+never rendered.
 
 The `install` and `uninstall` bodies are deprecated. Homebrew deprecated the
 `preflight` stanza and its siblings, so a cask that uses them prints a

@@ -103,4 +103,5 @@ pub(crate) use pr_token::{
 pub(crate) use template::{
     UrlTarget, guard_no_unrendered, render_or_warn, render_or_warn_with_vars, render_url_template,
     render_url_template_with_ctx, render_url_template_with_ctx_and_artifact,
+    render_url_template_with_vars,
 };

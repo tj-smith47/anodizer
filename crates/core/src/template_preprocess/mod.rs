@@ -31,7 +31,7 @@ mod tokens;
 mod tests;
 
 use blocks::live_blocks;
-pub(crate) use blocks::{raw_span_at, raw_spans};
+pub(crate) use blocks::{block_len, raw_span_at, raw_spans};
 use builtins::{preprocess_go_builtins, preprocess_list_subexpr};
 use dots_dollars::{preprocess_strip_dots, rewrite_numeric_index_segments};
 use go_blocks::{extract_block_parts, preprocess_go_blocks};

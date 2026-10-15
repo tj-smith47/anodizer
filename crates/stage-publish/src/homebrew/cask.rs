@@ -1,8 +1,6 @@
 //! Homebrew cask generation: template, params struct, and the per-context
 //! cask body builder used by both per-crate and top-level publishers.
-use anodizer_core::config::HomebrewCaskHooks;
-use anodizer_core::context::Context;
-use anodizer_core::template::ruby_escape_str;
+use anodizer_core::template::{TemplateVars, ruby_escape_str};
 use anyhow::{Context as _, Result};
 
 use super::cask_custom_block::custom_block_os_facts;
@@ -57,106 +55,6 @@ pub struct CaskFlight<'a> {
     /// `true` writes the body under the `<stanza>_steps` stanza (Homebrew's
     /// install steps), `false` under the deprecated raw Ruby stanza.
     pub steps: bool,
-}
-
-/// A hook body after rendering, owned by the builder that lends it to
-/// [`CaskParams`] through [`RenderedCaskHook::flight`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RenderedCaskHook {
-    body: String,
-    steps: bool,
-}
-
-impl RenderedCaskHook {
-    pub(super) fn flight(&self) -> CaskFlight<'_> {
-        CaskFlight {
-            body: &self.body,
-            steps: self.steps,
-        }
-    }
-}
-
-/// The four hooks of a cask in stanza order: `preflight`, `postflight`,
-/// `uninstall_preflight`, `uninstall_postflight`.
-pub(super) type RenderedCaskHooks = [Option<RenderedCaskHook>; 4];
-
-/// Homebrew's install steps tokens, offered to a hook body as template
-/// variables. Homebrew writes them with the same `{{ }}` delimiters the
-/// template engine reads, so without these a body would have to quote each
-/// one as `{{ "{{staged_path}}" }}`.
-pub(super) const CASK_STEP_TOKENS: [(&str, &str); 2] =
-    [("StagedPath", "{{staged_path}}"), ("AppDir", "{{appdir}}")];
-
-/// Pick and render the four hooks of a cask.
-///
-/// Per hook, a non-blank `*_steps` body is written under the `_steps`
-/// stanza, else the deprecated raw Ruby body under the old stanza. Every
-/// body is rendered with [`CASK_STEP_TOKENS`] on top of the context's
-/// variables, and a deprecated body is rendered even when its `_steps`
-/// sibling is the one written, so a broken template in it still fails.
-pub(super) fn render_cask_hooks(
-    ctx: &Context,
-    log: &anodizer_core::log::StageLogger,
-    hooks: Option<&HomebrewCaskHooks>,
-) -> Result<RenderedCaskHooks> {
-    let mut vars = ctx.template_vars().clone();
-    for (name, token) in CASK_STEP_TOKENS {
-        vars.set(name, token);
-    }
-    let render = |field: &str, raw: &str| {
-        crate::util::render_or_warn_with_vars(&vars, log, field, raw, ctx.render_is_strict())
-    };
-    let pre = hooks.and_then(|h| h.pre.as_ref());
-    let post = hooks.and_then(|h| h.post.as_ref());
-    let slots: [(&str, Option<&str>, Option<&str>); 4] = [
-        (
-            "pre.install",
-            pre.and_then(|h| h.install_steps.as_deref()),
-            pre.and_then(|h| h.install.as_deref()),
-        ),
-        (
-            "post.install",
-            post.and_then(|h| h.install_steps.as_deref()),
-            post.and_then(|h| h.install.as_deref()),
-        ),
-        (
-            "pre.uninstall",
-            pre.and_then(|h| h.uninstall_steps.as_deref()),
-            pre.and_then(|h| h.uninstall.as_deref()),
-        ),
-        (
-            "post.uninstall",
-            post.and_then(|h| h.uninstall_steps.as_deref()),
-            post.and_then(|h| h.uninstall.as_deref()),
-        ),
-    ];
-    let mut out: RenderedCaskHooks = Default::default();
-    for (slot, (field, steps, legacy)) in out.iter_mut().zip(slots) {
-        let legacy = legacy
-            .map(|raw| render(&format!("cask.hooks.{field}"), raw))
-            .transpose()?;
-        *slot = match non_blank(steps) {
-            Some(raw) => Some(RenderedCaskHook {
-                body: render(&format!("cask.hooks.{field}_steps"), raw)?,
-                steps: true,
-            }),
-            None => legacy.map(|body| RenderedCaskHook { body, steps: false }),
-        };
-    }
-    Ok(out)
-}
-
-/// The residual-delimiter guard for a finished cask. Homebrew's own install
-/// steps tokens (`{{staged_path}}`, `{{appdir}}`, `{{version}}`, …) are
-/// legitimate cask text, so they are taken out before the check.
-pub(super) fn guard_cask_text(
-    ctx: &Context,
-    log: &anodizer_core::log::StageLogger,
-    text: &str,
-) -> Result<()> {
-    static STEP_TOKEN: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| anodizer_core::util::static_regex(r"\{\{[a-z_]+\}\}"));
-    crate::util::guard_no_unrendered(ctx, log, "homebrew cask", &STEP_TOKEN.replace_all(text, ""))
 }
 
 /// Parameters for cask generation.
@@ -331,7 +229,7 @@ pub fn render_generate_completions(
 }
 
 /// Indent of a stanza directly inside `cask "…" do`.
-const STANZA_INDENT: &str = "  ";
+pub(super) const STANZA_INDENT: &str = "  ";
 /// Indent of a line inside a stanza's own `do … end` block.
 const BLOCK_INDENT: &str = "    ";
 
@@ -609,10 +507,10 @@ pub(super) fn split_alternative_names(
 /// Pre-render every `alternative_names` entry through the user's template
 /// engine. A failure returns `Err` so a typo in the template doesn't
 /// silently degrade the rendered cask body.
-pub(super) fn render_alternative_names(ctx: &Context, raw: &[String]) -> Result<Vec<String>> {
+pub(super) fn render_alternative_names(vars: &TemplateVars, raw: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
     for entry in raw {
-        let rendered = ctx.render_template(entry).with_context(|| {
+        let rendered = anodizer_core::template::render(entry, vars).with_context(|| {
             format!("homebrew cask: render alternative_names entry '{}'", entry)
         })?;
         out.push(rendered);
@@ -621,7 +519,7 @@ pub(super) fn render_alternative_names(ctx: &Context, raw: &[String]) -> Result<
 }
 
 /// `Some(text)` when `text` holds anything but whitespace.
-fn non_blank(text: Option<&str>) -> Option<&str> {
+pub(super) fn non_blank(text: Option<&str>) -> Option<&str> {
     text.filter(|t| !t.trim().is_empty())
 }
 

@@ -439,8 +439,9 @@ fn rewrite_url_userinfo(input: &str, replace: impl Fn(&str, &str) -> String) -> 
     while let Some(scheme_end) = rest.find("://") {
         let before = &rest[..scheme_end];
         let scheme_start = before
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-            .map_or(0, |i| i + 1);
+            .char_indices()
+            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let scheme = &before[scheme_start..];
         let after_scheme_start = scheme_end + 3;
         result.push_str(&rest[..after_scheme_start]);
@@ -989,6 +990,27 @@ mod tests {
         ] {
             assert_eq!(strip_url_userinfo(url), url);
         }
+    }
+
+    #[test]
+    fn a_multi_byte_char_directly_before_the_scheme_is_kept_whole() {
+        assert_eq!(
+            redact_url_credentials("echo «https://u:p@example.com/x»"),
+            "echo «https://<redacted>@example.com/x»"
+        );
+        assert_eq!(
+            strip_url_userinfo("éhttp://u:p@example.com/x"),
+            "éhttp://example.com/x",
+            "é is alphabetic but not ASCII, so the scheme starts after it"
+        );
+        assert_eq!(
+            strip_url_userinfo("🦀https://u:p@example.com/x"),
+            "🦀https://example.com/x"
+        );
+        assert_eq!(
+            redact_url_credentials("«https://example.com/x»"),
+            "«https://example.com/x»"
+        );
     }
 
     #[test]

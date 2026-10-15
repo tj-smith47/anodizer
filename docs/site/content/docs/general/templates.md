@@ -507,8 +507,9 @@ See [Global Hooks](./hooks.md) for the lane ordering.
 
 ### Homebrew Cask hooks
 
-A [Homebrew Cask](../publish/homebrew-casks.md#hooks) hook body
-(`hooks.pre.*` and `hooks.post.*`) binds two more variables:
+Every templated [Homebrew Cask](../publish/homebrew-casks.md#hooks) field
+(the hook bodies under `hooks.pre.*` and `hooks.post.*`, `caveats`,
+`custom_block`, `url`, …) binds two more variables:
 
 | Variable | Value | Homebrew token |
 |----------|-------|----------------|
@@ -517,7 +518,7 @@ A [Homebrew Cask](../publish/homebrew-casks.md#hooks) hook body
 
 Homebrew writes its install steps tokens with the same `{{ }}` delimiters as
 these templates, so the two variables write the most common ones. Any other
-token goes inside `{% raw %}`:
+token is written as a quoted string in a template block:
 
 ```yaml
 homebrew_casks:
@@ -526,8 +527,12 @@ homebrew_casks:
       post:
         install_steps: |
           run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/myapp"]
-          run "/bin/echo", args: ["{% raw %}{{version}}{% endraw %}"]
+          run "/bin/echo", args: ["{{ "{{version}}" }}"]
 ```
+
+A `}}` inside a string literal does not close the block, so
+`{{ "{{version}}" }}` renders `{{version}}`. `{% raw %}{{version}}{% endraw %}`
+writes the same text.
 
 ## Functions and filters
 

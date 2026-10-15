@@ -6,6 +6,8 @@
 //! - `cask_custom_block` — what a cask's `custom_block` says about its Linux
 //!   side and its OS dependencies.
 //! - `cask_scope` — artifact-scope resolution + `generate_cask_from_context`.
+//! - `cask_template` — the cask's template variables, its rendered hooks,
+//!   and the check a finished cask passes.
 //! - `commit_msg` — shared commit-message renderer (used by aur, scoop,
 //!   krew, nix, aur_source publishers as well).
 //! - `publish_formula` — `publish_to_homebrew` (per-crate formula + optional
@@ -18,6 +20,7 @@
 mod cask;
 mod cask_custom_block;
 mod cask_scope;
+mod cask_template;
 mod commit_msg;
 mod formula;
 mod livecheck;

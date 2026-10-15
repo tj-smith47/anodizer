@@ -132,7 +132,28 @@ pub(crate) fn render_url_template_with_ctx_and_artifact(
     version: &str,
     target: UrlTarget<'_>,
 ) -> String {
-    let mut vars = ctx.template_vars().clone();
+    render_url_template_with_vars(
+        ctx.template_vars(),
+        url_template,
+        name,
+        artifact_name,
+        version,
+        target,
+    )
+}
+
+/// [`render_url_template_with_ctx_and_artifact`] over an explicit `base` var
+/// set, for a publisher that adds variables of its own to every field it
+/// renders (the cask's `StagedPath` and `AppDir`).
+pub(crate) fn render_url_template_with_vars(
+    base: &TemplateVars,
+    url_template: &str,
+    name: &str,
+    artifact_name: Option<&str>,
+    version: &str,
+    target: UrlTarget<'_>,
+) -> String {
+    let mut vars = base.clone();
     vars.set("name", name);
     vars.set("version", version);
     target.seed(&mut vars);
