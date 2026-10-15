@@ -20,7 +20,8 @@ use super::spec::{
     check_existing_assets_block_upload, nightly_releases_to_prune,
 };
 use super::{
-    build_octocrab_client, check_github_rate_limit_with_env, is_octocrab_404, retry_octocrab_call,
+    build_octocrab_client, check_github_rate_limit_with_env, is_octocrab_404, rate_limit_client,
+    retry_octocrab_call,
 };
 use crate::release_body::{
     GITHUB_RELEASE_BODY_MAX_CHARS, build_publish_patch_body, build_release_json,

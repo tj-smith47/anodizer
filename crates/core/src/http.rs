@@ -102,11 +102,13 @@ pub const UPLOAD_POLICY: UploadPolicy = UploadPolicy {
 /// and its entry in [`REQUEST_LIMITS`] come from the same line.
 macro_rules! request_limits {
     ($($(#[doc = $doc:literal])* $name:ident = $secs:literal;)*) => {
-        /// The API call limit of each client that moves whole files, named by
-        /// the publisher or stage that builds it. A client built from one of
-        /// these by [`UploadPolicy::blocking_builder`] or
+        /// The request limit of each client the upload policy builds, named
+        /// by the publisher or stage that builds it. A client built from one
+        /// of these by [`UploadPolicy::blocking_builder`] or
         /// [`UploadPolicy::async_builder`] keeps the limit for its API calls
-        /// and gives its transfers deadlines that never fall below it.
+        /// and gives its transfers deadlines that never fall below it. A
+        /// client that sends only API documents takes one of these too, so
+        /// a server that never answers ends its request.
         pub mod request_limit {
             use std::time::Duration;
             $(
@@ -137,10 +139,15 @@ request_limits! {
     GEMFURY = 60;
     /// Gitea.
     GITEA = 300;
+    /// GitHub's `/rate_limit` check, made before the release calls and
+    /// when an asset upload is rate limited.
+    GITHUB_RATE_LIMIT = 30;
     /// GitLab.
     GITLAB = 300;
     /// Iru.
     IRU = 60;
+    /// The milestone list and close calls on GitHub, GitLab and Gitea.
+    MILESTONES = 60;
     /// PyPI.
     PYPI = 60;
     /// The download behind [`sha256_url`](super::sha256_url).
@@ -1408,10 +1415,14 @@ mod tests {
     }
 
     /// Whether the `.timeout(` at `at` in `body` takes the client's
-    /// deadline: the call itself, or a name whose last binding before `at`
-    /// is `let <name> = <client deadline>;`. Any later binding of the name
-    /// shadows it: another `let`, an `if let` or `while let` pattern, a
-    /// `for` pattern, a closure parameter or a `match` arm.
+    /// deadline: the call itself, or a name whose last binding in force at
+    /// `at` is `let <name> = <client deadline>;`. Any later binding of the
+    /// name in force at `at` shadows it: another `let`, an `if let` or
+    /// `while let` pattern, a `for` pattern, a closure parameter or a
+    /// `match` arm pattern (one spread over several lines included; a name
+    /// read only in the arm's `if` guard binds nothing). A binding whose
+    /// scope has ended before `at` (a closure that has returned, a block
+    /// that has closed) does not count.
     fn takes_client_deadline(body: &str, at: usize, arg: &str) -> bool {
         use crate::test_helpers::test_sources::cached_regex;
         let arg = arg.trim();
@@ -1423,20 +1434,35 @@ mod tests {
         }
         let name = cached_regex(format!(r"\b{arg}\b"));
         let patterns = [
-            r"\blet\s+([^=;]*)=",
-            r"\bfor\s+([^;{]*?)\s+in\b",
-            r"\|([^|]*)\|",
-            r"([^;{}\n=]*)=>",
+            (r"\blet\s+([^=;]*)=", Scope::Block),
+            (r"\b(?:if|while)\s+let\s+([^=;]*)=", Scope::NextBlock),
+            (r"\bfor\s+([^;{]*?)\s+in\b", Scope::NextBlock),
+            (r"\|([^|]*)\|", Scope::Expression),
+            (r"([^;{}=]*)=>", Scope::Arm),
         ];
         let Some(last) = patterns
             .iter()
-            .flat_map(|pattern| cached_regex(pattern.to_string()).captures_iter(&body[..at]))
-            .filter(|binding| {
-                binding
-                    .get(1)
-                    .is_some_and(|bound| name.is_match(bound.as_str()))
+            .flat_map(|(pattern, scope)| {
+                cached_regex(pattern.to_string())
+                    .captures_iter(&body[..at])
+                    .map(move |binding| (binding, *scope))
             })
-            .map(|binding| binding.get(0).map_or(0, |whole| whole.start()))
+            .filter(|(binding, scope)| {
+                let Some(bound) = binding.get(1) else {
+                    return false;
+                };
+                let bound = match scope {
+                    Scope::Arm => arm_pattern(bound.as_str()),
+                    _ => bound.as_str(),
+                };
+                let whole = binding.get(0).map_or(0..0, |whole| whole.range());
+                let conditional = *scope == Scope::Block && {
+                    let before = body[..whole.start].trim_end();
+                    before.ends_with("if") || before.ends_with("while")
+                };
+                !conditional && name.is_match(bound) && in_scope(body, whole.end, at, *scope)
+            })
+            .map(|(binding, _)| binding.get(0).map_or(0, |whole| whole.start()))
             .max()
         else {
             return false;
@@ -1445,6 +1471,67 @@ mod tests {
             .strip_prefix(&format!("let {arg} = "))
             .and_then(|init| init.find(';').map(|end| &init[..end]))
             .is_some_and(is_client_deadline)
+    }
+
+    /// How far a binding reaches.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Scope {
+        /// A `let`: to the end of the enclosing block.
+        Block,
+        /// An `if let`, `while let` or `for` pattern: through the block
+        /// that follows it.
+        NextBlock,
+        /// A closure parameter: to the end of the closure's expression.
+        Expression,
+        /// A `match` arm pattern: to the end of the arm.
+        Arm,
+    }
+
+    /// The pattern of a `match` arm from the text before its `=>`: what
+    /// follows the last comma outside brackets (the end of the previous
+    /// arm), without an `if` guard.
+    fn arm_pattern(text: &str) -> &str {
+        let mut depth = 0usize;
+        let mut from = 0;
+        for (i, c) in text.char_indices() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => from = i + 1,
+                _ => {}
+            }
+        }
+        let pattern = &text[from..];
+        crate::test_helpers::test_sources::cached_regex(r"\bif\b".to_string())
+            .find(pattern)
+            .map_or(pattern, |guard| &pattern[..guard.start()])
+    }
+
+    /// Whether a binding whose text ends at `from` is still in force at
+    /// `at`.
+    fn in_scope(body: &str, from: usize, at: usize, scope: Scope) -> bool {
+        let mut depth = 0usize;
+        let mut opened = false;
+        for c in body[from..at].chars() {
+            match c {
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    opened |= c == '{';
+                }
+                ')' | ']' | '}' if depth == 0 => return false,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if scope == Scope::NextBlock && c == '}' && depth == 0 && opened {
+                        return false;
+                    }
+                }
+                ';' | ',' if depth == 0 && matches!(scope, Scope::Expression | Scope::Arm) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     /// The span of the request chain that holds the call at `at`: back to
@@ -1490,11 +1577,96 @@ mod tests {
         (start, end)
     }
 
+    /// A statement's `let [mut] <name> =` or `<name> =` binding, and the
+    /// text after it.
+    fn statement_binding(statement: &str) -> (Option<&str>, &str) {
+        use crate::test_helpers::test_sources::cached_regex;
+        let statement = statement.trim_start();
+        match cached_regex(r"^(?:let\s+(?:mut\s+)?)?(\w+)\s*(?::[^=]*)?=[^=>]".to_string())
+            .captures(statement)
+        {
+            Some(found) => {
+                let name = found.get(1).map_or("", |name| name.as_str());
+                let init = found.get(0).map_or(0, |whole| whole.end() - 1);
+                (Some(name), statement[init..].trim_start())
+            }
+            None => (None, statement),
+        }
+    }
+
+    /// Whether `chain` starts from the name `name`: `name.…`.
+    fn starts_from(chain: &str, name: &str) -> bool {
+        chain
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('.'))
+    }
+
+    /// Whether a statement builds a request, as opposed to a client.
+    fn builds_a_request(statement: &str) -> bool {
+        !statement.contains(".build()")
+            && [
+                ".get(",
+                ".put(",
+                ".post(",
+                ".patch(",
+                ".delete(",
+                ".head(",
+                ".request(",
+                ".try_clone()",
+                ".body(",
+                ".multipart(",
+            ]
+            .iter()
+            .any(|call| statement.contains(call))
+    }
+
+    /// The `.timeout(` calls of statements after `from` that carry on the
+    /// request bound to `name`: `name.timeout(…)`, `name = name.timeout(…)`
+    /// and `let name = name.timeout(…)`, and the same for a copy bound by
+    /// `let copy = name.try_clone()…`. reqwest keeps the last timeout set
+    /// on a request, so each of these replaces an earlier one. A `let` of
+    /// the name to anything else ends the request.
+    fn later_timeouts(code: &str, name: &str, from: usize) -> Vec<usize> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let mut found = Vec::new();
+        let mut done = from;
+        for word in cached_regex(format!(r"\b{name}\b")).find_iter(&code[from..]) {
+            let at = from + word.start();
+            if at < done {
+                continue;
+            }
+            let (start, end) = request_chain(code, at);
+            done = end.max(at + 1);
+            if start < from {
+                continue;
+            }
+            let (bound, init) = statement_binding(&code[start..end]);
+            if !starts_from(init, name) {
+                if bound == Some(name) && code[start..end].trim_start().starts_with("let ") {
+                    break;
+                }
+                continue;
+            }
+            found.extend(
+                code[start..end]
+                    .match_indices(".timeout(")
+                    .map(|(found, _)| start + found),
+            );
+            if let Some(copy) = bound.filter(|copy| *copy != name)
+                && init.contains(".try_clone()")
+            {
+                found.extend(later_timeouts(code, copy, end));
+            }
+        }
+        found
+    }
+
     /// The `.timeout(` calls of the request whose chain holds the call at
     /// `at`, with their offsets in `code`. A chain that starts from a name
     /// last bound by `let <name> = <chain>;` takes that chain's timeouts
     /// too, so a request built in one statement and sent in another is one
-    /// request.
+    /// request. A request bound to a name takes the timeouts of the later
+    /// statements that carry on with it (`later_timeouts`).
     fn request_timeouts(code: &str, at: usize) -> Vec<usize> {
         use crate::test_helpers::test_sources::cached_regex;
         let (start, end) = request_chain(code, at);
@@ -1502,24 +1674,27 @@ mod tests {
             .match_indices(".timeout(")
             .map(|(found, _)| start + found)
             .collect();
-        let chain = code[start..end].trim_start();
-        let chain = chain
-            .strip_prefix("let ")
-            .and_then(|rest| rest.split_once('=').map(|(_, init)| init.trim_start()))
-            .unwrap_or(chain);
+        let statement = &code[start..end];
+        let (bound, chain) = statement_binding(statement);
+        if let Some(name) = bound
+            && builds_a_request(statement)
+        {
+            timeouts.extend(later_timeouts(code, name, end));
+        }
         let receiver: String = chain
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_')
             .collect();
-        if receiver.is_empty() || !chain[receiver.len()..].trim_start().starts_with('.') {
-            return timeouts;
-        }
-        if let Some(binding) = cached_regex(format!(r"\blet\s+(?:mut\s+)?{receiver}\s*=\s*"))
-            .find_iter(&code[..start])
-            .last()
+        if !receiver.is_empty()
+            && chain[receiver.len()..].trim_start().starts_with('.')
+            && let Some(binding) = cached_regex(format!(r"\blet\s+(?:mut\s+)?{receiver}\s*=\s*"))
+                .find_iter(&code[..start])
+                .last()
         {
             timeouts.extend(request_timeouts(code, binding.end()));
         }
+        timeouts.sort_unstable();
+        timeouts.dedup();
         timeouts
     }
 
@@ -1550,6 +1725,26 @@ mod tests {
         "Body::from(",
         "Body::wrap(",
     ];
+
+    /// Whether the body constructor at `at` builds a body bound by its own
+    /// `let <name> = …;` that a later `.body(<name>)` or
+    /// `.multipart(<name>)` puts on a request, whose chain the `.body(` or
+    /// `.multipart(` call is checked by.
+    fn body_taken_by_a_request(code: &str, at: usize, needle: &str) -> bool {
+        use crate::test_helpers::test_sources::cached_regex;
+        if needle == ".body(" || needle == ".multipart(" {
+            return false;
+        }
+        let (start, end) = request_chain(code, at);
+        let statement = code[start..end].trim_start();
+        if !statement.starts_with("let ") {
+            return false;
+        }
+        let (Some(name), _) = statement_binding(statement) else {
+            return false;
+        };
+        cached_regex(format!(r"\.(?:body|multipart)\(\s*{name}\s*\)")).is_match(&code[end..])
+    }
 
     /// A function that sends a request body (`.body(`, `.multipart(`,
     /// `wrap_stream(`, `Body::from(`, `Body::wrap(`) sets the deadline its
@@ -1583,6 +1778,7 @@ mod tests {
         let each_request_bounded = BODY_NEEDLES
             .iter()
             .flat_map(|needle| code.match_indices(needle))
+            .filter(|&(at, needle)| !body_taken_by_a_request(&code, at, needle))
             .all(|(at, _)| {
                 let timeouts = request_timeouts(&code, at);
                 !timeouts.is_empty()
@@ -1797,6 +1993,125 @@ mod tests {
         }
     }
 
+    /// Each reqwest client build in `code`, by offset, with whether it sets
+    /// a request limit. A `Client::new()` or `Client::default()` has none;
+    /// a `Client::builder()`, `ClientBuilder::new()` or
+    /// `ClientBuilder::default()` has one when its statement calls
+    /// `.timeout(` before its `.build()`. A builder whose statement never
+    /// calls `.build()` is handed on, and counts as having none.
+    fn client_builds(code: &str) -> Vec<(usize, bool)> {
+        let mut found = Vec::new();
+        for needle in [
+            "Client::new()",
+            "Client::default()",
+            "Client::builder()",
+            "ClientBuilder::new()",
+            "ClientBuilder::default()",
+        ] {
+            for (at, _) in code.match_indices(needle) {
+                if code[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+                let builder =
+                    !needle.starts_with("Client::new") && !needle.starts_with("Client::default");
+                let (_, end) = request_chain(code, at);
+                let chain = &code[at..end.max(at)];
+                let limited = builder
+                    && chain
+                        .find(".build()")
+                        .is_some_and(|build| chain[..build].contains(".timeout("));
+                found.push((at, limited));
+            }
+        }
+        found
+    }
+
+    /// Every reqwest client in production has a request limit: it is built
+    /// by [`UploadPolicy::blocking_builder`] or
+    /// [`UploadPolicy::async_builder`], which set the named limit it is
+    /// given, or by a reqwest builder that sets a `.timeout(` of its own.
+    /// A client with no limit waits forever on a server that takes the
+    /// connection and never answers.
+    #[test]
+    fn every_production_reqwest_client_has_a_request_limit() {
+        use crate::test_helpers::test_sources::production_corpus;
+
+        // The two policy builders hand the reqwest builder to
+        // `TransferBuilder::build`, which sets the limit.
+        const POLICY_BUILDERS: &[(&str, &str)] = &[
+            ("crates/core/src/http.rs", "blocking_builder"),
+            ("crates/core/src/http.rs", "async_builder"),
+        ];
+        let mut unlimited = Vec::new();
+        let mut limited = Vec::new();
+        let mut policy = Vec::new();
+        for source in production_corpus() {
+            let path = relative(&source.path);
+            if path.contains("/test_helpers/") || path.starts_with("crates/xtask/") {
+                continue;
+            }
+            for code in source.bodies.iter().chain(&source.items) {
+                let name = fn_name(code);
+                let code = without_comments(code);
+                for (_, has_limit) in client_builds(&code) {
+                    let found = format!("{path}: {name}");
+                    if POLICY_BUILDERS.contains(&(path.as_str(), name.as_str())) {
+                        policy.push(found);
+                    } else if has_limit {
+                        limited.push(found);
+                    } else {
+                        unlimited.push(found);
+                    }
+                }
+            }
+        }
+        assert!(
+            unlimited.is_empty(),
+            "a reqwest client is built by `UPLOAD_POLICY.blocking_builder` or `async_builder` with \
+             a `request_limit::` const, or sets a `.timeout(` before its `.build()`: {unlimited:#?}"
+        );
+        assert_eq!(policy.len(), POLICY_BUILDERS.len(), "{policy:#?}");
+        assert_eq!(limited.len(), 11, "{limited:#?}");
+    }
+
+    #[test]
+    fn the_client_scan_reports_a_client_with_no_request_limit() {
+        for code in [
+            "fn f() {\n    let client = reqwest::Client::new();\n}",
+            "fn f() {\n    let client = reqwest::blocking::Client::default();\n}",
+            "fn f() {\n    let client = Client::new();\n}",
+            "fn f() {\n    let client = reqwest::Client::builder().user_agent(UA).build()?;\n}",
+            "fn f() {\n    let client = reqwest::ClientBuilder::new().build()?;\n}",
+            "fn f() -> ClientBuilder {\n    reqwest::blocking::Client::builder().timeout(LIMIT)\n}",
+            "fn f() {\n    let client = reqwest::Client::builder().build()?.timeout(LIMIT);\n}",
+        ] {
+            assert_eq!(
+                client_builds(code)
+                    .iter()
+                    .filter(|(_, limited)| !limited)
+                    .count(),
+                1,
+                "{code}"
+            );
+        }
+        for code in [
+            "fn f() {\n    let client = reqwest::blocking::Client::builder()\n        .user_agent(UA)\n        .timeout(LIMIT)\n        .build()?;\n}",
+            "fn f() {\n    Ok(reqwest::Client::builder().timeout(LIMIT).build()?)\n}",
+            "fn f() {\n    let client = match reqwest::blocking::Client::builder().timeout(LIMIT).build() {\n        Ok(c) => c,\n        Err(e) => return Err(e),\n    };\n}",
+            "fn f() {\n    let client = UPLOAD_POLICY.async_builder(request_limit::MILESTONES).build()?;\n}",
+            "fn f() {\n    let mock = MockGitHubClient::new();\n}",
+        ] {
+            assert!(
+                client_builds(code).iter().all(|(_, limited)| *limited),
+                "{code}"
+            );
+        }
+    }
+
     #[test]
     fn every_whole_file_download_takes_its_deadline_from_the_upload_policy() {
         hold_transfers(
@@ -1885,6 +2200,12 @@ mod tests {
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(|d| client.put(url).timeout(d).body(data).send());\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    match other {\n        Some(d) => client.put(url).timeout(d).body(data).send(),\n        None => None,\n    }\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    while let Some(d) = next() {\n        client.put(url).timeout(d).body(data).send();\n    }\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    match other {\n        Some(\n            d,\n        ) => client.put(url).timeout(d).body(data).send(),\n        None => None,\n    }\n}",
+            "fn send() {\n    let req = client.put(url).timeout(client.deadline_for(len)).body(data);\n    req.timeout(Duration::from_secs(5)).send();\n}",
+            "fn send() {\n    let req = client.put(url).timeout(client.deadline_for(len)).body(data);\n    let again = req.try_clone().unwrap();\n    again.timeout(Duration::from_secs(1)).send();\n    req.send();\n}",
+            "fn send() {\n    let mut req = client.put(url).timeout(client.deadline_for(len));\n    req = req.timeout(Duration::from_secs(5));\n    req.body(data).send();\n}",
+            "fn send() {\n    let body = reqwest::Body::from(bytes);\n    client.put(url).body(body).send();\n}",
+            "fn send() {\n    let body = Body::wrap_stream(stream);\n    client.put(url).timeout(Duration::from_secs(5)).body(body).send();\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, unbounded),
@@ -1899,6 +2220,12 @@ mod tests {
             "fn send() {\n    let req = client.put(url).timeout(self.client.deadline_for(len));\n    req.body(data).send()\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    retry(|| client.put(url).timeout(d).body(reqwest::Body::from(data.clone())).send());\n}",
             "fn send() {\n    let d = client.deadline_for(len);\n    let resp = match client.put(url).timeout(d).body(data).send() {\n        Ok(r) => r,\n        Err(e) => return Err(e),\n    };\n}",
+            "fn send() {\n    let body = reqwest::Body::from(bytes);\n    client.put(url).timeout(client.deadline_for(len)).body(body).send();\n}",
+            "fn send() {\n    let body = Body::wrap_stream(stream);\n    client.put(url).timeout(client.deadline_for(len)).body(body).send();\n}",
+            "fn send() {\n    let req = client.put(url).timeout(client.deadline_for(len)).body(data);\n    req.try_clone().unwrap().send();\n    req.send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    xs.iter().for_each(|d| log(d));\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    match x {\n        Some(v) if v > d => client.put(url).timeout(d).body(data).send(),\n        _ => None,\n    }\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    if let Some(d) = other {\n        log(d);\n    }\n    client.put(url).timeout(d).body(data).send();\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, bounded),
@@ -2118,6 +2445,23 @@ mod tests {
         ] {
             assert!(github.contains(&needle), "github.md says `{needle}`");
         }
+        let rate_limit = format!(
+            "waits at most {} seconds for GitHub to answer",
+            limit_of("GITHUB_RATE_LIMIT").as_secs()
+        );
+        assert!(
+            github.contains(&rate_limit),
+            "github.md says `{rate_limit}`"
+        );
+        let milestones = read_docs_page("publish/milestones.md");
+        let needle = format!(
+            "waits at most {} seconds for the forge to answer",
+            limit_of("MILESTONES").as_secs()
+        );
+        assert!(
+            milestones.contains(&needle),
+            "milestones.md says `{needle}`"
+        );
 
         // object_store's request limit covers the 4 parts of 10 MiB a file
         // keeps in flight.

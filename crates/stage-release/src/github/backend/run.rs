@@ -115,7 +115,7 @@ pub(crate) fn run_github_backend(
         // attempt without moving the original.
         let (octo_raw, retry_after_capture) = build_octocrab_client(&token_str, &github_urls)?;
         let octo = Arc::new(octo_raw);
-        let rate_limit_client = reqwest::Client::new();
+        let rate_limit_client = rate_limit_client()?;
 
         // Proactive rate limit check before draft search/release operations.
         check_github_rate_limit_with_env(&rate_limit_client, &token_str, 10, env_source).await;

@@ -311,6 +311,8 @@ release:
 
 A release asset upload has no overall time limit, so an asset of any size uploads while its bytes keep moving. Each connection is bounded on its own: 30 seconds to connect, a write that makes no progress for 2 minutes fails, and the server has 2 minutes to answer once the last byte is written. The 2 minute answer limit starts again with every write, so it never runs out while the asset is still being sent.
 
+The rate-limit check anodizer makes before its release calls, and again when an asset upload is rate limited, waits at most 30 seconds for GitHub to answer. A check that gets no answer is skipped and the release goes on.
+
 ## Common gotchas
 
 - **Draft vs published**: a draft release is only visible to repo collaborators. Set `draft: false` (the default) for publicly visible releases.

@@ -3422,3 +3422,83 @@ fn the_coverage_gate_refuses_the_old_minimum_variable() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(text.trim(), "coverage 95% (badge 95.0%) >= minimum 92.5%");
 }
+
+/// Run `check-suite-left-no-files.sh` with `args` in the repository at
+/// `repo`, under a global git config of `global_config` alone.
+fn run_suite_check(repo: &Path, global_config: &Path, args: &[&str]) -> (i32, String) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".claude/scripts/check-suite-left-no-files.sh");
+    let out = bash()
+        .arg(&script)
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", global_config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .output()
+        .expect("running check-suite-left-no-files.sh");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// The suite check lists a file the repository's own ignore rules hide
+/// (`.gitignore` and `.git/info/exclude`), leaves out one only the user's
+/// global excludes cover, says a file found before the suite is stale from
+/// an earlier run, and refuses an argument it does not know.
+#[test]
+fn the_suite_check_reports_the_repositorys_ignored_files_and_not_the_users() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("crates/core/dist")).unwrap();
+    let init = anodizer_core::test_helpers::spawn::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.arg("init").arg("-q").arg(&repo);
+            cmd
+        },
+        "git init",
+    );
+    assert!(init.status.success(), "git init: {init:?}");
+    let global_excludes = tmp.path().join("global-excludes");
+    std::fs::write(&global_excludes, ".DS_Store\n").unwrap();
+    let global_config = tmp.path().join("global-config");
+    std::fs::write(
+        &global_config,
+        format!("[core]\n\texcludesFile = {}\n", global_excludes.display()),
+    )
+    .unwrap();
+    std::fs::write(repo.join(".gitignore"), "**/dist/\n").unwrap();
+    std::fs::write(repo.join("crates/core/.DS_Store"), "x").unwrap();
+
+    for args in [&[][..], &["--before"][..]] {
+        let (code, out) = run_suite_check(&repo, &global_config, args);
+        assert_eq!(
+            code, 0,
+            "{args:?}: a file only the global excludes cover: {out}"
+        );
+    }
+
+    std::fs::write(repo.join("crates/core/dist/report.json"), "{}").unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "*.local\n").unwrap();
+    std::fs::write(repo.join("crates/core/notes.local"), "x").unwrap();
+    let (code, out) = run_suite_check(&repo, &global_config, &["--before"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("crates/core/dist/report.json"), "{out}");
+    assert!(out.contains("crates/core/notes.local"), "{out}");
+    assert!(!out.contains(".DS_Store"), "{out}");
+    assert!(out.contains("stale from an earlier run"), "{out}");
+    assert!(!out.contains("run the suite again"), "{out}");
+    let (code, out) = run_suite_check(&repo, &global_config, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("crates/core/dist/report.json"), "{out}");
+    assert!(!out.contains(".DS_Store"), "{out}");
+
+    for args in [&["--bogus"][..], &["--before", "--before"][..], &[""][..]] {
+        let (code, out) = run_suite_check(&repo, &global_config, args);
+        assert_eq!(code, 2, "{args:?}: {out}");
+        assert!(out.contains("unknown argument"), "{args:?}: {out}");
+    }
+}

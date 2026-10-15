@@ -80,6 +80,20 @@ pub(crate) async fn check_github_rate_limit(client: &reqwest::Client, token: &st
     check_github_rate_limit_with_env(client, token, threshold, &ProcessEnvSource).await;
 }
 
+/// The client the `/rate_limit` check goes through: the upload policy's
+/// connection settings, and [`request_limit::GITHUB_RATE_LIMIT`] on the
+/// request, so a GitHub that takes the connection and never answers ends
+/// the check.
+///
+/// [`request_limit::GITHUB_RATE_LIMIT`]: anodizer_core::http::request_limit::GITHUB_RATE_LIMIT
+pub(crate) fn rate_limit_client()
+-> anyhow::Result<anodizer_core::http::TransferClient<reqwest::Client>> {
+    use anodizer_core::http::{UPLOAD_POLICY, request_limit};
+    Ok(UPLOAD_POLICY
+        .async_builder(request_limit::GITHUB_RATE_LIMIT)
+        .build()?)
+}
+
 /// Production entry point for the pre-upload rate-limit probe, with the
 /// environment reader injected. Release-path callers pass
 /// [`ProcessEnvSource`](anodizer_core::ProcessEnvSource); tests inject

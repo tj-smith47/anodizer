@@ -302,7 +302,9 @@ fn close_milestone_github(
     }
 
     rt.block_on(async {
-        let client = reqwest::Client::new();
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(anodizer_core::http::request_limit::MILESTONES)
+            .build()?;
 
         // List milestones with pagination to find the one with the matching title.
         // GitHub returns at most 100 per page. Each page request routes through
@@ -435,7 +437,9 @@ fn close_milestone_gitlab(
     let base = api_url.unwrap_or("https://gitlab.com/api/v4");
 
     rt.block_on(async {
-        let client = reqwest::Client::new();
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(anodizer_core::http::request_limit::MILESTONES)
+            .build()?;
         let project_path = format!("{}/{}", owner, repo);
         let encoded_path = url_encode(&project_path);
 
@@ -527,7 +531,9 @@ fn close_milestone_gitea(
     let base = api_url.unwrap_or("https://gitea.com/api/v1");
 
     rt.block_on(async {
-        let client = reqwest::Client::new();
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(anodizer_core::http::request_limit::MILESTONES)
+            .build()?;
 
         let url = format!(
             "{}/repos/{}/{}/milestones?state=open&name={}",

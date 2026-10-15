@@ -35,7 +35,7 @@ use super::spec::{AlreadyExistsAction, classify_already_exists, upload_retry_loc
 use super::upload_outcome::{UploadAttemptOutcome, classify_upload_attempt};
 use super::{
     check_github_rate_limit_with_env, delete_release_asset_by_name, find_release_asset_probe,
-    octocrab_retry_cause,
+    octocrab_retry_cause, rate_limit_client,
 };
 use crate::forge::AssetPresence;
 use crate::release_log;
@@ -252,6 +252,8 @@ pub(crate) async fn upload_release_asset(
         Transient(anyhow::Error),
     }
 
+    let rate_limit_probe = rate_limit_client()?;
+    let rate_limit_probe = &rate_limit_probe;
     let desc = format!("upload of '{file_name}'");
     let log = release_log();
     let result = anodizer_core::retry::retry_steps_async(
@@ -505,7 +507,7 @@ pub(crate) async fn upload_release_asset(
                             "rate limited on upload of '{file_name}', checking rate limits..."
                         ));
                         check_github_rate_limit_with_env(
-                            &reqwest::Client::new(),
+                            rate_limit_probe,
                             token,
                             100,
                             env_source,
