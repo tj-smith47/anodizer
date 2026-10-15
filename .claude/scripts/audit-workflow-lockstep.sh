@@ -157,41 +157,80 @@ else
 fi
 
 # --- 4. Release/nightly mutex ----------------------------------------------
-# A group is compared by the name it renders to: `${{ github.repository }}`
-# and `format('…{0}…', github.repository)` are both written as <repo>. The
-# format form is read as the whole expression (`${{ format(…) }}`) or as the
-# fallback arm after `||`.
+# GitHub reads function names in any case, so `ci startsWith` builds a pattern
+# that matches each letter in either case.
+ci() {
+    local word="$1" out="" ch i
+    for ((i = 0; i < ${#word}; i++)); do
+        ch="${word:i:1}"
+        out+="[${ch,}${ch^}]"
+    done
+    printf '%s' "$out"
+}
+sp='[[:space:]]*'
+q="'"
+or='[|][|]'
+# `format('…{0}…', <arg>)` with the literal before and after {0} captured.
+fmt_call() {
+    printf '%s\\(%s%s([^%s{]*)\\{0\\}([^%s]*)%s%s,%s%s%s\\)' \
+        "$(ci format)" "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1" "$sp"
+}
+repo_fmt=$(fmt_call 'github\.repository')
+run_fmt=$(fmt_call 'github\.run_id')
+# A group is compared by the name it renders to, with the repository written
+# as <repo>. Three shapes are read, each anchored at both ends so every
+# character of the group is in the name:
+#   release-${{ github.repository }}           text around the bare variable
+#   ${{ format('release-{0}', github.repository) }}   text around the format call
+#   ${{ <condition> || format(…, github.repository) }}  release.yml only
+# The third is read only with `fallback`, because only release.yml's condition
+# is checked (the bump-commit pattern below). In any other group the condition
+# could send some runs elsewhere, so it is not read. A group in none of these
+# shapes prints nothing.
 render_group() {
-    local g="$1" re_fmt re_var
-    re_fmt="format\([[:space:]]*'([^'{]*)\{0\}([^']*)'[[:space:]]*,[[:space:]]*github\.repository[[:space:]]*\)[[:space:]]*\}\}$"
-    re_var='^(.*)\$\{\{[[:space:]]*github\.repository[[:space:]]*\}\}(.*)$'
-    if [[ "$g" =~ (\$\{\{|\|\|)[[:space:]]*$re_fmt ]]; then
-        printf '%s<repo>%s' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-    elif [[ "$g" =~ $re_var ]]; then
+    local g="$1" fallback="${2:-}"
+    local re_var="^([^\$]*)\\\$\\{\\{${sp}github\\.repository${sp}\\}\\}([^\$]*)\$"
+    local re_fmt="^([^\$]*)\\\$\\{\\{${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
+    local re_arm="^([^\$]*)\\\$\\{\\{.*${or}${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
+    if [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-    else
+    elif [[ "$g" =~ $re_fmt ]] || [[ -n "$fallback" && "$g" =~ $re_arm ]]; then
+        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+    elif [[ "$g" != *'${{'* ]]; then
         printf '%s' "$g"
     fi
 }
+# shellcheck disable=SC2016  # the text is printed as written, not expanded
+bump_shape='${{ startsWith(github.event.workflow_run.head_commit.message, '\''chore(release): bump'\'') && format('\''release-bump-{0}'\'', github.run_id) || format('\''release-{0}'\'', github.repository) }}'
 rel_grp=$(yqr -r '.concurrency.group' "$REL")
 ngt_grp=$(yqr -r '.concurrency.group' "$NIGHTLY")
-rel_shared=$(render_group "$rel_grp")
+rel_shared=$(render_group "$rel_grp" fallback)
 ngt_shared=$(render_group "$ngt_grp")
-if [[ "$rel_shared" != "$ngt_shared" ]]; then
+if [[ -z "$rel_shared" ]]; then
+    fail "mutex drift: cannot read the name release concurrency group [${rel_grp}] falls back to. Write it as ${bump_shape}."
+fi
+if [[ -z "$ngt_shared" ]]; then
+    fail "mutex drift: cannot read the name nightly concurrency group [${ngt_grp}] renders. Write it as release-\${{ github.repository }} or \${{ format('release-{0}', github.repository) }}; a condition or text around the expression can take a nightly out of the release's group."
+fi
+if [[ -n "$rel_shared" && -n "$ngt_shared" && "$rel_shared" != "$ngt_shared" ]]; then
     fail "mutex drift: release concurrency group [${rel_grp}] falls back to [${rel_shared}], nightly [${ngt_grp}] renders [${ngt_shared}] — the serialization stops locking."
 fi
-# The whole group is matched from `${{` to `}}`, so a `!` before startsWith,
-# or the two arms swapped, is reported; spacing between tokens is free.
-sp='[[:space:]]*'
-q="'"
-fmt_arm() { printf 'format\\(%s%s[^%s]*\\{0\\}[^%s]*%s%s,%s%s\\)' "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1"; }
-bump_re='^\$\{\{'"$sp"'startsWith\('"$sp"'github\.event\.workflow_run\.head_commit\.message'"$sp,$sp$q"'chore\(release\): bump'"$q$sp"'\)'
-run_arm=$(fmt_arm 'github\.run_id'"$sp")
-repo_arm=$(fmt_arm 'github\.repository'"$sp")
-bump_re+="$sp&&$sp$run_arm"
-bump_re+="$sp"'\|\|'"$sp$repo_arm$sp"'\}\}$'
-if [[ ! "$rel_grp" =~ $bump_re ]]; then
-    fail "bump-commit displacement: release concurrency group [${rel_grp}] puts the run on the version-bump commit in the shared group. That run waits there as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red. Send it to a group of its own keyed on github.run_id."
+# The run on the version-bump commit must get a group of its own. The pattern
+# covers the expression from `${{` to `}}`: text around it changes the shared
+# name, which the check above reports. It accepts spacing and line breaks
+# between tokens, function names in any case and a startsWith call wrapped in
+# parentheses. A `!` before startsWith, a comparison after it or the two arms
+# swapped is reported.
+starts_call="$(ci startswith)\\(${sp}github\\.event\\.workflow_run\\.head_commit\\.message${sp},${sp}${q}chore\\(release\\): bump${q}${sp}\\)"
+bump_re="^\\\$\\{\\{${sp}(${starts_call}|\\(${sp}${starts_call}${sp}\\))"
+bump_re+="${sp}&&${sp}${run_fmt}${sp}${or}${sp}${repo_fmt}${sp}\\}\\}\$"
+rel_expr="$rel_grp"
+if [[ "$rel_expr" == *'${{'* ]]; then
+    rel_expr="\${{${rel_expr#*'${{'}"
+    rel_expr="${rel_expr%'}}'*}}}"
+fi
+if [[ -n "$rel_shared" && ! "$rel_expr" =~ $bump_re ]]; then
+    fail "bump-commit displacement: release concurrency group [${rel_grp}] does not give the run on the version-bump commit a group of its own; the audit reads it in the shape ${bump_shape}. In the shared group that run waits as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red."
 fi
 rel_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$REL")
 ngt_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$NIGHTLY")

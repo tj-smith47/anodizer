@@ -2267,6 +2267,9 @@ struct SegmentSink {
     /// test, which is not a command list.
     test_expr: bool,
     after_or: bool,
+    /// The enclosing segment of each open `$(…)`, `<(…)` or `>(…)`: its text,
+    /// `test_expr`, `after_or` and whether it was inside a `[[ … ]]`.
+    enclosing: Vec<(String, bool, bool, bool)>,
 }
 
 impl SegmentSink {
@@ -2284,12 +2287,35 @@ impl SegmentSink {
         self.test_expr = false;
         self.after_or = next_after_or;
     }
+
+    /// Set the enclosing segment aside while a substitution opens a command
+    /// position of its own.
+    fn open_substitution(&mut self, in_test_expr: bool) {
+        let text = std::mem::take(&mut self.current);
+        self.enclosing
+            .push((text, self.test_expr, self.after_or, in_test_expr));
+        self.test_expr = false;
+        self.after_or = false;
+    }
+
+    /// Close the substitution's segment at `line` and resume the enclosing
+    /// one, so `x="$(f)$y"` stays one word and `$y` is no command. Returns
+    /// whether the enclosing segment was inside a `[[ … ]]`.
+    fn close_substitution(&mut self, line: usize) -> bool {
+        self.take(line, true, false);
+        let (text, test_expr, after_or, in_test_expr) = self.enclosing.pop().unwrap_or_default();
+        self.current = text;
+        self.test_expr = test_expr;
+        self.after_or = after_or;
+        in_test_expr
+    }
 }
 
 /// Every command position in `body`. A command starts at a line, or after an
 /// unquoted `|`, `;`, `&`, backtick, `$(`, `<(`, `>(` or a subshell's `(`, so
 /// `x="$(gawk …)"`, `… | mawk …`, `mapfile -t f < <(awk …)` and `exec awk …`
-/// all start one. What is NOT a command never reaches the classifier: a
+/// all start one. The `)` closing a substitution goes back to the command
+/// around it, and a `|` inside quotes separates nothing. What is NOT a command never reaches the classifier: a
 /// heredoc body (an awk program is full of `$0`), a comment, `((…))`
 /// arithmetic, and the interior of a `[[ … ]]` test, whose `||` joins
 /// conditions. A `\`-continued line carries its command word forward.
@@ -2356,12 +2382,14 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 // double-quoted word.
                 stack.push(Quote::Bare);
                 substituted.push(true);
-                sink.take(index + 1, inside, false);
+                sink.open_substitution(in_test_expr);
+                in_test_expr = false;
                 i += 2;
             } else if !double && matches!(c, '<' | '>') && chars.get(i + 1) == Some(&'(') {
                 stack.push(Quote::Bare);
                 substituted.push(true);
-                sink.take(index + 1, inside, false);
+                sink.open_substitution(in_test_expr);
+                in_test_expr = false;
                 i += 2;
             } else if double {
                 sink.current.push(c);
@@ -2384,8 +2412,11 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 i += 1;
             } else if c == ')' && stack.len() > 1 {
                 stack.pop();
-                substituted.pop();
-                sink.take(index + 1, inside, false);
+                if substituted.pop() == Some(true) {
+                    in_test_expr = sink.close_substitution(index + 1);
+                } else {
+                    sink.take(index + 1, inside, false);
+                }
                 i += 1;
             } else if matches!(c, '|' | '&') && chars.get(i + 1) == Some(&c) {
                 sink.take(index + 1, inside, c == '|');
@@ -2617,6 +2648,9 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "coproc awk -f prog.awk file",
         "busybox awk -f prog.awk file",
         "toybox awk -f prog.awk file",
+        "x=\"$(dirname \"$f\")\"; $AWK -f prog.awk file",
+        "x=\"$(dirname \"$f\")\" || true",
+        "[[ -n \"$(awk -f prog.awk file)\" ]]",
     ] {
         assert!(
             forbidden_command(line).is_some(),
@@ -2639,6 +2673,12 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "arr+=(\"$f\")",
         "case \"$x\" in awk) ;; esac",
         "grep -rn -- '-exec awk' .claude/scripts",
+        "re='a\\|\\|b'",
+        "x='a||$b'",
+        "x=\"a||$b\"",
+        "bump_re+=\"$sp\"'\\|\\|'\"$sp$(fmt_arm 'github\\.repository'\"$sp\")$sp\"'\\}\\}$'",
+        "x=\"$(dirname \"$f\")$suffix\"",
+        "mapfile -t f < <(sort list)$rest",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -2842,6 +2882,80 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         code, 0,
         "a nightly group spelled with format renders the same name:\n{output}"
     );
+
+    // Text before the expression, or a condition in front of the fallback
+    // arm, takes a nightly out of the release's group.
+    for (group, unreadable) in [
+        ("foo-${{ format('release-{0}', github.repository) }}", false),
+        (
+            "${{ github.event_name == 'schedule' && format('nightly-{0}', github.run_id) || format('release-{0}', github.repository) }}",
+            true,
+        ),
+        (
+            "${{ inputs.group || format('release-{0}', github.repository) }}",
+            true,
+        ),
+    ] {
+        std::fs::write(
+            &nightly,
+            original_nightly.replace(shared, &format!("group: {group}")),
+        )
+        .unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 1, "nightly group {group}:\n{output}");
+        assert!(output.contains("mutex drift"), "{group}:\n{output}");
+        assert_eq!(
+            output.contains("cannot read"),
+            unreadable,
+            "{group}:\n{output}"
+        );
+        assert!(
+            !output.contains("bump-commit displacement"),
+            "{group}:\n{output}"
+        );
+    }
+    std::fs::write(&nightly, &original_nightly).unwrap();
+
+    let with_release_group = |group: &str| {
+        std::fs::write(
+            &release,
+            format!(
+                "{}  group: >-\n    {group}\n{}",
+                &text[..start],
+                &text[end..]
+            ),
+        )
+        .unwrap();
+        run_audit("audit-workflow-lockstep.sh", root.path())
+    };
+    let condition =
+        "startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')";
+    let arms =
+        "format('release-bump-{0}', github.run_id) || format('release-{0}', github.repository)";
+    // GitHub reads function names in any case and allows the condition in
+    // parentheses.
+    for group in [
+        format!("${{{{ ({condition}) && {arms} }}}}"),
+        "${{ StartsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump') && Format('release-bump-{0}', github.run_id) || FORMAT('release-{0}', github.repository) }}"
+            .to_string(),
+    ] {
+        let (code, output) = with_release_group(&group);
+        assert_eq!(code, 0, "release group {group} must pass:\n{output}");
+    }
+
+    // Text before the expression changes the shared name; the run on the
+    // bump commit still gets a group of its own.
+    let (code, output) = with_release_group(&format!("x-${{{{ {condition} && {arms} }}}}"));
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("mutex drift"), "{output}");
+    assert!(output.contains("[x-release-<repo>]"), "{output}");
+    assert!(!output.contains("bump-commit displacement"), "{output}");
+
+    let (code, output) = with_release_group("${{ inputs.group }}");
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("mutex drift: cannot read"), "{output}");
+    assert!(!output.contains("bump-commit displacement"), "{output}");
+    std::fs::write(&release, &text).unwrap();
 }
 
 /// `.gitignore` ignores `.claude/scripts/*` and re-includes scripts one by
