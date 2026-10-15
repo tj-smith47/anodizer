@@ -1920,16 +1920,29 @@ fn test_endraw_inside_a_quote_still_ends_the_raw_span() {
 
 /// Whether `unit`, a function body or a module-level `static` / `const`
 /// item, searches for a template block's close delimiter itself: a `"}}"`,
-/// `" }}"`, `"%}"` or `" %}"` string, or a `\}\}` / `%\}` pattern in a
-/// raw or an escaped regex. A `"}}"` whose opening quote is escaped
-/// (`\"}}"`) is the end of a longer literal, such as a JSON `format!`.
+/// `" }}"`, `"%}"` or `" %}"` string, each also with the `-` trim marker
+/// (`"-}}"`, `" -%}"`) and as a byte string (`b"}}"`), a `\}\}` / `%\}`
+/// pattern in a raw or an escaped regex, or a scan that compares one
+/// character and the next with `}` (`bytes[i + 1] == b'}'`,
+/// `[b'}', b'}']`). A `"}}"` whose opening quote is escaped (`\"}}"`) is the
+/// end of a longer literal, such as a JSON `format!`.
 fn searches_a_block_close(unit: &str) -> bool {
-    const LITERALS: [&str; 4] = ["\"}}\"", "\" }}\"", "\"%}\"", "\" %}\""];
+    use crate::test_helpers::test_sources::cached_regex;
+    const LITERALS: [&str; 8] = [
+        "\"}}\"", "\" }}\"", "\"%}\"", "\" %}\"", "\"-}}\"", "\" -}}\"", "\"-%}\"", "\" -%}\"",
+    ];
     const PATTERNS: [&str; 4] = ["\\}\\}", "\\\\}\\\\}", "%\\}", "%\\\\}"];
+    const SCANS: [&str; 4] = [
+        r"\[[^\]\n]*\+\s*1\s*\]\s*==\s*b?'\}'",
+        r"b?'\}'\s*==\s*[\w.]+\s*\[[^\]\n]*\+\s*1\s*\]",
+        r"get\([^)\n]*\+\s*1\s*\)\s*==\s*Some\(&?b?'\}'\)",
+        r"b?'\}',\s*b?'\}'",
+    ];
     LITERALS.iter().any(|needle| {
         unit.match_indices(needle)
             .any(|(at, _)| !unit[..at].ends_with('\\'))
     }) || PATTERNS.iter().any(|needle| unit.contains(needle))
+        || SCANS.iter().any(|scan| cached_regex(*scan).is_match(unit))
 }
 
 /// A production function or module-level item that finds where a
@@ -1980,6 +1993,16 @@ fn a_hand_written_block_end_search_is_reported_in_every_shape() {
         "static ESCAPED: LazyLock<Regex> = LazyLock::new(|| static_regex(\"\\\\{\\\\{(.*?)\\\\}\\\\}\"));",
         "const TAG: &str = r\"\\{%-?\\s*raw\\s*-?%\\}\";",
         "const TAG: &str = \"\\\\{%\\\\s*raw\\\\s*%\\\\}\";",
+        "fn h(s: &str) -> Option<usize> { s.find(\"-}}\") }",
+        "fn i(s: &str) -> bool { s.ends_with(\"-%}\") }",
+        "fn j(s: &str) -> Option<usize> { s.find(\" -}}\") }",
+        "fn k(s: &str) -> bool { s.trim_end().ends_with(\" -%}\") }",
+        "fn l(s: &[u8]) -> bool { s.starts_with(b\"}}\") }",
+        "fn m(b: &[u8], i: usize) -> bool { b[i] == b'}' && b[i + 1] == b'}' }",
+        "fn n(c: &[char], i: usize) -> bool { c[i] == '%' && c[i+1] == '}' }",
+        "fn o(b: &[u8], i: usize) -> bool { b'}' == b[i + 1] }",
+        "fn p(b: &[u8], i: usize) -> bool { b.get(i + 1) == Some(&b'}') }",
+        "fn q(b: &[u8]) -> bool { b.windows(2).any(|w| w == [b'}', b'}']) }",
     ] {
         assert!(searches_a_block_close(unit), "not reported: {unit}");
     }
@@ -1987,6 +2010,8 @@ fn a_hand_written_block_end_search_is_reported_in_every_shape() {
         "fn e(s: &str) -> Option<usize> { anodizer_core::template::block_len(s) }",
         "fn f(s: &str) -> Option<usize> { s.find(\"{{\") }",
         "fn g(b: &str) -> String { format!(\"{{\\\"a\\\":\\\"{b}\\\"}}\") }",
+        "fn r(c: char, depth: &mut usize) { if c == '}' { *depth -= 1; } }",
+        "fn t(b: &[u8], i: usize) -> bool { b[i + 1] == b')' }",
     ] {
         assert!(!searches_a_block_close(unit), "reported: {unit}");
     }

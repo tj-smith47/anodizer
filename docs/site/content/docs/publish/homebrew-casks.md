@@ -165,16 +165,21 @@ Every string a cask entry writes into the cask is a template: `description`,
 `homepage`, `app`, `caveats`, `service`, `custom_block`, each entry and key of
 `binaries`, `manpages`, `completions`, `dependencies`, `conflicts`,
 `uninstall` and `zap`, the `url` options (`using`, `referer`, `user_agent`,
-`headers`, `cookies`, `data`), `livecheck`, and every hook body. Each of them
-can use `{{ .StagedPath }}` and `{{ .AppDir }}`. Each is written as Homebrew
-reads it at the place it ends up:
+`headers`, `cookies`, `data`), `livecheck`, and every hook body. Each is
+written as Homebrew reads it at the place it ends up, and
+`{{ .StagedPath }}` and `{{ .AppDir }}` are written in the form that place
+takes:
 
 | Where the variable ends up | Written as |
 |----------------------------|------------|
-| a `*_steps` hook body, or a `*_steps do … end` stanza at the top level of `custom_block` | `{{staged_path}}`, `{{appdir}}` |
-| a quoted value anodizer writes (`binary`, `zap`, `url` options, `desc`, …) | `"#{staged_path}/x"`; a value that is only the variable is written `staged_path.to_s` |
-| `caveats` | `#{staged_path}` |
-| `custom_block` outside its steps stanzas, a deprecated `install` / `uninstall` hook body | an error naming the field |
+| a `*_steps` hook body, or a `*_steps do … end` stanza at the top level of `custom_block` | the install steps token: `{{staged_path}}`, `{{appdir}}` |
+| a quoted value anodizer writes (`binary`, `zap`, `uninstall`, `homepage`, the `url` template and its quoted options, the `livecheck` url, …) | an interpolation in the string: `"#{staged_path}/x"` |
+| a quoted value that is only the variable | the whole value: `staged_path.to_s` |
+| `caveats` | an interpolation in the heredoc: `#{staged_path}` |
+| `description` (`desc`) | an error naming the field: `desc` is prose, and `brew style` requires it to be a plain string |
+| `url.using`, `livecheck.strategy`, `generate_completions_from_executable.shells` | an error naming the field: each is written as a Ruby symbol or class name |
+| `livecheck.regex` | an error naming the field: it is written as a regex literal |
+| `custom_block` outside its steps stanzas, a deprecated `install` / `uninstall` hook body | an error naming the field: it is Ruby you wrote |
 
 In Ruby you write yourself, anodizer cannot tell whether a spot is code, a
 comment or a single-quoted string, so the variable is refused there. Write
@@ -198,7 +203,7 @@ homebrew_casks:
 
 | Field | Rendered | `StagedPath` / `AppDir` |
 |-------|----------|-------------------------|
-| every field written into the cask | once per cask | yes |
+| every field written into the cask | once per cask | yes, in the form the table above gives; an error in `description`, `url.using`, `livecheck.strategy`, `livecheck.regex`, the completion `shells`, `custom_block` outside a `*_steps` stanza and the deprecated `install` / `uninstall` hook bodies |
 | `name`, `alternative_names` | once per cask | no: they name the cask file, so a Homebrew token there is an error |
 | `url.template` / `url_template` | once per artifact, with the artifact's `Os`, `Arch` and `Target` | yes |
 | `repository`, `commit_author`, `commit_msg_template`, `directory`, `skip_upload`, `update_existing_pr`, `if` | where the publisher reads them | no: they never reach the cask |

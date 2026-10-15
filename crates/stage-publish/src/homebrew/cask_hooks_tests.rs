@@ -649,6 +649,61 @@ fn a_changed_or_misplaced_step_token_variable_fails_naming_the_field() {
             },
             "alternative_names",
         ),
+        (
+            "a url using symbol",
+            HomebrewCaskConfig {
+                url: Some(anodizer_core::config::HomebrewCaskURL {
+                    using: Some(":{{ .AppDir }}".to_string()),
+                    ..Default::default()
+                }),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.url.using",
+        ),
+        (
+            "a livecheck strategy",
+            HomebrewCaskConfig {
+                livecheck: Some(anodizer_core::config::HomebrewLivecheck {
+                    strategy: Some(":{{ .AppDir }}".to_string()),
+                    ..Default::default()
+                }),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.livecheck.strategy",
+        ),
+        (
+            "a livecheck regex",
+            HomebrewCaskConfig {
+                livecheck: Some(anodizer_core::config::HomebrewLivecheck {
+                    regex: Some("/\"{{ .AppDir }}\"/".to_string()),
+                    ..Default::default()
+                }),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.livecheck.regex",
+        ),
+        (
+            "a completion shell",
+            HomebrewCaskConfig {
+                generate_completions_from_executable: Some(
+                    anodizer_core::config::HomebrewCaskGeneratedCompletions {
+                        executable: Some("mytool".to_string()),
+                        shells: Some(vec!["{{ .AppDir }}".to_string()]),
+                        ..Default::default()
+                    },
+                ),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.generate_completions_from_executable.shells[0]",
+        ),
+        (
+            "the description",
+            HomebrewCaskConfig {
+                description: Some("{{ .AppDir }}".to_string()),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.description",
+        ),
     ] {
         for mode in MODES {
             let crate_ctx = ctx_in(mode, Some(&cask), None);
@@ -732,7 +787,7 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
             name: "{{ .AppDir }}/{{ .ProjectName }}.app/bin/x".to_string(),
             target: Some("{{ .ProjectName }}-t".to_string()),
         }]),
-        description: Some("Lives in {{ .AppDir }}".to_string()),
+        description: Some("Lives in {{ .ProjectName }}".to_string()),
         homepage: Some("https://h.example/{{ .ProjectName }}".to_string()),
         caveats: Some("Installed in {{ .AppDir }}/{{ .ProjectName }}.app".to_string()),
         custom_block: Some(
@@ -808,7 +863,7 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
         "user_agent: \"mytool-agent\",",
         "\"d-mytool\" => staged_path.to_s,",
         "  name \"mytool-alias\"\n",
-        "  desc \"Lives in #{appdir}\"\n",
+        "  desc \"Lives in mytool\"\n",
         "  homepage \"https://h.example/mytool\"\n",
         "    url \"https://l.example/mytool\"\n    strategy :mytool\n    regex(/mytool-v?(\\d+)/i)\n",
         "  conflicts_with cask: \"mytool-old\"\n",
@@ -847,10 +902,12 @@ pub(super) fn every_field_crate_cask() -> String {
         .content
 }
 
-/// `StagedPath` and `AppDir` render in every templated cask field: the url
-/// and its options, the names, description and homepage, the livecheck,
-/// the relations, every artifact stanza, the steps hooks, uninstall, zap,
-/// caveats and a steps stanza in the custom block. The deprecated hook
+/// `StagedPath` and `AppDir` render in every templated cask field that
+/// writes a string: the url and its options, the names and homepage, the
+/// livecheck url, the relations, every artifact stanza, the steps hooks,
+/// uninstall, zap, caveats and a steps stanza in the custom block. The
+/// description, the url `using`, the livecheck strategy and regex and the
+/// completion shells take the other variables. The deprecated hook
 /// bodies render the other variables beside a `#{…}` the user wrote. Each
 /// field is rendered on the crate cask and the top-level cask in every
 /// mode, and passes the guard on a live release with no stand-in left

@@ -519,7 +519,9 @@ variables:
 
 A quoted value that is only the variable is written as `staged_path.to_s` or
 `appdir.to_s`. In Ruby the user writes (`custom_block` outside its `*_steps`
-stanzas, a deprecated `install` / `uninstall` hook body) either variable is an
+stanzas, a deprecated `install` / `uninstall` hook body), in a field written as
+Ruby code (`url.using`, `livecheck.strategy`, `livecheck.regex`, the
+completion `shells`) and in the prose of `description`, either variable is an
 error naming the field; see
 [Templated fields](../publish/homebrew-casks.md#templated-fields).
 

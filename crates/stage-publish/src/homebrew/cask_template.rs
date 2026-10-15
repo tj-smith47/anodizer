@@ -193,13 +193,63 @@ pub(super) fn render_cask_config(
 ) -> Result<HomebrewCaskConfig> {
     let mut value = serde_json::to_value(cfg).context("homebrew cask: read the cask config")?;
     render_strings(&mut value, "", &mut |path, raw| {
-        vars.render_field(ctx, log, &format!("cask.{path}"), raw)
+        let field = format!("cask.{path}");
+        let out = vars.render_field(ctx, log, &field, raw)?;
+        refuse_token_where_it_has_no_meaning(path, &field, &out)?;
+        Ok(out)
     })?;
     let mut rendered: HomebrewCaskConfig =
         serde_json::from_value(value).context("homebrew cask: rebuild the rendered cask config")?;
     rendered.legacy_binary.clone_from(&cfg.legacy_binary);
     rendered.legacy_manpage.clone_from(&cfg.legacy_manpage);
     Ok(rendered)
+}
+
+/// The cask config fields written into the cask as Ruby code, with what
+/// Ruby reads there: `url.using` and `livecheck.strategy` are a symbol or a
+/// class name, each `shells` entry of `generate_completions_from_executable`
+/// is a symbol, and `livecheck.regex` is a regex literal.
+const RUBY_CODE_FIELDS: [(&str, &str); 4] = [
+    ("url.using", "a symbol or a class name"),
+    ("livecheck.strategy", "a symbol"),
+    ("livecheck.regex", "a regex literal"),
+    ("generate_completions_from_executable.shells", "a symbol"),
+];
+
+/// The cask config fields Homebrew reads as prose: `description`, written
+/// as `desc`, which `brew style` (`Cask/Desc`) requires to be a plain
+/// string. The display `name` and the `alternative_names` are names and
+/// offer no token variable (see [`NOT_CASK_TEXT`]).
+const PROSE_FIELDS: [&str; 1] = ["description"];
+
+/// Fail when `out`, the rendered value of the config path `path` (named
+/// `field` in the error), holds a StagedPath or AppDir variable in a field
+/// where Homebrew gives it no meaning: one written as Ruby code
+/// ([`RUBY_CODE_FIELDS`]) or read as prose ([`PROSE_FIELDS`]).
+fn refuse_token_where_it_has_no_meaning(path: &str, field: &str, out: &str) -> Result<()> {
+    let Some(name) = CASK_STEP_TOKENS
+        .iter()
+        .map(|(name, _)| *name)
+        .find(|name| out.contains(&stand_in(name)))
+    else {
+        return Ok(());
+    };
+    let base = path.split('[').next().unwrap_or(path);
+    if let Some((_, what)) = RUBY_CODE_FIELDS.iter().find(|(code, _)| *code == base) {
+        bail!(
+            "homebrew cask: {field} uses {name}, but the cask writes {field} as Ruby code \
+             ({what}), where a staged path or an app directory has no meaning; give it a \
+             literal value"
+        );
+    }
+    if PROSE_FIELDS.contains(&base) {
+        bail!(
+            "homebrew cask: {field} uses {name}, but {field} is the cask's desc, a plain \
+             description that brew style requires to be a string with no Ruby in it; \
+             describe the app in words, and put an install path in caveats"
+        );
+    }
+    Ok(())
 }
 
 /// Render every string under `value`, whose config path is `path`, except
@@ -430,10 +480,11 @@ fn with_written_tokens(cask: &GeneratedCask) -> Result<String> {
         let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
         let prefix = &text[line_start..start];
         if !in_double_quoted(prefix) {
-            let line = text[line_start..].lines().next().unwrap_or_default();
+            let line = text[line_start..].lines().next().unwrap_or_default().trim();
             bail!(
-                "homebrew cask: {name} is written outside a Ruby string in {line:?}; \
-                 StagedPath and AppDir can stand only inside a quoted value of a cask field"
+                "homebrew cask: a cask field writes {name} as Ruby code, outside a Ruby \
+                 string, in the cask line {line:?}; StagedPath and AppDir can stand only \
+                 inside a quoted value of a cask field"
             );
         }
         let whole = prefix.ends_with('"')
