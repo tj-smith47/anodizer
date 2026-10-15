@@ -81,7 +81,7 @@ where
         success_class,
         send,
         error_msg,
-        |resp| (resp.status(), resp.headers().clone()),
+        |resp: &reqwest::blocking::Response| (resp.status(), resp.headers().clone()),
         |resp| resp.text().map_err(std::io::Error::other),
     )
 }
@@ -114,7 +114,7 @@ where
         success_class,
         send,
         error_msg,
-        |resp| (resp.status(), resp.headers().clone()),
+        |resp: &reqwest::blocking::Response| (resp.status(), resp.headers().clone()),
         |resp| Ok(crate::http::body_of_blocking(resp)),
     )
 }
@@ -188,7 +188,7 @@ where
         success_class,
         send,
         error_msg,
-        |resp| (resp.status(), resp.headers().clone()),
+        |resp: &reqwest::blocking::Response| (resp.status(), resp.headers().clone()),
         |resp| {
             resp.bytes()
                 .map(|b| b.to_vec())
@@ -219,7 +219,7 @@ where
         success_class,
         send,
         error_msg,
-        |download| (download.status(), download.headers().clone()),
+        |download: &crate::http::Download| (download.status(), download.headers().clone()),
         crate::http::Download::bytes,
     )
 }

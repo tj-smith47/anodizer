@@ -1262,22 +1262,85 @@ fn an_exit_import_is_found_in_every_spelling() {
 }
 
 /// Receivers of a `.status()` call that are HTTP responses, with the reason.
-/// One counts only in a body that shows an HTTP answer
-/// (`HTTP_ANSWER_IN_BODY`), so a `Command` bound to one of these names is
+/// One counts only where the body binds that name to an HTTP answer
+/// (`holds_an_http_answer`), so a `Command` bound to one of these names is
 /// still reported.
 const HTTP_RESPONSE_RECEIVERS: &[(&str, &str)] = &[
     ("resp", "a reqwest response"),
     ("response", "a reqwest response"),
-    ("r", "a reqwest response in a closure over a send result"),
+    (
+        "r",
+        "a reqwest response in a match arm or closure over a send result",
+    ),
     (
         "download",
         "a `crate::http::Download`, a reqwest response with its deadline",
     ),
 ];
 
-/// A body that sends a request, starts a download or names a response type.
-const HTTP_ANSWER_IN_BODY: &str =
-    r"\.\s*(?:send|download)\s*\(|\b(?:Response|Download|StatusCode)\b";
+/// A call that sends a request or starts a download, as a method
+/// (`.send(`, `.download(`) or as a call of a function so named (`send(`).
+const HTTP_SEND: &str = r"(?:\.\s*|\b)(?:send|download)\s*\(";
+
+/// Whether `code` binds `name` to an HTTP answer:
+///
+/// - a parameter, typed `let` or closure argument whose type names
+///   `Response` or `Download` (`resp: &reqwest::Response`,
+///   `|download: &Download|`);
+/// - `let [mut] <name> = …` whose statement sends a request
+///   (`let resp = req.send()?;`, `let resp = match req.send() { … };`);
+/// - a field `self.<name>` read by a function that returns a `StatusCode`,
+///   which a process status never is;
+///
+/// and, with `depth` left, through one more binding:
+///
+/// - `Ok(<name>)` in a `match` whose scrutinee sends a request or is a name
+///   bound to an answer (`match resp {`, `match fut.await {`); a string in
+///   the scrutinee (`format!("{base}/x")`) does not end it;
+/// - `|<name>|` in a `.map(` on a name bound to an answer
+///   (`resp.map(|r| r.status())`).
+fn holds_an_http_answer(code: &str, name: &str, depth: u8) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let send = cached_regex(HTTP_SEND);
+    if cached_regex(format!(r"\b{name}\s*:[^,)=;{{|]*\b(?:Response|Download)\b")).is_match(code) {
+        return true;
+    }
+    if cached_regex(format!(
+        r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\b.*\bself\s*\.\s*{name}\s*\.\s*status\s*\("
+    ))
+    .is_match(code)
+    {
+        return true;
+    }
+    if cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=([^;]*)"))
+        .captures_iter(code)
+        .any(|c| send.is_match(&c[1]))
+    {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let bound = |scrutinee: &str| {
+        send.is_match(scrutinee)
+            || cached_regex(r"^(\w+)(?:\s*\.\s*await)?$")
+                .captures(scrutinee.trim())
+                .is_some_and(|c| holds_an_http_answer(code, &c[1], depth - 1))
+    };
+    let scrutinee = cached_regex(r#"\bmatch\s+((?:[^{"]|"(?:[^"\\]|\\.)*")*)\{"#);
+    let arm_on_an_answer = cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)"))
+        .find_iter(code)
+        .any(|arm| {
+            scrutinee
+                .captures_iter(&code[..arm.start()])
+                .last()
+                .is_some_and(|c| bound(&c[1]))
+        });
+    arm_on_an_answer
+        || cached_regex(format!(r"(\w+)\s*\.\s*map\s*\(\s*\|\s*{name}\s*\|"))
+            .captures_iter(code)
+            .any(|c| holds_an_http_answer(code, &c[1], depth - 1))
+}
 
 /// The spawns in one function body that bypass the recorded path: every
 /// `.output()`, `.spawn()` and `.status()` call with no argument, whatever
@@ -1297,13 +1360,12 @@ fn unrecorded_spawns(body: &str) -> Vec<String> {
     .find_iter(&code)
     .map(|m| m.as_str().to_string())
     .collect();
-    let sends_a_request = cached_regex(HTTP_ANSWER_IN_BODY).is_match(&code);
     for captures in cached_regex(r"(\w*)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
         let receiver = &captures[1];
-        let a_response = sends_a_request
-            && HTTP_RESPONSE_RECEIVERS
-                .iter()
-                .any(|(name, _)| *name == receiver);
+        let a_response = HTTP_RESPONSE_RECEIVERS
+            .iter()
+            .any(|(name, _)| *name == receiver)
+            && holds_an_http_answer(&code, receiver, 1);
         if !a_response {
             found.push(format!("{receiver}.status()"));
         }
@@ -1327,6 +1389,14 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() -> bool { let mut p = mk(); p.status().is_ok() }",
         "fn a() { let mut p = npm_command(x); p.status() }",
         "fn a() { let mut r = mk(); r.status() }",
+        "fn a() { let r = std::process::Command::new(\"x\"); r.status(); let s = client.get(u).send(); }",
+        "fn a() { let response = mk(); response.status(); client.get(u).send()?; }",
+        "fn a(d: Download) { let download = Command::new(\"x\"); download.status() }",
+        "fn a() { client.get(u).send()?; match run(x) { Ok(resp) => resp.status(), Err(_) => 0 } }",
+        "fn a() { client.get(u).send()?; run(|r| r.status()) }",
+        "fn a() { let resp = client.get(u).send()?; let p = mk(); p.map(|r| r.status()) }",
+        "fn a(&self) -> ExitStatus { self.response.status() }",
+        "fn a() -> reqwest::StatusCode { let response = mk(); response.status() }",
     ] {
         assert!(!unrecorded_spawns(body).is_empty(), "not found: {body}");
     }
@@ -1335,6 +1405,18 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a(response: &reqwest::Response) { if !response.status().is_success() {} }",
         "fn a() { let r = client.get(u).send()?; let s = r.status(); }",
         "fn a(download: reqwest::Response) -> u16 { download.status().as_u16() }",
+        "fn a() { let resp = self\n    .get(&path)\n    .send()\n    .with_context(|| x)?;\n    let status = resp.status(); }",
+        "fn a() { let resp = match req.send() { Ok(r) => r, Err(e) => return e }; resp.status() }",
+        "fn a() { match client.get(u).send() { Ok(resp) if resp.status().is_success() => 1, _ => 0 } }",
+        "fn a() { let resp = client.patch(u).send(); match resp { Ok(r) => r.status(), Err(_) => 0 } }",
+        "fn a(result: reqwest::Result<reqwest::blocking::Response>) { match result { Ok(resp) => resp.status() } }",
+        "fn a() { let fut = send(attempt); async move { match fut.await { Ok(resp) => resp.status() } } }",
+        "fn a() { retry_body(send, |resp: &reqwest::blocking::Response| (resp.status(), 1)) }",
+        "fn a() { retry_body(send, |download: &crate::http::Download| download.status()) }",
+        "fn a(resp: Option<&reqwest::Response>) -> u16 { resp.map(|r| r.status().as_u16()).unwrap_or(0) }",
+        "fn a() { let download = client.download(req)?; let status = download.status(); }",
+        "fn a() { retry(|_| match client\n    .get(format!(\"{base}/v2/userinfo\"))\n    .send()\n{\n    Err(e) => { if x { 1 } else { 2 } }\n    Ok(resp) => resp.status(),\n}) }",
+        "fn status(&self) -> reqwest::StatusCode {\n    self.response.status()\n}",
         "fn a() { Command::new(\"true\").arg(\"x\").recorded_status()?; let mut p = mk(); p.recorded_status()?; }",
         "fn a() { cmd.recorded_output()?; c.recorded_status()?; c.recorded_spawn()?; }",
         "fn a() { std::thread::Builder::new().spawn(move || {}); s.spawn(|| 1); }",
@@ -1435,12 +1517,11 @@ fn every_production_spawn_is_recorded() {
     }
     for (receiver, _) in HTTP_RESPONSE_RECEIVERS {
         let call = cached_regex(format!(r"\b{receiver}\s*\.\s*status\s*\(\s*\)"));
-        let sends = cached_regex(HTTP_ANSWER_IN_BODY);
         let used = production_corpus().iter().any(|source| {
             source
                 .bodies
                 .iter()
-                .any(|body| call.is_match(body) && sends.is_match(body))
+                .any(|body| call.is_match(body) && holds_an_http_answer(body, receiver, 1))
         });
         assert!(
             used,
