@@ -530,15 +530,18 @@ mod windows_termination {
 
     /// Console control handler: Windows runs it on a dedicated thread (NOT a
     /// Unix-style async-signal context), so locking the registry and spawning
-    /// `taskkill /T /F` from here is safe. Kills every live child tree, then
-    /// returns FALSE so the default handler runs and terminates anodizer —
-    /// children gone first, anodizer second.
+    /// `taskkill /T /F` from here is safe. Kills every live child tree, puts
+    /// back the console code pages a running batch-file hook switched to
+    /// 65001 (no destructor runs once the default handler ends the
+    /// process), then returns FALSE so the default handler runs and
+    /// terminates anodizer — children gone first, anodizer second.
     unsafe extern "system" fn on_ctrl(ctrl_type: Dword) -> Bool {
         match ctrl_type {
             CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT
             | CTRL_SHUTDOWN_EVENT => {
                 FIRED.store(true, Ordering::SeqCst);
                 terminate_all_child_trees();
+                crate::tool_detect::restore_console_code_pages();
                 // FALSE → fall through to the default handler, which terminates
                 // the process now that its child trees are killed.
                 0

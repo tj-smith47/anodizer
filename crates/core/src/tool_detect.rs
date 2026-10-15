@@ -267,19 +267,24 @@ pub fn command_in(
 ///
 /// `cmd.exe /c` reads only the first line of its command line, so a script
 /// of several lines is written to a batch file of a random name in the
-/// temporary directory, saved as UTF-8, and `cmd.exe` runs that file. The
-/// file switches the console to code page 65001 (UTF-8) before the script,
-/// and the console's code pages are put back when the child has finished
-/// (or, for a spawned child, when its [`ShellChild`] is dropped), however
-/// the script ended. A batch file follows batch-file rules: `%0` to `%9`,
-/// `%*` and `%~…` are the (empty) batch arguments, a lone `%` is dropped,
-/// an unset `%NAME%` is empty, and `%%` is a literal `%`. Every line runs
-/// and the exit status is the last command's, or the one `exit /b N` or
-/// `exit N` gives.
+/// temporary directory, saved as UTF-8, and `cmd.exe` runs that file. Blank
+/// lines before the first command and after the last do not count, so
+/// `"echo a\n\n"` is a one-line script; a blank line between two commands
+/// is kept. The file switches the console to code page 65001 (UTF-8)
+/// before the script. The console's code pages are recorded before the
+/// first batch file of the process runs and put back when the last running
+/// one has finished, however the script ended, and when Ctrl+C or
+/// Ctrl+Break stops the process. A batch file follows batch-file rules: `%0`
+/// to `%9`, `%*` and `%~…` are the (empty) batch arguments, a lone `%` is
+/// dropped, an unset `%NAME%` is empty, and `%%` is a literal `%`. Every
+/// line runs and the exit status is the last command's, or the one
+/// `exit /b N` or `exit N` gives. A bare `exit` gives `%ERRORLEVEL%`, which
+/// a failed command sets and `echo` leaves as it is, so `exit /b 0` is the
+/// way to end with success after a failure the script recovered from.
 ///
-/// The batch file is removed when the returned [`ShellCommand`], or the
-/// [`ShellChild`] it spawned, is dropped. Its methods that run the command
-/// borrow it until the child has finished, so the file outlives the run.
+/// The batch file is removed when the returned [`ShellCommand`] is dropped.
+/// Its methods that run the command borrow it until the child has
+/// finished, so the file outlives the run.
 ///
 /// The error is the failure to write that file.
 pub fn shell_command(
@@ -349,53 +354,80 @@ impl ShellCommand {
         crate::run::run_checked(&mut self.command, log, label)
     }
 
-    /// Start the script and return the running child, which owns the
-    /// batch file until it is dropped.
-    pub fn spawn(mut self) -> io::Result<ShellChild> {
-        let batch = self.batch_run();
-        let child = self.command.spawn()?;
-        Ok(ShellChild {
-            child,
-            _batch: batch,
-            _script_file: self.script_file.take(),
-        })
-    }
-
-    /// What a batch-file run holds until the child has finished: the
-    /// console's code pages as they were, put back when it is dropped, and
-    /// the process-wide lock, so two batch files run at once (hooks of a
-    /// parallel build) cannot record each other's 65001 and leave the
-    /// console in it. A one-line script and a script run by `sh` change no
-    /// code page and hold nothing.
+    /// What a batch-file run holds until the child has finished: a place
+    /// in the count of running batch files, so the console's code pages
+    /// are put back when the last one ends. A one-line script and a script
+    /// run by `sh` change no code page and hold nothing.
     fn batch_run(&self) -> Option<BatchRun> {
-        self.script_file.as_ref().map(|_| {
-            let lock = code_page_lock();
-            BatchRun {
-                #[cfg(windows)]
-                _code_pages: console::CodePages::current(),
-                _lock: lock,
-            }
-        })
+        self.script_file.as_ref().map(|_| BatchRun::start())
     }
 }
 
-/// See [`ShellCommand::batch_run`]. The fields drop in order, so the code
-/// pages are put back before the lock is released.
+/// One running batch file. The console's code pages are recorded once per
+/// process, before the first batch file switches them to 65001, and put
+/// back when the last running batch file ends, so batch files run at once
+/// (hooks of a parallel build) neither wait for each other nor record each
+/// other's 65001.
 #[derive(Debug)]
-struct BatchRun {
-    #[cfg(windows)]
-    _code_pages: Option<console::CodePages>,
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
+struct BatchRun;
 
-/// The process-wide lock [`ShellCommand::batch_run`] takes.
-// ponytail: one lock for the process, so batch-file scripts run one at a
-// time; a process has one console, so a finer lock would protect nothing.
-fn code_page_lock() -> std::sync::MutexGuard<'static, ()> {
-    static CODE_PAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    CODE_PAGE
+/// How many batch files are running. The lock is held only to count and
+/// restore, never while a child runs.
+static RUNNING_BATCH_FILES: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// The console's input and output code pages as the first batch file found
+/// them; `None` when this process has no console, so there is nothing to
+/// put back.
+static RECORDED_CODE_PAGES: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+
+fn running_batch_files() -> std::sync::MutexGuard<'static, usize> {
+    RUNNING_BATCH_FILES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl BatchRun {
+    fn start() -> Self {
+        let mut running = running_batch_files();
+        // Recorded under the lock, so no other batch file has switched the
+        // console to 65001 yet when the first record is taken.
+        RECORDED_CODE_PAGES.get_or_init(console_code_pages);
+        *running += 1;
+        BatchRun
+    }
+}
+
+impl Drop for BatchRun {
+    fn drop(&mut self) {
+        let mut running = running_batch_files();
+        *running -= 1;
+        if *running == 0 {
+            restore_console_code_pages();
+        }
+    }
+}
+
+/// Put the console's code pages back to the ones recorded before the first
+/// batch file ran. Does nothing when no batch file has run or the process
+/// has no console. The console control handler calls it, so Ctrl+C or
+/// Ctrl+Break during a batch file does not leave the console in 65001.
+pub(crate) fn restore_console_code_pages() {
+    #[cfg(windows)]
+    if let Some(Some((input, output))) = RECORDED_CODE_PAGES.get() {
+        console::set(*input, *output);
+    }
+}
+
+/// The console's code pages now, `None` when this process has no console.
+fn console_code_pages() -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    {
+        console::current()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// The console's code pages, read and set through `kernel32`.
@@ -408,50 +440,22 @@ mod console {
         fn SetConsoleOutputCP(code_page: u32) -> i32;
     }
 
-    /// The console's input and output code pages, put back when dropped.
-    #[derive(Debug)]
-    pub(super) struct CodePages {
-        pub(super) input: u32,
-        pub(super) output: u32,
+    /// The input and output code pages now, or `None` when this process
+    /// has no console (both calls return 0 then).
+    pub(super) fn current() -> Option<(u32, u32)> {
+        // SAFETY: neither call takes an argument; 0 means no console.
+        let (input, output) = unsafe { (GetConsoleCP(), GetConsoleOutputCP()) };
+        (input != 0 && output != 0).then_some((input, output))
     }
 
-    impl CodePages {
-        /// The code pages now, or `None` when this process has no console
-        /// (both calls return 0 then).
-        pub(super) fn current() -> Option<Self> {
-            // SAFETY: neither call takes an argument; 0 means no console.
-            let (input, output) = unsafe { (GetConsoleCP(), GetConsoleOutputCP()) };
-            (input != 0 && output != 0).then_some(Self { input, output })
+    /// Set the input and output code pages.
+    pub(super) fn set(input: u32, output: u32) {
+        // SAFETY: setting code pages the console reported itself; a failure
+        // leaves the console as the script left it.
+        unsafe {
+            let _ = SetConsoleCP(input);
+            let _ = SetConsoleOutputCP(output);
         }
-    }
-
-    impl Drop for CodePages {
-        fn drop(&mut self) {
-            // SAFETY: setting a code page the console reported itself; a
-            // failure leaves the console as the script left it.
-            unsafe {
-                let _ = SetConsoleCP(self.input);
-                let _ = SetConsoleOutputCP(self.output);
-            }
-        }
-    }
-}
-
-/// A script started by [`ShellCommand::spawn`]. It holds the batch file
-/// `cmd.exe` reads until it is dropped, so every line of the script can
-/// still be read while the child runs, and puts the console's code pages
-/// back then.
-#[derive(Debug)]
-pub struct ShellChild {
-    child: std::process::Child,
-    _batch: Option<BatchRun>,
-    _script_file: Option<tempfile::TempPath>,
-}
-
-impl ShellChild {
-    /// Wait for the script to finish, as [`std::process::Child::wait`].
-    pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
-        self.child.wait()
     }
 }
 
@@ -469,7 +473,7 @@ pub(crate) fn shell_command_on(
         use std::os::windows::process::CommandExt;
         let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
         let mut command = Command::new(comspec);
-        let lines: Vec<&str> = script.lines().collect();
+        let lines = script_lines(script);
         if lines.len() <= 1 {
             command.raw_arg(format!("/d /s /c \"{}\"", lines.first().unwrap_or(&"")));
             return Ok(ShellCommand {
@@ -504,13 +508,29 @@ pub(crate) fn shell_command_on(
     })
 }
 
+/// The lines of `script` with the blank lines before its first command and
+/// after its last left out, so a script that ends in a newline or an empty
+/// line (a YAML `|+` block) is still one line. A blank line between two
+/// commands is kept.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn script_lines(script: &str) -> Vec<&str> {
+    let lines: Vec<&str> = script.lines().collect();
+    let is_command = |line: &&str| !line.trim().is_empty();
+    let first = lines.iter().position(is_command).unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(is_command)
+        .map_or(first, |last| last + 1);
+    lines[first..end].to_vec()
+}
+
 /// The batch file [`shell_command`] has `cmd.exe` run for the `lines` of a
 /// script, every line ended by `\r\n` as `cmd.exe` reads a batch file.
 ///
 /// `cmd.exe` reads a batch file in the console's code page, so the file
 /// switches to 65001 (UTF-8, the encoding the file is written in) before
 /// the script's first line; [`ShellCommand`] puts the code pages back when
-/// the child has finished. The user's lines are written as they are, with
+/// the last running batch file has finished. The user's lines are written as they are, with
 /// nothing after them, so the exit status stays the last command's.
 /// `@echo off` keeps every command from being echoed before it runs.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -897,7 +917,9 @@ mod tests {
 
     #[test]
     fn a_script_runs_through_the_hosts_shell() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut command = shell_command("echo hook-ran", None).expect("build the shell command");
+        command.current_dir(tmp.path());
         let expected = if shell_name(None) == "cmd" {
             "cmd.exe"
         } else {
@@ -920,8 +942,10 @@ mod tests {
         let system32 = system32();
         let parent = Some(system32.as_os_str());
         assert_eq!(shell_name_on(None, parent), "cmd");
+        let dir = tempfile::tempdir().unwrap();
         let out = shell_command_on(r#"echo "two words"& echo second"#, None, parent)
             .unwrap()
+            .current_dir(dir.path())
             .output()
             .expect("spawn cmd.exe");
         assert!(out.status.success(), "{out:?}");
@@ -933,11 +957,11 @@ mod tests {
             ["\"two words\"", "second"]
         );
 
-        let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("sh.cmd"), "@echo off\r\necho sh-ran\r\n").unwrap();
         assert_eq!(shell_name_on(Some(dir.path().as_os_str()), parent), "sh");
         let out = shell_command_on("ignored", Some(dir.path().as_os_str()), parent)
             .unwrap()
+            .current_dir(dir.path())
             .output()
             .expect("spawn the child-PATH sh");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "sh-ran");
@@ -957,6 +981,7 @@ mod tests {
                       echo piped| findstr piped\n\
                       echo a%%20b\n\
                       exit /b 3\n";
+        let tmp = tempfile::tempdir().unwrap();
         let mut command = shell_command_on(script, None, Some(&system32)).unwrap();
         assert_eq!(command.shell(), "cmd.exe");
         let file = command
@@ -966,6 +991,7 @@ mod tests {
             .expect("cmd.exe reads a batch file");
         let out = command
             .env("SCRIPT_PROBE", "probe-value")
+            .current_dir(tmp.path())
             .output()
             .expect("spawn cmd.exe");
         assert_eq!(out.status.code(), Some(3), "{out:?}");
@@ -1013,12 +1039,14 @@ mod tests {
             Some(&system32),
         )
         .unwrap()
+        .current_dir(tmp.path())
         .output()
         .unwrap();
         assert!(out.status.success(), "{out:?}");
         let script = format!("echo first\nmkdir \"{}\"", several.display());
         let out = shell_command_on(&script, None, Some(&system32))
             .unwrap()
+            .current_dir(tmp.path())
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -1037,6 +1065,7 @@ mod tests {
     #[test]
     fn cmd_reads_percent_in_a_one_line_script_as_written() {
         let system32 = system32();
+        let tmp = tempfile::tempdir().unwrap();
         let out = shell_command_on(
             "echo a%20b 50% done [%TD_UNSET_PROBE%] [%TD_SET_PROBE%] 100%%",
             None,
@@ -1044,6 +1073,7 @@ mod tests {
         )
         .unwrap()
         .env("TD_SET_PROBE", "set")
+        .current_dir(tmp.path())
         .output()
         .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -1053,49 +1083,187 @@ mod tests {
         );
     }
 
+    /// The console's code pages once no batch file of this process is
+    /// running, with the count of running batch files held so none starts
+    /// until the guard is dropped.
+    #[cfg(windows)]
+    fn settled_code_pages() -> (Option<(u32, u32)>, std::sync::MutexGuard<'static, usize>) {
+        loop {
+            let running = running_batch_files();
+            if *running == 0 {
+                return (console_code_pages(), running);
+            }
+            drop(running);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// A multi-line script runs under code page 65001 and leaves the
-    /// console's code pages as it found them, after a script that fails,
-    /// one that ends with `exit N` and a spawned one too.
+    /// console's code pages as it found them, after a script that fails
+    /// and one that ends with `exit N`.
     #[cfg(windows)]
     #[test]
     fn a_multi_line_script_leaves_the_console_code_page_as_it_found_it() {
         let system32 = system32();
-        // Read under the lock, so no other test's batch file is running and
-        // holding the console at 65001 at that moment.
-        let pages = || {
-            let _lock = code_page_lock();
-            console::CodePages::current().map(|p| (p.input, p.output))
-        };
-        let before = pages();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = settled_code_pages().0;
         for script in ["echo one\nchcp", "chcp\nexit /b 4", "chcp\nexit 5"] {
             let out = shell_command_on(script, None, Some(&system32))
                 .unwrap()
+                .current_dir(tmp.path())
                 .output()
                 .unwrap();
-            assert_eq!(pages(), before, "{script:?}: {out:?}");
+            assert_eq!(settled_code_pages().0, before, "{script:?}: {out:?}");
             if before.is_some() {
                 assert!(
                     String::from_utf8_lossy(&out.stdout).contains("65001"),
                     "{script:?}: {out:?}"
                 );
             }
-            let mut child = shell_command_on(script, None, Some(&system32))
-                .unwrap()
-                .spawn()
-                .unwrap();
-            child.wait().unwrap();
-            drop(child);
-            assert_eq!(pages(), before, "spawned {script:?}");
         }
         eprintln!("console code pages (input, output): {before:?}");
     }
 
+    /// Two multi-line scripts started together run at the same time: both
+    /// finish in about the time of one, and the console's code pages are
+    /// put back once the second has ended.
+    #[cfg(windows)]
+    #[test]
+    fn two_multi_line_scripts_run_at_once_and_leave_the_code_pages_as_found() {
+        let system32 = system32();
+        let tmp = tempfile::tempdir().unwrap();
+        let before = settled_code_pages().0;
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = ["first", "second"]
+                .into_iter()
+                .map(|name| {
+                    let (system32, dir) = (&system32, tmp.path());
+                    scope.spawn(move || {
+                        shell_command_on(
+                            &format!("ping -n 4 127.0.0.1 >nul\necho {name}"),
+                            None,
+                            Some(system32),
+                        )
+                        .unwrap()
+                        .current_dir(dir)
+                        .output()
+                        .unwrap()
+                    })
+                })
+                .collect();
+            for (run, name) in runs.into_iter().zip(["first", "second"]) {
+                let out = run.join().unwrap();
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), name);
+            }
+        });
+        let elapsed = started.elapsed();
+        eprintln!("two 3 s scripts finished in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+        assert_eq!(settled_code_pages().0, before);
+    }
+
+    /// Ctrl+Break while a multi-line script runs ends the process through
+    /// the console control handler, which puts the console's code pages
+    /// back; no destructor runs on that path.
+    ///
+    /// This test runs [`ctrl_break_target_runs_a_long_multi_line_script`]
+    /// in a child process of its own process group on the same console,
+    /// waits until the script has switched the console to 65001, and sends
+    /// that group Ctrl+Break. The count of running batch files is held for
+    /// the whole test, so no batch file of this process changes the console
+    /// meanwhile.
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_break_during_a_multi_line_script_puts_the_code_pages_back() {
+        use std::os::windows::process::CommandExt;
+        unsafe extern "system" {
+            fn GenerateConsoleCtrlEvent(ctrl_event: u32, process_group_id: u32) -> i32;
+        }
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CTRL_BREAK_EVENT: u32 = 1;
+        const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013A_u32 as i32;
+
+        let (before, _running) = settled_code_pages();
+        let Some(before) = before else {
+            eprintln!("no console: Ctrl+Break cannot be sent");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tool_detect::tests::ctrl_break_target_runs_a_long_multi_line_script",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CTRL_BREAK_TARGET, "1")
+            .current_dir(tmp.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while console_code_pages() == Some(before) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the script never switched the console code page"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let during = console_code_pages();
+        // SAFETY: the group id is the pid of a child started with
+        // CREATE_NEW_PROCESS_GROUP on this console.
+        assert_ne!(
+            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) },
+            0,
+            "GenerateConsoleCtrlEvent"
+        );
+        let out = child.wait_with_output().unwrap();
+        let after = console_code_pages();
+        eprintln!("code pages before {before:?}, during {during:?}, after {after:?}");
+        assert_eq!(during, Some((65001, 65001)));
+        assert_eq!(out.status.code(), Some(STATUS_CONTROL_C_EXIT), "{out:?}");
+        assert_eq!(after, Some(before), "{out:?}");
+    }
+
+    /// Set for the child process the Ctrl+Break test starts.
+    #[cfg(windows)]
+    const CTRL_BREAK_TARGET: &str = "ANODIZER_TD_CTRL_BREAK_TARGET";
+
+    /// The child of the Ctrl+Break test: installs the console control
+    /// handler and runs a multi-line script that outlasts the test's wait.
+    /// Passes at once when not started by that test.
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_break_target_runs_a_long_multi_line_script() {
+        if std::env::var_os(CTRL_BREAK_TARGET).is_none() {
+            return;
+        }
+        crate::run::install_termination_handler();
+        let out = shell_command_on(
+            "ping -n 20 127.0.0.1 >nul\necho not-interrupted",
+            None,
+            Some(&system32()),
+        )
+        .unwrap()
+        .current_dir(std::env::current_dir().unwrap())
+        .output()
+        .unwrap();
+        panic!("the script was not interrupted: {out:?}");
+    }
+
     /// The exit status of a one-line and of a multi-line script is the one
-    /// `exit /b` gives, or the last command's.
+    /// `exit /b` gives, or the last command's; a bare `exit` gives
+    /// `%ERRORLEVEL%`, which `echo` leaves as a failed command set it.
     #[cfg(windows)]
     #[test]
     fn cmd_returns_the_scripts_exit_status_in_both_forms() {
         let system32 = system32();
+        let tmp = tempfile::tempdir().unwrap();
         for (script, code) in [
             ("exit /b 3", 3),
             ("echo first\nexit /b 3", 3),
@@ -1103,35 +1271,42 @@ mod tests {
             ("dir td-missing-probe >nul 2>&1", 1),
             ("echo first\ndir td-missing-probe >nul 2>&1", 1),
             ("dir td-missing-probe >nul 2>&1\necho last", 0),
+            ("dir td-missing-probe >nul 2>&1\necho ok\nexit", 1),
+            ("dir td-missing-probe >nul 2>&1\necho ok\nexit /b 0", 0),
         ] {
             let status = shell_command_on(script, None, Some(&system32))
                 .unwrap()
+                .current_dir(tmp.path())
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(code), "{script:?}");
         }
     }
 
-    /// A spawned multi-line script keeps its batch file while it runs, so
-    /// a line read after a pause still runs.
+    /// Blank lines before the first command and after the last do not make
+    /// a script several lines; a blank line between two commands does.
+    #[test]
+    fn blank_lines_around_a_script_do_not_count_as_lines() {
+        assert_eq!(script_lines("echo first\n\n"), ["echo first"]);
+        assert_eq!(script_lines("\r\n  \necho first\r\n \n"), ["echo first"]);
+        assert_eq!(script_lines("\n\n"), Vec::<&str>::new());
+        assert_eq!(script_lines("a\n\nb\n"), ["a", "", "b"]);
+    }
+
+    /// A one-line script with trailing blank lines (a YAML `|+` block) runs
+    /// on the command line, so `%20` stays as written.
     #[cfg(windows)]
     #[test]
-    fn a_spawned_long_script_runs_every_line() {
+    fn a_one_line_script_with_trailing_blank_lines_stays_on_the_command_line() {
         let system32 = system32();
         let tmp = tempfile::tempdir().unwrap();
-        let marker = tmp.path().join("second.txt");
-        let script = format!(
-            "ping -n 3 127.0.0.1 >nul\n>\"{}\" echo second-line\nexit /b 4",
-            marker.display()
-        );
-        let mut child = shell_command_on(&script, None, Some(&system32))
-            .unwrap()
-            .spawn()
-            .unwrap();
-        assert_eq!(child.wait().unwrap().code(), Some(4));
+        let mut command = shell_command_on("echo first a%20b\n\n", None, Some(&system32)).unwrap();
+        assert!(command.script_file.is_none());
+        let out = command.current_dir(tmp.path()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
         assert_eq!(
-            std::fs::read_to_string(&marker).unwrap().trim_end(),
-            "second-line"
+            String::from_utf8_lossy(&out.stdout).trim_end(),
+            "first a%20b"
         );
     }
 
@@ -1162,6 +1337,11 @@ mod tests {
             {
                 continue;
             }
+            let aliases = command_aliases(&source.text);
+            let aliases: Vec<&str> = aliases
+                .iter()
+                .filter_map(|alias| alias.rsplit(' ').next())
+                .collect();
             for body in source.bodies.iter().chain(source.items.iter()) {
                 if body.contains("shell_command(") {
                     callers.push(source.path.display().to_string().replace('\\', "/"));
@@ -1170,7 +1350,7 @@ mod tests {
                     offenders.push(format!("{}: {spawn}", source.path.display()));
                 }
                 let path = source.path.display().to_string().replace('\\', "/");
-                for spawn in variable_shell_spawns(body) {
+                for spawn in variable_shell_spawns(body, &aliases) {
                     match NOT_A_SHELL
                         .iter()
                         .position(|(file, text, _)| path.ends_with(file) && spawn.starts_with(text))
@@ -1253,38 +1433,120 @@ mod tests {
     )];
 
     /// Each spawn in `body` whose program is not a string literal and whose
-    /// first argument is `-c`, `/c` or `-Command`: a shell named by a
-    /// variable (`let shell = "bash"; command(shell).arg("-c")`). The
-    /// argument is found chained on the call or on the variable the
-    /// command was bound to.
-    fn variable_shell_spawns(body: &str) -> Vec<String> {
-        let spawn = r#"(?:\bCommand::new|\bcommand|\bcommand_in|\bcommand_for_env)\(\s*[^"\s)]"#;
-        let shell_flag = r#"\.args?\(\s*(?:&?\[\s*)?"(?:-c|/c|/C|-Command)""#;
-        let mut found: Vec<String> = crate::test_helpers::test_sources::cached_regex(format!(
-            r#"{spawn}[^;]*?\)\s*{shell_flag}"#
-        ))
-        .find_iter(body)
-        .map(|m| m.as_str().split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
+    /// first `.arg` / `.args` call passes `-c`, `/c` or `-Command` (any
+    /// letter case, a raw string included; for `.args`, anywhere in the
+    /// list, since PowerShell takes `-NoProfile` before `-Command`): a shell
+    /// named by a variable (`let shell = "bash"; command(shell).arg("-c")`).
+    /// The spawn is `Command::new`, `command`, `command_in`,
+    /// `command_for_env`, or `<alias>::new` for each name in `aliases` (a
+    /// `use std::process::Command as <alias>`). The argument is found
+    /// chained on the call or on the variable the command was bound to,
+    /// other calls (`.env(…)`, `.current_dir(…)`) between them included.
+    fn variable_shell_spawns(body: &str, aliases: &[&str]) -> Vec<String> {
+        let mut names = vec![
+            r"\bCommand::new".to_string(),
+            r"\bcommand".to_string(),
+            r"\bcommand_in".to_string(),
+            r"\bcommand_for_env".to_string(),
+        ];
+        names.extend(aliases.iter().map(|alias| format!(r"\b{alias}::new")));
+        let spawn = format!(r##"(?:{})\(\s*(?:[^"\sr)]|r[^"#])"##, names.join("|"));
+        let mut found = Vec::new();
+        for m in crate::test_helpers::test_sources::cached_regex(spawn.clone()).find_iter(body) {
+            let open = m.start() + m.as_str().find('(').unwrap_or(0);
+            let Some(close) = closing_paren(body, open) else {
+                continue;
+            };
+            if let Some((end, true)) = first_argument_call(&body[close + 1..]) {
+                found.push(flat(&body[m.start()..close + 1 + end]));
+            }
+        }
         let bound = crate::test_helpers::test_sources::cached_regex(format!(
-            r#"\blet\s+(?:mut\s+)?(\w+)\s*=\s*[^;]*?{spawn}"#
+            r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=[^;]*?{spawn}"
         ));
         for captures in bound.captures_iter(body) {
             let name = &captures[1];
-            let after = &body[captures.get(0).map_or(0, |m| m.end())..];
-            let flag = crate::test_helpers::test_sources::cached_regex(format!(
-                r#"\b{name}\s*{shell_flag}"#
-            ));
-            if let Some(m) = flag.find(after) {
-                found.push(format!("{name}: {}", m.as_str()));
+            let from = captures.get(0).map_or(0, |m| m.end());
+            let uses = crate::test_helpers::test_sources::cached_regex(format!(r"\b{name}\b"));
+            for at in uses.find_iter(&body[from..]) {
+                let rest = &body[from + at.end()..];
+                if let Some((end, is_flag)) = first_argument_call(rest) {
+                    if is_flag {
+                        found.push(format!("{name}: {}", flat(&rest[..end])));
+                    }
+                    break;
+                }
             }
         }
         found
     }
 
+    /// `text` with every run of whitespace made one space.
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The index of the `)` closing the `(` at `open`, skipping string
+    /// literals.
+    fn closing_paren(text: &str, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (i, c) in text[open..].char_indices() {
+            if in_string {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(open + i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// In the method chain that `text` starts with (`.env(…).arg(…)`), the
+    /// end of the first `.arg` / `.args` call and whether it passes a
+    /// shell's script flag; `None` when the chain has no such call.
+    fn first_argument_call(text: &str) -> Option<(usize, bool)> {
+        let call = crate::test_helpers::test_sources::cached_regex(
+            r"^\s*\.\s*(\w+)\s*(?:::\s*<[^>]*>\s*)?\(",
+        );
+        let flag = r##"(?:r#*)?"(?i:-c|/c|-command)"#*"##;
+        let one = crate::test_helpers::test_sources::cached_regex(format!(r"^\(\s*{flag}"));
+        let list = crate::test_helpers::test_sources::cached_regex(format!(
+            r"^\(\s*&?\s*(?:vec!\s*)?\[[^\]]*?{flag}"
+        ));
+        let mut at = 0;
+        while let Some(captures) = call.captures(&text[at..]) {
+            let open = at + captures.get(0).map_or(0, |m| m.end()) - 1;
+            let close = closing_paren(text, open)?;
+            let arguments = &text[open..=close];
+            match &captures[1] {
+                "arg" => return Some((close + 1, one.is_match(arguments))),
+                "args" => return Some((close + 1, list.is_match(arguments))),
+                _ => at = close + 1,
+            }
+        }
+        None
+    }
+
     /// A shell named by a variable is found by its `-c`, `/c` or
-    /// `-Command` argument, chained or on the bound variable; a literal
-    /// program, the shell helper and git's own `-c` are not.
+    /// `-Command` argument in every spelling, chained or on the bound
+    /// variable; a literal program, the shell helper, git's own `-c` and a
+    /// `-c` after another first argument are not.
     #[test]
     fn a_shell_named_by_a_variable_is_found_by_its_flag() {
         for body in [
@@ -1292,16 +1554,30 @@ mod tests {
             "let mut c = Command::new(&program);\n    c.arg(\"/c\").arg(s);",
             "let mut c = tool_detect::command_in(name, path);\n    c.args([\"-c\", s]);",
             "let out = tool_detect::command_for_env(&p, env)\n    .args(&[\"-Command\", s]);",
+            "let mut c = Command::new(&shell);\n    c.args([\"-NoProfile\", \"-Command\", s]);",
+            "tool_detect::command(&pwsh).args([\"-NoProfile\", \"-NonInteractive\", \"-Command\", s])",
+            "let mut c = Command::new(&shell);\n    c.current_dir(d).arg(\"-c\").arg(s);",
+            "let mut c = Command::new(\n        &shell,\n    );\n    c.env(\"A\", f(x));\n    c.arg(\"-c\");",
+            "tool_detect::command(&shell).env(\"K\", v).current_dir(d).arg(\"-c\")",
+            "let c = Cmd::new(shell).arg(\"-c\").arg(s);",
+            "let c = Command::new(&cmd).arg(r\"/c\").arg(s);",
+            "let c = Command::new(&cmd).arg(r#\"/C\"#).arg(s);",
+            "let c = Command::new(&pwsh).arg(\"-command\").arg(s);",
+            "let c = Command::new(&pwsh).args(vec![\"-NoProfile\", \"-COMMAND\", s]);",
         ] {
-            assert_eq!(variable_shell_spawns(body).len(), 1, "{body}");
+            assert_eq!(variable_shell_spawns(body, &["Cmd"]).len(), 1, "{body}");
         }
         for body in [
             "let c = Command::new(\"tar\").arg(\"-c\");",
+            "let c = Command::new(r\"tar\").arg(\"-c\");",
             "let c = git_command(&dir).args([\"-c\", \"column.ui=never\"]);",
             "let c = tool_detect::shell_command(script, None);",
             "let mut c = tool_detect::command(&tool);\n    c.arg(\"--config\").arg(\"-c\");",
+            "tool_detect::command(&tool).arg(\"--config\").arg(\"-c\")",
+            "let c = Other::new(shell).arg(\"-c\");",
+            "let c = Command::new(&tool).arg(\"-cfg\");",
         ] {
-            assert!(variable_shell_spawns(body).is_empty(), "{body}");
+            assert!(variable_shell_spawns(body, &["Cmd"]).is_empty(), "{body}");
         }
     }
 

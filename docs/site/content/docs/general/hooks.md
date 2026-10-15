@@ -155,7 +155,7 @@ caller's single skip list does not have to vary by command.
   |---|---|---|
   | Linux, macOS | `sh -c "<command>"` | every line runs; the exit status is the last line's |
   | Windows with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin; GitHub's Windows runners have it) | `sh -c "<command>"` | every line runs; the exit status is the last line's |
-  | Windows without `sh` | `cmd.exe /d /s /c "<command>"` for a one-line `cmd`; for several lines, `cmd.exe /d /s /c` running the command written to a temporary `.cmd` file, deleted after the hook | every line runs as a batch file line; the exit status is the last command's, or the one `exit /b N` gives |
+  | Windows without `sh` | `cmd.exe /d /s /c "<command>"` for a one-line `cmd`; for several lines, `cmd.exe /d /s /c` running the command written to a temporary `.cmd` file, deleted after the hook | every line runs as a batch file line; the exit status is the last command's, or the one `exit /b N` gives (a bare `exit` is the next paragraph) |
 
   The hook's own `env:` `PATH` is searched for `sh` first. On a Windows host
   without `sh`, write the command for `cmd.exe`, or start PowerShell from it:
@@ -177,7 +177,10 @@ caller's single skip list does not have to vary by command.
   | `&`, `\|`, `<`, `>` outside `"…"` | command separators and redirects |
 
   A one-line `cmd` runs on `cmd.exe`'s command line; a `cmd` of several
-  lines runs as a batch file, and a batch file reads `%` differently:
+  lines runs as a batch file, and a batch file reads `%` differently. Blank
+  lines before the first command and after the last do not count, so
+  `echo done` followed by an empty line (a YAML `|+` block) is one line; a
+  blank line between two commands makes it several:
 
   | Written | One line (command line) | Several lines (batch file) |
   |---|---|---|
@@ -186,12 +189,25 @@ caller's single skip list does not have to vary by command.
   | `%%` | `%%`, as written | one `%` |
   | `%20`, `%1`…`%9`, `%*`, `%~dp0` | as written | the batch file's arguments: empty, or for `%~…` the temporary file's own path |
   | a lone `%` (`50% done`) | as written | dropped |
-  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the hook ends, however it exits |
+  | non-ASCII text (`C:\Users\José`) | as written | as written: the file is UTF-8 and runs under code page 65001, and the console's code page is put back when the last such hook running ends, however it exits, and when Ctrl+C or Ctrl+Break stops anodizer |
 
   In a hook of several lines, write every literal `%` as `%%`: a URL escape
   (`curl "https://example.com/x?q=a%%20b"`) or a percentage
   (`echo 50%% done`). `exit /b N` and `exit N` both end the hook with status
-  `N`. Pressing Ctrl+C
+  `N`. A bare `exit` ends it with `%ERRORLEVEL%`, which a failed command
+  sets and `echo` does not reset, so these lines end with status 1; write
+  `exit /b 0` to end with success after a failure the hook recovered from:
+
+  ```yaml
+  before:
+    hooks:
+      - cmd: |
+          dir missing-file >nul 2>&1
+          echo carrying on
+          exit
+  ```
+
+  Pressing Ctrl+C
   while such a hook runs at an interactive console can show
   `Terminate batch job (Y/N)?`; a one-line hook never asks.
 
