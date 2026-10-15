@@ -159,7 +159,11 @@ fi
 
 # --- 4. Release/nightly mutex ----------------------------------------------
 # `ci word` builds a pattern that matches each letter of word in either case,
-# for the function names and the startsWith subject.
+# for the function names, the context names and the startsWith subject. The
+# runner looks up functions, named values and context properties
+# case-insensitively: actions/runner ExpressionConstants.cs and
+# ExpressionParser.cs key them with StringComparer.OrdinalIgnoreCase, and
+# DictionaryContextData (the github context's type) does the same.
 ci() {
     local word="$1" out="" ch i
     for ((i = 0; i < ${#word}; i++)); do
@@ -179,8 +183,11 @@ fmt_call() {
     printf '%s\\(%s%s([^%s{]*)\\{0\\}([^%s]*)%s%s,%s%s%s\\)' \
         "$(ci format)" "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1" "$sp"
 }
-repo_fmt=$(fmt_call 'github\.repository')
-run_fmt=$(fmt_call 'github\.run_id')
+ctx_repo="$(ci github)\\.$(ci repository)"
+ctx_run="$(ci github)\\.$(ci run_id)"
+ctx_msg="$(ci github)\\.$(ci event)\\.$(ci workflow_run)\\.$(ci head_commit)\\.$(ci message)"
+repo_fmt=$(fmt_call "$ctx_repo")
+run_fmt=$(fmt_call "$ctx_run")
 # A group is compared by the name it renders to, with the repository written
 # as <repo>. Three shapes are read, each anchored at both ends so every
 # character of the group is in the name:
@@ -193,16 +200,20 @@ run_fmt=$(fmt_call 'github\.run_id')
 # shapes prints nothing.
 render_group() {
     local g="$1" fallback="${2:-}"
-    local re_var="^([^\$]*)\\\$\\{\\{${sp}github\\.repository${sp}\\}\\}([^\$]*)\$"
+    local re_var="^([^\$]*)\\\$\\{\\{${sp}${ctx_repo}${sp}\\}\\}([^\$]*)\$"
     local re_fmt="^([^\$]*)\\\$\\{\\{${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
-    # The condition holds no `$`, so it cannot run across a `}}…${{` into a
-    # second expression in front. Grouping parentheses around the fallback arm
-    # are read here; the bump-commit check below holds that they balance.
-    local re_arm="^([^\$]*)\\\$\\{\\{[^\$]*${or}${sp}[([:space:]]*${repo_fmt}[)[:space:]]*\\}\\}([^\$]*)\$"
+    # The condition holds no `}}`, so it cannot run across a `}}…${{` into a
+    # second expression in front; a `$` not opening `${{` is ordinary text in
+    # it. Grouping parentheses around the fallback arm are read here; the
+    # bump-commit check below holds that they balance.
+    local re_arm="^([^\$]*)\\\$\\{\\{([^\$}]|\\\$[^{]|\\}[^}])*${or}${sp}[([:space:]]*${repo_fmt}[)[:space:]]*\\}\\}([^\$]*)\$"
     if [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-    elif [[ "$g" =~ $re_fmt ]] || [[ -n "$fallback" && "$g" =~ $re_arm ]]; then
+    elif [[ "$g" =~ $re_fmt ]]; then
         printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+    elif [[ -n "$fallback" && "$g" =~ $re_arm ]]; then
+        # Group 2 is the condition.
+        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
     elif [[ "$g" != *"$open_expr"* ]]; then
         printf '%s' "$g"
     fi
@@ -227,14 +238,14 @@ fi
 # The run on the version-bump commit must get a group of its own. The pattern
 # covers the expression from `${{` to `}}`: text around it changes the shared
 # name, which the check above reports. It accepts spacing and line breaks
-# between tokens, function names in any case, the subject in any case
+# between tokens, function and context names in any case, the subject in any case
 # (startsWith ignores case) and grouping parentheses, a run of `(` before each
 # operand and of `)` after it, that keep the expression
 # `(startsWith(…) && format(…)) || format(…)`. A `!` before startsWith, a
 # comparison after it, the two arms swapped or parentheses that put the `||`
 # inside the `&&` arm is reported.
 subject="$(ci chore)\\($(ci release)\\): $(ci bump)"
-starts_call="$(ci startswith)\\(${sp}github\\.event\\.workflow_run\\.head_commit\\.message${sp},${sp}${q}${subject}${q}${sp}\\)"
+starts_call="$(ci startswith)\\(${sp}${ctx_msg}${sp},${sp}${q}${subject}${q}${sp}\\)"
 opens="((\\(${sp})*)"
 closes="((\\)${sp})*)"
 bump_re="^\\\$\\{\\{${sp}${opens}${starts_call}${sp}${closes}&&${sp}${opens}${run_fmt}${sp}${closes}"
@@ -253,9 +264,11 @@ bump_ok=false
 if [[ "$rel_expr" =~ $bump_re ]]; then
     # Runs, by capture group: before startsWith (1), after it (3), before the
     # bump arm (5), after it (9), before the fallback arm (11), after it (15).
-    # The `)` after startsWith close only `(` before it, the `)` after the bump
-    # arm close every `(` before it, so the `||` is outside them, and the
-    # `)` at the end close what is left open.
+    # The `)` after startsWith close only `(` before it. The `)` after the
+    # bump arm close every `(` opened between `&&` and the bump arm and may
+    # close more (`left >= 0`), so no `(` opened inside the `&&` arm is still
+    # open at the `||`; a `(` still open there groups the whole `a && b || c`.
+    # The `)` at the end close what is left open.
     p1=$(parens "${BASH_REMATCH[1]}") p3=$(parens "${BASH_REMATCH[3]}")
     p5=$(parens "${BASH_REMATCH[5]}") p9=$(parens "${BASH_REMATCH[9]}")
     p11=$(parens "${BASH_REMATCH[11]}") p15=$(parens "${BASH_REMATCH[15]}")

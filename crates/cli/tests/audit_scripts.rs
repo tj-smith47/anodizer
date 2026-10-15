@@ -2321,9 +2321,12 @@ impl SegmentSink {
 /// break inside a substitution or a subshell ends a command as it does
 /// outside one. Quoted text separates nothing. What is NOT a command never
 /// reaches the classifier: a heredoc body (an awk program is full of `$0`), a
-/// comment, `((…))` and `$((…))` arithmetic, and the interior of a `[[ … ]]`
-/// test, whose `||` joins conditions. A `\`-continued line carries its
-/// command word forward.
+/// comment, `((…))` and `$((…))` arithmetic (a substitution inside it is
+/// still read), the words of an `arr=(…)` assignment, and the interior of a
+/// `[[ … ]]` test, whose `||` joins conditions. A `$((` with no `))` on its
+/// line is `$( (`, a substitution running a subshell, as bash reads it. A
+/// `\`` inside a backtick substitution opens a nested one. A `\`-continued
+/// line carries its command word forward.
 fn command_segments(body: &str) -> Vec<Segment> {
     #[derive(PartialEq)]
     enum Quote {
@@ -2331,8 +2334,20 @@ fn command_segments(body: &str) -> Vec<Segment> {
         Single,
         Double,
         /// The interior of a backtick substitution, a command context closed
-        /// by the next backtick.
-        Backtick,
+        /// by the next backtick, or by the next `\``` when it was opened by
+        /// one inside another backtick substitution (`nested`).
+        Backtick {
+            nested: bool,
+        },
+        /// The interior of `((…))` or `$((…))`, holding `depth` open
+        /// parentheses of its own. Nothing in it is a command, but a `$(…)`
+        /// or a backtick substitution in it runs one.
+        Arithmetic {
+            depth: usize,
+        },
+        /// The words of an array assignment, `arr=(…)`, which run across
+        /// lines and are no commands.
+        Array,
     }
 
     let mut sink = SegmentSink::default();
@@ -2368,9 +2383,42 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 i += 1;
                 continue;
             }
+            if let Some(Quote::Arithmetic { depth }) = stack.last_mut() {
+                let opens_substitution = (c == '$' && chars.get(i + 1) == Some(&'(')) || c == '`';
+                if !opens_substitution {
+                    match c {
+                        '(' => *depth += 1,
+                        ')' if *depth > 0 => *depth -= 1,
+                        ')' if chars.get(i + 1) == Some(&')') => {
+                            stack.pop();
+                            substituted.pop();
+                            i += 1;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                    continue;
+                }
+            }
             sink.test_expr |= in_test_expr;
             let double = stack.last() == Some(&Quote::Double);
-            if c == '\\' {
+            let backtick = stack.last() == Some(&Quote::Backtick { nested: false });
+            if c == '\\' && chars.get(i + 1) == Some(&'`') && backtick {
+                // Inside a backtick substitution, `\`` opens one more.
+                stack.push(Quote::Backtick { nested: true });
+                substituted.push(true);
+                sink.open_substitution(in_test_expr);
+                in_test_expr = false;
+                i += 2;
+            } else if c == '\\'
+                && chars.get(i + 1) == Some(&'`')
+                && stack.last() == Some(&Quote::Backtick { nested: true })
+            {
+                stack.pop();
+                substituted.pop();
+                in_test_expr = sink.close_substitution(index + 1);
+                i += 2;
+            } else if c == '\\' {
                 match chars.get(i + 1) {
                     Some(&escaped) => sink.current.push(escaped),
                     None => continued = true,
@@ -2385,18 +2433,26 @@ fn command_segments(body: &str) -> Vec<Segment> {
                     substituted.push(false);
                 }
                 i += 1;
-            } else if c == '$' && chars.get(i + 1) == Some(&'(') && chars.get(i + 2) == Some(&'(') {
-                // `$((…))` is arithmetic, part of the word around it.
-                i = arithmetic_end(&chars, i + 1);
+            } else if c == '$'
+                && chars.get(i + 1) == Some(&'(')
+                && chars.get(i + 2) == Some(&'(')
+                && arithmetic_closes(&chars, i + 1)
+            {
+                // `$((…))` is arithmetic, part of the word around it. With no
+                // `))` to close it on the line, bash reads `$( (…` instead: a
+                // substitution whose command is a subshell.
+                stack.push(Quote::Arithmetic { depth: 0 });
+                substituted.push(false);
+                i += 3;
             } else if c == '`' {
                 // A backtick opens a substitution, inside double quotes too,
                 // and the next one closes it.
-                if stack.last() == Some(&Quote::Backtick) {
+                if backtick {
                     stack.pop();
                     substituted.pop();
                     in_test_expr = sink.close_substitution(index + 1);
                 } else {
-                    stack.push(Quote::Backtick);
+                    stack.push(Quote::Backtick { nested: false });
                     substituted.push(true);
                     sink.open_substitution(in_test_expr);
                     in_test_expr = false;
@@ -2425,9 +2481,22 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 i += 1;
             } else if c == '#' && (i == 0 || chars[i - 1].is_whitespace()) {
                 break;
-            } else if c == '(' && chars.get(i + 1) == Some(&'(') {
-                i = arithmetic_end(&chars, i);
+            } else if c == '(' && chars.get(i + 1) == Some(&'(') && arithmetic_closes(&chars, i) {
+                stack.push(Quote::Arithmetic { depth: 0 });
+                substituted.push(false);
                 sink.current.clear();
+                i += 2;
+            } else if c == '(' && sink.current.ends_with('=') {
+                // `arr=(…)` and `arr+=(…)`: words, across lines too.
+                stack.push(Quote::Array);
+                substituted.push(false);
+                sink.current.push(c);
+                i += 1;
+            } else if c == ')' && stack.last() == Some(&Quote::Array) {
+                stack.pop();
+                substituted.pop();
+                sink.current.push(c);
+                i += 1;
             } else if c == '(' && sink.current.trim().is_empty() {
                 // A subshell. The `(` of `arr+=(…)` or a `case` pattern is no subshell:
                 // only at a command position is the parenthesis itself one.
@@ -2462,7 +2531,7 @@ fn command_segments(body: &str) -> Vec<Segment> {
         // A newline ends a command in a command context (the top level, a
         // substitution or a subshell) outside a `\` continuation; inside
         // quotes the next line is more of the same word.
-        if !continued && matches!(stack.last(), Some(Quote::Bare | Quote::Backtick)) {
+        if !continued && matches!(stack.last(), Some(Quote::Bare | Quote::Backtick { .. })) {
             let inside = substituted.iter().any(|&s| s);
             // A line ending on `||` leaves nothing between it and the newline,
             // so the link to the next command survives the line break.
@@ -2475,17 +2544,22 @@ fn command_segments(body: &str) -> Vec<Segment> {
     sink.segments
 }
 
-/// The index just past the `))` closing the `((` at `open`, or the end of the
-/// line when it does not close there.
-fn arithmetic_end(chars: &[char], open: usize) -> usize {
+/// Whether the `((` at `open` is closed by a `))` on the same line, counting
+/// the parentheses opened in between. A lone `)` at its own level first means
+/// the `((` was two parentheses, a subshell's or a substitution's.
+fn arithmetic_closes(chars: &[char], open: usize) -> bool {
+    let mut depth = 0usize;
     let mut i = open + 2;
-    while i + 1 < chars.len() {
-        if chars[i] == ')' && chars[i + 1] == ')' {
-            return i + 2;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => return chars.get(i + 1) == Some(&')'),
+            _ => {}
         }
         i += 1;
     }
-    chars.len()
+    false
 }
 
 /// The delimiter of the heredoc `line` opens, if it opens one. `<<<` is a
@@ -2683,6 +2757,12 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "x=\"$(\n  cd d\n  awk -f prog.awk file\n)\"",
         "x=`\n  cd d\n  awk -f prog.awk file\n`",
         "(\n  cd d\n  awk -f prog.awk file\n)",
+        "n=$(( $(awk -f p f) + 1 ))",
+        "n=\"$(( $(awk -f p f) + 1 ))\"",
+        "(( $(awk -f p f) > 0 ))",
+        "n=$(( `awk -f p f` + 1 ))",
+        "x=$((cd d; awk -f p f) )",
+        "x=`echo \\`awk -f p f\\``",
     ] {
         assert!(
             forbidden_command(line).is_some(),
@@ -2716,6 +2796,11 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "x=`dirname f`$y",
         "x=\"`dirname f`$y\"",
         "x=$(\n  dirname f\n)$y",
+        "n=$(( (1 + 2) * $count ))$y",
+        "(( (n + 1) > 0 ))",
+        "arr=(\n  \"$a\"\n)",
+        "arr+=(\n  \"$a\"\n  \"$(dirname f)\"\n)",
+        "x=`echo \\`dirname f\\``$y",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -2931,6 +3016,17 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         "a nightly group differing only in case is the same group:\n{output}"
     );
 
+    std::fs::write(
+        &nightly,
+        original_nightly.replace(shared, "group: release-${{ GitHub.Repository }}"),
+    )
+    .unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(
+        code, 0,
+        "context names are looked up in any case:\n{output}"
+    );
+
     // Text before the expression, or a condition in front of the fallback
     // arm, takes a nightly out of the release's group.
     for (group, unreadable) in [
@@ -2982,10 +3078,11 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         "format('release-bump-{0}', github.run_id) || format('release-{0}', github.repository)";
     let bump_arm = "format('release-bump-{0}', github.run_id)";
     let fallback = "format('release-{0}', github.repository)";
-    // Spellings GitHub evaluates to the same group: function names in any
-    // case, grouping parentheses that keep `(condition && bump) || fallback`,
-    // the startsWith subject in any case (startsWith ignores case) and the
-    // group name in any case (group names are case insensitive).
+    // Spellings GitHub evaluates to the same group: function and context
+    // names in any case, grouping parentheses that keep
+    // `(condition && bump) || fallback`, the startsWith subject in any case
+    // (startsWith ignores case), the group name in any case (group names are
+    // case insensitive) and a `$` in a format literal.
     for group in [
         format!("${{{{ ({condition}) && {arms} }}}}"),
         format!("${{{{ (({condition})) && {arms} }}}}"),
@@ -3001,6 +3098,12 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         ),
         "${{ StartsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump') && Format('release-bump-{0}', github.run_id) || FORMAT('release-{0}', github.repository) }}"
             .to_string(),
+        "${{ startsWith(GitHub.Event.Workflow_Run.Head_Commit.Message, 'chore(release): bump') && format('release-bump-{0}', GITHUB.RUN_ID) || format('release-{0}', GitHub.Repository) }}"
+            .to_string(),
+        format!(
+            "${{{{ {condition} && {} || {fallback} }}}}",
+            bump_arm.replace("release-bump-{0}", "release-bump-{0}$")
+        ),
     ] {
         let (code, output) = with_release_group(&group);
         assert_eq!(code, 0, "release group {group} must pass:\n{output}");
@@ -3012,6 +3115,11 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         format!("${{{{ {condition} && ({arms}) }}}}"),
         format!("${{{{ ({condition} && {arms} }}}}"),
         format!("${{{{ {condition}) && {arms} }}}}"),
+        // The counts balance, but the `)` closes before the `||` a `(` the
+        // fallback opens after it.
+        format!("${{{{ {condition} && {bump_arm}) || ({fallback} }}}}"),
+        format!("${{{{ ({condition} && {bump_arm})) || ({fallback}) }}}}"),
+        format!("${{{{ ({condition}) && ({arms}) }}}}"),
     ] {
         let (code, output) = with_release_group(&group);
         assert_eq!(code, 1, "{group}:\n{output}");
