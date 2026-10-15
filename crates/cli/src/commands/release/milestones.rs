@@ -85,7 +85,8 @@ pub(super) fn preflight_milestones(
 /// resolves the repo owner/name, and calls the GitHub/GitLab/Gitea API to
 /// close the milestone. Config-resolution failures (empty rendered name,
 /// unresolvable repo) route through [`Context::strict_guard`] (warn in
-/// normal mode, error in `--strict`); `CloseMilestone` API failures are
+/// normal mode, error in `--strict`); `CloseMilestone` API failures, and a
+/// failure to set up the HTTP client or runtime for the first close, are
 /// gated by `fail_on_error`.
 pub(super) fn close_milestones(
     milestones: &[anodizer_core::config::MilestoneConfig],
@@ -93,35 +94,32 @@ pub(super) fn close_milestones(
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
-    let client = anodizer_core::http::UPLOAD_POLICY
-        .async_builder(anodizer_core::http::request_limit::MILESTONES)
-        .build()?;
-    close_milestones_with(milestones, ctx, dry_run, log, &client)
+    close_milestones_with(milestones, ctx, dry_run, log, &|| {
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(anodizer_core::http::request_limit::MILESTONES)
+            .build()?;
+        Ok((*client).clone())
+    })
 }
 
-/// [`close_milestones`] with the client every list and close call goes
-/// through, so a test can give it a short request limit.
+/// [`close_milestones`] with the function that builds the client every list
+/// and close call goes through, so a test can give it a short request limit
+/// or a build that fails.
 fn close_milestones_with(
     milestones: &[anodizer_core::config::MilestoneConfig],
     ctx: &mut Context,
     dry_run: bool,
     log: &StageLogger,
-    client: &reqwest::Client,
+    build_client: &dyn Fn() -> Result<reqwest::Client>,
 ) -> Result<()> {
     let token = ctx.options.token.clone().unwrap_or_default();
 
-    // Build the tokio runtime once and reuse it across every close call.
-    // The previous implementation paid per-milestone-per-provider runtime
-    // construction (3 places) which can total 5-15ms per close on cold
-    // configurations and is observable when many milestones close at once.
-    //
-    // Eagerly constructed so the per-iteration code path is a plain `&rt`
-    // borrow rather than an `Option<Runtime>` dance with a structurally
-    // infallible `expect`. The per-batch construction cost is paid once
-    // even when every milestone is dry-run; the alternative (lazy init
-    // inside the loop) trades a single runtime build for the panic-shape
-    // anti-pattern of `runtime.as_ref().expect(...)` on every iteration.
-    let rt = tokio::runtime::Runtime::new().context("milestone: create tokio runtime")?;
+    // The runtime and client are built on the first milestone that really
+    // closes, so a dry run or a config with nothing to close never builds
+    // them, and a build failure reaches the close result, where
+    // `fail_on_error` decides whether it fails the release. Both are then
+    // reused for every later close.
+    let mut transport: Option<(tokio::runtime::Runtime, reqwest::Client)> = None;
 
     // Single retry policy resolved from the top-level `retry:` block; reused
     // for every list + close HTTP call across providers so transient 5xx /
@@ -161,53 +159,56 @@ fn close_milestones_with(
         // first crate's release block is GitHub but the user is running a
         // GitLab release would otherwise misroute the milestone close.
         let api_url = resolve_milestone_api_url(milestone_cfg, &ctx.config);
-        let close_result = match ctx.token_type {
-            ScmTokenType::GitHub => {
-                // Resolve the REST base the release itself targets:
-                // `github_urls.api` on GHES, else the shared resolver — a
-                // hardcoded github.com would close (or 404 on) the wrong
-                // host's milestone.
-                let api_base = anodizer_core::http::github_api_base_with_config(
-                    ctx.config.github_urls.as_ref(),
-                    ctx.env_source(),
-                );
-                close_milestone_github(
-                    &rt,
+        let close_result = match milestone_transport(&mut transport, build_client) {
+            Err(e) => Err(e),
+            Ok((rt, client)) => match ctx.token_type {
+                ScmTokenType::GitHub => {
+                    // Resolve the REST base the release itself targets:
+                    // `github_urls.api` on GHES, else the shared resolver — a
+                    // hardcoded github.com would close (or 404 on) the wrong
+                    // host's milestone.
+                    let api_base = anodizer_core::http::github_api_base_with_config(
+                        ctx.config.github_urls.as_ref(),
+                        ctx.env_source(),
+                    );
+                    close_milestone_github(
+                        rt,
+                        client,
+                        &token,
+                        &owner,
+                        &repo_name,
+                        &milestone_name,
+                        &policy,
+                        deadline,
+                        log,
+                        &api_base,
+                    )
+                }
+                ScmTokenType::GitLab => close_milestone_gitlab(
+                    rt,
                     client,
                     &token,
                     &owner,
                     &repo_name,
                     &milestone_name,
+                    api_url.as_deref(),
                     &policy,
                     deadline,
                     log,
-                    &api_base,
-                )
-            }
-            ScmTokenType::GitLab => close_milestone_gitlab(
-                &rt,
-                client,
-                &token,
-                &owner,
-                &repo_name,
-                &milestone_name,
-                api_url.as_deref(),
-                &policy,
-                deadline,
-                log,
-            ),
-            ScmTokenType::Gitea => close_milestone_gitea(
-                &rt,
-                client,
-                &token,
-                &owner,
-                &repo_name,
-                &milestone_name,
-                api_url.as_deref(),
-                &policy,
-                deadline,
-                log,
-            ),
+                ),
+                ScmTokenType::Gitea => close_milestone_gitea(
+                    rt,
+                    client,
+                    &token,
+                    &owner,
+                    &repo_name,
+                    &milestone_name,
+                    api_url.as_deref(),
+                    &policy,
+                    deadline,
+                    log,
+                ),
+            },
         };
         match close_result {
             Ok(MilestoneCloseOutcome::Closed) => {
@@ -237,6 +238,22 @@ fn close_milestones_with(
         }
     }
     Ok(())
+}
+
+/// The runtime and client for a milestone close, built into `slot` on the
+/// first call and borrowed from it afterwards.
+fn milestone_transport<'a>(
+    slot: &'a mut Option<(tokio::runtime::Runtime, reqwest::Client)>,
+    build_client: &dyn Fn() -> Result<reqwest::Client>,
+) -> Result<(&'a tokio::runtime::Runtime, &'a reqwest::Client)> {
+    let (rt, client) = match slot {
+        Some(built) => built,
+        empty => empty.insert((
+            tokio::runtime::Runtime::new().context("milestone: create tokio runtime")?,
+            build_client().context("milestone: build the HTTP client")?,
+        )),
+    };
+    Ok((rt, client))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1623,43 +1640,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\r\n[{\"id\":42,\"title\":\"v1.0.0\"}]",
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{\"state\":\"closed\"}",
         ]);
-        let api_url = format!("http://{addr}");
-
-        let config = Config {
-            crates: vec![CrateConfig {
-                release: Some(ReleaseConfig {
-                    gitlab: Some(ScmRepoConfig {
-                        owner: "org".into(),
-                        name: "repo".into(),
-                        token: None,
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
-                api: Some(api_url),
-                ..Default::default()
-            }),
-            retry: Some(fast_retry()),
-            ..Default::default()
-        };
-        let mut ctx = Context::new(
-            config,
-            ContextOptions {
-                token: Some("glpat-test".into()),
-                ..Default::default()
-            },
-        );
-        ctx.token_type = ScmTokenType::GitLab;
-        ctx.template_vars_mut().set("Tag", "v1.0.0");
-
+        let (mut ctx, milestones) = gitlab_close(format!("http://{addr}"), false, fast_retry());
         let log = ctx.logger("milestone");
-        let milestones = vec![MilestoneConfig {
-            close: Some(true),
-            name_template: Some("{{ Tag }}".into()),
-            ..Default::default()
-        }];
         close_milestones(&milestones, &mut ctx, false, &log)
             .expect("close_milestones must drive the GitLab close end-to-end");
         assert_eq!(
@@ -1679,42 +1661,8 @@ mod tests {
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
         ]);
-        let api_url = format!("http://{addr}");
-        let config = Config {
-            crates: vec![CrateConfig {
-                release: Some(ReleaseConfig {
-                    gitlab: Some(ScmRepoConfig {
-                        owner: "org".into(),
-                        name: "repo".into(),
-                        token: None,
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
-                api: Some(api_url),
-                ..Default::default()
-            }),
-            retry: Some(fast_retry()),
-            ..Default::default()
-        };
-        let mut ctx = Context::new(
-            config,
-            ContextOptions {
-                token: Some("glpat-test".into()),
-                ..Default::default()
-            },
-        );
-        ctx.token_type = ScmTokenType::GitLab;
-        ctx.template_vars_mut().set("Tag", "v1.0.0");
+        let (mut ctx, milestones) = gitlab_close(format!("http://{addr}"), false, fast_retry());
         let log = ctx.logger("milestone");
-        let milestones = vec![MilestoneConfig {
-            close: Some(true),
-            fail_on_error: Some(false),
-            name_template: Some("{{ Tag }}".into()),
-            ..Default::default()
-        }];
         close_milestones(&milestones, &mut ctx, false, &log)
             .expect("fail_on_error=false must swallow the API error as a warning");
         assert!(
@@ -1730,42 +1678,8 @@ mod tests {
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
         ]);
-        let api_url = format!("http://{addr}");
-        let config = Config {
-            crates: vec![CrateConfig {
-                release: Some(ReleaseConfig {
-                    gitlab: Some(ScmRepoConfig {
-                        owner: "org".into(),
-                        name: "repo".into(),
-                        token: None,
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
-                api: Some(api_url),
-                ..Default::default()
-            }),
-            retry: Some(fast_retry()),
-            ..Default::default()
-        };
-        let mut ctx = Context::new(
-            config,
-            ContextOptions {
-                token: Some("glpat-test".into()),
-                ..Default::default()
-            },
-        );
-        ctx.token_type = ScmTokenType::GitLab;
-        ctx.template_vars_mut().set("Tag", "v1.0.0");
+        let (mut ctx, milestones) = gitlab_close(format!("http://{addr}"), true, fast_retry());
         let log = ctx.logger("milestone");
-        let milestones = vec![MilestoneConfig {
-            close: Some(true),
-            fail_on_error: Some(true),
-            name_template: Some("{{ Tag }}".into()),
-            ..Default::default()
-        }];
         let err = close_milestones(&milestones, &mut ctx, false, &log)
             .expect_err("fail_on_error=true must propagate the API failure");
         assert!(
@@ -1774,80 +1688,13 @@ mod tests {
         );
     }
 
-    /// A forge that takes the connection and never answers ends each
-    /// milestone request at the client's request limit (200 ms here,
-    /// `request_limit::MILESTONES` in production). The failure then follows
-    /// `fail_on_error`: a warning and `Ok` when it is off, the close error
-    /// when it is on.
-    #[test]
-    fn a_milestone_request_the_forge_never_answers_ends_at_the_limit() {
-        let addr = anodizer_core::test_helpers::responder::spawn_silent_listener();
-        let client = anodizer_core::http::UPLOAD_POLICY
-            .async_builder(std::time::Duration::from_millis(200))
-            .build()
-            .expect("client");
-        for fail_on_error in [false, true] {
-            let config = Config {
-                crates: vec![CrateConfig {
-                    release: Some(ReleaseConfig {
-                        gitlab: Some(ScmRepoConfig {
-                            owner: "org".into(),
-                            name: "repo".into(),
-                            token: None,
-                        }),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }],
-                gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
-                    api: Some(format!("http://{addr}")),
-                    ..Default::default()
-                }),
-                retry: Some(fast_retry()),
-                ..Default::default()
-            };
-            let mut ctx = Context::new(
-                config,
-                ContextOptions {
-                    token: Some("glpat-test".into()),
-                    ..Default::default()
-                },
-            );
-            ctx.token_type = ScmTokenType::GitLab;
-            ctx.template_vars_mut().set("Tag", "v1.0.0");
-            let log = ctx.logger("milestone");
-            let milestones = vec![MilestoneConfig {
-                close: Some(true),
-                fail_on_error: Some(fail_on_error),
-                name_template: Some("{{ Tag }}".into()),
-                ..Default::default()
-            }];
-            let started = std::time::Instant::now();
-            let result = close_milestones_with(&milestones, &mut ctx, false, &log, &client);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "the request must end at its limit, took {:?}",
-                started.elapsed()
-            );
-            if fail_on_error {
-                let err = result.expect_err("fail_on_error=true must propagate the timeout");
-                assert!(
-                    err.to_string().contains("failed to close 'v1.0.0'"),
-                    "unexpected error: {err}"
-                );
-            } else {
-                result.expect("fail_on_error=false must swallow the timeout as a warning");
-            }
-        }
-    }
-
-    #[test]
-    fn close_milestones_dry_run_skips_http() {
-        // dry_run=true must log the intent and skip the HTTP entirely — the
-        // mock socket receives zero connections.
-        let (addr, calls) =
-            spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]);
-        let api_url = format!("http://{addr}");
+    /// A GitLab release context whose milestone API is `api` and one
+    /// `close: true` milestone named `v1.0.0`.
+    fn gitlab_close(
+        api: String,
+        fail_on_error: bool,
+        retry: anodizer_core::config::RetryConfig,
+    ) -> (Context, Vec<MilestoneConfig>) {
         let config = Config {
             crates: vec![CrateConfig {
                 release: Some(ReleaseConfig {
@@ -1861,10 +1708,10 @@ mod tests {
                 ..Default::default()
             }],
             gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
-                api: Some(api_url),
+                api: Some(api),
                 ..Default::default()
             }),
-            retry: Some(fast_retry()),
+            retry: Some(retry),
             ..Default::default()
         };
         let mut ctx = Context::new(
@@ -1876,12 +1723,128 @@ mod tests {
         );
         ctx.token_type = ScmTokenType::GitLab;
         ctx.template_vars_mut().set("Tag", "v1.0.0");
-        let log = ctx.logger("milestone");
         let milestones = vec![MilestoneConfig {
             close: Some(true),
+            fail_on_error: Some(fail_on_error),
             name_template: Some("{{ Tag }}".into()),
             ..Default::default()
         }];
+        (ctx, milestones)
+    }
+
+    /// A forge that takes the connection and never answers ends each
+    /// milestone request at the client's request limit (200 ms here,
+    /// `request_limit::MILESTONES` in production), and each of the three
+    /// attempts is made. The failure then follows `fail_on_error`: a warning
+    /// and `Ok` when it is off, the close error when it is on. The close runs
+    /// on a thread of its own so a client with no limit fails the test at
+    /// the watchdog instead of hanging the suite.
+    #[test]
+    fn a_milestone_request_the_forge_never_answers_ends_at_the_limit() {
+        const LIMIT: std::time::Duration = std::time::Duration::from_millis(200);
+        const ATTEMPTS: u32 = 3;
+        let addr = anodizer_core::test_helpers::responder::spawn_silent_listener();
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(LIMIT)
+            .build()
+            .expect("client");
+        let client = (*client).clone();
+        for fail_on_error in [false, true] {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let client = client.clone();
+            std::thread::spawn(move || {
+                let retry = anodizer_core::config::RetryConfig {
+                    attempts: ATTEMPTS,
+                    ..fast_retry()
+                };
+                let (mut ctx, milestones) =
+                    gitlab_close(format!("http://{addr}"), fail_on_error, retry);
+                let log = ctx.logger("milestone");
+                let started = std::time::Instant::now();
+                let result = close_milestones_with(&milestones, &mut ctx, false, &log, &|| {
+                    Ok(client.clone())
+                });
+                let _ = done_tx.send((started.elapsed(), result.map_err(|e| format!("{e:#}"))));
+            });
+            let (elapsed, result) = done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the milestone close must end at the client's request limit");
+            assert!(
+                elapsed >= LIMIT * ATTEMPTS,
+                "each of the {ATTEMPTS} attempts must wait out the {LIMIT:?} limit, took {elapsed:?}"
+            );
+            if fail_on_error {
+                let err = result.expect_err("fail_on_error=true must propagate the timeout");
+                assert!(
+                    err.contains("failed to close 'v1.0.0'") && err.contains("operation timed out"),
+                    "unexpected error: {err}"
+                );
+            } else {
+                result.expect("fail_on_error=false must swallow the timeout as a warning");
+            }
+        }
+    }
+
+    /// A client that cannot be built is a close failure like any other: a
+    /// warning under `fail_on_error: false`, the close error under `true`.
+    /// A dry run and a config with no milestone to close never build it.
+    #[test]
+    fn a_client_build_failure_follows_fail_on_error_and_is_skipped_when_nothing_closes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let builds = AtomicUsize::new(0);
+        let failing = || -> Result<reqwest::Client> {
+            builds.fetch_add(1, Ordering::SeqCst);
+            anyhow::bail!("no TLS provider")
+        };
+        let api = || {
+            format!(
+                "http://{}",
+                anodizer_core::test_helpers::refusing_addr::refusing_addr()
+            )
+        };
+
+        let (mut ctx, milestones) = gitlab_close(api(), false, fast_retry());
+        let log = ctx.logger("milestone");
+        close_milestones_with(&milestones, &mut ctx, false, &log, &failing)
+            .expect("fail_on_error=false must swallow a client build failure as a warning");
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+
+        let (mut ctx, milestones) = gitlab_close(api(), true, fast_retry());
+        let log = ctx.logger("milestone");
+        let err = close_milestones_with(&milestones, &mut ctx, false, &log, &failing)
+            .expect_err("fail_on_error=true must propagate a client build failure");
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("failed to close 'v1.0.0'") && err.contains("no TLS provider"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+
+        let (mut ctx, milestones) = gitlab_close(api(), true, fast_retry());
+        let log = ctx.logger("milestone");
+        close_milestones_with(&milestones, &mut ctx, true, &log, &failing)
+            .expect("a dry run must not build the client");
+
+        let (mut ctx, mut milestones) = gitlab_close(api(), true, fast_retry());
+        milestones[0].close = Some(false);
+        let log = ctx.logger("milestone");
+        close_milestones_with(&milestones, &mut ctx, false, &log, &failing)
+            .expect("a config with nothing to close must not build the client");
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "neither the dry run nor the close: false config may build the client"
+        );
+    }
+
+    #[test]
+    fn close_milestones_dry_run_skips_http() {
+        // dry_run=true must log the intent and skip the HTTP entirely — the
+        // mock socket receives zero connections.
+        let (addr, calls) =
+            spawn_oneshot_http_responder(vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]);
+        let (mut ctx, milestones) = gitlab_close(format!("http://{addr}"), false, fast_retry());
+        let log = ctx.logger("milestone");
         close_milestones(&milestones, &mut ctx, true, &log).expect("dry-run must succeed");
         assert_eq!(
             calls.load(std::sync::atomic::Ordering::SeqCst),
