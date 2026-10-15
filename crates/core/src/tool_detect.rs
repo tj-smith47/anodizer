@@ -160,6 +160,15 @@ pub fn program_in(
 /// as [`program_in`] describes. Always `None` on other platforms, where no
 /// extension is tried.
 fn locate(name: &str, child_path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    locate_on(name, child_path, std::env::var_os("PATH").as_deref())
+}
+
+/// [`locate`] with this process's `PATH` given as `parent_path`.
+fn locate_on(
+    name: &str,
+    child_path: Option<&std::ffi::OsStr>,
+    parent_path: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
     // `PATHEXT` also lists script types (`.JS`, `.VBS`, `.PS1`) that a
     // process spawn cannot start; only these four start.
     let extensions: Vec<String> = path_extensions()
@@ -170,11 +179,10 @@ fn locate(name: &str, child_path: Option<&std::ffi::OsStr>) -> Option<std::path:
                 .any(|runs| ext.eq_ignore_ascii_case(runs))
         })
         .collect();
-    let parent_path = std::env::var_os("PATH");
     let cwd = std::env::current_dir().ok();
     let dirs = child_path
         .into_iter()
-        .chain(parent_path.as_deref())
+        .chain(parent_path)
         .flat_map(std::env::split_paths);
     for dir in dirs {
         let dir = match (dir.is_relative(), &cwd) {
@@ -223,6 +231,64 @@ pub fn command_in(
     child_path: Option<&std::ffi::OsStr>,
 ) -> Command {
     Command::new(program_in(name, child_path))
+}
+
+/// A [`Command`] that runs the user-written `script` through the host's
+/// shell, for a child given `child_path` as its `PATH` (`None` when it sets
+/// none).
+///
+/// | Host | Shell |
+/// |---|---|
+/// | Linux, macOS, other Unix | `sh -c <script>` |
+/// | Windows with a `sh` on `PATH` (Git for Windows, MSYS2, Cygwin) | `sh -c <script>` |
+/// | Windows with no `sh` | `cmd.exe /d /s /c "<script>"` (`%ComSpec%` when set) |
+///
+/// `cmd.exe` is part of every Windows install, so a hook such as
+/// `powershell -NoProfile -Command ...` runs on a host that has no POSIX
+/// shell. `/s` makes `cmd.exe` drop only the outer pair of quotes, so the
+/// script reaches it as written.
+pub fn shell_command(script: &str, child_path: Option<&std::ffi::OsStr>) -> Command {
+    shell_command_on(script, child_path, std::env::var_os("PATH").as_deref())
+}
+
+/// [`shell_command`] with this process's `PATH` given as `parent_path`.
+/// Only Windows chooses between two shells, so elsewhere `parent_path` is
+/// not read.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn shell_command_on(
+    script: &str,
+    child_path: Option<&std::ffi::OsStr>,
+    parent_path: Option<&std::ffi::OsStr>,
+) -> Command {
+    #[cfg(windows)]
+    if shell_name_on(child_path, parent_path) == "cmd" {
+        use std::os::windows::process::CommandExt;
+        let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut command = Command::new(comspec);
+        command.raw_arg(format!("/d /s /c \"{script}\""));
+        return command;
+    }
+    let mut command = command_in("sh", child_path);
+    command.arg("-c").arg(script);
+    command
+}
+
+/// The shell [`shell_command`] runs a script through on this host for a
+/// child given `child_path` as its `PATH`: `"sh"` or `"cmd"`.
+pub fn shell_name(child_path: Option<&std::ffi::OsStr>) -> &'static str {
+    shell_name_on(child_path, std::env::var_os("PATH").as_deref())
+}
+
+/// [`shell_name`] with this process's `PATH` given as `parent_path`.
+fn shell_name_on(
+    child_path: Option<&std::ffi::OsStr>,
+    parent_path: Option<&std::ffi::OsStr>,
+) -> &'static str {
+    if cfg!(windows) && locate_on("sh", child_path, parent_path).is_none() {
+        "cmd"
+    } else {
+        "sh"
+    }
 }
 
 /// The version flag `<name>` answers with a zero exit. `--version` for
@@ -514,6 +580,107 @@ mod tests {
             "spawn these through anodizer_core::tool_detect::command: {offenders:#?}"
         );
         assert!(routed > 40, "the scan read {routed} tool_detect spawns");
+    }
+
+    #[test]
+    fn a_script_runs_through_the_hosts_shell() {
+        let out = shell_command("echo hook-ran", None)
+            .output()
+            .expect("spawn the host shell");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hook-ran");
+    }
+
+    /// A Windows host with no `sh` on `PATH` runs the script through
+    /// `cmd.exe`, quotes and `&` included as written; a `sh` on the child's
+    /// own `PATH` is chosen over it.
+    ///
+    /// The process `PATH` is passed in, so no other test sees it change.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_host_without_sh_runs_the_script_through_cmd() {
+        let system = std::env::var("SystemRoot").expect("SystemRoot is set on Windows");
+        let system32 = std::ffi::OsString::from(format!("{system}\\System32"));
+        let parent = Some(system32.as_os_str());
+        assert_eq!(shell_name_on(None, parent), "cmd");
+        let out = shell_command_on(r#"echo "two words"& echo second"#, None, parent)
+            .output()
+            .expect("spawn cmd.exe");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>(),
+            ["\"two words\"", "second"]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sh.cmd"), "@echo off\r\necho sh-ran\r\n").unwrap();
+        assert_eq!(shell_name_on(Some(dir.path().as_os_str()), parent), "sh");
+        let out = shell_command_on("ignored", Some(dir.path().as_os_str()), parent)
+            .output()
+            .expect("spawn the child-PATH sh");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "sh-ran");
+    }
+
+    /// A script the user wrote (a hook `cmd:`, a completions `generate:`, an
+    /// AppImage `runtime_harvest`) runs through [`shell_command`], which
+    /// picks a shell the host has. A spawn of `sh` or `cmd` of its own fails
+    /// with "program not found" on a Windows host without `sh`.
+    #[test]
+    fn every_user_script_runs_through_shell_command() {
+        use crate::test_helpers::test_sources::production_corpus;
+        let spawns = [
+            "Command::new(\"sh\")",
+            "command(\"sh\")",
+            "command_in(\"sh\"",
+            "command_for_env(\"sh\"",
+            "Command::new(\"cmd\")",
+            "Command::new(\"cmd.exe\")",
+            "command(\"cmd\")",
+            "command(\"cmd.exe\")",
+        ];
+        let mut offenders = Vec::new();
+        let mut callers = Vec::new();
+        for source in production_corpus() {
+            if source.path.ends_with("core/src/tool_detect.rs")
+                || source
+                    .path
+                    .components()
+                    .any(|c| c.as_os_str() == "test_helpers")
+            {
+                continue;
+            }
+            for body in source.bodies.iter().chain(source.items.iter()) {
+                if body.contains("shell_command(") {
+                    callers.push(source.path.display().to_string().replace('\\', "/"));
+                }
+                for spawn in spawns.iter().filter(|spawn| body.contains(*spawn)) {
+                    offenders.push(format!("{}: {spawn}", source.path.display()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "run these through anodizer_core::tool_detect::shell_command: {offenders:#?}"
+        );
+        callers.sort();
+        let ends: Vec<&str> = callers
+            .iter()
+            .map(|path| {
+                path.rsplit_once("crates/")
+                    .map_or(path.as_str(), |(_, end)| end)
+            })
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                "core/src/hooks.rs",
+                "stage-appimage/src/lib.rs",
+                "stage-archive/src/completions_gen.rs"
+            ]
+        );
     }
 
     /// The tools Windows installs as a `.cmd` script with no `.exe`.

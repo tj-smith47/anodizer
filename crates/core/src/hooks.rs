@@ -3,7 +3,6 @@ use crate::config::{self, BeforePublishArtifactFilter, HookEntry};
 use crate::log::StageLogger;
 use crate::template::{self, TemplateVars};
 use anyhow::{Context as _, Result};
-use std::process::Command;
 
 /// Render a hook template string through the full Tera engine.
 ///
@@ -43,7 +42,7 @@ pub struct HookRunContext<'a> {
     /// process (e.g. the `ANODIZER_*` failure-context vars set by publish
     /// `on_error` hooks). The env channel exists so untrusted values (error
     /// bodies, remote stderr) reach hooks WITHOUT being interpolated into
-    /// the `sh -c` command string, where shell metacharacters would be
+    /// the shell command string, where shell metacharacters would be
     /// command injection. Layered after `build_env` and before each hook's
     /// own `env:` entries, so hook `env:` still wins on key conflicts.
     pub extra_env: Option<&'a [(String, String)]>,
@@ -236,6 +235,11 @@ fn run_hooks_inner(
         if let Some(ref envs) = expanded_env {
             effective_env.extend(envs.iter().cloned());
         }
+        let child_path = effective_env
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| std::ffi::OsString::from(v));
         let redacting_log = log.clone().with_env(effective_env);
         let safe_cmd = redacting_log.redact(&cmd_str);
 
@@ -246,8 +250,7 @@ fn run_hooks_inner(
             ));
         } else {
             log.verbose(&format!("running {} hook via `{}`", label, safe_cmd));
-            let mut command = Command::new("sh");
-            command.arg("-c").arg(&cmd_str);
+            let mut command = crate::tool_detect::shell_command(&cmd_str, child_path.as_deref());
             // Hooks inherit the host env so toolchain env vars (PATH, MSVC
             // INCLUDE/LIB, RUSTUP_HOME) flow through. Secret leakage is gated
             // by `redacting_log` on every line this function emits.

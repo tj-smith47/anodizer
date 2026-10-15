@@ -110,7 +110,7 @@ fn bind_failure_vars(
 
 /// `ANODIZER_*` env var → template var pairs exported to the hook process.
 /// The env channel carries the SAME values as the template variables but
-/// reaches the hook without passing through `sh -c` parsing — `.Error`
+/// reaches the hook without passing through the shell's parsing — `.Error`
 /// holds remote-controlled text (HTTP error bodies, git stderr), so
 /// interpolating it into the command string is a shell-injection vector,
 /// while an env var read (`"$ANODIZER_ERROR"`) is not.

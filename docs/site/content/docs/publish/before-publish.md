@@ -65,7 +65,7 @@ before_publish:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `cmd` | string | **required** | Command to execute under `sh -c`. Rendered through the template engine before execution. |
+| `cmd` | string | **required** | Command to execute through the host's shell (`sh -c`; `cmd.exe /c` on a Windows host without `sh`, see [hooks](/docs/general/hooks/)). Rendered through the template engine before execution. |
 | `dir` | string | project root | Working directory for the command. Template-rendered. |
 | `env` | list of `KEY=VALUE` | none | Additional environment variables for the hook. Template-rendered. The host environment is also inherited; per-hook values override inherited keys of the same name. |
 | `output` | bool | `false` | When `true`, stream stdout/stderr to anodizer's logger in real time. When `false`, output is captured and only printed if the hook fails (with secrets redacted). |

@@ -102,14 +102,16 @@ impl<'de> Deserialize<'de> for HooksConfig {
 pub struct StructuredHook {
     /// Command to run.
     ///
-    /// The entire string is interpreted by `sh -c`, so shell metacharacters
-    /// (`|`, `;`, `&&`, backticks, `$()`, redirects, globs) are honoured —
-    /// any templated values folded into `cmd` become part of the shell
-    /// command and are subject to word-splitting and metacharacter expansion.
-    /// Keep templated user-config values out of `cmd` when possible, or quote
-    /// them defensively (e.g. `'{{ Env.FOO }}'`). Hooks already run with
-    /// `env_clear()` plus an allow-list, so secrets in `$ENV` are not
-    /// inherited unless explicitly listed in `env`.
+    /// The entire string is run by the host's shell: `sh -c` on Linux and
+    /// macOS and on a Windows host with `sh` on `PATH` (Git for Windows,
+    /// MSYS2, Cygwin), and `cmd.exe /d /s /c` on a Windows host without
+    /// `sh`. Shell metacharacters (`|`, `;`, `&&`, backticks, `$()`,
+    /// redirects, globs) are honoured, so any templated values folded into
+    /// `cmd` become part of the shell command and are subject to
+    /// word-splitting and metacharacter expansion. Keep templated
+    /// user-config values out of `cmd` when possible, or quote them
+    /// defensively (e.g. `'{{ Env.FOO }}'`). A hook inherits the whole
+    /// process environment, with `env` layered on top.
     pub cmd: String,
     /// Working directory for the command (defaults to project root).
     pub dir: Option<String>,

@@ -322,6 +322,14 @@ shell code:
 - cmd: 'anodizer notify --raw "failed: $ANODIZER_ERROR"'
 ```
 
+On a Windows host without `sh`, hooks run through `cmd.exe`, which expands
+`%ANODIZER_ERROR%` before it parses the line, so that form is as unsafe as
+`{{ .Error }}`. Read the variable inside the program instead:
+
+```yaml,fragment
+- cmd: powershell -NoProfile -Command "anodizer notify --raw ('failed: ' + $env:ANODIZER_ERROR)"
+```
+
 Template interpolation remains fine for values anodizer controls
 (`{{ .Publisher }}`, `{{ .Version }}`, `{{ .Tag }}`, ...).
 

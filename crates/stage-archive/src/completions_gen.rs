@@ -28,7 +28,6 @@
 //! ```
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -262,8 +261,9 @@ pub(crate) fn clear_generate_vars(ctx: &mut Context) {
 }
 
 /// Mode A: render the `generate:` command (binding `{{ .Shell }}` /
-/// `{{ .Binary }}` / `{{ .ArtifactPath }}`), run it once via `sh -c`, and
-/// capture stdout into `staging/<file_name>`.
+/// `{{ .Binary }}` / `{{ .ArtifactPath }}`), run it once through the host's
+/// shell ([`anodizer_core::tool_detect::shell_command`]), and capture stdout
+/// into `staging/<file_name>`.
 fn run_generate(
     ctx: &mut Context,
     cmd_tmpl: &str,
@@ -317,9 +317,7 @@ fn run_generate(
     }
 
     log.status(&format!("generating {kind} via `{cmd}`"));
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(&cmd)
+    let output = anodizer_core::tool_detect::shell_command(&cmd, None)
         .output()
         .with_context(|| format!("{kind}: spawn generate command `{cmd}`"))?;
     if !output.status.success() {

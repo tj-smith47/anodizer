@@ -145,7 +145,22 @@ caller's single skip list does not have to vary by command.
   success), `$ANODIZER_VERSION`, `$ANODIZER_TAG` — and as template vars
   (`{{ .Success }}`, `{{ .Error }}`). `{{ .Success }}` is a real boolean, so
   `{% if Success %}` branches correctly
-- Each hook is executed via `sh -c "<command>"`
+- Each hook runs through the host's shell:
+
+  | Host | Shell |
+  |---|---|
+  | Linux, macOS | `sh -c "<command>"` |
+  | Windows with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin; GitHub's Windows runners have it) | `sh -c "<command>"` |
+  | Windows without `sh` | `cmd.exe /d /s /c "<command>"` |
+
+  The hook's own `env:` `PATH` is searched for `sh` first. On a Windows host
+  without `sh`, write the command for `cmd.exe`, or start PowerShell from it:
+
+  ```yaml
+  before:
+    hooks:
+      - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path dist/extra"
+  ```
 - A hook that leaves a background process running (`./sidecar.sh &`, a
   daemon it launches) does not hold the run: anodizer stops reading the
   hook's output 5 seconds after its shell exits, keeps the output read so

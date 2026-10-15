@@ -24,7 +24,6 @@
 //! `UPDATE_INFORMATION`) set on the process from config + context.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 
@@ -296,15 +295,14 @@ fn render_harvest_command(
     rendered.with_context(|| format!("appimage: render runtime_harvest command '{command_tmpl}'"))
 }
 
-/// Run the rendered harvest command once via `sh -c`, populating
+/// Run the rendered harvest command once through the host's shell
+/// ([`anodizer_core::tool_detect::shell_command`]), populating
 /// `harvest_dir` (created beforehand).
 fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLogger) -> Result<()> {
     std::fs::create_dir_all(harvest_dir)
         .with_context(|| format!("appimage: create harvest dir {}", harvest_dir.display()))?;
     log.status(&format!("harvesting AppImage runtime via `{cmd}`"));
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
+    let output = anodizer_core::tool_detect::shell_command(cmd, None)
         .output()
         .with_context(|| format!("appimage: spawn runtime_harvest command `{cmd}`"))?;
     if !output.status.success() {

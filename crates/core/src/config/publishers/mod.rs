@@ -248,7 +248,8 @@ pub struct PublishConfig {
     /// `ANODIZER_ROLLED_BACK`, `ANODIZER_RUN_REPORT`. A hook's own
     /// failure is logged as a warning and never changes the release outcome.
     ///
-    /// Security: the rendered `cmd` string is parsed by `sh -c`, and
+    /// Security: the rendered `cmd` string is parsed by the host's shell
+    /// (`sh -c`, or `cmd.exe` on a Windows host without `sh`), and
     /// `{{ .Error }}` carries untrusted remote text (HTTP error bodies, git
     /// stderr) — interpolating it into `cmd` lets crafted error content
     /// break quoting and execute. Read untrusted values from the env vars

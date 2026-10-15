@@ -355,8 +355,8 @@ pub struct AppImageExtra {
 pub struct RuntimeHarvest {
     /// Command template run once on the host to populate the harvest dir.
     /// `{{ .ArtifactPath }}` resolves to the host-native binary's path and
-    /// `{{ .HarvestDir }}` to the absolute harvest output directory. Run via
-    /// `sh -c`.
+    /// `{{ .HarvestDir }}` to the absolute harvest output directory. Run
+    /// through `sh -c`, or `cmd.exe` on a Windows host without `sh`.
     pub command: String,
     /// Directory (relative to the AppDir root) the harvested assets are
     /// bundled into. Also the AppDir-relative destination for the staged

@@ -472,18 +472,27 @@ fn test_failing_before_hook_stderr_is_printed_once_when_verbose() {
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
 
+    // A Windows host without `sh` runs hooks through `cmd.exe`, where the
+    // caret is the escape that cmd removes while it parses the line.
+    let hook = if anodizer_core::tool_detect::shell_name(None) == "cmd" {
+        "echo HOOKFAIL^TOKEN42 1>&2& exit 7"
+    } else {
+        "printf '%s%s\\n' HOOKFAIL TOKEN42 >&2; exit 7"
+    };
     create_config(
         tmp.path(),
-        r#"
+        &format!(
+            r#"
 project_name: test-project
 before:
   hooks:
-    - "printf '%s%s\n' HOOKFAIL TOKEN42 >&2; exit 7"
+    - "{hook}"
 crates:
   - name: test-project
     path: "."
-    tag_template: "v{{ .Version }}"
-"#,
+    tag_template: "v{{{{ .Version }}}}"
+"#
+        ),
     );
     // Commit the freshly-written config so the dirty-repo gate (which runs
     // before the before-hooks) does not abort first.
