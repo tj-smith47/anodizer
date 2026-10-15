@@ -158,13 +158,15 @@ fi
 
 # --- 4. Release/nightly mutex ----------------------------------------------
 # A group is compared by the name it renders to: `${{ github.repository }}`
-# and `format('…{0}…', github.repository)` are both written as <repo>.
+# and `format('…{0}…', github.repository)` are both written as <repo>. The
+# format form is read as the whole expression (`${{ format(…) }}`) or as the
+# fallback arm after `||`.
 render_group() {
     local g="$1" re_fmt re_var
-    re_fmt="format\('([^'{]*)\{0\}([^']*)',[[:space:]]*github\.repository\)[[:space:]]*\}\}$"
+    re_fmt="format\([[:space:]]*'([^'{]*)\{0\}([^']*)'[[:space:]]*,[[:space:]]*github\.repository[[:space:]]*\)[[:space:]]*\}\}$"
     re_var='^(.*)\$\{\{[[:space:]]*github\.repository[[:space:]]*\}\}(.*)$'
-    if [[ "$g" =~ \|\|[[:space:]]*$re_fmt ]]; then
-        printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    if [[ "$g" =~ (\$\{\{|\|\|)[[:space:]]*$re_fmt ]]; then
+        printf '%s<repo>%s' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
     elif [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     else
@@ -178,10 +180,17 @@ ngt_shared=$(render_group "$ngt_grp")
 if [[ "$rel_shared" != "$ngt_shared" ]]; then
     fail "mutex drift: release concurrency group [${rel_grp}] falls back to [${rel_shared}], nightly [${ngt_grp}] renders [${ngt_shared}] — the serialization stops locking."
 fi
-case "$rel_grp" in
-    *"startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')"*"github.run_id"*"||"*) ;;
-    *) fail "bump-commit displacement: release concurrency group [${rel_grp}] puts the run on the version-bump commit in the shared group. That run waits there as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red. Send it to a group of its own keyed on github.run_id." ;;
-esac
+# The whole group is matched from `${{` to `}}`, so a `!` before startsWith,
+# or the two arms swapped, is reported; spacing between tokens is free.
+sp='[[:space:]]*'
+q="'"
+fmt_arm() { printf 'format\\(%s%s[^%s]*\\{0\\}[^%s]*%s%s,%s%s\\)' "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1"; }
+bump_re='^\$\{\{'"$sp"'startsWith\('"$sp"'github\.event\.workflow_run\.head_commit\.message'"$sp,$sp$q"'chore\(release\): bump'"$q$sp"'\)'
+bump_re+="$sp&&$sp$(fmt_arm 'github\.run_id'"$sp")"
+bump_re+="$sp"'\|\|'"$sp$(fmt_arm 'github\.repository'"$sp")$sp"'\}\}$'
+if [[ ! "$rel_grp" =~ $bump_re ]]; then
+    fail "bump-commit displacement: release concurrency group [${rel_grp}] puts the run on the version-bump commit in the shared group. That run waits there as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red. Send it to a group of its own keyed on github.run_id."
+fi
 rel_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$REL")
 ngt_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$NIGHTLY")
 if [[ "$rel_cip" != "false" || "$ngt_cip" != "false" ]]; then

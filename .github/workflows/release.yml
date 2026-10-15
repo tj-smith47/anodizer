@@ -448,4 +448,4 @@ jobs:
     permissions: {}
     steps:
       - name: Report that there is nothing to release
-        run: echo "This commit is anodizer's own version bump; the release that pushed it already published, so there is nothing to release."
+        run: echo "This commit is anodizer's own version bump, pushed by the release in progress; there is nothing to release for it."

@@ -2805,6 +2805,43 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         "a release group without the bump-commit branch must be reported:\n{output}"
     );
     assert!(!output.contains("mutex drift"), "{output}");
+
+    let bump = "${{ startsWith(";
+    assert!(text.contains(bump), "release.yml no longer spells {bump}");
+    std::fs::write(&release, text.replacen(bump, "${{ !startsWith(", 1)).unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 1, "{output}");
+    assert!(
+        output.contains("bump-commit displacement"),
+        "an inverted bump-commit condition must be reported:\n{output}"
+    );
+    assert!(!output.contains("mutex drift"), "{output}");
+
+    // A line break after each comma and spaces inside the parentheses: a
+    // literal block keeps the newlines in the rendered group.
+    let reflowed = format!(
+        "{}  group: |-\n    ${{{{ startsWith( github.event.workflow_run.head_commit.message,\n      'chore(release): bump' )\n    &&  format( 'release-bump-{{0}}',\n      github.run_id ) ||\n    format( 'release-{{0}}',\n      github.repository ) }}}}\n{}",
+        &text[..start],
+        &text[end..]
+    );
+    std::fs::write(&release, reflowed).unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 0, "a reflowed release group must pass:\n{output}");
+    std::fs::write(&release, &text).unwrap();
+
+    std::fs::write(
+        &nightly,
+        original_nightly.replace(
+            shared,
+            "group: ${{ format('release-{0}', github.repository) }}",
+        ),
+    )
+    .unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(
+        code, 0,
+        "a nightly group spelled with format renders the same name:\n{output}"
+    );
 }
 
 /// `.gitignore` ignores `.claude/scripts/*` and re-includes scripts one by
