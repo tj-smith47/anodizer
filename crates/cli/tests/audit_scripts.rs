@@ -1982,7 +1982,7 @@ fn rustdoc_gate_is_wired_into_gate_and_ci_never_commit() {
     }
     assert_eq!(
         commit_path.len(),
-        32,
+        33,
         "the set of tasks `task commit` reaches changed; re-check that none of them runs the rustdoc gate and update the count: {commit_path:?}"
     );
 
@@ -2108,11 +2108,6 @@ const COMMAND_WRAPPERS: &[&str] = &[
     "command", "exec", "env", "xargs", "nice", "time", "sudo", "busybox", "toybox",
 ];
 
-/// Reserved words that introduce a command and are not one themselves.
-const RESERVED_WORDS: &[&str] = &[
-    "if", "then", "elif", "else", "while", "until", "do", "coproc", "{", "}", "!",
-];
-
 /// Builtins that answer whether a program EXISTS. The word after one is the
 /// name being asked about; nothing runs it.
 const PROBES: &[&str] = &["type", "hash", "which"];
@@ -2124,9 +2119,129 @@ const EXEC_OPTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
 /// Every basename that runs an awk program.
 const AWK_NAMES: &[&str] = &["awk", "gawk", "mawk", "nawk"];
 
-/// The last `/`-separated component of `word`.
-fn basename(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+/// The shfmt release whose syntax tree the runner check reads. The CI test and
+/// coverage jobs install this release through setup-rust's `shfmt` input.
+const SHFMT_VERSION: &str = "v3.14.1";
+
+/// Whether shfmt `SHFMT_VERSION` is on `PATH`. Under `CI` a missing or other
+/// release fails the test, so the CI shards cannot pass without the check
+/// running; elsewhere the test skips with the same message.
+fn shfmt_available() -> bool {
+    let found = Command::new("shfmt")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if found.as_deref() == Some(SHFMT_VERSION) {
+        return true;
+    }
+    let message = format!(
+        "shfmt {SHFMT_VERSION} not on PATH (found {}); install it from \
+         https://github.com/mvdan/sh/releases/tag/{SHFMT_VERSION}",
+        found.as_deref().unwrap_or("none")
+    );
+    assert!(std::env::var_os("CI").is_none(), "{message}");
+    eprintln!("{message}; skipping");
+    false
+}
+
+/// shfmt's syntax tree of the bash script `body`, or shfmt's message when it
+/// cannot parse it.
+fn shell_tree(body: &str) -> Result<serde_json::Value, String> {
+    use std::io::Write as _;
+    let mut child = Command::new("shfmt")
+        .args(["-ln", "bash", "--to-json"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawning shfmt");
+    child
+        .stdin
+        .take()
+        .expect("shfmt stdin")
+        .write_all(body.as_bytes())
+        .expect("writing the script to shfmt");
+    let out = child.wait_with_output().expect("waiting for shfmt");
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("shfmt's JSON: {e}"))
+}
+
+/// The source text a node spans.
+fn source<'a>(body: &'a str, node: &serde_json::Value) -> &'a str {
+    let at = |key: &str| node[key]["Offset"].as_u64().unwrap_or(0) as usize;
+    body.get(at("Pos")..at("End")).unwrap_or("")
+}
+
+/// The text a word always has, or `None` when an expansion decides it.
+/// Quoting is read through, so `'awk'` and `"awk"` are `awk`.
+fn static_word(word: &serde_json::Value) -> Option<String> {
+    let mut text = String::new();
+    for part in word["Parts"].as_array()? {
+        match part["Type"].as_str()? {
+            "Lit" | "SglQuoted" => text.push_str(part["Value"].as_str()?),
+            "DblQuoted" => text.push_str(&static_word(part)?),
+            _ => return None,
+        }
+    }
+    Some(text)
+}
+
+/// Why the command line `words` (a call's words from its command position on)
+/// may not stand in an `audit-*.sh`, or `None`. `VAR=value` words, options and
+/// their numeric arguments and the wrappers above are peeled off first, so
+/// `exec /usr/bin/gawk -f x` answers for `gawk`. `eval` and a command word an
+/// expansion decides are refused outright: an audit script has no business
+/// with either, and both put a program the check cannot read into command
+/// position.
+fn forbidden_words(body: &str, words: &[serde_json::Value], substituted: bool) -> Option<String> {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        let shown = source(body, word);
+        let Some(text) = static_word(word) else {
+            return Some(format!("a variable in command position (`{shown}`)"));
+        };
+        let text = text.trim_start_matches('\\');
+        let base = text.rsplit('/').next().unwrap_or(text);
+        let next = words.get(i + 1).and_then(static_word);
+        if PROBES.contains(&base)
+            || (base == "command" && matches!(next.as_deref(), Some("-v" | "-V")))
+        {
+            return None;
+        }
+        if text.is_empty()
+            || text.starts_with('-')
+            || text.chars().all(|c| c.is_ascii_digit())
+            || is_assignment(text)
+            || COMMAND_WRAPPERS.contains(&base)
+        {
+            i += 1;
+            continue;
+        }
+        if base == "eval" {
+            return Some("eval".to_string());
+        }
+        if AWK_NAMES.contains(&base) {
+            return Some(format!("awk invoked directly (`{shown}`)"));
+        }
+        if substituted && base == "grep" {
+            return Some(format!("a collection outside collect_files (`{shown}`)"));
+        }
+        if base == "find" {
+            // `find … -exec awk … {} +` runs awk as surely as a pipeline does.
+            return words.iter().enumerate().skip(i + 1).find_map(|(at, w)| {
+                let opens = static_word(w).is_some_and(|t| EXEC_OPTIONS.contains(&t.as_str()));
+                opens
+                    .then(|| forbidden_words(body, &words[at + 1..], substituted))
+                    .flatten()
+            });
+        }
+        return None;
+    }
+    None
 }
 
 /// Whether `word` is a `VAR=value` assignment, which precedes a command.
@@ -2141,462 +2256,105 @@ fn is_assignment(word: &str) -> bool {
     }
 }
 
-/// Whether `word` is a redirection (`2>/dev/null`, `&>`, `>>`, `<<<`) and, if
-/// so, whether its target is attached to it. A redirection precedes the
-/// command word exactly as an option does; a detached target is the word after.
-fn redirection(word: &str) -> Option<bool> {
-    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
-    let rest = rest.strip_prefix('&').unwrap_or(rest);
-    let target = rest.trim_start_matches(['<', '>', '&']);
-    (target.len() < rest.len()).then_some(!target.is_empty())
-}
-
-/// The command word `segment` starts, as `(word, basename)`. A leading `\`,
-/// `VAR=value` assignments, redirections, option words and their numeric
-/// arguments, reserved words and the wrappers above are peeled off first, so
-/// `exec /usr/bin/gawk -f x` answers `("/usr/bin/gawk", "gawk")` and
-/// `${AWK} -f x` answers itself twice. `None` when the segment runs nothing —
-/// it starts no command, or it only asks whether a program exists.
-fn command_word(segment: &str) -> Option<(&str, &str)> {
-    let words: Vec<&str> = segment.split_whitespace().collect();
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i].trim_start_matches('\\');
-        let base = basename(word);
-        if base == "command" && matches!(words.get(i + 1), Some(&"-v" | &"-V")) {
-            return None;
-        }
-        if PROBES.contains(&base) {
-            return None;
-        }
-        if let Some(target_attached) = redirection(word) {
-            i += if target_attached { 1 } else { 2 };
-            continue;
-        }
-        if base == "case" {
-            // Every command position inside a `case` opens after a `)` pattern,
-            // which the trailing-`)` rule below peels; the `case <subject> in`
-            // header runs nothing itself. On one line the header is not its own
-            // segment, so it has to be peeled here or the `case` word answers.
-            i += words[i..]
-                .iter()
-                .position(|w| *w == "in")
-                .map_or(words.len(), |p| p + 1);
-            continue;
-        }
-        if word.is_empty()
-            || word.starts_with('-')
-            || word.chars().all(|c| c.is_ascii_digit())
-            || RESERVED_WORDS.contains(&word)
-            || is_assignment(word)
-            || COMMAND_WRAPPERS.contains(&base)
-            // A `case` branch's pattern. An unmatched `)` reaches a segment
-            // only there: everywhere else it closes a context and separates.
-            || word.ends_with(')')
-        {
-            i += 1;
-            continue;
-        }
-        return Some((word, base));
+/// The command word of the first command `stmt` runs, through `{ … }` and
+/// `( … )`, so `x || { true; }` is read as `x || true`.
+fn leading_command(stmt: &serde_json::Value) -> Option<String> {
+    let cmd = &stmt["Cmd"];
+    match cmd["Type"].as_str()? {
+        "CallExpr" => static_word(&cmd["Args"][0]),
+        "Block" | "Subshell" => leading_command(cmd["Stmts"].get(0)?),
+        _ => None,
     }
-    None
 }
 
-/// One command position: where it starts, its text, and the two facts about
-/// what preceded it that the classifier needs.
-struct Segment {
-    line: usize,
-    text: String,
-    /// Inside a `$(…)`, `<(…)` or `>(…)`. A collection run from there feeds a
-    /// verdict without the shared collector's status handling.
+/// Every reason, with its line, a command in the syntax tree `node` may not
+/// stand in an `audit-*.sh`. `substituted`: inside a `$(…)`, `<(…)`, `>(…)` or
+/// backtick substitution, where a collection feeds a verdict without the
+/// shared collector's status handling. `backquoted`: inside a backtick
+/// substitution, where shfmt leaves a substitution nested one level further as
+/// text holding a backtick.
+fn forbidden_in(
+    body: &str,
+    node: &serde_json::Value,
     substituted: bool,
-    /// Reached through `||`, so a `true` here swallows the failure before it.
-    after_or: bool,
+    backquoted: bool,
+    found: &mut Vec<(u64, String)>,
+) {
+    let line = || node["Pos"]["Line"].as_u64().unwrap_or(0);
+    match node {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                forbidden_in(body, item, substituted, backquoted, found);
+            }
+            return;
+        }
+        serde_json::Value::Object(_) => {}
+        _ => return,
+    }
+    let (mut substituted, mut backquoted) = (substituted, backquoted);
+    match node["Type"].as_str().unwrap_or("") {
+        "CallExpr" => {
+            if let Some(why) = forbidden_words(
+                body,
+                node["Args"].as_array().map_or(&[][..], Vec::as_slice),
+                substituted,
+            ) {
+                found.push((line(), why));
+            }
+        }
+        // A `true` after `||` swallows the failure before it.
+        "BinaryCmd" if node["Op"] == "||" => {
+            if leading_command(&node["Y"]).is_some_and(|w| w.rsplit('/').next() == Some("true")) {
+                found.push((
+                    node["Y"]["Pos"]["Line"].as_u64().unwrap_or(0),
+                    "a swallowed failure (`|| true`)".to_string(),
+                ));
+            }
+        }
+        "CmdSubst" | "ProcSubst" => {
+            substituted = true;
+            backquoted |= node["Backquotes"] == true;
+        }
+        "Lit" if backquoted && node["Value"].as_str().is_some_and(|v| v.contains('`')) => {
+            found.push((
+                line(),
+                format!(
+                    "a backtick substitution nested past what shfmt reads (`{}`)",
+                    source(body, node)
+                ),
+            ));
+        }
+        _ => {}
+    }
+    if let serde_json::Value::Object(fields) = node {
+        for (key, child) in fields {
+            if !matches!(key.as_str(), "Pos" | "End") {
+                forbidden_in(body, child, substituted, backquoted, found);
+            }
+        }
+    }
 }
 
-/// Why the command `segment` starts may not stand in an `audit-*.sh`, or
-/// `None`. `eval` and a command word that is a variable expansion are refused
-/// outright: an audit script has no business with either, and both put a
-/// program the check cannot read into command position.
-fn forbidden_word(segment: &Segment) -> Option<String> {
-    let mut rest = segment.text.as_str();
-    // `find … -exec awk … {} +` runs awk as surely as a pipeline does — but
-    // only inside a `find` command line. Quoting is erased when a segment is
-    // built, so anywhere else the same word is a pattern or a literal argument
-    // (`grep -rn -- '-exec awk' …` names one, it does not run one).
-    let in_find = command_word(rest).is_some_and(|(_, base)| base == "find");
-    loop {
-        if let Some(why) = forbidden_at(rest, segment) {
-            return Some(why);
-        }
-        if !in_find {
-            return None;
-        }
-        let mut words = rest.split_whitespace();
-        let opened = words.find(|w| EXEC_OPTIONS.contains(w))?;
-        let offset = rest.find(opened)? + opened.len();
-        rest = &rest[offset..];
+/// Every reason, with its line, a command in the bash script `body` may not
+/// stand in an `audit-*.sh`. A script shfmt cannot parse is one reason at
+/// line 0 carrying shfmt's message: a script the check cannot read is not a
+/// clean one.
+fn forbidden_commands(body: &str) -> Vec<(u64, String)> {
+    let mut found = Vec::new();
+    match shell_tree(body) {
+        Ok(tree) => forbidden_in(body, &tree, false, false, &mut found),
+        Err(message) => found.push((0, format!("shfmt cannot parse it: {message}"))),
     }
-}
-
-/// The classifier one command position at a time.
-fn forbidden_at(text: &str, segment: &Segment) -> Option<String> {
-    let (word, base) = command_word(text)?;
-    if word.starts_with('$') && word.len() > 1 {
-        return Some(format!("a variable in command position (`{word}`)"));
-    }
-    if base == "eval" {
-        return Some("eval".to_string());
-    }
-    if AWK_NAMES.contains(&base) {
-        return Some(format!("awk invoked directly (`{word}`)"));
-    }
-    if segment.after_or && base == "true" {
-        return Some("a swallowed failure (`|| true`)".to_string());
-    }
-    if segment.substituted && base == "grep" {
-        return Some(format!("a collection outside collect_files (`{word}`)"));
-    }
-    None
+    found.sort();
+    found
 }
 
 /// The first reason any command in `body` may not stand in an `audit-*.sh`.
 fn forbidden_command(body: &str) -> Option<String> {
-    command_segments(body).iter().find_map(forbidden_word)
-}
-
-/// Accumulates one command position at a time.
-#[derive(Default)]
-struct SegmentSink {
-    segments: Vec<Segment>,
-    current: String,
-    /// Any of the segment being accumulated was the interior of a `[[ … ]]`
-    /// test, which is not a command list.
-    test_expr: bool,
-    after_or: bool,
-    /// The enclosing segment of each open `$(…)`, `<(…)`, `>(…)` or backtick
-    /// substitution: its text,
-    /// `test_expr`, `after_or` and whether it was inside a `[[ … ]]`.
-    enclosing: Vec<(String, bool, bool, bool)>,
-}
-
-impl SegmentSink {
-    /// Close the segment at `line` and open the next one.
-    fn take(&mut self, line: usize, substituted: bool, next_after_or: bool) {
-        let text = std::mem::take(&mut self.current);
-        if !self.test_expr {
-            self.segments.push(Segment {
-                line,
-                text,
-                substituted,
-                after_or: self.after_or,
-            });
-        }
-        self.test_expr = false;
-        self.after_or = next_after_or;
-    }
-
-    /// Set the enclosing segment aside while a substitution opens a command
-    /// position of its own.
-    fn open_substitution(&mut self, in_test_expr: bool) {
-        let text = std::mem::take(&mut self.current);
-        self.enclosing
-            .push((text, self.test_expr, self.after_or, in_test_expr));
-        self.test_expr = false;
-        self.after_or = false;
-    }
-
-    /// Close the substitution's segment at `line` and resume the enclosing
-    /// one, so `x="$(f)$y"` stays one word and `$y` is no command. Returns
-    /// whether the enclosing segment was inside a `[[ … ]]`.
-    fn close_substitution(&mut self, line: usize) -> bool {
-        self.take(line, true, false);
-        let (text, test_expr, after_or, in_test_expr) = self.enclosing.pop().unwrap_or_default();
-        self.current = text;
-        self.test_expr = test_expr;
-        self.after_or = after_or;
-        in_test_expr
-    }
-}
-
-/// Every command position in `body`. A command starts at a line, or after an
-/// unquoted `|`, `;` or `&`, a subshell's `(`, or the opening of a `$(`,
-/// `<(`, `>(` or backtick substitution, inside double quotes too, so
-/// `x="$(gawk …)"`, ``x="`awk …`"``, `… | mawk …`, `mapfile -t f < <(awk …)`
-/// and `exec awk …` all start one. The `)` or backtick closing a substitution
-/// goes back to the command around it, so `x="$(f)$y"` is one word. A line
-/// break inside a substitution or a subshell ends a command as it does
-/// outside one. Quoted text separates nothing. What is NOT a command never
-/// reaches the classifier: a heredoc body (an awk program is full of `$0`), a
-/// comment, `((…))` and `$((…))` arithmetic (a substitution inside it is
-/// still read), the words of an `arr=(…)` assignment, and the interior of a
-/// `[[ … ]]` test, whose `||` joins conditions. A `$((` with no `))` on its
-/// line is `$( (`, a substitution running a subshell, as bash reads it. A
-/// `\`` inside a backtick substitution opens a nested one. A `\`-continued
-/// line carries its command word forward.
-fn command_segments(body: &str) -> Vec<Segment> {
-    #[derive(PartialEq)]
-    enum Quote {
-        Bare,
-        Single,
-        Double,
-        /// The interior of a backtick substitution, a command context closed
-        /// by the next backtick, or by the next `\``` when it was opened by
-        /// one inside another backtick substitution (`nested`).
-        Backtick {
-            nested: bool,
-        },
-        /// The interior of `((…))` or `$((…))`, holding `depth` open
-        /// parentheses of its own. Nothing in it is a command, but a `$(…)`
-        /// or a backtick substitution in it runs one.
-        Arithmetic {
-            depth: usize,
-        },
-        /// The words of an array assignment, `arr=(…)`, which run across
-        /// lines and are no commands.
-        Array,
-    }
-
-    let mut sink = SegmentSink::default();
-    let mut stack = vec![Quote::Bare];
-    // Aligned with `stack`: whether each open context is a substitution.
-    let mut substituted = vec![false];
-    let mut heredoc: Option<String> = None;
-    let mut continued;
-    let mut in_test_expr = false;
-
-    for (index, line) in body.lines().enumerate() {
-        if let Some(delimiter) = &heredoc {
-            if line.trim() == delimiter.as_str() {
-                heredoc = None;
-            }
-            continue;
-        }
-        continued = false;
-        let chars: Vec<char> = line.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            let inside = substituted.iter().any(|&s| s);
-            if stack.last() == Some(&Quote::Single) {
-                // A quoted word still contributes its characters: `'awk' -f x`
-                // runs awk exactly as `awk -f x` does.
-                if c == '\'' {
-                    stack.pop();
-                    substituted.pop();
-                } else {
-                    sink.current.push(c);
-                }
-                i += 1;
-                continue;
-            }
-            if let Some(Quote::Arithmetic { depth }) = stack.last_mut() {
-                let opens_substitution = (c == '$' && chars.get(i + 1) == Some(&'(')) || c == '`';
-                if !opens_substitution {
-                    match c {
-                        '(' => *depth += 1,
-                        ')' if *depth > 0 => *depth -= 1,
-                        ')' if chars.get(i + 1) == Some(&')') => {
-                            stack.pop();
-                            substituted.pop();
-                            i += 1;
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                    continue;
-                }
-            }
-            sink.test_expr |= in_test_expr;
-            let double = stack.last() == Some(&Quote::Double);
-            let backtick = stack.last() == Some(&Quote::Backtick { nested: false });
-            if c == '\\' && chars.get(i + 1) == Some(&'`') && backtick {
-                // Inside a backtick substitution, `\`` opens one more.
-                stack.push(Quote::Backtick { nested: true });
-                substituted.push(true);
-                sink.open_substitution(in_test_expr);
-                in_test_expr = false;
-                i += 2;
-            } else if c == '\\'
-                && chars.get(i + 1) == Some(&'`')
-                && stack.last() == Some(&Quote::Backtick { nested: true })
-            {
-                stack.pop();
-                substituted.pop();
-                in_test_expr = sink.close_substitution(index + 1);
-                i += 2;
-            } else if c == '\\' {
-                match chars.get(i + 1) {
-                    Some(&escaped) => sink.current.push(escaped),
-                    None => continued = true,
-                }
-                i += 2;
-            } else if c == '"' {
-                if double {
-                    stack.pop();
-                    substituted.pop();
-                } else {
-                    stack.push(Quote::Double);
-                    substituted.push(false);
-                }
-                i += 1;
-            } else if c == '$'
-                && chars.get(i + 1) == Some(&'(')
-                && chars.get(i + 2) == Some(&'(')
-                && arithmetic_closes(&chars, i + 1)
-            {
-                // `$((…))` is arithmetic, part of the word around it. With no
-                // `))` to close it on the line, bash reads `$( (…` instead: a
-                // substitution whose command is a subshell.
-                stack.push(Quote::Arithmetic { depth: 0 });
-                substituted.push(false);
-                i += 3;
-            } else if c == '`' {
-                // A backtick opens a substitution, inside double quotes too,
-                // and the next one closes it.
-                if backtick {
-                    stack.pop();
-                    substituted.pop();
-                    in_test_expr = sink.close_substitution(index + 1);
-                } else {
-                    stack.push(Quote::Backtick { nested: false });
-                    substituted.push(true);
-                    sink.open_substitution(in_test_expr);
-                    in_test_expr = false;
-                }
-                i += 1;
-            } else if c == '$' && chars.get(i + 1) == Some(&'(') {
-                // Command substitution opens a command position even inside a
-                // double-quoted word.
-                stack.push(Quote::Bare);
-                substituted.push(true);
-                sink.open_substitution(in_test_expr);
-                in_test_expr = false;
-                i += 2;
-            } else if !double && matches!(c, '<' | '>') && chars.get(i + 1) == Some(&'(') {
-                stack.push(Quote::Bare);
-                substituted.push(true);
-                sink.open_substitution(in_test_expr);
-                in_test_expr = false;
-                i += 2;
-            } else if double {
-                sink.current.push(c);
-                i += 1;
-            } else if c == '\'' {
-                stack.push(Quote::Single);
-                substituted.push(false);
-                i += 1;
-            } else if c == '#' && (i == 0 || chars[i - 1].is_whitespace()) {
-                break;
-            } else if c == '(' && chars.get(i + 1) == Some(&'(') && arithmetic_closes(&chars, i) {
-                stack.push(Quote::Arithmetic { depth: 0 });
-                substituted.push(false);
-                sink.current.clear();
-                i += 2;
-            } else if c == '(' && sink.current.ends_with('=') {
-                // `arr=(…)` and `arr+=(…)`: words, across lines too.
-                stack.push(Quote::Array);
-                substituted.push(false);
-                sink.current.push(c);
-                i += 1;
-            } else if c == ')' && stack.last() == Some(&Quote::Array) {
-                stack.pop();
-                substituted.pop();
-                sink.current.push(c);
-                i += 1;
-            } else if c == '(' && sink.current.trim().is_empty() {
-                // A subshell. The `(` of `arr+=(…)` or a `case` pattern is no subshell:
-                // only at a command position is the parenthesis itself one.
-                stack.push(Quote::Bare);
-                substituted.push(false);
-                sink.take(index + 1, inside, false);
-                i += 1;
-            } else if c == ')' && stack.len() > 1 && stack.last() == Some(&Quote::Bare) {
-                stack.pop();
-                if substituted.pop() == Some(true) {
-                    in_test_expr = sink.close_substitution(index + 1);
-                } else {
-                    sink.take(index + 1, inside, false);
-                }
-                i += 1;
-            } else if matches!(c, '|' | '&') && chars.get(i + 1) == Some(&c) {
-                sink.take(index + 1, inside, c == '|');
-                i += 2;
-            } else if matches!(c, '|' | ';' | '&') {
-                sink.take(index + 1, inside, false);
-                i += 1;
-            } else {
-                sink.current.push(c);
-                if c == '[' && sink.current.ends_with("[[") {
-                    in_test_expr = true;
-                } else if c == ']' && sink.current.ends_with("]]") {
-                    in_test_expr = false;
-                }
-                i += 1;
-            }
-        }
-        // A newline ends a command in a command context (the top level, a
-        // substitution or a subshell) outside a `\` continuation; inside
-        // quotes the next line is more of the same word.
-        if !continued && matches!(stack.last(), Some(Quote::Bare | Quote::Backtick { .. })) {
-            let inside = substituted.iter().any(|&s| s);
-            // A line ending on `||` leaves nothing between it and the newline,
-            // so the link to the next command survives the line break.
-            let carry = sink.current.trim().is_empty() && sink.after_or;
-            sink.take(index + 1, inside, carry);
-            in_test_expr = false;
-        }
-        heredoc = heredoc_delimiter(line).map(str::to_string);
-    }
-    sink.segments
-}
-
-/// Whether the `((` at `open` is closed by a `))` on the same line, counting
-/// the parentheses opened in between. A lone `)` at its own level first means
-/// the `((` was two parentheses, a subshell's or a substitution's.
-fn arithmetic_closes(chars: &[char], open: usize) -> bool {
-    let mut depth = 0usize;
-    let mut i = open + 2;
-    while i < chars.len() {
-        match chars[i] {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            ')' => return chars.get(i + 1) == Some(&')'),
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
-/// The delimiter of the heredoc `line` opens, if it opens one. `<<<` is a
-/// here-string and carries no delimiter.
-fn heredoc_delimiter(line: &str) -> Option<&str> {
-    let mut rest = line;
-    while let Some(start) = rest.find("<<") {
-        let after = &rest[start + 2..];
-        if let Some(here_string) = after.strip_prefix('<') {
-            rest = here_string;
-            continue;
-        }
-        let after = after.strip_prefix('-').unwrap_or(after).trim_start();
-        let (quote, word) = match after.chars().next() {
-            Some(q @ ('\'' | '"')) => (Some(q), &after[1..]),
-            _ => (None, after),
-        };
-        let end = match quote {
-            Some(q) => word.find(q),
-            None => Some(
-                word.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(word.len()),
-            ),
-        };
-        match end {
-            Some(0) | None => rest = after,
-            Some(end) => return Some(&word[..end]),
-        }
-    }
-    None
+    forbidden_commands(body)
+        .into_iter()
+        .next()
+        .map(|(_, why)| why)
 }
 
 /// A scan that could not run must not read as a clean scan, and two shared
@@ -2606,24 +2364,30 @@ fn heredoc_delimiter(line: &str) -> Option<&str> {
 /// `var="$(awk …)"` under `set -e` instead exits 1 — the repo's
 /// "violations found" code — with an empty findings block, and a
 /// `grep … 2>/dev/null || true` collection hands the scanner an empty file
-/// list, so a grep that never ran reads as a clean tree. The check is textual
-/// so a script added tomorrow with either shape is caught before
-/// it ever runs.
+/// list, so a grep that never ran reads as a clean tree. The check reads
+/// shfmt's syntax tree of each script, so a script added tomorrow with either
+/// shape is caught before it ever runs, wherever in the script the command
+/// sits.
 #[test]
 fn every_awk_invocation_goes_through_the_shared_runner() {
+    let setup = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".github/actions/setup-rust/action.yml");
+    let setup = std::fs::read_to_string(setup).expect("setup-rust action");
+    assert!(
+        setup.contains(&format!("version={SHFMT_VERSION}\n")),
+        "setup-rust's `shfmt` input must install {SHFMT_VERSION}, the release this check reads"
+    );
+    if !shfmt_available() {
+        return;
+    }
     let mut forbidden = Vec::new();
     let mut scanners = 0usize;
     for script in audit_scripts() {
         let name = script.file_name().expect("file name").to_string_lossy();
         let body = std::fs::read_to_string(&script).expect("script body");
-        for segment in command_segments(&body) {
-            if let Some(why) = forbidden_word(&segment) {
-                forbidden.push(format!(
-                    "{name}:{}: {why}: {}",
-                    segment.line,
-                    segment.text.trim()
-                ));
-            }
+        for (line, why) in forbidden_commands(&body) {
+            forbidden.push(format!("{name}:{line}: {why}"));
         }
         if body.contains("run_scanner ") || body.contains("collect_files ") {
             scanners += 1;
@@ -2705,13 +2469,18 @@ fn logical_lines(body: &str) -> Vec<(usize, String)> {
     joined
 }
 
-/// The spellings the runner check has to recognise. Each ran awk while the
-/// check matched only the literal first word `awk`, so each is named here and
-/// none is left to a reading of `command_word`. The allowed column is the
-/// other half of the same rule: an `awk` in prose, a `.awk` path handed to
-/// `run_scanner`, and a `grep`/`sed` command line stay legal.
+/// The spellings the runner check has to recognise: an awk, a `|| true`, a
+/// collection in a substitution, `eval` or an expanded command word anywhere
+/// bash runs a command, in a substitution inside arithmetic, a heredoc's
+/// neighbour line, a function whose body is a subshell or a nested backtick
+/// substitution. The allowed column is the other half of the same rule: an
+/// `awk` in prose, a `.awk` path handed to `run_scanner`, a `grep`/`sed`
+/// command line and text that is no command stay legal.
 #[test]
 fn the_runner_check_recognises_every_awk_spelling() {
+    if !shfmt_available() {
+        return;
+    }
     for line in [
         "awk -f prog.awk file",
         "gawk -f prog.awk file",
@@ -2768,12 +2537,39 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "n=\"$(( $(awk -f p f) + 1 ))\"",
         "(( $(awk -f p f) > 0 ))",
         "n=$(( `awk -f p f` + 1 ))",
-        "x=$((cd d; awk -f p f) )",
         "x=`echo \\`awk -f p f\\``",
+        // A `<<` that opens no heredoc: a shift in arithmetic, quoted text.
+        "x=$(( x << 2 ))\nawk -f p f",
+        "(( x << 2 ))\nawk -f p f",
+        "echo \"a << b\"\nawk -f p f",
+        // A nested backtick inside double quotes, and one three levels deep.
+        "x=`echo \"\\`awk -f p f\\`\"`",
+        "x=`echo \\`echo \\\\\\`awk -f p f\\\\\\`\\``",
+        // A function whose body is a subshell.
+        "f() ( awk -f p f )",
+        "f() { awk -f p f; }",
+        "x || { true; }",
     ] {
+        let why = forbidden_command(line);
         assert!(
-            forbidden_command(line).is_some(),
-            "the runner check must reject: {line}"
+            why.as_ref()
+                .is_some_and(|w| !w.starts_with("shfmt cannot parse")),
+            "the runner check must reject {line}, got {why:?}"
+        );
+    }
+
+    // `$((` opening `$( (…) …)`, a substitution running a subshell: bash runs
+    // the awk, shfmt reads arithmetic and refuses the line, and a script the
+    // check cannot read is reported.
+    for line in [
+        "x=$((cd d; awk -f p f) )",
+        "x=$((cd d; echo \"))\"); awk -f p f)",
+    ] {
+        let why = forbidden_command(line);
+        assert!(
+            why.as_ref()
+                .is_some_and(|w| w.starts_with("shfmt cannot parse it: 1:")),
+            "{line} must be reported with shfmt's message, got {why:?}"
         );
     }
 
@@ -2783,7 +2579,7 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "collect_files FILES -rlE --include='*.rs' -- 'x' crates",
         "grep -qE -- \"task: ${target}\" <<< \"$combined\"",
         "LIB_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)/lib\"",
-        "done <<< \"$mod_decls\"",
+        "while read -r l; do :; done <<< \"$mod_decls\"",
         "command -v awk > /dev/null 2>&1",
         "type gawk",
         "hash mawk 2>/dev/null",
@@ -2808,6 +2604,9 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "arr=(\n  \"$a\"\n)",
         "arr+=(\n  \"$a\"\n  \"$(dirname f)\"\n)",
         "x=`echo \\`dirname f\\``$y",
+        // Arithmetic across lines.
+        "n=$((\n  $n * 2\n))",
+        "cat <<'AWK'\n{ print $0 }\nAWK",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -3126,6 +2925,8 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         // fallback opens after it.
         format!("${{{{ {condition} && {bump_arm}) || ({fallback} }}}}"),
         format!("${{{{ ({condition} && {bump_arm})) || ({fallback}) }}}}"),
+        // A parenthesised condition in front of the same fallback-inside-the-
+        // bump-arm shape as the first case.
         format!("${{{{ ({condition}) && ({arms}) }}}}"),
     ] {
         let (code, output) = with_release_group(&group);
@@ -3135,6 +2936,29 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
             "{group}:\n{output}"
         );
         assert!(!output.contains("mutex drift"), "{group}:\n{output}");
+    }
+
+    // A bump literal holding `$`, `}}` or `{{`, which GitHub's format reads as
+    // text or as an escaped brace, leaves the fallback readable. The bump
+    // check reads a literal with no `{` before `{0}`, so `{{0}}` is reported as
+    // a displacement; the other two are the bump-commit shape.
+    for (literal, displaced) in [
+        ("release-bump-${0}", false),
+        ("release-}}-{0}", false),
+        ("release-{{0}}-{0}", true),
+    ] {
+        let group = format!(
+            "${{{{ {condition} && {} || {fallback} }}}}",
+            bump_arm.replace("release-bump-{0}", literal)
+        );
+        let (code, output) = with_release_group(&group);
+        assert!(!output.contains("mutex drift"), "{group}:\n{output}");
+        assert_eq!(
+            output.contains("bump-commit displacement"),
+            displaced,
+            "{group}:\n{output}"
+        );
+        assert_eq!(code, i32::from(displaced), "{group}:\n{output}");
     }
 
     // A second expression in front is part of the shared name, which the

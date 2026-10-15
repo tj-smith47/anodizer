@@ -202,11 +202,12 @@ render_group() {
     local g="$1" fallback="${2:-}"
     local re_var="^([^\$]*)\\\$\\{\\{${sp}${ctx_repo}${sp}\\}\\}([^\$]*)\$"
     local re_fmt="^([^\$]*)\\\$\\{\\{${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
-    # The condition holds no `}}`, so it cannot run across a `}}…${{` into a
-    # second expression in front; a `$` not opening `${{` is ordinary text in
-    # it. Grouping parentheses around the fallback arm are read here; the
+    # Outside a quoted literal the condition holds no `}`, so it cannot run
+    # across a `}}…${{` into a second expression in front; inside one (a
+    # format string's `${0}`, `{{0}}` or `}}`) any character is text.
+    # Grouping parentheses around the fallback arm are read here; the
     # bump-commit check below holds that they balance.
-    local re_arm="^([^\$]*)\\\$\\{\\{([^\$}]|\\\$[^{]|\\}[^}])*${or}${sp}[([:space:]]*${repo_fmt}[)[:space:]]*\\}\\}([^\$]*)\$"
+    local re_arm="^([^\$]*)\\\$\\{\\{([^}']|'[^']*')*${or}${sp}[([:space:]]*${repo_fmt}[)[:space:]]*\\}\\}([^\$]*)\$"
     if [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     elif [[ "$g" =~ $re_fmt ]]; then

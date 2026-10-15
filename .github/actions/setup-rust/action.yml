@@ -56,6 +56,12 @@ inputs:
       rather than skipping when the tool is absent, so it must be present.
       Linux-only."
     default: "false"
+  shfmt:
+    description: >-
+      "true to install shfmt, whose syntax tree the audit-script runner check
+      reads. Set on any job that runs the audit_scripts tests: under CI the
+      check fails rather than skipping when shfmt is absent. Linux and macOS."
+    default: "false"
   coverage-tools:
     description: >-
       "true to install the runtime-probed toolchain that coverage measurement
@@ -136,6 +142,29 @@ runs:
         chmod +x "${dir}/nfpm"
         printf '%s\n' "$dir" >> "$GITHUB_PATH"
         "${dir}/nfpm" --version
+
+    # shfmt publishes bare binaries and no checksum file, so each digest is
+    # the one GitHub records for the release asset.
+    - name: Install shfmt
+      if: ${{ inputs.shfmt == 'true' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=v3.14.1
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)   asset=linux_amd64  sha=76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf ;;
+          Linux-ARM64) asset=linux_arm64  sha=5f2db09dae91fca848f7adbdd014632e921a383863a2ad7e0450ad3aba0c6489 ;;
+          macOS-X64)   asset=darwin_amd64 sha=d33eee0da0f92835b3562e9767a05cee7e4eaeef47daa03bfd09da17b4b590a6 ;;
+          macOS-ARM64) asset=darwin_arm64 sha=b7c872db63553ccffc7253aba3ed7d4885a27d83f1ba567b1138c6315a5847e5 ;;
+          *) echo "::error::unsupported runner for shfmt: ${RUNNER_OS}-${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        dir="${RUNNER_TEMP:-/tmp}/shfmt"
+        mkdir -p "$dir"
+        curl -fsSL --retry 5 "https://github.com/mvdan/sh/releases/download/${version}/shfmt_${version}_${asset}" -o "${dir}/shfmt"
+        echo "${sha}  ${dir}/shfmt" | shasum -a 256 -c -
+        chmod +x "${dir}/shfmt"
+        printf '%s\n' "$dir" >> "$GITHUB_PATH"
+        "${dir}/shfmt" --version
 
     # Tools the suite runtime-probes and skips on when absent. Without them a
     # coverage run reports a percentage measured over a strictly smaller body of
