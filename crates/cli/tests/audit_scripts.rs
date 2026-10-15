@@ -2267,7 +2267,8 @@ struct SegmentSink {
     /// test, which is not a command list.
     test_expr: bool,
     after_or: bool,
-    /// The enclosing segment of each open `$(…)`, `<(…)` or `>(…)`: its text,
+    /// The enclosing segment of each open `$(…)`, `<(…)`, `>(…)` or backtick
+    /// substitution: its text,
     /// `test_expr`, `after_or` and whether it was inside a `[[ … ]]`.
     enclosing: Vec<(String, bool, bool, bool)>,
 }
@@ -2312,19 +2313,26 @@ impl SegmentSink {
 }
 
 /// Every command position in `body`. A command starts at a line, or after an
-/// unquoted `|`, `;`, `&`, backtick, `$(`, `<(`, `>(` or a subshell's `(`, so
-/// `x="$(gawk …)"`, `… | mawk …`, `mapfile -t f < <(awk …)` and `exec awk …`
-/// all start one. The `)` closing a substitution goes back to the command
-/// around it, and a `|` inside quotes separates nothing. What is NOT a command never reaches the classifier: a
-/// heredoc body (an awk program is full of `$0`), a comment, `((…))`
-/// arithmetic, and the interior of a `[[ … ]]` test, whose `||` joins
-/// conditions. A `\`-continued line carries its command word forward.
+/// unquoted `|`, `;` or `&`, a subshell's `(`, or the opening of a `$(`,
+/// `<(`, `>(` or backtick substitution, inside double quotes too, so
+/// `x="$(gawk …)"`, ``x="`awk …`"``, `… | mawk …`, `mapfile -t f < <(awk …)`
+/// and `exec awk …` all start one. The `)` or backtick closing a substitution
+/// goes back to the command around it, so `x="$(f)$y"` is one word. A line
+/// break inside a substitution or a subshell ends a command as it does
+/// outside one. Quoted text separates nothing. What is NOT a command never
+/// reaches the classifier: a heredoc body (an awk program is full of `$0`), a
+/// comment, `((…))` and `$((…))` arithmetic, and the interior of a `[[ … ]]`
+/// test, whose `||` joins conditions. A `\`-continued line carries its
+/// command word forward.
 fn command_segments(body: &str) -> Vec<Segment> {
     #[derive(PartialEq)]
     enum Quote {
         Bare,
         Single,
         Double,
+        /// The interior of a backtick substitution, a command context closed
+        /// by the next backtick.
+        Backtick,
     }
 
     let mut sink = SegmentSink::default();
@@ -2377,6 +2385,23 @@ fn command_segments(body: &str) -> Vec<Segment> {
                     substituted.push(false);
                 }
                 i += 1;
+            } else if c == '$' && chars.get(i + 1) == Some(&'(') && chars.get(i + 2) == Some(&'(') {
+                // `$((…))` is arithmetic, part of the word around it.
+                i = arithmetic_end(&chars, i + 1);
+            } else if c == '`' {
+                // A backtick opens a substitution, inside double quotes too,
+                // and the next one closes it.
+                if stack.last() == Some(&Quote::Backtick) {
+                    stack.pop();
+                    substituted.pop();
+                    in_test_expr = sink.close_substitution(index + 1);
+                } else {
+                    stack.push(Quote::Backtick);
+                    substituted.push(true);
+                    sink.open_substitution(in_test_expr);
+                    in_test_expr = false;
+                }
+                i += 1;
             } else if c == '$' && chars.get(i + 1) == Some(&'(') {
                 // Command substitution opens a command position even inside a
                 // double-quoted word.
@@ -2410,7 +2435,7 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 substituted.push(false);
                 sink.take(index + 1, inside, false);
                 i += 1;
-            } else if c == ')' && stack.len() > 1 {
+            } else if c == ')' && stack.len() > 1 && stack.last() == Some(&Quote::Bare) {
                 stack.pop();
                 if substituted.pop() == Some(true) {
                     in_test_expr = sink.close_substitution(index + 1);
@@ -2421,7 +2446,7 @@ fn command_segments(body: &str) -> Vec<Segment> {
             } else if matches!(c, '|' | '&') && chars.get(i + 1) == Some(&c) {
                 sink.take(index + 1, inside, c == '|');
                 i += 2;
-            } else if matches!(c, '|' | ';' | '&' | '`') {
+            } else if matches!(c, '|' | ';' | '&') {
                 sink.take(index + 1, inside, false);
                 i += 1;
             } else {
@@ -2434,9 +2459,10 @@ fn command_segments(body: &str) -> Vec<Segment> {
                 i += 1;
             }
         }
-        // A newline ends a command only outside quotes and outside a `\`
-        // continuation; otherwise the next line is more of the same command.
-        if !continued && stack.len() == 1 && stack[0] == Quote::Bare {
+        // A newline ends a command in a command context (the top level, a
+        // substitution or a subshell) outside a `\` continuation; inside
+        // quotes the next line is more of the same word.
+        if !continued && matches!(stack.last(), Some(Quote::Bare | Quote::Backtick)) {
             let inside = substituted.iter().any(|&s| s);
             // A line ending on `||` leaves nothing between it and the newline,
             // so the link to the next command survives the line break.
@@ -2651,6 +2677,12 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "x=\"$(dirname \"$f\")\"; $AWK -f prog.awk file",
         "x=\"$(dirname \"$f\")\" || true",
         "[[ -n \"$(awk -f prog.awk file)\" ]]",
+        "x=`awk -f prog.awk file`",
+        "x=\"`awk -f prog.awk file`\"",
+        "x=$(\n  cd d\n  awk -f prog.awk file\n)",
+        "x=\"$(\n  cd d\n  awk -f prog.awk file\n)\"",
+        "x=`\n  cd d\n  awk -f prog.awk file\n`",
+        "(\n  cd d\n  awk -f prog.awk file\n)",
     ] {
         assert!(
             forbidden_command(line).is_some(),
@@ -2679,6 +2711,11 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "bump_re+=\"$sp\"'\\|\\|'\"$sp$(fmt_arm 'github\\.repository'\"$sp\")$sp\"'\\}\\}$'",
         "x=\"$(dirname \"$f\")$suffix\"",
         "mapfile -t f < <(sort list)$rest",
+        "n=$(($count + 1))",
+        "n=\"$(($count + 1))\"",
+        "x=`dirname f`$y",
+        "x=\"`dirname f`$y\"",
+        "x=$(\n  dirname f\n)$y",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -2883,6 +2920,17 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         "a nightly group spelled with format renders the same name:\n{output}"
     );
 
+    std::fs::write(
+        &nightly,
+        original_nightly.replace(shared, "group: Release-${{ github.repository }}"),
+    )
+    .unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(
+        code, 0,
+        "a nightly group differing only in case is the same group:\n{output}"
+    );
+
     // Text before the expression, or a condition in front of the fallback
     // arm, takes a nightly out of the release's group.
     for (group, unreadable) in [
@@ -2932,16 +2980,56 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         "startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')";
     let arms =
         "format('release-bump-{0}', github.run_id) || format('release-{0}', github.repository)";
-    // GitHub reads function names in any case and allows the condition in
-    // parentheses.
+    let bump_arm = "format('release-bump-{0}', github.run_id)";
+    let fallback = "format('release-{0}', github.repository)";
+    // Spellings GitHub evaluates to the same group: function names in any
+    // case, grouping parentheses that keep `(condition && bump) || fallback`,
+    // the startsWith subject in any case (startsWith ignores case) and the
+    // group name in any case (group names are case insensitive).
     for group in [
         format!("${{{{ ({condition}) && {arms} }}}}"),
+        format!("${{{{ (({condition})) && {arms} }}}}"),
+        format!("${{{{ ({condition} && {bump_arm}) || {fallback} }}}}"),
+        format!("${{{{ ((({condition}) && ({bump_arm})) || ({fallback})) }}}}"),
+        format!(
+            "${{{{ {} && {arms} }}}}",
+            condition.replace("chore(release): bump", "Chore(Release): Bump")
+        ),
+        format!(
+            "${{{{ {condition} && {bump_arm} || {} }}}}",
+            fallback.replace("release-", "Release-")
+        ),
         "${{ StartsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump') && Format('release-bump-{0}', github.run_id) || FORMAT('release-{0}', github.repository) }}"
             .to_string(),
     ] {
         let (code, output) = with_release_group(&group);
         assert_eq!(code, 0, "release group {group} must pass:\n{output}");
     }
+
+    // Parentheses that put the fallback inside the bump arm, or that do not
+    // balance, change what the expression means.
+    for group in [
+        format!("${{{{ {condition} && ({arms}) }}}}"),
+        format!("${{{{ ({condition} && {arms} }}}}"),
+        format!("${{{{ {condition}) && {arms} }}}}"),
+    ] {
+        let (code, output) = with_release_group(&group);
+        assert_eq!(code, 1, "{group}:\n{output}");
+        assert!(
+            output.contains("bump-commit displacement"),
+            "{group}:\n{output}"
+        );
+        assert!(!output.contains("mutex drift"), "{group}:\n{output}");
+    }
+
+    // A second expression in front is part of the shared name, which the
+    // audit cannot read; the condition does not run across it.
+    let (code, output) = with_release_group(&format!(
+        "${{{{ inputs.a }}}}-${{{{ {condition} && {arms} }}}}"
+    ));
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("mutex drift: cannot read"), "{output}");
+    assert!(!output.contains("bump-commit displacement"), "{output}");
 
     // Text before the expression changes the shared name; the run on the
     // bump commit still gets a group of its own.

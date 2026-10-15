@@ -105,6 +105,7 @@ sorted_words() { tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' '; }
 # --- 1. Determinism shard roster -------------------------------------------
 det_labels=$(yqr -r '.jobs.shard.strategy.matrix.include[].shard' "$DET" | sorted_words)
 collect_files REL_EXPECTED -oE -- 'expected=\([^)]*\)' "$REL"
+# shellcheck disable=SC2153  # REL_EXPECTED is assigned by name on the line above
 rel_expected_raw=$(printf '%s\n' "${REL_EXPECTED[@]}")
 if [[ -z "$rel_expected_raw" ]]; then
     fail "shard roster: no 'expected=(…)' assert array found in ${REL}."
@@ -157,8 +158,8 @@ else
 fi
 
 # --- 4. Release/nightly mutex ----------------------------------------------
-# GitHub reads function names in any case, so `ci startsWith` builds a pattern
-# that matches each letter in either case.
+# `ci word` builds a pattern that matches each letter of word in either case,
+# for the function names and the startsWith subject.
 ci() {
     local word="$1" out="" ch i
     for ((i = 0; i < ${#word}; i++)); do
@@ -169,6 +170,9 @@ ci() {
 }
 sp='[[:space:]]*'
 q="'"
+# shellcheck disable=SC2016  # the text is matched as written, not expanded
+open_expr='${{'
+
 or='[|][|]'
 # `format('…{0}…', <arg>)` with the literal before and after {0} captured.
 fmt_call() {
@@ -191,12 +195,15 @@ render_group() {
     local g="$1" fallback="${2:-}"
     local re_var="^([^\$]*)\\\$\\{\\{${sp}github\\.repository${sp}\\}\\}([^\$]*)\$"
     local re_fmt="^([^\$]*)\\\$\\{\\{${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
-    local re_arm="^([^\$]*)\\\$\\{\\{.*${or}${sp}${repo_fmt}${sp}\\}\\}([^\$]*)\$"
+    # The condition holds no `$`, so it cannot run across a `}}…${{` into a
+    # second expression in front. Grouping parentheses around the fallback arm
+    # are read here; the bump-commit check below holds that they balance.
+    local re_arm="^([^\$]*)\\\$\\{\\{[^\$]*${or}${sp}[([:space:]]*${repo_fmt}[)[:space:]]*\\}\\}([^\$]*)\$"
     if [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     elif [[ "$g" =~ $re_fmt ]] || [[ -n "$fallback" && "$g" =~ $re_arm ]]; then
         printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
-    elif [[ "$g" != *'${{'* ]]; then
+    elif [[ "$g" != *"$open_expr"* ]]; then
         printf '%s' "$g"
     fi
 }
@@ -212,24 +219,52 @@ fi
 if [[ -z "$ngt_shared" ]]; then
     fail "mutex drift: cannot read the name nightly concurrency group [${ngt_grp}] renders. Write it as release-\${{ github.repository }} or \${{ format('release-{0}', github.repository) }}; a condition or text around the expression can take a nightly out of the release's group."
 fi
-if [[ -n "$rel_shared" && -n "$ngt_shared" && "$rel_shared" != "$ngt_shared" ]]; then
+# GitHub treats concurrency group names case-insensitively, so the names are
+# compared case-folded.
+if [[ -n "$rel_shared" && -n "$ngt_shared" && "${rel_shared,,}" != "${ngt_shared,,}" ]]; then
     fail "mutex drift: release concurrency group [${rel_grp}] falls back to [${rel_shared}], nightly [${ngt_grp}] renders [${ngt_shared}] — the serialization stops locking."
 fi
 # The run on the version-bump commit must get a group of its own. The pattern
 # covers the expression from `${{` to `}}`: text around it changes the shared
 # name, which the check above reports. It accepts spacing and line breaks
-# between tokens, function names in any case and a startsWith call wrapped in
-# parentheses. A `!` before startsWith, a comparison after it or the two arms
-# swapped is reported.
-starts_call="$(ci startswith)\\(${sp}github\\.event\\.workflow_run\\.head_commit\\.message${sp},${sp}${q}chore\\(release\\): bump${q}${sp}\\)"
-bump_re="^\\\$\\{\\{${sp}(${starts_call}|\\(${sp}${starts_call}${sp}\\))"
-bump_re+="${sp}&&${sp}${run_fmt}${sp}${or}${sp}${repo_fmt}${sp}\\}\\}\$"
+# between tokens, function names in any case, the subject in any case
+# (startsWith ignores case) and grouping parentheses, a run of `(` before each
+# operand and of `)` after it, that keep the expression
+# `(startsWith(…) && format(…)) || format(…)`. A `!` before startsWith, a
+# comparison after it, the two arms swapped or parentheses that put the `||`
+# inside the `&&` arm is reported.
+subject="$(ci chore)\\($(ci release)\\): $(ci bump)"
+starts_call="$(ci startswith)\\(${sp}github\\.event\\.workflow_run\\.head_commit\\.message${sp},${sp}${q}${subject}${q}${sp}\\)"
+opens="((\\(${sp})*)"
+closes="((\\)${sp})*)"
+bump_re="^\\\$\\{\\{${sp}${opens}${starts_call}${sp}${closes}&&${sp}${opens}${run_fmt}${sp}${closes}"
+bump_re+="${or}${sp}${opens}${repo_fmt}${sp}${closes}\\}\\}\$"
+# The number of parentheses in a run.
+parens() {
+    local p="${1//[^()]/}"
+    printf '%s' "${#p}"
+}
 rel_expr="$rel_grp"
-if [[ "$rel_expr" == *'${{'* ]]; then
-    rel_expr="\${{${rel_expr#*'${{'}"
+if [[ "$rel_expr" == *"$open_expr"* ]]; then
+    rel_expr="${open_expr}${rel_expr#*"$open_expr"}"
     rel_expr="${rel_expr%'}}'*}}}"
 fi
-if [[ -n "$rel_shared" && ! "$rel_expr" =~ $bump_re ]]; then
+bump_ok=false
+if [[ "$rel_expr" =~ $bump_re ]]; then
+    # Runs, by capture group: before startsWith (1), after it (3), before the
+    # bump arm (5), after it (9), before the fallback arm (11), after it (15).
+    # The `)` after startsWith close only `(` before it, the `)` after the bump
+    # arm close every `(` before it, so the `||` is outside them, and the
+    # `)` at the end close what is left open.
+    p1=$(parens "${BASH_REMATCH[1]}") p3=$(parens "${BASH_REMATCH[3]}")
+    p5=$(parens "${BASH_REMATCH[5]}") p9=$(parens "${BASH_REMATCH[9]}")
+    p11=$(parens "${BASH_REMATCH[11]}") p15=$(parens "${BASH_REMATCH[15]}")
+    left=$((p1 - p3 - (p9 - p5)))
+    if ((p3 <= p1 && p5 <= p9 && left >= 0 && p15 == left + p11)); then
+        bump_ok=true
+    fi
+fi
+if [[ -n "$rel_shared" && "$bump_ok" == false ]]; then
     fail "bump-commit displacement: release concurrency group [${rel_grp}] does not give the run on the version-bump commit a group of its own; the audit reads it in the shape ${bump_shape}. In the shared group that run waits as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red."
 fi
 rel_cip=$(yqr -r '.concurrency["cancel-in-progress"]' "$REL")
