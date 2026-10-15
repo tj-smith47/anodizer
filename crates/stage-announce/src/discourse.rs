@@ -9,7 +9,9 @@ use crate::helpers::retry_http_sent;
 /// Posts to `{server}/posts.json` with API key authentication.
 /// The topic is created in the specified category with the given title and message.
 ///
-/// `policy` enables retry on 5xx / 429 / network failures (P1.3).
+/// `policy` enables retry on 5xx / 429 / network failures. Routed through
+/// the shared `retry_http_sent` helper, so a topic the forum already
+/// created is not posted again when its answer breaks off.
 #[allow(clippy::too_many_arguments)]
 pub fn send_discourse(
     server: &str,

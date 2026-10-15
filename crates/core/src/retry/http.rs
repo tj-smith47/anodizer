@@ -421,8 +421,7 @@ where
 /// 5xx + transport errors retry, 4xx fast-fails, 2xx/3xx returns Ok. The
 /// returned response (Ok branch) is the caller's to consume.
 ///
-/// This is the convention shared by every HTTP-uploading publisher; see audit
-/// A7 dedup S5.
+/// This is the convention shared by every HTTP-uploading publisher.
 pub fn classify_http_sync(
     result: reqwest::Result<reqwest::blocking::Response>,
 ) -> Result<reqwest::blocking::Response, ControlFlow<anyhow::Error, anyhow::Error>> {

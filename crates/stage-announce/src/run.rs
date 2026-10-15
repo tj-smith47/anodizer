@@ -997,6 +997,7 @@ mod summary_tests {
     use std::fs;
 
     fn ctx_with(
+        dist: &std::path::Path,
         opts: ContextOptions,
         announce_cfg: Option<AnnounceConfig>,
         report: Option<PublishReport>,
@@ -1004,6 +1005,7 @@ mod summary_tests {
         let config = Config {
             project_name: "myapp".to_string(),
             announce: announce_cfg,
+            dist: dist.to_path_buf(),
             ..Default::default()
         };
         let mut ctx = Context::new(config, opts);
@@ -1048,6 +1050,7 @@ mod summary_tests {
         // No announce config — irrelevant to emit_summary; the test
         // exercises the summary-emission contract directly.
         let mut ctx = ctx_with(
+            tmp.path(),
             opts_with_summary_path(summary_path.clone()),
             None,
             Some(PublishReport::default()),
@@ -1099,6 +1102,7 @@ mod summary_tests {
             ..Default::default()
         };
         let mut ctx = ctx_with(
+            tmp.path(),
             opts_with_summary_path(tmp.path().join("summary.json")),
             None,
             Some(report),
@@ -1124,7 +1128,7 @@ mod summary_tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let bad_path = tmp.path().to_path_buf(); // existing directory
 
-        let mut ctx = ctx_with(opts_with_summary_path(bad_path), None, None);
+        let mut ctx = ctx_with(tmp.path(), opts_with_summary_path(bad_path), None, None);
         emit_summary(&mut ctx);
         // No panic = pass.
     }
@@ -1152,6 +1156,7 @@ mod summary_tests {
             entry_skips: Vec::new(),
         });
         let mut ctx = ctx_with(
+            tmp.path(),
             opts_with_summary_path(summary_path.clone()),
             Some(AnnounceConfig {
                 gate_on: AnnounceGate::RequiredPublishers,
@@ -1194,6 +1199,7 @@ mod summary_tests {
             entry_skips: Vec::new(),
         });
         let mut ctx = ctx_with(
+            tmp.path(),
             opts_with_summary_path(summary_path.clone()),
             None,
             Some(report),
@@ -1240,11 +1246,11 @@ mod summary_tests {
         // final fallback).
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut ctx = ctx_with(
+            tmp.path(),
             ContextOptions::default(),
             None,
             Some(PublishReport::default()),
         );
-        ctx.config.dist = tmp.path().to_path_buf();
         emit_summary(&mut ctx);
 
         let expected = tmp.path().join("run-local").join("summary.json");
@@ -1276,8 +1282,12 @@ mod summary_tests {
             }],
             ..Default::default()
         };
-        let mut ctx = ctx_with(ContextOptions::default(), None, Some(report.clone()));
-        ctx.config.dist = tmp.path().to_path_buf();
+        let mut ctx = ctx_with(
+            tmp.path(),
+            ContextOptions::default(),
+            None,
+            Some(report.clone()),
+        );
         ctx.git_info = Some(anodizer_core::test_helpers::make_git_info(false, None));
         emit_summary(&mut ctx);
 
@@ -1309,8 +1319,7 @@ mod summary_tests {
                 dry_run,
                 ..ContextOptions::default()
             };
-            let mut ctx = ctx_with(opts, None, Some(PublishReport::default()));
-            ctx.config.dist = tmp.path().to_path_buf();
+            let mut ctx = ctx_with(tmp.path(), opts, None, Some(PublishReport::default()));
             emit_summary(&mut ctx);
 
             assert!(
@@ -1331,8 +1340,7 @@ mod summary_tests {
             summary_json_path: Some(explicit.clone()),
             ..ContextOptions::default()
         };
-        let mut ctx = ctx_with(opts, None, Some(PublishReport::default()));
-        ctx.config.dist = tmp.path().to_path_buf();
+        let mut ctx = ctx_with(tmp.path(), opts, None, Some(PublishReport::default()));
         emit_summary(&mut ctx);
 
         assert!(explicit.exists(), "explicit path must be honored");
@@ -1353,8 +1361,7 @@ mod summary_tests {
         // by write_summary_json's preserve guard, not by skipping the
         // write (see emit_summary_after_failed_release_preserves_burn_evidence).
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut ctx = ctx_with(ContextOptions::default(), None, None);
-        ctx.config.dist = tmp.path().to_path_buf();
+        let mut ctx = ctx_with(tmp.path(), ContextOptions::default(), None, None);
         emit_summary(&mut ctx);
 
         let expected = tmp.path().join("run-local").join("summary.json");
@@ -1386,8 +1393,7 @@ mod summary_tests {
         let tmp = tempfile::tempdir().expect("tempdir");
 
         // The failed release run: cargo (Submitter) published.
-        let mut release_ctx = ctx_with(ContextOptions::default(), None, None);
-        release_ctx.config.dist = tmp.path().to_path_buf();
+        let mut release_ctx = ctx_with(tmp.path(), ContextOptions::default(), None, None);
         release_ctx.publish_report = Some(PublishReport {
             carried_forward: Vec::new(),
             submitter_gated: false,
@@ -1411,8 +1417,8 @@ mod summary_tests {
         // pass an explicit summary path at the SAME location to prove
         // the write-side guard holds even when the path gate is
         // bypassed.
-        let mut announce_ctx = ctx_with(opts_with_summary_path(path.clone()), None, None);
-        announce_ctx.config.dist = tmp.path().to_path_buf();
+        let mut announce_ctx =
+            ctx_with(tmp.path(), opts_with_summary_path(path.clone()), None, None);
         emit_summary(&mut announce_ctx);
 
         assert_eq!(
@@ -1435,6 +1441,7 @@ mod summary_tests {
         let summary_path = tmp.path().join("summary.json");
 
         let mut ctx = ctx_with(
+            tmp.path(),
             opts_with_summary_path(summary_path.clone()),
             None,
             Some(PublishReport::default()),

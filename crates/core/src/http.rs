@@ -209,22 +209,15 @@ impl UploadPolicy {
             .max(request_limit)
     }
 
-    /// A blocking client builder with this policy's connection settings and
-    /// `request_limit` on every request that sets no deadline of its own.
+    /// A blocking client builder whose client gets this policy's connection
+    /// settings, and `request_limit` on every request that sets no deadline
+    /// of its own, when it is [built](TransferBuilder::build).
     pub fn blocking_builder(
         &self,
         request_limit: Duration,
     ) -> TransferBuilder<reqwest::blocking::ClientBuilder> {
-        let builder = reqwest::blocking::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(request_limit)
-            .connect_timeout(self.connect)
-            .tcp_keepalive(self.idle)
-            .tcp_keepalive_interval(self.idle);
-        #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-        let builder = builder.tcp_user_timeout(self.idle);
         TransferBuilder {
-            builder,
+            builder: reqwest::blocking::Client::builder().user_agent(USER_AGENT),
             policy: *self,
             request_limit,
         }
@@ -235,21 +228,54 @@ impl UploadPolicy {
         &self,
         request_limit: Duration,
     ) -> TransferBuilder<reqwest::ClientBuilder> {
-        let builder = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(request_limit)
-            .connect_timeout(self.connect)
-            .tcp_keepalive(self.idle)
-            .tcp_keepalive_interval(self.idle);
-        #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-        let builder = builder.tcp_user_timeout(self.idle);
         TransferBuilder {
-            builder,
+            builder: reqwest::Client::builder().user_agent(USER_AGENT),
             policy: *self,
             request_limit,
         }
     }
 }
+
+/// The client settings the upload policy owns, on either reqwest builder.
+trait PolicySettings: Sized {
+    fn timeout(self, limit: Duration) -> Self;
+    fn connect_timeout(self, limit: Duration) -> Self;
+    fn tcp_keepalive(self, idle: Duration) -> Self;
+    fn tcp_keepalive_interval(self, idle: Duration) -> Self;
+    fn tcp_user_timeout(self, idle: Duration) -> Self;
+}
+
+macro_rules! policy_settings {
+    ($builder:ty) => {
+        impl PolicySettings for $builder {
+            fn timeout(self, limit: Duration) -> Self {
+                <$builder>::timeout(self, limit)
+            }
+            fn connect_timeout(self, limit: Duration) -> Self {
+                <$builder>::connect_timeout(self, limit)
+            }
+            fn tcp_keepalive(self, idle: Duration) -> Self {
+                <$builder>::tcp_keepalive(self, idle)
+            }
+            fn tcp_keepalive_interval(self, idle: Duration) -> Self {
+                <$builder>::tcp_keepalive_interval(self, idle)
+            }
+            #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+            fn tcp_user_timeout(self, idle: Duration) -> Self {
+                <$builder>::tcp_user_timeout(self, idle)
+            }
+            // Only the systems above have a socket option for unacknowledged
+            // data; elsewhere keepalive alone notices a dead peer (`IDLE_LIMITS`).
+            #[cfg(not(any(target_os = "android", target_os = "fuchsia", target_os = "linux")))]
+            fn tcp_user_timeout(self, _idle: Duration) -> Self {
+                self
+            }
+        }
+    };
+}
+
+policy_settings!(reqwest::blocking::ClientBuilder);
+policy_settings!(reqwest::ClientBuilder);
 
 /// A reqwest client builder that remembers the policy and request limit it
 /// was set up with, so the client it builds hands out deadlines for that
@@ -263,10 +289,13 @@ pub struct TransferBuilder<B> {
 
 impl<B> TransferBuilder<B> {
     /// Apply further settings (headers, TLS, redirects) to the reqwest
-    /// builder. The client's request limit stays the one given to
-    /// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`]:
-    /// [`build`](TransferBuilder::build) sets it again after these settings,
-    /// so a `timeout` set here has no effect.
+    /// builder. [`build`](TransferBuilder::build) applies the policy after
+    /// these settings, so the request limit given to
+    /// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`]
+    /// and the policy's `connect_timeout`, `tcp_keepalive`,
+    /// `tcp_keepalive_interval` and (on Linux) `tcp_user_timeout` are the
+    /// client's whatever is set here: a `timeout` or any of those set here
+    /// has no effect.
     ///
     /// ```no_run
     /// use anodizer_core::http::{UPLOAD_POLICY, request_limit};
@@ -285,13 +314,35 @@ impl<B> TransferBuilder<B> {
     }
 }
 
+impl<B> TransferBuilder<B> {
+    /// The reqwest builder with the policy's settings applied over whatever
+    /// [`configure`](Self::configure) set.
+    fn with_policy(self) -> B
+    where
+        B: PolicySettings,
+    {
+        let Self {
+            builder,
+            policy,
+            request_limit,
+        } = self;
+        builder
+            .timeout(request_limit)
+            .connect_timeout(policy.connect)
+            .tcp_keepalive(policy.idle)
+            .tcp_keepalive_interval(policy.idle)
+            .tcp_user_timeout(policy.idle)
+    }
+}
+
 impl TransferBuilder<reqwest::blocking::ClientBuilder> {
     /// Build the blocking client.
     pub fn build(self) -> reqwest::Result<TransferClient<reqwest::blocking::Client>> {
+        let (policy, request_limit) = (self.policy, self.request_limit);
         Ok(TransferClient {
-            client: self.builder.timeout(self.request_limit).build()?,
-            policy: self.policy,
-            request_limit: self.request_limit,
+            client: self.with_policy().build()?,
+            policy,
+            request_limit,
         })
     }
 }
@@ -299,10 +350,11 @@ impl TransferBuilder<reqwest::blocking::ClientBuilder> {
 impl TransferBuilder<reqwest::ClientBuilder> {
     /// Build the async client.
     pub fn build(self) -> reqwest::Result<TransferClient<reqwest::Client>> {
+        let (policy, request_limit) = (self.policy, self.request_limit);
         Ok(TransferClient {
-            client: self.builder.timeout(self.request_limit).build()?,
-            policy: self.policy,
-            request_limit: self.request_limit,
+            client: self.with_policy().build()?,
+            policy,
+            request_limit,
         })
     }
 }
@@ -705,6 +757,116 @@ mod tests {
             .expect("the client waits its 5 s limit, not the 200 ms set in configure")
             .status();
         assert_eq!(status.as_u16(), 204);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_set_in_configure_does_not_change_the_async_clients_limit() {
+        let addr = answering_after(Duration::from_millis(450));
+        let client = SHORT
+            .async_builder(Duration::from_secs(5))
+            .configure(|b| b.timeout(Duration::from_millis(200)))
+            .build()
+            .unwrap();
+        assert_eq!(client.request_limit(), Duration::from_secs(5));
+        let status = client
+            .post(format!("http://{addr}/upload"))
+            .body("x")
+            .send()
+            .await
+            .expect("the client waits its 5 s limit, not the 200 ms set in configure")
+            .status();
+        assert_eq!(status.as_u16(), 204);
+    }
+
+    /// The settings a builder was last given, one field per policy setting.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Recorded {
+        timeout: Option<Duration>,
+        connect_timeout: Option<Duration>,
+        tcp_keepalive: Option<Duration>,
+        tcp_keepalive_interval: Option<Duration>,
+        tcp_user_timeout: Option<Duration>,
+    }
+
+    impl PolicySettings for Recorded {
+        fn timeout(self, limit: Duration) -> Self {
+            Self {
+                timeout: Some(limit),
+                ..self
+            }
+        }
+        fn connect_timeout(self, limit: Duration) -> Self {
+            Self {
+                connect_timeout: Some(limit),
+                ..self
+            }
+        }
+        fn tcp_keepalive(self, idle: Duration) -> Self {
+            Self {
+                tcp_keepalive: Some(idle),
+                ..self
+            }
+        }
+        fn tcp_keepalive_interval(self, idle: Duration) -> Self {
+            Self {
+                tcp_keepalive_interval: Some(idle),
+                ..self
+            }
+        }
+        fn tcp_user_timeout(self, idle: Duration) -> Self {
+            Self {
+                tcp_user_timeout: Some(idle),
+                ..self
+            }
+        }
+    }
+
+    #[test]
+    fn every_policy_setting_made_in_configure_is_replaced_by_the_policy() {
+        let other = Duration::from_secs(600);
+        let built = TransferBuilder {
+            builder: Recorded::default(),
+            policy: SHORT,
+            request_limit: Duration::from_secs(5),
+        }
+        .configure(|_| Recorded {
+            timeout: Some(other),
+            connect_timeout: Some(other),
+            tcp_keepalive: Some(other),
+            tcp_keepalive_interval: Some(other),
+            tcp_user_timeout: Some(other),
+        })
+        .with_policy();
+        assert_eq!(
+            built,
+            Recorded {
+                timeout: Some(Duration::from_secs(5)),
+                connect_timeout: Some(SHORT.connect),
+                tcp_keepalive: Some(SHORT.idle),
+                tcp_keepalive_interval: Some(SHORT.idle),
+                tcp_user_timeout: Some(SHORT.idle),
+            }
+        );
+    }
+
+    #[test]
+    fn a_connect_limit_set_in_configure_is_replaced_on_both_reqwest_builders() {
+        let other = Duration::from_secs(600);
+        let blocking = SHORT
+            .blocking_builder(Duration::from_secs(5))
+            .configure(|b| b.connect_timeout(other))
+            .with_policy();
+        let asynchronous = SHORT
+            .async_builder(Duration::from_secs(5))
+            .configure(|b| b.connect_timeout(other))
+            .with_policy();
+        for debug in [format!("{blocking:?}"), format!("{asynchronous:?}")] {
+            assert!(
+                debug.contains(&format!("connect_timeout: {:?}", SHORT.connect))
+                    && !debug.contains(&format!("{other:?}")),
+                "{debug}"
+            );
+        }
     }
 
     #[test]
@@ -1179,16 +1341,105 @@ mod tests {
             .collect()
     }
 
+    /// `body` with its `//` and `/* */` comments left out; string, raw
+    /// string and character literals are kept as written.
+    fn without_comments(body: &str) -> String {
+        let chars: Vec<char> = body.chars().collect();
+        let mut out = String::with_capacity(body.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let next = chars.get(i + 1).copied();
+            if c == '/' && next == Some('/') {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            } else if c == '/' && next == Some('*') {
+                let mut depth = 0usize;
+                while i < chars.len() {
+                    if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(' ');
+            } else if c == 'r'
+                && matches!(next, Some('"' | '#'))
+                && !out
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| p.is_alphanumeric() || p == '_')
+            {
+                let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
+                let open = i + 1 + hashes;
+                if chars.get(open) != Some(&'"') {
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                let mut end = open + 1;
+                while end < chars.len()
+                    && !(chars[end] == '"'
+                        && chars[end + 1..]
+                            .iter()
+                            .take(hashes)
+                            .filter(|&&h| h == '#')
+                            .count()
+                            == hashes)
+                {
+                    end += 1;
+                }
+                let end = (end + 1 + hashes).min(chars.len());
+                out.extend(&chars[i..end]);
+                i = end;
+            } else if c == '"' {
+                let mut end = i + 1;
+                while end < chars.len() && chars[end] != '"' {
+                    end += if chars[end] == '\\' { 2 } else { 1 };
+                }
+                let end = (end + 1).min(chars.len());
+                out.extend(&chars[i..end]);
+                i = end;
+            } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
+                let start = if next == Some('\\') { i + 3 } else { i + 2 };
+                let end = chars[start.min(chars.len())..]
+                    .iter()
+                    .position(|&q| q == '\'')
+                    .map_or(chars.len(), |p| start + p + 1);
+                out.extend(&chars[i..end]);
+                i = end;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        }
+        out
+    }
+
     /// Whether `expr` is a client's one-argument deadline, the whole
     /// expression: `client.deadline_for(len)`, `self.client.deadline_for(len)`.
+    /// The call needs a receiver: a free `deadline_for(len)` is some other
+    /// function.
     fn is_client_deadline(expr: &str) -> bool {
         let expr = expr.trim();
         let Some(at) = expr.find("deadline_for(") else {
             return false;
         };
-        let receiver_is_a_path = expr[..at]
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c.is_whitespace());
+        let receiver = expr[..at].trim_end();
+        let receiver_is_a_path = receiver
+            .strip_suffix('.')
+            .is_some_and(|path| !path.trim().is_empty())
+            && receiver
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c.is_whitespace());
         let args = call_args(expr, "deadline_for(");
         receiver_is_a_path
             && args.len() == 1
@@ -1196,9 +1447,12 @@ mod tests {
             && at + "deadline_for(".len() + args[0].len() + 1 == expr.len()
     }
 
-    /// Whether `.timeout(` takes the client's deadline: the call itself, or
-    /// a name `body` binds to it with `let <name> = <client deadline>;`.
-    fn takes_client_deadline(body: &str, arg: &str) -> bool {
+    /// Whether the `.timeout(` at `at` in `body` takes the client's
+    /// deadline: the call itself, or a name whose last `let` before `at` is
+    /// `let <name> = <client deadline>;`. A later `let` of the same name
+    /// shadows an earlier one, so only the last counts.
+    fn takes_client_deadline(body: &str, at: usize, arg: &str) -> bool {
+        use crate::test_helpers::test_sources::cached_regex;
         let arg = arg.trim();
         if is_client_deadline(arg) {
             return true;
@@ -1206,12 +1460,38 @@ mod tests {
         if arg.is_empty() || !arg.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return false;
         }
-        body.match_indices(&format!("let {arg} = "))
-            .any(|(at, binding)| {
-                let init = &body[at + binding.len()..];
-                init.find(';')
-                    .is_some_and(|end| is_client_deadline(&init[..end]))
-            })
+        let Some(binding) = cached_regex(format!(r"\blet\s+(?:mut\s+)?{arg}\b"))
+            .find_iter(&body[..at])
+            .last()
+        else {
+            return false;
+        };
+        let Some(init) = body[binding.end()..].strip_prefix(" = ") else {
+            return false;
+        };
+        binding.as_str() == format!("let {arg}")
+            && init
+                .find(';')
+                .is_some_and(|end| is_client_deadline(&init[..end]))
+    }
+
+    /// `body` cut after the closing parenthesis of each `.send(`, so each
+    /// piece holds one request's chain up to its send, with its offset in
+    /// `body`. The text after the last send is a piece too.
+    fn requests(body: &str) -> Vec<(usize, &str)> {
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        for (at, needle) in body.match_indices(".send(") {
+            if at < start {
+                continue;
+            }
+            let args = call_args(&body[at..], needle)[0];
+            let end = (at + needle.len() + args.len() + 1).min(body.len());
+            pieces.push((start, &body[start..end]));
+            start = end;
+        }
+        pieces.push((start, &body[start..]));
+        pieces
     }
 
     /// Whether an argument list holds more than one argument.
@@ -1237,36 +1517,53 @@ mod tests {
     /// `wrap_stream(`, `Body::from(`, `Body::wrap(`) sets the deadline its
     /// client's [`TransferClient::deadline_for`] gives it, or is listed as
     /// sending an API payload. Where the body came from does not matter, so
-    /// a sender handed its bytes or stream by a caller is held too. Every
-    /// `.timeout(` in the function takes `<client>.deadline_for(len)` or a
-    /// name bound to one; a deadline from [`UploadPolicy::deadline_for`],
-    /// which names a request limit of its own, a fixed time, or a deadline
-    /// computed and never set on the request does not count.
+    /// a sender handed its bytes or stream by a caller is held too. Each
+    /// request that sends a body (the chain up to its `.send(`) carries a
+    /// `.timeout(` of its own, and every `.timeout(` on it takes
+    /// `<client>.deadline_for(len)` or a name last bound to one; a deadline
+    /// from [`UploadPolicy::deadline_for`], which names a request limit of
+    /// its own, a fixed time, a deadline computed and never set on the
+    /// request, or a timeout on another request does not count. Comments
+    /// are left out first.
     fn upload_transfer(path: &str, body: &str) -> Transfer {
         let name = fn_name(body);
+        let code = without_comments(body);
         if UPLOAD_PER_PART.contains(&(path, name.as_str()))
-            && body.contains("deadline_for(")
-            && body.contains("UPLOAD_PART_BYTES")
+            && code.contains("deadline_for(")
+            && code.contains("UPLOAD_PART_BYTES")
         {
             return Transfer::Bounded;
         }
-        let sends = [
-            ".body(",
-            ".multipart(",
-            "wrap_stream(",
-            "Body::from(",
-            "Body::wrap(",
-        ]
-        .iter()
-        .any(|needle| body.contains(needle));
-        let timeouts = call_args(body, ".timeout(");
-        if !sends {
-            Transfer::Unrelated
-        } else if listed(API_SENDERS, path, &name) {
-            Transfer::Listed
-        } else if !timeouts.is_empty()
-            && timeouts.iter().all(|arg| takes_client_deadline(body, arg))
-            && call_args(body, "deadline_for(")
+        let sends_a_body = |text: &str| {
+            [
+                ".body(",
+                ".multipart(",
+                "wrap_stream(",
+                "Body::from(",
+                "Body::wrap(",
+            ]
+            .iter()
+            .any(|needle| text.contains(needle))
+        };
+        if !sends_a_body(&code) {
+            return Transfer::Unrelated;
+        }
+        if listed(API_SENDERS, path, &name) {
+            return Transfer::Listed;
+        }
+        let each_request_bounded = requests(&code)
+            .into_iter()
+            .filter(|(_, request)| sends_a_body(request))
+            .all(|(offset, request)| {
+                let timeouts: Vec<_> = request.match_indices(".timeout(").collect();
+                !timeouts.is_empty()
+                    && timeouts.iter().all(|(at, needle)| {
+                        let arg = call_args(&request[*at..], needle)[0];
+                        takes_client_deadline(&code, offset + at, arg)
+                    })
+            });
+        if each_request_bounded
+            && call_args(&code, "deadline_for(")
                 .iter()
                 .all(|args| !has_two_arguments(args))
         {
@@ -1283,15 +1580,30 @@ mod tests {
     /// call) reads it through [`TransferClient::download`], or is listed as
     /// reading an API document. A `.timeout(` beside a `.download(` is a
     /// total on the blocking request and cuts the download, so it is
-    /// reported.
-    fn download_transfer(path: &str, body: &str) -> Transfer {
+    /// reported, and so is one in a function of the same source that the
+    /// downloading function calls to build its `RequestBuilder`.
+    fn download_transfer(path: &str, body: &str, siblings: &[String]) -> Transfer {
         const HELPER: &str = "retry_http_blocking_bytes";
         let name = fn_name(body);
+        let body = &without_comments(body);
         if DOWNLOAD_PER_PART.contains(&(path, name.as_str())) {
             return Transfer::Bounded;
         }
         if body.contains(".download(") {
-            return if body.contains(".timeout(") {
+            let built_with_a_total = siblings.iter().any(|sibling| {
+                let helper = fn_name(sibling);
+                let signature = &sibling[..sibling.find('{').unwrap_or(sibling.len())];
+                helper != name
+                    && signature.contains("RequestBuilder")
+                    && without_comments(sibling).contains(".timeout(")
+                    && body.match_indices(&format!("{helper}(")).any(|(at, _)| {
+                        !body[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    })
+            });
+            return if body.contains(".timeout(") || built_with_a_total {
                 Transfer::Unbounded
             } else {
                 Transfer::Bounded
@@ -1326,7 +1638,7 @@ mod tests {
     /// unbounded, every listed entry still names a body, and the bounded
     /// population is `population`.
     fn hold_transfers(
-        classify: fn(&str, &str) -> Transfer,
+        classify: fn(&str, &str, &[String]) -> Transfer,
         listed_entries: &[(&str, &str, &str)],
         population: usize,
         fix: &str,
@@ -1339,7 +1651,7 @@ mod tests {
             let path = relative(&source.path);
             for body in &source.bodies {
                 let found = format!("{path}: {}", fn_name(body));
-                match classify(&path, body) {
+                match classify(&path, body, &source.bodies) {
                     Transfer::Unrelated => {}
                     Transfer::Bounded => bounded.push(found),
                     Transfer::Listed => listed_found.push((path.clone(), fn_name(body))),
@@ -1377,7 +1689,7 @@ mod tests {
         )];
 
         let uploads = hold_transfers(
-            upload_transfer,
+            |path, body, _| upload_transfer(path, body),
             API_SENDERS,
             10,
             "a request that sends a body sets `.timeout(client.deadline_for(len))` on a client built by \
@@ -1468,6 +1780,14 @@ mod tests {
     }
 
     #[test]
+    fn comments_are_left_out_and_literals_kept() {
+        assert_eq!(
+            without_comments("a // b\nc /* d /* e */ f */ g '\"' '\\'' \"// h\" r#\"/* i\"# j"),
+            "a \nc   g '\"' '\\'' \"// h\" r#\"/* i\"# j"
+        );
+    }
+
+    #[test]
     fn the_transfer_scans_report_an_unbounded_body_in_every_spelling() {
         let path = "crates/x/src/lib.rs";
         for body in [
@@ -1529,6 +1849,33 @@ mod tests {
                 );
             }
         }
+        for unbounded in [
+            "fn send() {\n    client.put(url).timeout(client.deadline_for(len)).body(data.clone()).send();\n    client.put(other).body(data).send();\n}",
+            "fn send() {\n    client.get(probe).timeout(client.deadline_for(0)).send();\n    client.put(url).body(data).send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let d = Duration::from_secs(5);\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    // let d = client.deadline_for(len);\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    /* let d = client.deadline_for(len); */\n    client.put(url).timeout(d).body(data).send();\n}",
+            "fn send() {\n    client.put(url).timeout(deadline_for(len)).body(data).send();\n}",
+            "fn send() {\n    client.put(url).body(data).send(); // .timeout(client.deadline_for(len))\n}",
+        ] {
+            assert_eq!(
+                upload_transfer(path, unbounded),
+                Transfer::Unbounded,
+                "a request that sends a body without its own client deadline: {unbounded}"
+            );
+        }
+        for bounded in [
+            // cloudsmith's shape: a JSON POST, then the file with the deadline
+            "fn stage() {\n    let slot = client.post(create).json(&meta).send()?;\n    client.post(slot.url).timeout(client.deadline_for(len)).multipart(form).send()?;\n}",
+            "fn send() {\n    let d = Duration::from_secs(5);\n    let d = client.deadline_for(len);\n    client.put(\"http://h/x\").timeout(d).body(data).send();\n}",
+            "fn send() {\n    let req = client.put(url).timeout(self.client.deadline_for(len));\n    req.body(data).send()\n}",
+        ] {
+            assert_eq!(
+                upload_transfer(path, bounded),
+                Transfer::Bounded,
+                "{bounded}"
+            );
+        }
         assert_eq!(
             upload_transfer(
                 "crates/stage-announce/src/webhook.rs",
@@ -1552,12 +1899,17 @@ mod tests {
             "fn fetch() {\n    let mut resp = client.get(u).send()?;\n    resp.copy_to(&mut out)\n}",
             "fn fetch() {\n    let mut resp = client.get(u).send()?;\n    resp.read_to_end(&mut buf)\n}",
         ] {
-            assert_eq!(download_transfer(path, body), Transfer::Unbounded, "{body}");
+            assert_eq!(
+                download_transfer(path, body, &[]),
+                Transfer::Unbounded,
+                "{body}"
+            );
         }
         assert_eq!(
             download_transfer(
                 path,
-                "fn fetch() {\n    client.download(client.get(u))?.bytes()\n}"
+                "fn fetch() {\n    client.download(client.get(u))?.bytes()\n}",
+                &[]
             ),
             Transfer::Bounded
         );
@@ -1570,29 +1922,52 @@ mod tests {
             let body = format!(
                 "fn fetch() {{\n    let mut d = client.download(client.get(u))?;\n    d{read}\n}}"
             );
-            assert_eq!(download_transfer(path, &body), Transfer::Bounded, "{body}");
+            assert_eq!(
+                download_transfer(path, &body, &[]),
+                Transfer::Bounded,
+                "{body}"
+            );
         }
         for body in [
             "fn fetch() {\n    client.download(client.get(u).timeout(Duration::from_secs(5)))?.bytes()\n}",
             "fn fetch() {\n    let req = client.get(u).timeout(d);\n    client.download(req)?.bytes()\n}",
         ] {
             assert_eq!(
-                download_transfer(path, body),
+                download_transfer(path, body, &[]),
                 Transfer::Unbounded,
                 "a total on the download's request: {body}"
+            );
+        }
+        let helper = "fn build_req(client: &Client, u: &str) -> reqwest::blocking::RequestBuilder {\n    client.get(u).timeout(Duration::from_secs(5))\n}".to_string();
+        let plain = "fn build_req(client: &Client, u: &str) -> reqwest::blocking::RequestBuilder {\n    client.get(u).header(\"Accept\", \"*/*\")\n}".to_string();
+        for body in [
+            "fn fetch() {\n    client.download(build_req(client, u))?.bytes()\n}",
+            "fn fetch() {\n    let req = build_req(client, u);\n    client.download(req)?.bytes()\n}",
+        ] {
+            assert_eq!(
+                download_transfer(path, body, std::slice::from_ref(&helper)),
+                Transfer::Unbounded,
+                "a total on a request built by a helper: {body}"
+            );
+            assert_eq!(
+                download_transfer(path, body, std::slice::from_ref(&plain)),
+                Transfer::Bounded,
+                "{body}"
             );
         }
         assert_eq!(
             download_transfer(
                 "crates/stage-verify-release/src/registry.rs",
-                "fn manifest_digest_with() {\n    retry_http_blocking_bytes_deadline(l, p, d, c, s, m)\n}"
+                "fn manifest_digest_with() {\n    retry_http_blocking_bytes_deadline(l, p, d, c, s, m)\n}",
+                &[]
             ),
             Transfer::Listed
         );
         assert_eq!(
             download_transfer(
                 path,
-                "fn count() {\n    name.bytes().all(|b| b.is_ascii_digit())\n}"
+                "fn count() {\n    name.bytes().all(|b| b.is_ascii_digit())\n}",
+                &[]
             ),
             Transfer::Unrelated
         );

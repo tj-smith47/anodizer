@@ -37,6 +37,7 @@ CLAUDE.local.md
 !.claude/scripts/audit-serial-groups.sh
 !.claude/scripts/audit-test-live-host.sh
 !.claude/scripts/audit-test-dead-port.sh
+!.claude/scripts/check-suite-left-no-files.sh
 !.claude/scripts/audit-path-stub-serial.sh
 !.claude/scripts/audit-script-portability.sh
 !.claude/scripts/audit-path-stub-readers.sh

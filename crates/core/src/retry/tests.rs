@@ -2612,3 +2612,251 @@ fn every_http_error_built_from_a_response_carries_its_wait_headers() {
          {converted:#?}"
     );
 }
+
+/// How a call of a retrying helper uses the body of a success.
+#[derive(Debug, PartialEq, Eq)]
+enum SuccessBody {
+    Read,
+    Discarded,
+}
+
+/// The helpers that send a request again when a success's body breaks off.
+/// Each has a best-effort twin that does not: a caller that does not read
+/// the body calls the twin, so a post the server already accepted is not
+/// made twice.
+const RETRYING_BODY_HELPERS: &[(&str, &str)] = &[
+    (
+        "retry_http_blocking_deadline(",
+        "retry_http_blocking_best_effort_deadline",
+    ),
+    (
+        "retry_http_blocking(",
+        "retry_http_blocking_best_effort_deadline",
+    ),
+    ("retry_request(", "retry_request_best_effort"),
+    ("retry_http(", "retry_http_sent"),
+];
+
+/// The text of `body` from `at` up to the bracket that closes the one open
+/// at `at`, or to the end.
+fn up_to_close(body: &str, at: usize) -> &str {
+    let mut depth = 0usize;
+    let end = body[at..]
+        .char_indices()
+        .find(|&(_, c)| match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' | '}' if depth == 0 => true,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+        .map_or(body.len(), |(end, _)| at + end);
+    &body[at..end]
+}
+
+/// Whether `name` is read after `from` in `body` as a whole word.
+fn used_after(body: &str, from: usize, name: &str) -> bool {
+    body[from..].match_indices(name).any(|(at, _)| {
+        let at = from + at;
+        let before = body[..at].chars().next_back();
+        let after = body[at + name.len()..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !word(before) && !word(after)
+    })
+}
+
+/// Whether a pattern binding a `(status, body)` pair keeps the body: `_`
+/// keeps nothing, `(a, _b)` keeps no body, a name or `(a, b)` keeps it
+/// when the name is read after `from`.
+fn pattern_keeps_body(body: &str, from: usize, pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    let kept = match pattern.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
+        Some(pair) => pair.rsplit(',').next().unwrap_or("").trim(),
+        None => pattern,
+    };
+    let kept = kept.strip_prefix("mut ").unwrap_or(kept).trim();
+    !kept.is_empty() && !kept.starts_with('_') && used_after(body, from, kept)
+}
+
+/// The `Ok(` arm of the `match` whose block opens at the start of `arms`:
+/// whether it keeps the body.
+fn ok_arm_keeps_body(body: &str, arms_at: usize) -> bool {
+    let arms = up_to_close(body, arms_at + 1);
+    let Some(ok) = arms.find("Ok(") else {
+        return true;
+    };
+    let pattern_at = arms_at + 1 + ok + "Ok(".len();
+    let pattern = up_to_close(body, pattern_at);
+    pattern_keeps_body(body, pattern_at + pattern.len(), pattern)
+}
+
+/// What the call of a retrying helper whose name starts at `at` does with
+/// the success body.
+fn success_body_use(body: &str, at: usize, needle: &str) -> SuccessBody {
+    let args_at = at + needle.len();
+    let call_end = args_at + up_to_close(body, args_at).len() + 1;
+    let statement_start = body[..at]
+        .rfind([';', '{', '}'])
+        .map_or(0, |start| start + 1);
+    let prefix = body[statement_start..at].trim();
+    let rest = body[call_end.min(body.len())..].trim_start();
+    let read = |keeps: bool| {
+        if keeps {
+            SuccessBody::Read
+        } else {
+            SuccessBody::Discarded
+        }
+    };
+
+    if [".is_ok()", ".is_err()", ".map(|_|", ".ok();", ".ok()?;"]
+        .iter()
+        .any(|unread| rest.starts_with(unread))
+    {
+        return SuccessBody::Discarded;
+    }
+    if let Some(mapped) = rest.strip_prefix(".map(|") {
+        let pattern = &mapped[..mapped.find('|').unwrap_or(0)];
+        let close = body.len() - mapped.len() + pattern.len() + 1;
+        let kept = pattern
+            .strip_prefix('(')
+            .and_then(|p| p.strip_suffix(')'))
+            .map_or(pattern, |pair| pair.rsplit(',').next().unwrap_or(""))
+            .trim();
+        return read(!kept.starts_with('_') && used_after(body, close, kept));
+    }
+    if prefix == "match" || prefix.ends_with("= match") {
+        let arms_at = body.len() - rest.len();
+        return read(rest.starts_with('{') && ok_arm_keeps_body(body, arms_at));
+    }
+    if let Some(binding) = prefix
+        .strip_prefix("let ")
+        .and_then(|binding| binding.strip_suffix('='))
+    {
+        let binding = binding.trim();
+        let binding = binding.split(':').next().unwrap_or(binding).trim();
+        if binding.starts_with('(') {
+            return read(pattern_keeps_body(body, call_end, binding));
+        }
+        let name = binding.strip_prefix("mut ").unwrap_or(binding).trim();
+        if name.starts_with('_') || !used_after(body, call_end, name) {
+            return SuccessBody::Discarded;
+        }
+        let matched = format!("match {name} {{");
+        if let Some(found) = body[call_end..].find(&matched) {
+            return read(ok_arm_keeps_body(
+                body,
+                call_end + found + matched.len() - 1,
+            ));
+        }
+        return SuccessBody::Read;
+    }
+    // A statement of its own: the success is dropped where it stands.
+    if prefix.is_empty() && (rest.starts_with("?;") || rest.starts_with(';')) {
+        return SuccessBody::Discarded;
+    }
+    // Otherwise the result is the function's value or an argument, and the
+    // body goes on to the caller.
+    SuccessBody::Read
+}
+
+/// Every call of a retrying helper in `body` that drops the success body,
+/// with the twin it should call.
+fn discarded_success_bodies(body: &str) -> Vec<(&'static str, &'static str)> {
+    let mut found = Vec::new();
+    for (needle, twin) in RETRYING_BODY_HELPERS {
+        for (at, _) in body.match_indices(needle) {
+            let before = body[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                || body[..at].ends_with("fn ")
+            {
+                continue;
+            }
+            if success_body_use(body, at, needle) == SuccessBody::Discarded {
+                found.push((*needle, *twin));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_caller_that_does_not_read_the_success_body_calls_the_best_effort_helper() {
+    use crate::test_helpers::test_sources::production_corpus;
+    let mut discarded = Vec::new();
+    let mut calls = 0usize;
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        let path = &path[path.find("crates/").unwrap_or(0)..];
+        for body in &source.bodies {
+            let name = body
+                .split_once("fn ")
+                .map(|(_, rest)| rest.split(['(', '<']).next().unwrap_or("").trim())
+                .unwrap_or("");
+            calls += RETRYING_BODY_HELPERS
+                .iter()
+                .map(|(needle, _)| {
+                    body.match_indices(needle)
+                        .filter(|(at, _)| {
+                            !body[..*at]
+                                .chars()
+                                .next_back()
+                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                                && !body[..*at].ends_with("fn ")
+                        })
+                        .count()
+                })
+                .sum::<usize>();
+            for (needle, twin) in discarded_success_bodies(body) {
+                discarded.push(format!(
+                    "{path}: {name} calls {needle}…) and drops the body; call {twin}"
+                ));
+            }
+        }
+    }
+    assert!(
+        discarded.is_empty(),
+        "a retrying helper sends a request again when its success body breaks off, so a caller \
+         that does not read the body calls the best-effort helper: {discarded:#?}"
+    );
+    assert!(
+        calls >= 25,
+        "the scan read {calls} calls of the retrying helpers"
+    );
+}
+
+#[test]
+fn a_dropped_success_body_is_found_in_every_spelling() {
+    for body in [
+        "fn f() {\n    let _ = retry_http_blocking_deadline(l, p, d, c, s, m);\n}",
+        "fn f() {\n    let (_, _) = retry_http_blocking_deadline(l, p, d, c, s, m)?;\n}",
+        "fn f() {\n    let (status, _body) = retry_http_blocking(l, p, c, s, m)?;\n    log(status);\n}",
+        "fn f() {\n    let (status, body) = retry_request(a, b, p, d, l, s)?;\n    log(status);\n}",
+        "fn f() {\n    retry_request(a, b, p, d, l, s)?;\n    Ok(())\n}",
+        "fn f() {\n    if retry_http(a, b, p, l, s).is_ok() {\n        done();\n    }\n}",
+        "fn f() {\n    match retry_http_blocking_deadline(l, p, d, c, s, m) {\n        Ok(_) => Ok(true),\n        Err(e) => Err(e),\n    }\n}",
+        "fn f() {\n    let result = retry_http_blocking_deadline(l, p, d, c, s, m);\n    match result {\n        Ok((_status, _)) => Ok(true),\n        Err(e) => Err(e),\n    }\n}",
+        "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).map(|_| ())\n}",
+        "fn f() {\n    let resp = retry_request(a, b, p, d, l, s)?;\n    Ok(())\n}",
+    ] {
+        assert_eq!(discarded_success_bodies(body).len(), 1, "{body}");
+    }
+    for body in [
+        "fn f() {\n    let (_, body) = retry_http_blocking_deadline(l, p, d, c, s, m)?;\n    parse(&body)\n}",
+        "fn f() {\n    match retry_http_blocking_deadline(l, p, d, c, s, m) {\n        Ok((_, body)) => Ok(parse(&body)),\n        Err(e) => Err(e),\n    }\n}",
+        "fn f() {\n    let result = retry_request(a, b, p, d, l, s);\n    let (_s, body) = match result {\n        Ok(pair) => pair,\n        Err(e) => return Err(e),\n    };\n    parse(&body)\n}",
+        "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).map(|(_, text)| text)\n}",
+        "fn f() -> Result<(StatusCode, String)> {\n    retry_http_blocking_deadline(l, p, d, c, s, m)\n}",
+        "fn f() {\n    let text = retry_http(a, b, p, l, s)?;\n    parse(&text)\n}",
+        "fn f() {\n    retry_http_blocking_best_effort_deadline(l, p, d, c, s, m)?;\n    Ok(())\n}",
+        "fn f() {\n    retry_request_best_effort(a, b, p, d, l, s)?;\n    Ok(())\n}",
+        "fn f() {\n    retry_http_sent(a, b, p, l, s)\n}",
+        "pub fn retry_http_blocking(rlog: RetryLog) -> Result<()> {\n    inner()\n}",
+    ] {
+        assert!(discarded_success_bodies(body).is_empty(), "{body}");
+    }
+}

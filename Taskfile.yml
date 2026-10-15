@@ -189,12 +189,14 @@ tasks:
       # nextest never runs doctests; without this second pass a broken rustdoc
       # example would ship through every gate that runs the workspace suite.
       - cargo test --workspace --doc
+      - bash .claude/scripts/check-suite-left-no-files.sh
 
   test:lib:
     desc: Run unit tests only (no integration/doc tests)
     deps: [_check:tmp-headroom]
     cmds:
       - cargo nextest run --workspace --no-fail-fast --lib
+      - bash .claude/scripts/check-suite-left-no-files.sh
 
   test:brew-style:
     # `brew style` needs a working Homebrew with its style gems, which only

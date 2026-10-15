@@ -186,8 +186,10 @@ sp='[[:space:]]*'
 q="'"
 fmt_arm() { printf 'format\\(%s%s[^%s]*\\{0\\}[^%s]*%s%s,%s%s\\)' "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1"; }
 bump_re='^\$\{\{'"$sp"'startsWith\('"$sp"'github\.event\.workflow_run\.head_commit\.message'"$sp,$sp$q"'chore\(release\): bump'"$q$sp"'\)'
-bump_re+="$sp&&$sp$(fmt_arm 'github\.run_id'"$sp")"
-bump_re+="$sp"'\|\|'"$sp$(fmt_arm 'github\.repository'"$sp")$sp"'\}\}$'
+run_arm=$(fmt_arm 'github\.run_id'"$sp")
+repo_arm=$(fmt_arm 'github\.repository'"$sp")
+bump_re+="$sp&&$sp$run_arm"
+bump_re+="$sp"'\|\|'"$sp$repo_arm$sp"'\}\}$'
 if [[ ! "$rel_grp" =~ $bump_re ]]; then
     fail "bump-commit displacement: release concurrency group [${rel_grp}] puts the run on the version-bump commit in the shared group. That run waits there as the pending run while the release publishes, a nightly cancels it, and the cancelled run turns the README Release badge red. Send it to a group of its own keyed on github.run_id."
 fi

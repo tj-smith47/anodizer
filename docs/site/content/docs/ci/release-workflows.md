@@ -816,6 +816,7 @@ The `cancel-in-progress: false` requirement for release is non-negotiable: publi
 A `workflow_run` release that a version-bump commit also triggers should send that run to a group of its own. GitHub keeps one pending run per group, so a bump-commit run waiting behind the release in flight is cancelled by the next run to queue (a nightly in the same group, say), and a cancelled run is what the workflow's status badge then shows:
 
 ```yaml
+# not an anodizer config
 concurrency:
   group: >-
     ${{ startsWith(github.event.workflow_run.head_commit.message, 'chore(release): bump')
