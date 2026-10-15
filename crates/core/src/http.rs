@@ -38,6 +38,29 @@ pub fn blocking_client_no_redirect(timeout: Duration) -> Result<reqwest::blockin
         .context("build blocking HTTP client (no redirects)")
 }
 
+/// A blocking client for a long upload, with no limit on the whole
+/// request, so a large file on a slow link is not cut off part way.
+///
+/// Opening the connection may take at most `connect`. Once open, the
+/// connection is dropped when the server stops answering keepalive probes,
+/// which start after `idle` without traffic, and on Linux when sent data
+/// stays unacknowledged for `idle`. A live server that is slow to answer is
+/// waited for.
+pub fn blocking_upload_client(
+    connect: Duration,
+    idle: Duration,
+) -> Result<reqwest::blocking::Client> {
+    let builder = reqwest::blocking::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(None)
+        .connect_timeout(connect)
+        .tcp_keepalive(idle)
+        .tcp_keepalive_interval(idle);
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(idle);
+    builder.build().context("build blocking upload HTTP client")
+}
+
 /// Async equivalent of `blocking_client`.
 pub fn async_client(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
@@ -166,6 +189,30 @@ pub fn sha256_url(url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_client_waits_past_its_idle_bound_for_a_live_server() {
+        use crate::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder_with_delays,
+        };
+        let (addr, _) = spawn_scripted_responder_with_delays(vec![(
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/upload",
+                response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+            Duration::from_millis(2500),
+        )]);
+        let client =
+            blocking_upload_client(Duration::from_secs(1), Duration::from_secs(1)).unwrap();
+        let resp = client
+            .post(format!("http://{addr}/upload"))
+            .body(vec![0u8; 64 * 1024])
+            .send()
+            .expect("a slow answer from a live server is not a timeout");
+        assert_eq!(resp.status().as_u16(), 204);
+    }
 
     #[test]
     fn github_api_base_strips_trailing_slash() {

@@ -3745,8 +3745,21 @@ mod secret_renders {
             .into_owned()
     }
 
-    /// The labels a body hands to the secret renderers.
-    fn secret_labels(body: &str) -> Vec<String> {
+    /// The `&str` constants among a source's items, by name.
+    fn string_consts(items: &[String]) -> BTreeMap<String, String> {
+        let constant =
+            cached_regex(r#"const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)""#);
+        items
+            .iter()
+            .filter_map(|item| constant.captures(item))
+            .map(|cap| (cap[1].to_string(), cap[2].to_string()))
+            .collect()
+    }
+
+    /// The labels a body hands to the secret renderers: a string literal in
+    /// the call, or the value of a `&str` constant of `consts` passed as the
+    /// first argument.
+    fn secret_labels(body: &str, consts: &BTreeMap<String, String>) -> Vec<String> {
         let literal = cached_regex(r#""([^"]+)""#);
         let mut out = Vec::new();
         for call in SECRET_RENDERERS {
@@ -3757,6 +3770,12 @@ mod secret_renders {
                 let args = call_arguments(&body[idx + call.len()..]);
                 if let Some(cap) = literal.captures(args) {
                     out.push(normalized(&cap[1]));
+                } else if let Some(value) = args
+                    .split(',')
+                    .next()
+                    .and_then(|first| consts.get(first.trim()))
+                {
+                    out.push(normalized(value));
                 }
             }
         }
@@ -4577,8 +4596,9 @@ mod secret_renders {
         let literal = cached_regex(r#"Some\("([^"]+)"\)"#);
         for source in production_corpus() {
             let bodies = &source.bodies;
+            let consts = string_consts(&source.items);
             for body in bodies {
-                out.extend(secret_labels(body));
+                out.extend(secret_labels(body, &consts));
             }
             let path = source.path.to_string_lossy().replace('\\', "/");
             for (file, function) in LABEL_FUNCTIONS {
@@ -4934,12 +4954,26 @@ mod secret_renders {
                     resolve_secret_name(ctx, \"gemfury.secret_name\", s, \"D\")?;\n    \
                     render_secret(field, raw, render)?;\n}";
         assert_eq!(
-            secret_labels(body),
+            secret_labels(body, &BTreeMap::new()),
             vec![
                 "notarize.macos[*].sign.key".to_string(),
                 "npm.token".to_string(),
                 "gemfury.secret_name".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn a_label_named_by_a_string_constant_is_read() {
+        let consts = string_consts(&[
+            "const TOKEN_FIELD: &str = \"iru.api_token\";".to_string(),
+            "const LIMIT: usize = 3;".to_string(),
+        ]);
+        let body = "fn f() {\n    ctx.render_secret_opt(TOKEN_FIELD, cfg.api_token.as_deref())?;\n    \
+                    ctx.render_secret_opt(UNKNOWN, raw)?;\n}";
+        assert_eq!(
+            secret_labels(body, &consts),
+            vec!["iru.api_token".to_string()]
         );
     }
 

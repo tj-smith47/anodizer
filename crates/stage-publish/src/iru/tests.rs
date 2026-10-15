@@ -293,7 +293,7 @@ fn a_create_sends_the_three_steps_with_the_documented_bodies() {
     ));
     assert!(has_message(
         &capture,
-        &format!("published 1 Custom App to Iru http://{addr}")
+        &format!("created 1 Custom App on Iru http://{addr}")
     ));
 }
 
@@ -354,6 +354,10 @@ fn an_update_patches_the_escaped_id_with_only_the_file_key() {
     assert!(has_message(
         &capture,
         &format!("uploaded Custom App Demo to Iru http://{addr} (updated a b/c)")
+    ));
+    assert!(has_message(
+        &capture,
+        &format!("updated 1 Custom App on Iru http://{addr}")
     ));
 }
 
@@ -435,7 +439,7 @@ fn two_artifacts_in_create_mode_upload_and_create_each() {
         .collect();
     ids.sort();
     assert_eq!(ids, ["i1", "i2"]);
-    assert!(has_message(&capture, "published 2 Custom Apps to Iru"));
+    assert!(has_message(&capture, "created 2 Custom Apps on Iru"));
 }
 
 #[test]
@@ -1725,4 +1729,491 @@ fn the_lines_quoted_in_the_iru_docs_are_what_the_publisher_prints() {
         .map(|l| format!("- {l}").replace(&base, DOCS_URL))
         .collect();
     assert_eq!(lines, blocks[3]);
+}
+
+// ---------------------------------------------------------------------------
+// Listing pages
+// ---------------------------------------------------------------------------
+
+fn next_page(next: &str) -> anyhow::Result<String> {
+    let base = reqwest::Url::parse("https://acme.api.kandji.io").unwrap();
+    let page =
+        reqwest::Url::parse("https://acme.api.kandji.io/api/v1/library/custom-apps").unwrap();
+    super::api::next_page(&base, &page, next).map(|u| u.to_string())
+}
+
+#[test]
+fn a_next_link_to_another_host_or_with_a_user_name_is_refused() {
+    for next in [
+        "https://acme.api.kandji.io.attacker.example/x",
+        "https://acme.api.kandji.io@evil.example/",
+        "https://user:pw@acme.api.kandji.io/api/v1/library/custom-apps?page=2",
+        "http://acme.api.kandji.io/api/v1/library/custom-apps?page=2",
+        "https://acme.api.kandji.io:8443/api/v1/library/custom-apps?page=2",
+        "//evil.example/api",
+    ] {
+        let err = format!("{:#}", next_page(next).expect_err(next));
+        assert!(
+            err.starts_with(
+                "the listing page https://acme.api.kandji.io/api/v1/library/custom-apps links to "
+            ) && err.contains("which is not on https://acme.api.kandji.io"),
+            "{next}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_relative_next_link_is_resolved_against_the_api_url() {
+    assert_eq!(
+        next_page("/api/v1/library/custom-apps?cursor=2").unwrap(),
+        "https://acme.api.kandji.io/api/v1/library/custom-apps?cursor=2"
+    );
+    assert_eq!(
+        next_page("https://acme.api.kandji.io:443/api/v1/library/custom-apps?cursor=3").unwrap(),
+        "https://acme.api.kandji.io/api/v1/library/custom-apps?cursor=3"
+    );
+}
+
+/// Reconcile one `a.pkg` create against the listing `routes` serve.
+fn reconcile_listing(
+    routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
+) -> (ReconcileState, Requests, LogCapture, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, log) = spawn_scripted_responder_with(routes);
+    let a = file_artifact(dir.path(), "a.pkg", ArtifactKind::MacOsPackage, b"a");
+    let mut cfg = base_cfg(&format!("http://{addr}"));
+    cfg.name = Some("{{ ArtifactName }}".to_string());
+    let (mut ctx, capture) = ctx_with(cfg, vec![a]);
+    let state = IruPublisher::new().reconcile(&mut ctx).unwrap();
+    (state, log, capture, format!("http://{addr}"))
+}
+
+fn warned(capture: &LogCapture, needle: &str) -> bool {
+    capture
+        .all_messages()
+        .into_iter()
+        .any(|(level, m)| level == LogLevel::Warn && m.contains(needle))
+}
+
+#[test]
+fn a_relative_next_link_is_followed_on_the_api_host() {
+    let sha = sha_of(b"a");
+    let (state, log, _, _) = reconcile_listing(move |_| {
+        let page1 = format!(r#"{{"results":[],"next":"{APPS}?cursor=2"}}"#);
+        let page2 =
+            format!(r#"{{"results":[{{"id":"1","name":"a.pkg","sha256":"{sha}"}}],"next":null}}"#);
+        vec![
+            route("GET", APPS, reply("200 OK", &page1), None),
+            route(
+                "GET",
+                leak(format!("{APPS}?cursor=2")),
+                reply("200 OK", &page2),
+                None,
+            ),
+        ]
+    });
+    assert!(
+        matches!(state, ReconcileState::Complete { ref note } if note == "Iru already holds a.pkg (1)"),
+        "{state:?}"
+    );
+    let second = calls(&log, "GET", leak(format!("{APPS}?cursor=2")));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].header("authorization"), Some("Bearer tok"));
+}
+
+#[test]
+fn a_next_link_off_the_api_host_reconciles_unknown_with_a_warning_and_no_request() {
+    let (state, log, capture, base) = reconcile_listing(|addr| {
+        let page = format!(r#"{{"results":[],"next":"http://{addr}@evil.example/x"}}"#);
+        vec![route("GET", APPS, reply("200 OK", &page), None)]
+    });
+    assert!(
+        matches!(state, ReconcileState::Unknown { ref reason } if reason.contains("which is not on")),
+        "{state:?}"
+    );
+    assert_eq!(requests(&log).len(), 1, "the token goes nowhere else");
+    assert!(
+        warned(
+            &capture,
+            &format!(
+                "could not read what Iru {base} holds: the listing page {base}{APPS} links to"
+            )
+        ),
+        "{:?}",
+        messages(&capture)
+    );
+}
+
+#[test]
+fn a_next_link_back_to_a_page_already_read_stops_the_listing() {
+    let (state, log, capture, base) = reconcile_listing(|addr| {
+        let page = format!(r#"{{"results":[],"next":"http://{addr}{APPS}"}}"#);
+        vec![route("GET", APPS, reply("200 OK", &page), None)]
+    });
+    let expected =
+        format!("the listing page {base}{APPS} links back to {base}{APPS}, a page already read");
+    assert!(
+        matches!(state, ReconcileState::Unknown { ref reason } if *reason == expected),
+        "{state:?}"
+    );
+    assert_eq!(requests(&log).len(), 1);
+    assert!(warned(&capture, &expected));
+}
+
+#[test]
+fn a_listing_longer_than_the_page_bound_stops() {
+    let (addr, log) = spawn_scripted_responder_with(|addr| {
+        (1..=3)
+            .map(|n| {
+                let path = if n == 1 {
+                    APPS
+                } else {
+                    leak(format!("{APPS}?page={n}"))
+                };
+                let page = format!(
+                    r#"{{"results":[],"next":"http://{addr}{APPS}?page={}"}}"#,
+                    n + 1
+                );
+                route("GET", path, reply("200 OK", &page), None)
+            })
+            .collect()
+    });
+    let api = super::api::IruApi::new(
+        &format!("http://{addr}"),
+        "tok",
+        anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .unwrap();
+    let err = format!("{:#}", api.list_at_most(2).expect_err("the bound stops it"));
+    assert_eq!(err, "the listing runs past 2 pages");
+    assert_eq!(requests(&log).len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Update evidence, retry waits and the paths the runs above leave out
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_update_records_the_file_and_name_the_item_held_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, log) = spawn_scripted_responder_with(|addr| {
+        vec![
+            route(
+                "GET",
+                "/api/v1/library/custom-apps/42",
+                reply(
+                    "200 OK",
+                    r#"{"id":"42","name":"Old","file_key":"fk-old","sha256":"00"}"#,
+                ),
+                None,
+            ),
+            route("POST", UPLOAD, ticket(addr, "fk-new"), None),
+            route("POST", "/s3", S3_OK, None),
+            route(
+                "PATCH",
+                "/api/v1/library/custom-apps/42",
+                reply("200 OK", r#"{"id":"42","name":"New"}"#),
+                None,
+            ),
+        ]
+    });
+    let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
+    let mut cfg = base_cfg(&format!("http://{addr}"));
+    cfg.library_item_id = Some("42".to_string());
+    cfg.name = Some("New".to_string());
+    let (mut ctx, _) = ctx_with(cfg, vec![a]);
+    let evidence = run(&mut ctx).expect("the update succeeds");
+    assert_eq!(
+        calls(&log, "PATCH", "/api/v1/library/custom-apps/42").len(),
+        1
+    );
+    let t = targets(&evidence);
+    assert_eq!(t[0].mode, IruMode::Updated);
+    assert_eq!(t[0].previous_file_key.as_deref(), Some("fk-old"));
+    assert_eq!(t[0].previous_name.as_deref(), Some("Old"));
+}
+
+#[test]
+fn a_failed_read_of_the_item_stops_an_update_before_any_upload() {
+    let (text, log, kept) = run_failing(
+        |_| {
+            vec![route(
+                "GET",
+                "/api/v1/library/custom-apps/42",
+                reply("500 Internal Server Error", "boom"),
+                None,
+            )]
+        },
+        |c| c.library_item_id = Some("42".to_string()),
+    );
+    assert_eq!(
+        text,
+        "could not read library item 42 before updating it, so a rollback could not restore its file: iru get: exhausted retry attempts: got status code 500: boom"
+    );
+    assert!(calls(&log, "POST", UPLOAD).is_empty());
+    assert!(calls(&log, "PATCH", "/api/v1/library/custom-apps/42").is_empty());
+    assert!(kept.is_none());
+}
+
+#[test]
+fn a_rate_limited_update_waits_the_seconds_retry_after_asks_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, log) = spawn_scripted_responder_with(|addr| {
+        vec![
+            route("POST", UPLOAD, ticket(addr, "fk"), None),
+            route("POST", "/s3", S3_OK, None),
+            route(
+                "PATCH",
+                "/api/v1/library/custom-apps/42",
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 4\r\n\r\nslow",
+                Some(1),
+            ),
+            route(
+                "PATCH",
+                "/api/v1/library/custom-apps/42",
+                reply("200 OK", r#"{"id":"42"}"#),
+                None,
+            ),
+        ]
+    });
+    let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
+    let mut cfg = base_cfg(&format!("http://{addr}"));
+    cfg.library_item_id = Some("42".to_string());
+    let (mut ctx, capture) = ctx_with(cfg, vec![a]);
+    let started = std::time::Instant::now();
+    run(&mut ctx).expect("the retry after the wait succeeds");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        calls(&log, "PATCH", "/api/v1/library/custom-apps/42").len(),
+        2
+    );
+    assert!(
+        warned(&capture, "retrying in 2s"),
+        "{:?}",
+        messages(&capture)
+    );
+}
+
+#[test]
+fn a_create_answered_429_is_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, log) = spawn_scripted_responder_with(|addr| {
+        vec![
+            route("GET", APPS, reply("200 OK", EMPTY_LIST), None),
+            route("POST", UPLOAD, ticket(addr, "fk"), None),
+            route("POST", "/s3", S3_OK, None),
+            route(
+                "POST",
+                APPS,
+                reply("429 Too Many Requests", "slow"),
+                Some(1),
+            ),
+            route("POST", APPS, reply("201 Created", r#"{"id":"i1"}"#), None),
+        ]
+    });
+    let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
+    let (mut ctx, _) = ctx_with(base_cfg(&format!("http://{addr}")), vec![a]);
+    run(&mut ctx).expect("the second create succeeds");
+    assert_eq!(calls(&log, "POST", APPS).len(), 2);
+}
+
+#[test]
+fn an_s3_upload_retries_a_5xx_and_sends_a_4xx_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, log) = spawn_scripted_responder_with(|addr| {
+        let mut routes = create_routes(addr);
+        routes.insert(
+            2,
+            route(
+                "POST",
+                "/s3",
+                reply("500 Internal Server Error", "busy"),
+                Some(1),
+            ),
+        );
+        routes
+    });
+    let a = file_artifact(dir.path(), "demo.pkg", ArtifactKind::MacOsPackage, b"m");
+    let (mut ctx, _) = ctx_with(base_cfg(&format!("http://{addr}")), vec![a]);
+    run(&mut ctx).expect("the second upload succeeds");
+    assert_eq!(calls(&log, "POST", "/s3").len(), 2);
+
+    let (_, log, _) = run_failing(
+        |addr| {
+            vec![
+                route("POST", UPLOAD, ticket(addr, "fk"), None),
+                route("POST", "/s3", reply("403 Forbidden", "AccessDenied"), None),
+            ]
+        },
+        |_| {},
+    );
+    assert_eq!(calls(&log, "POST", "/s3").len(), 1, "a 4xx is not repeated");
+}
+
+#[test]
+fn a_listed_item_without_a_sha256_is_read_again_on_its_own() {
+    let sha = sha_of(b"a");
+    let (state, log, _, _) = reconcile_listing(move |_| {
+        let item = format!(r#"{{"id":"1","name":"a.pkg","sha256":"{sha}"}}"#);
+        vec![
+            route(
+                "GET",
+                APPS,
+                reply(
+                    "200 OK",
+                    r#"{"results":[{"id":"1","name":"a.pkg"},{"id":"2","name":"other"}],"next":null}"#,
+                ),
+                None,
+            ),
+            route(
+                "GET",
+                "/api/v1/library/custom-apps/1",
+                reply("200 OK", &item),
+                None,
+            ),
+        ]
+    });
+    assert!(
+        matches!(state, ReconcileState::Complete { ref note } if note == "Iru already holds a.pkg (1)"),
+        "{state:?}"
+    );
+    assert_eq!(calls(&log, "GET", "/api/v1/library/custom-apps/1").len(), 1);
+    assert!(
+        calls(&log, "GET", "/api/v1/library/custom-apps/2").is_empty(),
+        "an item of another name is not read"
+    );
+}
+
+#[test]
+fn create_mode_reconciles_unknown_when_no_item_of_the_name_reports_a_sha256() {
+    let (state, _, _, _) = reconcile_listing(|_| {
+        vec![
+            route(
+                "GET",
+                APPS,
+                reply(
+                    "200 OK",
+                    r#"{"results":[{"id":"1","name":"a.pkg"}],"next":null}"#,
+                ),
+                None,
+            ),
+            route(
+                "GET",
+                "/api/v1/library/custom-apps/1",
+                reply("200 OK", r#"{"id":"1","name":"a.pkg"}"#),
+                None,
+            ),
+        ]
+    });
+    assert!(
+        matches!(state, ReconcileState::Unknown { ref reason } if reason.contains("no sha256")),
+        "{state:?}"
+    );
+}
+
+#[test]
+fn rollback_of_an_update_with_no_recorded_file_warns_and_sends_nothing() {
+    let evidence = evidence_of(vec![snapshot("", "42", IruMode::Updated)]);
+    let (log, capture, _) = rollback(base_cfg("http://iru.invalid"), &evidence, |_| Vec::new());
+    assert!(requests(&log).is_empty());
+    assert!(warned(
+        &capture,
+        "could not restore Custom App demo (42): the file it held before was not recorded; point it back by hand in Iru"
+    ));
+    assert!(has_message(
+        &capture,
+        "iru rollback complete: 0 Custom Apps undone, 1 failed"
+    ));
+}
+
+#[test]
+fn rollback_without_a_token_warns_and_sends_nothing() {
+    let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
+    let t = snapshot(&format!("http://{addr}"), "i1", IruMode::Created);
+    let (mut ctx, capture) = ctx_with_env(base_cfg("http://iru.invalid"), Vec::new(), &[], false);
+    IruPublisher::new()
+        .rollback(&mut ctx, &evidence_of(vec![t]))
+        .unwrap();
+    assert!(requests(&log).is_empty());
+    assert!(warned(
+        &capture,
+        "iru rollback skipped: set iru.api_token or $IRU_API_TOKEN; undo 1 Custom App by hand in Iru"
+    ));
+}
+
+#[test]
+fn a_defaulted_snapshot_is_left_alone_by_rollback() {
+    assert_eq!(IruTargetSnapshot::default().mode, IruMode::Existing);
+    let t = IruTargetSnapshot {
+        library_item_id: "1".to_string(),
+        ..Default::default()
+    };
+    let (log, _, _) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence_of(vec![t]),
+        |_| Vec::new(),
+    );
+    assert!(requests(&log).is_empty());
+}
+
+#[test]
+fn a_missing_library_item_warns_when_not_required() {
+    let (check, _) = preflight(Some(false), Some("42"), |_| Vec::new());
+    assert!(
+        matches!(check, PreflightCheck::Warning(ref w) if w.contains("library item 42 not found")),
+        "{check:?}"
+    );
+}
+
+#[test]
+fn preflight_refuses_a_library_item_id_that_renders_empty() {
+    let (check, log) = preflight(None, Some("{{ \"\" }}"), |_| {
+        vec![route(
+            "GET",
+            leak(format!("{APPS}?limit=1")),
+            reply("200 OK", EMPTY_LIST),
+            None,
+        )]
+    });
+    assert!(
+        matches!(check, PreflightCheck::Blocker(ref b) if b == "preflight: iru: library_item_id templated to an empty string"),
+        "{check:?}"
+    );
+    assert!(requests(&log).is_empty());
+}
+
+#[test]
+fn the_closing_line_counts_created_updated_and_existing_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let sha = sha_of(b"a");
+    let (addr, _) = spawn_scripted_responder_with(move |addr| {
+        let listing =
+            format!(r#"{{"results":[{{"id":"1","name":"a.pkg","sha256":"{sha}"}}],"next":null}}"#);
+        vec![
+            route("GET", APPS, reply("200 OK", &listing), None),
+            route("POST", UPLOAD, ticket(addr, "fk"), None),
+            route("POST", "/s3", S3_OK, None),
+            route("POST", APPS, reply("201 Created", r#"{"id":"2"}"#), None),
+        ]
+    });
+    let a = file_artifact(dir.path(), "a.pkg", ArtifactKind::MacOsPackage, b"a");
+    let b = file_artifact(dir.path(), "b.pkg", ArtifactKind::MacOsPackage, b"b");
+    let mut cfg = base_cfg(&format!("http://{addr}"));
+    cfg.name = Some("{{ ArtifactName }}".to_string());
+    let (mut ctx, capture) = ctx_with(cfg, vec![a, b]);
+    run(&mut ctx).unwrap();
+    assert!(
+        has_message(
+            &capture,
+            &format!("created 1 Custom App, 1 already present on Iru http://{addr}")
+        ),
+        "{:?}",
+        messages(&capture)
+    );
 }

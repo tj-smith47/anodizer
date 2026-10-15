@@ -8,6 +8,7 @@
 //! | `PATCH /api/v1/library/custom-apps/<id>` | transport errors, 5xx, 429 (with `Retry-After`) |
 //! | `GET`, `DELETE` | transport errors, 5xx, 429 |
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,17 +20,28 @@ use anodizer_core::retry::{
     retry_http_blocking_deadline, retry_sync_deadline,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
+use reqwest::Url;
 use serde::Deserialize;
+
+use crate::publisher_helpers::count_noun;
 
 /// Path of the Custom App collection under the API base URL.
 pub(crate) const CUSTOM_APPS: &str = "/api/v1/library/custom-apps";
 
-/// Request timeout for API calls. The S3 upload streams a whole installer,
-/// so it gets [`UPLOAD_TIMEOUT`] instead.
+/// Request timeout for API calls.
 const API_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Request timeout for the S3 upload.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long the S3 upload may take to connect. The upload streams a whole
+/// installer, so it has no overall time limit, only this and
+/// [`UPLOAD_IDLE`].
+const UPLOAD_CONNECT: Duration = Duration::from_secs(30);
+
+/// How long the S3 upload connection may go without the server
+/// acknowledging data or answering keepalive probes.
+const UPLOAD_IDLE: Duration = Duration::from_secs(120);
+
+/// The most listing pages read before the listing is taken as endless.
+const MAX_PAGES: usize = 1000;
 
 /// The pre-signed upload location step 1 returns.
 #[derive(Debug, Clone, Deserialize)]
@@ -83,7 +95,8 @@ pub(crate) struct IruApi<'a> {
     log: &'a StageLogger,
 }
 
-/// The error text of a non-success response, GoReleaser's wording.
+/// The error text of a non-success response: `got status code <code>:
+/// <body>`, with any bearer token in the body masked.
 fn status_text(status: reqwest::StatusCode, body: &str) -> String {
     format!(
         "got status code {}: {}",
@@ -132,7 +145,10 @@ impl<'a> IruApi<'a> {
     ) -> Result<Self> {
         Ok(Self {
             client: anodizer_core::http::blocking_client(API_TIMEOUT)?,
-            upload_client: anodizer_core::http::blocking_client(UPLOAD_TIMEOUT)?,
+            upload_client: anodizer_core::http::blocking_upload_client(
+                UPLOAD_CONNECT,
+                UPLOAD_IDLE,
+            )?,
             base: base.to_string(),
             token: token.to_string(),
             policy,
@@ -292,21 +308,42 @@ impl<'a> IruApi<'a> {
     }
 
     /// Every Custom App in the library, following `next` across pages.
-    /// A `next` link outside the API base is refused, so the token is never
-    /// sent to another host.
+    /// Each `next` link must stay on the API host ([`next_page`]), so the
+    /// token is never sent to another host. A link back to a page already
+    /// read, or more than [`MAX_PAGES`] pages, stops the listing with an
+    /// error.
     pub(crate) fn list(&self) -> Result<Vec<CustomApp>> {
-        let mut url = format!("{}{CUSTOM_APPS}", self.base);
+        self.list_at_most(MAX_PAGES)
+    }
+
+    /// [`Self::list`], reading at most `max_pages` pages.
+    pub(crate) fn list_at_most(&self, max_pages: usize) -> Result<Vec<CustomApp>> {
+        let base =
+            Url::parse(&self.base).with_context(|| format!("invalid API url {}", self.base))?;
+        let mut url = Url::parse(&format!("{}{CUSTOM_APPS}", self.base))
+            .with_context(|| format!("invalid API url {}", self.base))?;
+        let mut read = HashSet::new();
         let mut items = Vec::new();
         loop {
-            let text = self.get_text(&url, "iru list")?;
+            if read.len() == max_pages {
+                bail!(
+                    "the listing runs past {}",
+                    count_noun(max_pages, "page", "pages")
+                );
+            }
+            read.insert(url.clone());
+            let text = self.get_text(url.as_str(), "iru list")?;
             let page: Page = serde_json::from_str(&text)
                 .with_context(|| format!("invalid response from {url}"))?;
             items.extend(page.results);
-            match page.next.filter(|n| !n.is_empty()) {
-                Some(next) if next.starts_with(&self.base) => url = next,
-                Some(next) => bail!("the listing links to {next}, outside {}", self.base),
-                None => return Ok(items),
+            let Some(next) = page.next.filter(|n| !n.trim().is_empty()) else {
+                return Ok(items);
+            };
+            let next = next_page(&base, &url, &next)?;
+            if read.contains(&next) {
+                bail!("the listing page {url} links back to {next}, a page already read");
             }
+            url = next;
         }
     }
 
@@ -345,6 +382,28 @@ impl<'a> IruApi<'a> {
         )
         .map(|(_, text)| text)
     }
+}
+
+/// The page a listing's `next` link names, resolved against the API url
+/// `base` when it is relative. A link to another scheme, host or port, or one
+/// carrying a user name or password, is refused, since the token would go
+/// with it.
+pub(crate) fn next_page(base: &Url, page: &Url, next: &str) -> Result<Url> {
+    let resolved = base
+        .join(next.trim())
+        .with_context(|| format!("the listing page {page} links to {next}, which is not a URL"))?;
+    let same_origin = resolved.scheme() == base.scheme()
+        && resolved.host_str() == base.host_str()
+        && resolved.port_or_known_default() == base.port_or_known_default()
+        && resolved.username().is_empty()
+        && resolved.password().is_none();
+    if !same_origin {
+        bail!(
+            "the listing page {page} links to {next}, which is not on {}",
+            base.origin().ascii_serialization()
+        );
+    }
+    Ok(resolved)
 }
 
 /// The `{id, name}` body of a successful save.

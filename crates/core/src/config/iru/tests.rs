@@ -221,3 +221,32 @@ fn the_load_check_names_the_block_and_skips_an_unset_url() {
         "iru: show_in_self_service is enabled, but self_service_category_id is not set"
     );
 }
+
+#[test]
+fn the_load_check_waits_until_the_block_can_be_off_or_the_category_rendered() {
+    use crate::config::StringOrBool;
+    let mut config = Config::default();
+    config.iru.url = Some("https://a.api.kandji.io".into());
+    config.iru.install_type = Some(IruInstallType::Package);
+    config.iru.show_in_self_service = Some(true);
+    assert!(validate_iru_config(&config).is_err(), "checked when on");
+
+    config.iru.skip = Some(StringOrBool::Bool(true));
+    assert!(validate_iru_config(&config).is_ok(), "skip: true");
+    config.iru.skip = Some(StringOrBool::String("{{ Env.OFF }}".into()));
+    assert!(validate_iru_config(&config).is_ok(), "a skip template");
+    config.iru.skip = Some(StringOrBool::Bool(false));
+    assert!(validate_iru_config(&config).is_err(), "skip: false");
+
+    config.iru.if_condition = Some("{{ Env.ON }}".into());
+    assert!(validate_iru_config(&config).is_ok(), "an if gate");
+    config.iru.if_condition = Some("  ".into());
+    assert!(validate_iru_config(&config).is_err(), "a blank if runs");
+
+    config.iru.self_service_category_id = Some("{{ Env.CATEGORY }}".into());
+    config.iru.show_in_self_service = Some(false);
+    assert!(
+        validate_iru_config(&config).is_ok(),
+        "a category template may render empty"
+    );
+}

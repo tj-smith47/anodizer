@@ -16,8 +16,8 @@ use anodizer_core::{PublishEvidence, PublishEvidenceExtra, ReconcileState};
 
 use super::api::IruApi;
 use super::publish::{
-    Remote, TOKEN_ENV, check_artifacts, existing, gate, jobs, probe_remote, publish_to_iru,
-    resolve, resolve_token, select,
+    Remote, TOKEN_ENV, api_url, check_artifacts, existing, gate, jobs, library_item_id,
+    probe_remote, publish_to_iru, resolve, resolve_token, select,
 };
 use crate::publisher_helpers::count_noun;
 
@@ -186,7 +186,13 @@ impl anodizer_core::Publisher for IruPublisher {
         let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
         let remote = probe_remote(&api, &resolved, &names);
         let candidates: Vec<&super::api::CustomApp> = match &remote {
-            Remote::Unknown(reason) => return unknown(reason.clone()),
+            Remote::Unknown(reason) => {
+                log.warn(&format!(
+                    "could not read what Iru {} holds: {reason}; a re-run cannot tell whether these files are already there",
+                    resolved.url
+                ));
+                return unknown(reason.clone());
+            }
             Remote::Item(None) => return Ok(ReconcileState::Absent),
             Remote::Item(Some(app)) => vec![app],
             Remote::Listed(apps) => apps
@@ -354,18 +360,11 @@ impl anodizer_core::Publisher for IruPublisher {
             Ok(None) => return Ok(PreflightCheck::Pass),
             Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
         };
-        let render = |raw: &str| ctx.render_template(raw);
-        let url = match render(cfg.url.as_deref().unwrap_or_default()) {
-            Ok(u) => u.trim().trim_end_matches('/').to_string(),
-            Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
-        };
-        let id = match cfg.library_item_id.as_deref().filter(|v| !v.is_empty()) {
-            Some(raw) => match render(raw) {
-                Ok(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
+        let (url, id) =
+            match api_url(ctx, cfg).and_then(|url| library_item_id(ctx, cfg).map(|id| (url, id))) {
+                Ok(rendered) => rendered,
                 Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
-            },
-            None => None,
-        };
+            };
         let probe = match &id {
             Some(id) => format!(
                 "{url}{}/{}",

@@ -17,7 +17,8 @@ use crate::publisher_helpers::count_noun;
 /// The variable the API token is read from when `iru.api_token` is unset.
 pub(crate) const TOKEN_ENV: &str = "IRU_API_TOKEN";
 
-/// The config field label the token renders under.
+/// The config field the token is read from first, and the label it renders
+/// under.
 pub(crate) const TOKEN_FIELD: &str = "iru.api_token";
 
 /// The artifact kinds a Custom App can carry.
@@ -71,18 +72,44 @@ pub(crate) fn resolve_token(
     ctx: &Context,
     cfg: &IruConfig,
 ) -> Result<Option<(String, &'static str)>> {
-    let Some(token) =
-        ctx.config_or_env_secret("iru.api_token", cfg.api_token.as_deref(), &[TOKEN_ENV])?
-    else {
+    if let Some(token) = ctx
+        .render_secret_opt(TOKEN_FIELD, cfg.api_token.as_deref())?
+        .filter(|v| !v.is_empty())
+    {
+        return Ok(Some((token, TOKEN_FIELD)));
+    }
+    Ok(ctx
+        .env_var(TOKEN_ENV)
+        .as_deref()
+        .and_then(anodizer_core::git::non_blank_token)
+        .map(|token| (token, TOKEN_ENV)))
+}
+
+/// The rendered `url`, without surrounding space or a trailing `/`.
+pub(crate) fn api_url(ctx: &Context, cfg: &IruConfig) -> Result<String> {
+    let url = ctx
+        .render_template(cfg.url.as_deref().unwrap_or(""))
+        .context("could not apply templates")?;
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() {
+        bail!("url templated to an empty string");
+    }
+    Ok(url.to_string())
+}
+
+/// The rendered `library_item_id`, `None` when it is unset or empty. A
+/// template that renders empty is an error.
+pub(crate) fn library_item_id(ctx: &Context, cfg: &IruConfig) -> Result<Option<String>> {
+    let Some(raw) = cfg.library_item_id.as_deref().filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let from_config = ctx
-        .render_secret_opt("iru.api_token", cfg.api_token.as_deref())?
-        .is_some_and(|v| !v.is_empty());
-    Ok(Some((
-        token,
-        if from_config { TOKEN_FIELD } else { TOKEN_ENV },
-    )))
+    let id = ctx
+        .render_template(raw)
+        .context("could not apply templates")?;
+    if id.trim().is_empty() {
+        bail!("library_item_id templated to an empty string");
+    }
+    Ok(Some(id.trim().to_string()))
 }
 
 /// Evaluate `skip` and `if`, in that order. `Some` when the block is off.
@@ -120,31 +147,17 @@ pub(crate) fn gate(ctx: &Context, cfg: &IruConfig) -> Result<Option<Skip>> {
 /// Render `url`, `api_token`, `library_item_id` and
 /// `self_service_category_id`, resolve the token and check the field rules.
 pub(crate) fn resolve(ctx: &Context, cfg: &IruConfig) -> Result<Resolved> {
-    let render = |raw: &str| {
-        ctx.render_template(raw)
-            .context("could not apply templates")
-    };
-    let url = render(cfg.url.as_deref().unwrap_or(""))?;
+    let url = api_url(ctx, cfg)?;
     let token = resolve_token(ctx, cfg).context("could not apply templates")?;
-    let library_item_id = match cfg.library_item_id.as_deref().filter(|v| !v.is_empty()) {
-        Some(raw) => {
-            let id = render(raw)?;
-            if id.trim().is_empty() {
-                bail!("library_item_id templated to an empty string");
-            }
-            Some(id.trim().to_string())
-        }
-        None => None,
-    };
+    let library_item_id = library_item_id(ctx, cfg)?;
     let category = cfg
         .self_service_category_id
         .as_deref()
-        .map(render)
+        .map(|raw| {
+            ctx.render_template(raw)
+                .context("could not apply templates")
+        })
         .transpose()?;
-    let url = url.trim().trim_end_matches('/').to_string();
-    if url.is_empty() {
-        bail!("url templated to an empty string");
-    }
     // A dry run sends nothing, so it runs without the token.
     let (token, token_source) = match token {
         Some(found) => found,
@@ -607,6 +620,13 @@ pub(crate) fn publish_to_iru(
     let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
     let remote = probe_remote(&api, &resolved, &names);
     if let Remote::Unknown(reason) = &remote {
+        // The PATCH replaces the item's file, and only the file key read
+        // here lets a rollback put the old one back.
+        if let Some(id) = &resolved.library_item_id {
+            bail!(
+                "could not read library item {id} before updating it, so a rollback could not restore its file: {reason}"
+            );
+        }
         log.verbose(&format!(
             "could not read the Iru library to find Custom Apps already uploaded ({reason})"
         ));
@@ -677,10 +697,35 @@ pub(crate) fn publish_to_iru(
     if let Some(err) = first_err {
         return Err(err);
     }
-    log.status(&format!(
-        "published {} to Iru {}",
-        count_noun(done.len(), "Custom App", "Custom Apps"),
-        resolved.url
-    ));
+    log.status(&closing_line(done, &resolved.url));
     Ok(())
+}
+
+/// The run's last line: the Custom Apps created, updated and already
+/// present, each count printed only when it is not zero, e.g. `created 1
+/// Custom App, updated 1, 2 already present on Iru <url>`.
+fn closing_line(done: &[IruTargetSnapshot], url: &str) -> String {
+    let count = |mode: IruMode| done.iter().filter(|t| t.mode == mode).count();
+    let mut parts: Vec<String> = Vec::new();
+    for (mode, verb) in [
+        (IruMode::Created, "created"),
+        (IruMode::Updated, "updated"),
+        (IruMode::Existing, ""),
+    ] {
+        let n = count(mode);
+        if n == 0 {
+            continue;
+        }
+        let number = if parts.is_empty() {
+            count_noun(n, "Custom App", "Custom Apps")
+        } else {
+            n.to_string()
+        };
+        parts.push(if verb.is_empty() {
+            format!("{number} already present")
+        } else {
+            format!("{verb} {number}")
+        });
+    }
+    format!("{} on Iru {url}", parts.join(", "))
 }

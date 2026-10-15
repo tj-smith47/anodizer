@@ -114,7 +114,39 @@ In a workspace whose crates tag their own versions, each artifact's `name` rende
 | `required` | `bool` | `true` | Fail the release when this publisher fails. |
 | `retain_on_rollback` | `bool` | `false` | Leave the Custom Apps in place when the release rolls back. |
 
-Each string field after `install_enforcement` has three states. Left out, it is not sent and the Custom App keeps its value. Set, its value is sent. Set to `""`, an empty value is sent, which clears it on the Custom App:
+Every field in the table above, from `api_token` to `retain_on_rollback`:
+
+```yaml
+iru:
+  url: "https://acme.api.kandji.io"
+  name: "MyApp {{ Version }}"
+  ids: [macos-universal-zip]
+  api_token: "{{ Env.KANDJI_TOKEN }}"
+  library_item_id: "{{ Env.IRU_ITEM_ID }}"
+  install_type: zip
+  install_enforcement: continuously_enforce
+  unzip_location: /Applications
+  audit_script: |
+    #!/bin/zsh
+    [[ -d /Applications/MyApp.app ]]
+  preinstall_script: |
+    #!/bin/zsh
+    pkill -x MyApp || true
+  postinstall_script: |
+    #!/bin/zsh
+    open -a MyApp
+  show_in_self_service: true
+  self_service_category_id: "6f1e2a7c-0b4d-4e55-9a0e-3c1b2d4e5f60"
+  self_service_recommended: true
+  active: true
+  restart: false
+  skip: "{{ IsSnapshot }}"
+  if: "{{ Env.PUBLISH_TO_IRU }}"
+  required: false
+  retain_on_rollback: true
+```
+
+Each field from `unzip_location` to `restart` has three states. Left out, it is not sent and the Custom App keeps its value. Set, its value is sent, a bool as `true` or `false`. A string set to `""` sends an empty value, which clears it on the Custom App:
 
 ```yaml
 iru:
@@ -161,11 +193,15 @@ The token needs these permissions:
 | Update Custom App | an update, and the rollback of an update |
 | deleting Custom Apps | the rollback of a create |
 
-The token is sent only to the API URL. The file upload goes to the location Iru returns, without the token.
+The token is sent only to the API URL. The Custom App listing is read page by page through the `next` link Iru returns; a link to another scheme, host or port, or one carrying a user name or password, stops the listing before the token is sent there. A relative link is read against the API URL. A link back to a page already read, or a listing longer than 1000 pages, stops it too. The already-published check then answers "unknown" and warns with the reason.
+
+The file upload goes to the location Iru returns, without the token. It has no overall time limit, so a large disk image on a slow link is not cut off: it fails when the connection cannot be opened within 30 seconds, or when the upload host stops acknowledging data or answering keepalive probes for 2 minutes.
 
 ## Re-runs, rollback and failures
 
 Before uploading, anodizer reads what Iru already holds: the library's Custom Apps on a create, the library item on an update. A Custom App with the artifact's name whose file has the same sha256 is left alone and reported as `Custom App MyApp 1.4.0 already on Iru (<id>)`, so re-running a release after a later publisher failed does not create a second Custom App. When every artifact is already there, the publisher reports itself as already published and does not run.
+
+In create mode a Custom App with the same name but a different sha256 does not count as already there, so the run creates a second Custom App with that name. Point `library_item_id` at the Custom App to replace its file instead.
 
 This depends on Iru reporting each Custom App's sha256 when it is read. Iru's API documentation shows `sha256` in the create and update answers but not in the read answers. When Iru leaves it out, anodizer cannot tell whether the file is already there: the already-published check answers "unknown", and a re-run in create mode creates another Custom App.
 
@@ -180,6 +216,8 @@ On rollback:
 Restoring an update depends on Iru accepting the earlier `file_key` again, which its documentation does not state. When Iru refuses it, rollback warns with the Custom App, the file key and the config fields the run set, which stay as the release set them; the Custom App keeps the release's file and needs pointing back by hand. Script and Self Service fields are never restored.
 
 `required` defaults to `true`, so an Iru failure fails the release. When a later artifact fails, the Custom Apps already created or updated are kept in the run report, so rollback reaches them.
+
+An update reads the library item before uploading, to record the file it holds for rollback. When that read fails, the run stops before any upload with `could not read library item <id> before updating it, so a rollback could not restore its file: <cause>`.
 
 `anodizer preflight` reads the library with the token before the release: the Custom App listing on a create, the library item on an update. A refused token or a missing library item fails preflight (each is a warning with `required: false`), and an unreachable host is a warning.
 

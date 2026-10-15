@@ -317,9 +317,24 @@ pub fn validate_iru(
 /// Load-time check of the `iru:` block: the field rules that hold for every
 /// artifact. When creating with `install_type` unset, the type is derived per
 /// artifact at publish time, so the rules that read it wait until then.
+///
+/// The check runs only on a block that is on: `url` set, `skip` a plain
+/// `false` or unset, and no `if` gate. A `skip` template, an `if` gate and a
+/// templated `self_service_category_id` are known only once rendered, so
+/// such a block is checked at publish time, after the gate and the render.
 pub fn validate_iru_config(config: &super::Config) -> anyhow::Result<()> {
     let cfg = &config.iru;
-    if cfg.url.as_deref().unwrap_or("").trim().is_empty() {
+    if cfg.url.as_deref().unwrap_or("").trim().is_empty()
+        || cfg
+            .skip
+            .as_ref()
+            .is_some_and(|s| s.is_template() || s.as_bool())
+        || super::active_if_gate(cfg.if_condition.as_deref()).is_some()
+        || cfg
+            .self_service_category_id
+            .as_deref()
+            .is_some_and(|c| c.contains('{'))
+    {
         return Ok(());
     }
     validate_iru(cfg, cfg.creates(), cfg.install_type).map_err(|e| anyhow::anyhow!("iru: {e}"))
