@@ -7,6 +7,13 @@
 //! production writer (`write_report_to_run_dir`, doc-hidden + pub for the same
 //! test-injection reason as `run_with_publishers`) and the production
 //! reader (`rollback::run`).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::context::Context;
 use anodizer_core::test_helpers::TestContextBuilder;

@@ -4,6 +4,13 @@
 //! a consumer building on the declared toolchain, where `cargo check --locked`
 //! refuses the graph. This test asks `cargo metadata` the same question on
 //! every run.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::process::Command;
 

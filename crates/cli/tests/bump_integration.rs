@@ -4,6 +4,13 @@
 //! a git repo, and shells out to the compiled `anodizer` binary via
 //! `CARGO_BIN_EXE_anodizer`. Workspaces only contain manifests (no sources) —
 //! `bump` never invokes cargo, it only reads/writes `Cargo.toml`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;

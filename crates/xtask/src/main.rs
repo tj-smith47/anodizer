@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the repository's build helper is not the shipped binary and has no --timeout or exit to end children at"
+)]
+
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process;

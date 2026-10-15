@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
+
 // Must appear before any module that uses `simple_publisher!` because
 // `#[macro_use]` imports macros from this module into the crate-root
 // namespace only for siblings that come AFTER it textually.

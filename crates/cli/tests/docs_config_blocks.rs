@@ -12,6 +12,13 @@
 //!
 //! A marked block that does load as a config fails too, so a mark never
 //! hides a block that could be checked.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::test_helpers::docs_pages::{
     FencedBlock, docs_dir, docs_pages, fenced_blocks, other_site_pages, readme_pages, repo_root,

@@ -27,6 +27,10 @@
 //! - [`responder`] — shared in-process HTTP responder for unit tests
 //!   (consolidates ~11 inline copies; fixes the v0.3.0 chocolatey /
 //!   v0.3.0 github-rate-limit CI flakes)
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test scaffolding behind the test-helpers feature, never part of the shipped binary"
+)]
 
 pub mod artifact_set;
 pub mod bool_spellings;

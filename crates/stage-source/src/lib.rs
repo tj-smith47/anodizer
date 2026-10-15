@@ -4,6 +4,13 @@
 //! - `archive` — `git archive` invocation and extra-files staging.
 //! - `sbom` — Cargo.lock parsing plus CycloneDX / SPDX renderers.
 //! - `run` — the [`SourceStage`] orchestrator that drives both halves.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod archive;
 mod run;

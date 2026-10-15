@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
+
 /// Binstall metadata emission relocated to [`anodizer_core::binstall`] so the
 /// cargo publisher (which depends on core, not this stage) can guarantee the
 /// metadata is present on the published manifest even on the build-stage-skipping

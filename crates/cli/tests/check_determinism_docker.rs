@@ -38,6 +38,13 @@
 //! `drift_count > 0` and the test fails with the report content
 //! attached. "Known broken" tolerance is not encoded — it would defeat
 //! the regression detector.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::DeterminismReport;
 use std::fs;

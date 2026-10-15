@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
+
 use clap::{Parser, Subcommand};
 use clap_complete::Shell;
 use std::path::PathBuf;

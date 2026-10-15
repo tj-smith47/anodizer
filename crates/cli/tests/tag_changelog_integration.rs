@@ -11,6 +11,13 @@
 //! The refresh is opt-in via `--changelog`; without it `tag` never touches a
 //! `CHANGELOG.md` even with a `changelog:` block configured. Also covers
 //! `--dry-run`, `changelog.skip: true`, and the no-`changelog:` config case.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;

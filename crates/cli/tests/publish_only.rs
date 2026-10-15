@@ -15,6 +15,13 @@
 //!
 //! All tests skip cleanly on hosts without the required tools (cargo,
 //! git) — same convention as `preserve_dist.rs` / `check_determinism.rs`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;

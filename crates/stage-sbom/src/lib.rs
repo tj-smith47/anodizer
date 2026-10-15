@@ -5,6 +5,13 @@
 //!    This is a Rust-specific value-add.
 //! 2. **External command**: Runs an external tool (default: `syft`) to catalog artifacts.
 //!    Standard SBOM-generation behavior.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod builtin;
 mod expected;

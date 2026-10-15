@@ -5,6 +5,13 @@
 //! property whose absence (a hand-listed `depends_on` missing the
 //! `anodizer -> anodizer-stage-install-script` edge) can time out the
 //! workspace-dep wait gate and fail a release.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::PathBuf;
 

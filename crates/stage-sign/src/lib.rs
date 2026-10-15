@@ -10,6 +10,13 @@
 //! `verify_assets` (release-time re-verification), `keyload` (keyed
 //! public-key derivation), `expected` (the signature assets a config
 //! promises) and `tuf_cache` (the keyless cosign host lock).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::run::RecordedCommand as _;
 use std::io::Write;

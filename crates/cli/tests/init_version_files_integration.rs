@@ -6,6 +6,13 @@
 //! the file's comments and key order. Drives the non-interactive `-y` path
 //! (the interactive multi-select cannot be driven from a test harness); the
 //! discovery/filter/write logic is shared with the prompt.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;

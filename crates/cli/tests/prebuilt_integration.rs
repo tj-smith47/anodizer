@@ -8,6 +8,13 @@
 //! with the expected metadata. Negative tests cover the four config-load
 //! validations (missing path, missing targets, mutual-exclusion with
 //! `cross_tool`, `cross:` crate-level strategy).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::process::Command;

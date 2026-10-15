@@ -5,6 +5,13 @@
 //! the `announce.<provider>` config blocks, renders messages via the shared
 //! `helpers`, and collects errors so one provider failure doesn't block the
 //! others.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 // Provider modules — already split, untouched by this carve.
 pub mod bluesky;

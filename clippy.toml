@@ -1,0 +1,14 @@
+# Every production spawn goes through the recorded helpers in
+# crates/core/src/run/, so an exit of anodizer (a --timeout, SIGINT, SIGTERM)
+# ends every child it started. Clippy resolves the receiver's type, so an HTTP
+# response's `.status()` is never reported and a `Command` always is.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "spawn through anodizer_core::run::RecordedCommand::recorded_spawn so the exit path ends the child" },
+    { path = "std::process::Command::status", reason = "run through anodizer_core::run::RecordedCommand::recorded_status or a run_* helper so the exit path ends the child" },
+    { path = "std::process::Command::output", reason = "run through anodizer_core::run::RecordedCommand::recorded_output or a run_* helper so the exit path ends the child" },
+    # The workspace builds tokio without its `process` feature, so these paths
+    # resolve, and are enforced, only once a crate turns it on.
+    { path = "tokio::process::Command::spawn", allow-invalid = true, reason = "spawn through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+    { path = "tokio::process::Command::status", allow-invalid = true, reason = "run through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+    { path = "tokio::process::Command::output", allow-invalid = true, reason = "run through anodizer_core::run::RecordedCommand so the exit path ends the child" },
+]

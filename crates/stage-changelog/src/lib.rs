@@ -4,6 +4,13 @@
 //! and writes a combined `dist/CHANGELOG.md`. Also exposes a `render_crate_section`
 //! entry point used by `anodizer bump --commit` to bundle a changelog edit
 //! alongside the version bump in a single commit.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod ai;
 mod enrich;

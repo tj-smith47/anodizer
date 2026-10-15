@@ -887,7 +887,7 @@ pub fn production_corpus() -> &'static [ProductionSource] {
 
 /// `body` with its `//` and `/* */` comments left out (a block comment,
 /// nested ones included, becomes one space; a line comment ends before its
-/// newline); string, raw string (`r"…"`, `br#"…"#`) and character literals
+/// newline); string, raw string (`r"…"`, `br#"…"#`, `cr#"…"#`) and character literals
 /// are kept as written, so a `//` inside a string and a `"` inside a comment
 /// are both read right.
 pub fn without_comments(body: &str) -> String {
@@ -1040,6 +1040,16 @@ mod tests {
         assert_eq!(
             without_comments("a br#\"/* i\"# b br\"\\\" // c\nd"),
             "a br#\"/* i\"# b br\"\\\" \nd"
+        );
+    }
+
+    /// A C-string raw literal (`cr"…"`, `cr#"…"#`) is a raw string too: its
+    /// `\` escapes nothing, so a `//` after `cr"\"` is a comment.
+    #[test]
+    fn a_c_string_raw_literal_is_kept_whole() {
+        assert_eq!(
+            without_comments("a cr#\"/* i\"# b cr\"\\\" // c\nd"),
+            "a cr#\"/* i\"# b cr\"\\\" \nd"
         );
     }
 

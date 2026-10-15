@@ -118,6 +118,10 @@ impl ChildTree {
 /// a drain-orphaned grandchild — that is the Job Object's role). Resolved by
 /// absolute System32 path so a sanitized PATH can't strip the tool. NOT
 /// signal-safe (spawns a subprocess); only a normal watcher thread calls it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ends a child tree after the exit path took the spawn gate for good"
+)]
 #[cfg(windows)]
 pub(super) fn taskkill_tree(pid: i32) {
     let taskkill = std::env::var_os("SystemRoot")

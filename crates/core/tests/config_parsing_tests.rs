@@ -2,6 +2,13 @@
 //!
 //! Tests extracted from config.rs to keep file sizes manageable.
 //! All tests use the public API (serde_yaml_ng::from_str / toml::from_str).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::PathBuf;
 

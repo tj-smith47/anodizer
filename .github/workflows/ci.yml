@@ -105,7 +105,7 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUSTC_WRAPPER: sccache
     steps:
@@ -116,12 +116,19 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           components: clippy
+          targets: x86_64-pc-windows-gnu
           sccache: "true"
           task: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Clippy
         run: task clippy
+
+      - name: Install mingw for the Windows-target clippy pass
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Clippy (x86_64-pc-windows-gnu)
+        run: task clippy:windows
 
   msrv:
     name: MSRV

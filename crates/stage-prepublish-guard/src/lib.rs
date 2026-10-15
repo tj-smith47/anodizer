@@ -16,6 +16,13 @@
 //! ([`anodizer_stage_release::derive_release_urls`]), which are functions of
 //! the repo block and the tag, so an abort here leaves no release behind —
 //! neither draft nor live.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::config::CrateConfig;
 use anodizer_core::context::Context;

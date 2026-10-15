@@ -10,6 +10,13 @@
 //! - `run`      — `NfpmStage` + per-job pipeline (`Stage::run` body)
 //! - `filename` — per-packager conventional filename derivation
 //! - `tests`    — externalized unit tests
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod builders;
 mod command;

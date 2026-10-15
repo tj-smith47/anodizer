@@ -8,6 +8,13 @@
 //!   formatter (`format_checksum_line`).
 //! - `run` — `ChecksumStage` (pipeline integration) and
 //!   `refresh_combined_checksums` (post-sign rewrite hook).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod hashing;
 mod run;

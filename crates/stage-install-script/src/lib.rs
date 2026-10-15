@@ -21,6 +21,13 @@
 //! asset names from the configured targets, and the checksums filename and tag
 //! prefix from the flagship crate that builds the project binary. A bare
 //! `install_scripts: {}` produces a working installer with no required input.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::collections::HashSet;
 use std::fs;

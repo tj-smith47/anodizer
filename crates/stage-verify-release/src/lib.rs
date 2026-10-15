@@ -46,6 +46,13 @@
 //! Works in all three config modes (single-crate, workspace-lockstep,
 //! workspace per-crate): the stage iterates EVERY published crate and
 //! verifies that crate's produced artifacts / debs.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod asset_check;
 mod content;

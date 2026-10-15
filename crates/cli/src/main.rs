@@ -1,3 +1,11 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
+
 use anodizer_cli::{CheckCmd, Cli, Commands, TagSub, num_cpus};
 use anodizer_core::context::{VALID_BUILD_SKIPS, validate_skip_values};
 

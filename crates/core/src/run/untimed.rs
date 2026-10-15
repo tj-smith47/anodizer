@@ -258,6 +258,10 @@ impl Drop for UntimedChild {
 /// prompt. There the child stays in anodizer's group, the terminal's Ctrl+C
 /// reaches it and everything it started, and an exit ends it and the
 /// processes found below it in the process table, until it is reaped.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the recorder: it spawns under the gate and records the child"
+)]
 pub(super) fn spawn_recorded(cmd: &mut Command) -> io::Result<(Child, UntimedChild)> {
     let own_group = place_in_own_group(cmd);
     let _gate = spawn_gate();
@@ -406,6 +410,10 @@ fn process_table() -> Vec<(u32, u32)> {
 
 /// `(pid, parent pid)` for every process. The exit path has taken the spawn
 /// gate for good by now, so `ps` is started directly.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads the process table after the exit path took the spawn gate for good, so no later spawn can be missed"
+)]
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_table() -> Vec<(u32, u32)> {
     let Ok(out) = Command::new("ps")

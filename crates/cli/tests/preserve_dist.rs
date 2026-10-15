@@ -14,6 +14,13 @@
 //!
 //! On hosts without `cargo` or `git` on PATH, these tests print a SKIP
 //! marker and return early — same convention as `check_determinism.rs`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_core::DeterminismReport;
 use std::fs;

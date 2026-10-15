@@ -18,6 +18,13 @@
 //!   * previous-tag resolution consults the remote's tag list, so a re-cut
 //!     from a clone still holding a remotely-deleted tag re-creates the SAME
 //!     version (with local fallback + warn when the remote is unreachable).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;

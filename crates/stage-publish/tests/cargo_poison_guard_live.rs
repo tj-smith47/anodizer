@@ -24,6 +24,13 @@
 //!
 //! Requirements: network access to `index.crates.io`, a `cargo` on PATH, and a
 //! git checkout of this repo carrying the `v0.11.2` tag (the proof anchor).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::process::Command;
 

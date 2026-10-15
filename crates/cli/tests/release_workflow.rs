@@ -28,6 +28,13 @@
 //! The test parses the workflow YAML in-process (no subprocess spawn)
 //! and matches against the parsed structure, so renames that preserve
 //! semantics (e.g. step name edits) don't trip false positives.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use serde_yaml_ng::Value;
 use std::sync::LazyLock;

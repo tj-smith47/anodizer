@@ -13,6 +13,13 @@
 //! dispatch. These tests check what only a spawn reaches:
 //! config discovery, the `--from` default, the per-publisher summary loop and
 //! the aggregated exit code.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::Path;
 use std::process::Command;

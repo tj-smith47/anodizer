@@ -521,6 +521,7 @@ tasks:
       - task: audit:code
       - task: audit:workflows
       - task: check:windows-tests
+      - task: clippy:windows
 
   check:windows-tests:
     # A test helper gated to unix while a test that calls it is not compiles
@@ -537,6 +538,22 @@ tasks:
           exit 0
         fi
         cargo check --workspace --tests --target x86_64-pc-windows-gnu
+
+  clippy:windows:
+    # Clippy reads only the code compiled for the target it checks, so the
+    # clippy.toml spawn rule reaches a cfg(windows) spawn (taskkill_tree)
+    # only through a Windows target.
+    desc: "Run clippy on every target for Windows (x86_64-pc-windows-gnu) with warnings as errors; skips when the target or mingw is missing."
+    deps: [_check:tmp-headroom]
+    cmds:
+      - |
+        set -eu
+        if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu \
+          || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+          echo "clippy:windows: skip — needs the x86_64-pc-windows-gnu target and x86_64-w64-mingw32-gcc (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64)."
+          exit 0
+        fi
+        cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 
   ci:
     desc: Run all CI checks (everything except cross-platform builds and the rustdoc gate, which CI's rustdoc job and task gate run)
@@ -558,6 +575,7 @@ tasks:
     desc: "Pre-push gate: every blocking CI job, mirrored locally. Slow."
     cmds:
       - task: ci                              # fmt:check, clippy, test, docs:check, package
+      - task: clippy:windows                  # clippy (the Windows-target step)
       - task: test:brew-style                 # test (the macOS leg's brew style step; no-ops elsewhere)
       - task: doc                             # rustdoc
       - task: audit:deps                      # cargo-audit

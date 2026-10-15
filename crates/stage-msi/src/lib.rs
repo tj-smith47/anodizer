@@ -9,6 +9,13 @@
 //! The [`MsiStage`] entry point and its [`Stage`] impl live here; the
 //! submodules' public API is re-exported below so external callers and
 //! the test module keep reaching items via `anodizer_stage_msi::<item>`.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::PathBuf;
 

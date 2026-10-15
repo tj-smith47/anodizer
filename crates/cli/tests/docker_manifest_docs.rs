@@ -1,5 +1,12 @@
 //! The lines the docker manifests page quotes for a manifest with no images
 //! are the lines a release prints for the page's own config block.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod common;
 use common::*;

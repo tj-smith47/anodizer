@@ -22,6 +22,13 @@
 //! when present, and only computed via [`anodizer_core::hashing::sha256_file`]
 //! when absent. Subjects are filtered by the configured artifact KINDS
 //! (`archive` / `binary` / `checksum`).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::{Path, PathBuf};
 

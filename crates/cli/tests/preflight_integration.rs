@@ -16,6 +16,13 @@
 //! LOCAL package feed, so the whole "does this version's publisher state gate
 //! the run?" decision — position resolution, sweep skip, probe, exit code —
 //! is asserted end to end without touching a real registry.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::process::Command;
 use tempfile::TempDir;

@@ -4,6 +4,13 @@
 //! - [`BlobStage`] — the [`anodizer_core::stage::Stage`] driver. Each config is
 //!   prepared serially (template render, store build, KMS preflight) before the
 //!   parallel upload, so credential/KMS errors are reported before any bytes leave.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod content_type;
 mod kms;

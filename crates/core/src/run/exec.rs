@@ -269,6 +269,10 @@ fn wait_or_kill(
 /// Returns the raw captured [`Output`] regardless of exit status; the
 /// success/failure decision (`check_output`) is left to the caller — `run_inner`
 /// applies it, [`run_capture_timeout`] does not.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "spawns a timed child under the gate and records its tree"
+)]
 fn capture_inner(
     cmd: &mut Command,
     stdin: Option<&[u8]>,

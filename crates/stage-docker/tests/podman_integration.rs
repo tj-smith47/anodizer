@@ -18,6 +18,13 @@
 //! harness. The argv-level coverage here holds the spec the builders must
 //! adhere to, so any future regression that silently sneaks a buildx-only
 //! flag through fails CI on every OS.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use anodizer_stage_docker::{
     build_podman_push_commands, enforce_podman_linux_only, podman_push_digest_file,

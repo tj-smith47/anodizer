@@ -1261,749 +1261,116 @@ fn an_exit_import_is_found_in_every_spelling() {
     }
 }
 
-/// Receivers of a `.status()` call that are HTTP responses, with the reason.
-/// One counts only where the body binds that name to an HTTP answer
-/// (`holds_an_http_answer`), so a `Command` bound to one of these names is
-/// still reported.
-const HTTP_RESPONSE_RECEIVERS: &[(&str, &str)] = &[
-    ("resp", "a reqwest response"),
-    ("response", "a reqwest response"),
-    (
-        "r",
-        "a reqwest response in a match arm or closure over a send result",
-    ),
-    (
-        "download",
-        "a `crate::http::Download`, a reqwest response with its deadline",
-    ),
-];
-
-/// A call that sends a request or starts a download, as a method
-/// (`.send(`, `.download(`) or as a call of a function so named (`send(`).
-const HTTP_SEND: &str = r"(?:\.\s*|\b)(?:send|download)\s*\(";
-
-/// `body` as the spawn scan reads it: comments left out
-/// (`test_sources::without_comments`) and the inside of every string and
-/// char literal, raw strings included, replaced by spaces, so a word in a
-/// message (`"send(1)"`) or a brace in `'{'` is not read as code.
-fn scan_text(body: &str) -> String {
-    let code = crate::test_helpers::test_sources::without_comments(body);
-    let b = code.as_bytes();
-    let mut out = b.to_vec();
-    let mut i = 0;
-    while i < b.len() {
-        let ident_before = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-        if b[i] == b'\'' {
-            // A lifetime has no closing quote and is stepped over as one byte.
-            let len = if b.get(i + 1) == Some(&b'\\') {
-                b.get(i + 3..)
-                    .and_then(|rest| rest.iter().position(|&c| c == b'\''))
-                    .map(|n| n + 4)
+/// Every production spawn goes through `RecordedCommand`, `ShellCommand`'s
+/// recorded runners or a `run_*` helper, so an exit of anodizer ends every
+/// child it started. `clippy.toml` disallows `Command::spawn`, `status` and
+/// `output` (std and tokio), and clippy resolves the receiver's type, so an
+/// HTTP response's `.status()` is never reported. The recorders below are the
+/// only production functions that may call them, each under
+/// `#[expect(clippy::disallowed_methods)]`, so an expect that no longer
+/// matches a call fails clippy too. Test code is allowed through one
+/// `cfg_attr(test, allow(…))` in every crate root and integration test root;
+/// `test_helpers/` and `xtask` carry a plain `allow` of their own.
+#[test]
+fn every_spawn_exemption_is_a_listed_recorder() {
+    use crate::test_helpers::test_sources::{
+        cached_regex, production_corpus, without_comments, workspace_sources,
+    };
+    const RECORDERS: &[(&str, &str)] = &[
+        ("core/src/run/untimed.rs", "spawn_recorded"),
+        ("core/src/run/untimed.rs", "process_table"),
+        ("core/src/run/exec.rs", "capture_inner"),
+        ("core/src/run/process_tree.rs", "taskkill_tree"),
+    ];
+    const OUTSIDE_THE_BINARY: &[&str] = &["core/src/test_helpers/mod.rs", "xtask/src/main.rs"];
+    let lint = cached_regex(r"clippy\s*::\s*disallowed_methods");
+    let test_allow = cached_regex(
+        r"#!\s*\[\s*cfg_attr\s*\(\s*test\s*,\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b",
+    );
+    let inner_allow = cached_regex(r"#!\s*\[\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b");
+    let expect = cached_regex(r"#\s*\[\s*expect\s*\(\s*clippy\s*::\s*disallowed_methods\b");
+    let next_fn = cached_regex(r"\bfn\s+(\w+)");
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut offenders = Vec::new();
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        let code = without_comments(&source.text);
+        let outside = OUTSIDE_THE_BINARY.iter().any(|f| path.ends_with(f));
+        let mut allowed: Vec<usize> = Vec::new();
+        for m in test_allow.find_iter(&code) {
+            allowed.push(m.end());
+        }
+        for m in inner_allow.find_iter(&code) {
+            if outside {
+                allowed.push(m.end());
             } else {
-                // A char literal holds one character, which may take up to
-                // four bytes.
-                (2..=5)
-                    .find(|&n| b.get(i + n) == Some(&b'\'') && code.is_char_boundary(i + n))
-                    .filter(|&n| code[i + 1..i + n].chars().count() == 1)
-                    .map(|n| n + 1)
-            };
-            if let Some(len) = len {
-                out[i + 1..i + len - 1].fill(b' ');
-            }
-            i += len.unwrap_or(1);
-            continue;
-        }
-        let raw_from = match b[i] {
-            b'r' if !ident_before => Some(i + 1),
-            b'b' if !ident_before && b.get(i + 1) == Some(&b'r') => Some(i + 2),
-            _ => None,
-        };
-        if let Some(mut j) = raw_from {
-            let hashes = j;
-            while b.get(j) == Some(&b'#') {
-                j += 1;
-            }
-            if b.get(j) == Some(&b'"') {
-                let close = format!("\"{}", "#".repeat(j - hashes));
-                let end = code[j + 1..].find(&close).map_or(b.len(), |n| j + 1 + n);
-                out[j + 1..end].fill(b' ');
-                i = end + close.len();
-                continue;
+                offenders.push(format!("{path}: an allow outside test code"));
             }
         }
-        if b[i] == b'"' {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != b'"' {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            let end = j.min(b.len());
-            out[i + 1..end].fill(b' ');
-            i = end + 1;
-            continue;
+        for m in expect.find_iter(&code) {
+            allowed.push(m.end());
+            let function = next_fn
+                .captures(&code[m.end()..])
+                .map_or("?", |c| c.get(1).map_or("?", |f| f.as_str()));
+            found.push((path.clone(), function.to_string()));
         }
-        i += 1;
-    }
-    String::from_utf8(out).expect("whole characters are blanked")
-}
-
-/// The offset of the `}` that closes the block holding `from`, or the end
-/// of `code`.
-fn block_end(code: &str, from: usize) -> usize {
-    let mut depth = 0usize;
-    for (at, c) in code[from..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => return from + at,
-            '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    code.len()
-}
-
-/// The offset of the first `{` after `from` outside brackets, or the end of
-/// `code`.
-fn block_open(code: &str, from: usize) -> usize {
-    let mut brackets = 0usize;
-    for (at, c) in code[from..].char_indices() {
-        match c {
-            '(' | '[' => brackets += 1,
-            ')' | ']' => brackets = brackets.saturating_sub(1),
-            '{' if brackets == 0 => return from + at,
-            _ => {}
-        }
-    }
-    code.len()
-}
-
-/// The offset of the `}` that closes the first block opened after `from`
-/// outside brackets (the body of an `if let`, `while let` or `for`), or
-/// the end of `code`.
-fn block_after(code: &str, from: usize) -> usize {
-    let open = block_open(code, from);
-    if open < code.len() {
-        block_end(code, open + 1)
-    } else {
-        code.len()
-    }
-}
-
-/// Where the expression that starts at `from` ends: at a `,` or `;`
-/// outside brackets, or at the bracket that closes one opened before
-/// `from`. A closure body ends there.
-fn expression_end(code: &str, from: usize) -> usize {
-    let mut depth = 0usize;
-    for (at, c) in code[from..].char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' | ',' | ';' if depth == 0 => return from + at,
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    code.len()
-}
-
-/// The last word of `text`.
-fn last_word(text: &str) -> &str {
-    text.trim_end()
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .next()
-        .unwrap_or("")
-}
-
-/// The offset of the first non-blank character at or after `from`.
-fn skip_blank(code: &str, from: usize) -> usize {
-    let rest = &code[from..];
-    from + rest.len() - rest.trim_start().len()
-}
-
-/// The arms of the `match` whose `{` is at `open`, each as (where the arm
-/// starts, where its pattern ends: at a guard's `if` or at `=>`, where the
-/// arm ends). An arm whose body is a block ends at the `}` that closes it,
-/// with or without a `,` after it; any other arm ends at its `,` or at the
-/// `}` of the `match`.
-fn match_arms(code: &str, open: usize) -> Vec<(usize, usize, usize)> {
-    use crate::test_helpers::test_sources::cached_regex;
-    let mut arms = Vec::new();
-    let mut at = open + 1;
-    loop {
-        at = skip_blank(code, at);
-        while code[at..].starts_with(',') {
-            at = skip_blank(code, at + 1);
-        }
-        if at >= code.len() || code[at..].starts_with('}') {
-            return arms;
-        }
-        let mut depth = 0usize;
-        let mut arrow = None;
-        for (i, c) in code[at..].char_indices() {
-            match c {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' if depth == 0 => break,
-                ')' | ']' | '}' => depth -= 1,
-                '=' if depth == 0 && code[at + i..].starts_with("=>") => {
-                    arrow = Some(at + i);
-                    break;
-                }
-                _ => {}
+        for m in lint.find_iter(&code) {
+            if !allowed.contains(&m.end()) {
+                offenders.push(format!(
+                    "{path}: clippy::disallowed_methods named outside a recorder's expect"
+                ));
             }
         }
-        let Some(arrow) = arrow else {
-            return arms;
-        };
-        let pattern_end = cached_regex(r"\bif\b")
-            .find(&code[at..arrow])
-            .map_or(arrow, |m| at + m.start());
-        let body = skip_blank(code, arrow + 2);
-        let (end, next) = if code[body..].starts_with('{') {
-            let close = block_end(code, body + 1);
-            (close, close + 1)
-        } else {
-            let end = expression_end(code, body);
-            (end, end)
-        };
-        arms.push((at, pattern_end, end));
-        if next >= code.len() {
-            return arms;
-        }
-        at = next;
     }
-}
-
-/// The offset after the last `;` outside brackets between `from` and `to`,
-/// or `from`: where a block's tail expression starts.
-fn tail_start(code: &str, from: usize, to: usize) -> usize {
-    let mut depth = 0usize;
-    let mut tail = from;
-    for (at, c) in code[from..to].char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ';' if depth == 0 => tail = from + at + 1,
-            _ => {}
-        }
-    }
-    tail
-}
-
-/// Whether the value from `from` to `to` is an HTTP answer. It is decided
-/// on its outermost expression:
-///
-/// - a block (`{ let resp = req.send()?; resp }`) by its tail expression;
-/// - an `if` by the tail of every branch, so both must answer;
-/// - a `match` by its scrutinee, when no arm builds a `Command`;
-/// - a name, awaited or with `?` (`resp`, `fut.await`), by what the name
-///   holds there, followed `depth` bindings deep;
-/// - anything else by its call chain outside brackets, which must call
-///   `send(` or `download(` (`c.get(u).send()?`, `req.send().with_context(…)?`),
-///   so a send inside an argument (`mk_cmd(tx.send(1).is_ok())`) does not
-///   count and a `Command` built inside the send's argument
-///   (`c.send(retry(|| Command::new("x")))`) does not hide it.
-fn value_answers(code: &str, from: usize, to: usize, depth: u8) -> bool {
-    use crate::test_helpers::test_sources::cached_regex;
-    let start = skip_blank(code, from);
-    if start >= to {
-        return false;
-    }
-    let text = code[start..to].trim_end();
-    if text.starts_with('{') {
-        let close = block_end(code, start + 1).min(to);
-        return value_answers(code, tail_start(code, start + 1, close), close, depth);
-    }
-    if cached_regex(r"^if\b").is_match(text) {
-        let mut at = start + 2;
-        loop {
-            let open = block_open(code, at);
-            if open >= to {
-                return false;
-            }
-            let close = block_end(code, open + 1);
-            if !value_answers(code, tail_start(code, open + 1, close), close, depth) {
-                return false;
-            }
-            let after = skip_blank(code, (close + 1).min(to));
-            if !code[after..to].starts_with("else") {
-                return false;
-            }
-            let branch = skip_blank(code, after + 4);
-            if code[branch..to].starts_with('{') {
-                let close = block_end(code, branch + 1);
-                return value_answers(code, tail_start(code, branch + 1, close), close, depth);
-            }
-            at = branch + 2;
-        }
-    }
-    if cached_regex(r"^match\b").is_match(text) {
-        let open = block_open(code, start + 5);
-        return open < to
-            && value_answers(code, start + 5, open, depth)
-            && !cached_regex(r"\bCommand\s*::\s*new\b").is_match(text);
-    }
-    if let Some(n) = cached_regex(r"^(\w+)(?:\s*\.\s*await)?\s*\??$").captures(text) {
-        return depth > 0 && holds_an_http_answer(code, &n[1], start, depth - 1);
-    }
-    let mut outside = String::with_capacity(text.len());
-    let mut brackets = 0usize;
-    for c in text.chars() {
-        match c {
-            '(' | '[' | '{' => {
-                if brackets == 0 {
-                    outside.push(c);
-                }
-                brackets += 1;
-            }
-            ')' | ']' | '}' => {
-                brackets = brackets.saturating_sub(1);
-                if brackets == 0 {
-                    outside.push(c);
-                }
-            }
-            _ if brackets == 0 => outside.push(c),
-            _ => {}
-        }
-    }
-    cached_regex(HTTP_SEND).is_match(&outside)
-}
-
-/// Whether the statement whose value starts at `from` (after a `let … =`
-/// or an assignment's `=`) binds an HTTP answer (`value_answers`), and the
-/// offset where the statement ends.
-fn statement_answers(code: &str, from: usize, depth: u8) -> (bool, usize) {
-    let mut braces = 0usize;
-    let mut end = code.len();
-    for (at, c) in code[from..].char_indices() {
-        match c {
-            '{' => braces += 1,
-            '}' | ';' if braces == 0 => {
-                end = from + at;
-                break;
-            }
-            '}' => braces -= 1,
-            _ => {}
-        }
-    }
-    (value_answers(code, from, end, depth), end)
-}
-
-/// Whether `code` (as `scan_text` returns it) holds an HTTP answer in
-/// `name` at offset `at`. Of the bindings of `name` whose scope holds
-/// `at`, the one that starts last decides:
-///
-/// - a parameter, typed `let` or closure argument (`name:` followed by a
-///   type, not a `name::` path) is an answer when its type names `Response`
-///   or `Download` (`resp: &reqwest::Response`, `|download: &Download|`);
-/// - `let [mut] <name> = …` and an assignment `<name> = …` bind where the
-///   statement ends, so the old binding is still read inside it, and are
-///   an answer when the value is one (`value_answers`), so
-///   `let resp; resp = req.send()?;` is one;
-/// - a closure argument opens at a `|` after `(`, `,`, `=`, `{`, `&`, `;`,
-///   `||`, `return` or `move`; untyped (`|resp|`, `|x, mut resp|`,
-///   `|(_, r)|`) it is not an answer, unless it is the argument of a
-///   `.map(` on a name holding one (`resp.map(|r| r.status())`);
-/// - a match arm whose pattern holds the name anywhere before its guard
-///   (`Some(resp) =>`, `(resp, _) =>`, `S { resp } =>`) is an answer only
-///   as `Ok(<name>)` in a `match` whose scrutinee is one (`match req.send() {`,
-///   `match resp {`, `match fut.await {`);
-/// - the name in a `let`, `if let` or `while let` pattern is an answer only
-///   as `Ok(<name>)` with a value that is one (`if let Ok(resp) =
-///   req.send()`, `let Ok(resp) = req.send() else { … }`); anywhere else in
-///   a pattern (`if let Some(resp) =`, `let (resp, _) =`, `for resp in`) it
-///   is not.
-///
-/// A `let` holds to the end of its block, a closure argument to the end of
-/// its expression, a match arm to the end of the arm (the `}` of a block
-/// body, else its `,` or the end of the `match`), an `if let`, `while let`
-/// or `for` binding to the end of the block that follows. A name a value
-/// or a scrutinee reads is followed `depth` bindings deep.
-fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
-    use crate::test_helpers::test_sources::cached_regex;
-    let word = cached_regex(format!(r"\b{name}\b"));
-    let typed = cached_regex(format!(r"\b{name}\s*:[^:]"));
-    let ok_only = cached_regex(format!(r"^Ok\s*\(\s*(?:mut\s+)?{name}\s*\)$"));
-    // (start, end of scope, is an answer)
-    let mut bindings: Vec<(usize, usize, bool)> = Vec::new();
-    // (opening `|`, where the body starts, the argument list)
-    let closures: Vec<(usize, usize, &str)> =
-        cached_regex(r"(?:[(,={&;]|\|\||\breturn\b|\bmove)\s*(\|)([^|]*)\|")
-            .captures_iter(code)
-            .filter_map(|c| {
-                let args = c.get(2)?;
-                Some((c.get(1)?.start(), args.end() + 1, args.as_str()))
-            })
-            .collect();
-    for c in cached_regex(format!(r"\b{name}\s*:([^:][^,)=;{{|]*)")).captures_iter(code) {
-        let start = c.get(0).map_or(0, |m| m.start());
-        let end = closures
+    for (path, function) in &found {
+        if !RECORDERS
             .iter()
-            .find(|(open, body, _)| (*open..*body).contains(&start))
-            .map_or_else(
-                || block_end(code, start),
-                |(_, body, _)| expression_end(code, *body),
-            );
-        bindings.push((
-            start,
-            end,
-            cached_regex(r"\b(?:Response|Download)\b").is_match(&c[1]),
-        ));
-    }
-    for (open, body, args) in &closures {
-        if word.is_match(args) && !typed.is_match(args) {
-            let answer = cached_regex(r"(\w+)\s*\.\s*map\s*\(\s*$")
-                .captures(&code[..*open])
-                .is_some_and(|r| depth > 0 && holds_an_http_answer(code, &r[1], *open, depth - 1));
-            bindings.push((*open, expression_end(code, *body), answer));
-        }
-    }
-    for m in cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=")).find_iter(code) {
-        let (answer, end) = statement_answers(code, m.end(), depth);
-        bindings.push((end, block_end(code, m.start()), answer));
-    }
-    for c in cached_regex(format!(r"\b{name}\s*(=)[^=>]")).captures_iter(code) {
-        let (Some(whole), Some(eq)) = (c.get(0), c.get(1)) else {
-            continue;
-        };
-        let before = code[..whole.start()].trim_end();
-        if before.ends_with('.') || matches!(last_word(before), "let" | "mut" | "ref") {
-            continue;
-        }
-        let (answer, end) = statement_answers(code, eq.end(), depth);
-        bindings.push((end, block_end(code, whole.start()), answer));
-    }
-    let plain = cached_regex(format!(r"^(?:mut\s+)?{name}\s*(?::|$)"));
-    for c in cached_regex(r"\blet\s+([^=;]*?)\s*=").captures_iter(code) {
-        let (Some(whole), Some(pattern)) = (c.get(0), c.get(1)) else {
-            continue;
-        };
-        let Some(bound) = word.find(pattern.as_str()) else {
-            continue;
-        };
-        if plain.is_match(pattern.as_str()) {
-            continue;
-        }
-        let ok = ok_only.is_match(pattern.as_str().trim());
-        let (end, answer) = if matches!(last_word(&code[..whole.start()]), "if" | "while") {
-            let open = block_open(code, whole.end());
-            (
-                block_after(code, whole.end()),
-                ok && value_answers(code, whole.end(), open, depth),
-            )
-        } else {
-            let answer = ok && statement_answers(code, whole.end(), depth).0;
-            (block_end(code, whole.start()), answer)
-        };
-        bindings.push((pattern.start() + bound.start(), end, answer));
-    }
-    for c in cached_regex(r"\bfor\s+([^{;]*?)\s+in\b").captures_iter(code) {
-        let (Some(whole), Some(pattern)) = (c.get(0), c.get(1)) else {
-            continue;
-        };
-        if let Some(bound) = word.find(pattern.as_str()) {
-            bindings.push((
-                pattern.start() + bound.start(),
-                block_after(code, whole.end()),
-                false,
+            .any(|(file, f)| path.ends_with(file) && f == function)
+        {
+            offenders.push(format!(
+                "{path}: fn {function} spawns outside the recorded helpers"
             ));
         }
     }
-    for m in cached_regex(r"\bmatch\b").find_iter(code) {
-        let open = block_open(code, m.end());
-        if open >= code.len() {
-            continue;
-        }
-        for (start, pattern_end, end) in match_arms(code, open) {
-            let pattern = &code[start..pattern_end];
-            let Some(bound) = word.find(pattern) else {
-                continue;
-            };
-            let answer =
-                ok_only.is_match(pattern.trim()) && value_answers(code, m.end(), open, depth);
-            bindings.push((start + bound.start(), end, answer));
-        }
-    }
-    bindings
-        .into_iter()
-        .filter(|(start, end, _)| *start < at && at < *end)
-        .max_by_key(|(start, _, _)| *start)
-        .is_some_and(|(_, _, answer)| answer)
-}
-
-/// Whether the `.status()` call on `name` at `at` reads an HTTP answer. A
-/// field (`self.response`) is judged on its own: it reads one only in a
-/// function that returns a `StatusCode` and whose whole body is
-/// `self.<name>.status()`, which a process status never is. A local or a
-/// parameter reads one where it holds one (`holds_an_http_answer`).
-fn reads_an_http_answer(code: &str, name: &str, at: usize) -> bool {
-    use crate::test_helpers::test_sources::cached_regex;
-    if code[..at].trim_end().ends_with('.') {
-        return cached_regex(format!(
-            r"(?s)^[^{{]*->\s*(?:\w+::)*StatusCode\s*\{{\s*self\s*\.\s*{name}\s*\.\s*status\s*\(\s*\)\s*\}}\s*$"
-        ))
-        .is_match(code);
-    }
-    holds_an_http_answer(code, name, at, 1)
-}
-
-/// The spawns in one function body that bypass the recorded path: every
-/// `.output()`, `.spawn()` and `.status()` call with no argument, whatever
-/// built its receiver, and `Command::output/status/spawn(` in UFCS form.
-/// A `.status()` on an HTTP response (`HTTP_RESPONSE_RECEIVERS`) is not one.
-/// Comments and the text of string and char literals are skipped.
-fn unrecorded_spawns(body: &str) -> Vec<String> {
-    use crate::test_helpers::test_sources::cached_regex;
-    let code = scan_text(body);
-    let mut found: Vec<String> = cached_regex(
-        r"\.\s*(?:output|spawn)\s*\(\s*\)|\bCommand\s*::\s*(?:output|status|spawn)\s*\(",
-    )
-    .find_iter(&code)
-    .map(|m| m.as_str().to_string())
-    .collect();
-    for captures in cached_regex(r"(\w*)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
-        let Some(receiver) = captures.get(1) else {
-            continue;
-        };
-        let a_response = HTTP_RESPONSE_RECEIVERS
-            .iter()
-            .any(|(name, _)| *name == receiver.as_str())
-            && reads_an_http_answer(&code, receiver.as_str(), receiver.start());
-        if !a_response {
-            found.push(format!("{}.status()", receiver.as_str()));
-        }
-    }
-    found
-}
-
-#[test]
-fn an_unrecorded_spawn_is_found_in_every_spelling() {
-    let mut missed = Vec::new();
-    let mut reported = Vec::new();
-    for body in [
-        "fn a() { let o = Command::new(\"git\").arg(\"x\").output(); }",
-        "fn a() { let c = command(\"npm\")\n    .arg(\"x\")\n    .spawn()?; }",
-        "fn a() { git_command().args([\"a\"])\n    .status()?; }",
-        "fn a(cmd: &mut Command) { cmd.status() }",
-        "fn a() { let mut probe = tool_detect::command(\"x\"); probe.arg(\"y\"); probe.status() }",
-        "fn a(p: &mut std::process::Command) { p.status() }",
-        "fn a() { let mut rm_cmd = x(); rm_cmd.status().ok(); }",
-        "fn a() { std::process::Command::output(&mut c) }",
-        "fn a() { run(|cmd| cmd.output()) }",
-        "fn a() -> bool { std::process::Command::new(\"true\").arg(\"x\").status().is_ok() }",
-        "fn a() -> bool { let mut p = mk(); p.status().is_ok() }",
-        "fn a() { let mut p = npm_command(x); p.status() }",
-        "fn a() { let mut r = mk(); r.status() }",
-        "fn a() { let r = std::process::Command::new(\"x\"); r.status(); let s = client.get(u).send(); }",
-        "fn a() { let response = mk(); response.status(); client.get(u).send()?; }",
-        "fn a(d: Download) { let download = Command::new(\"x\"); download.status() }",
-        "fn a() { client.get(u).send()?; match run(x) { Ok(resp) => resp.status(), Err(_) => 0 } }",
-        "fn a() { client.get(u).send()?; run(|r| r.status()) }",
-        "fn a() { let resp = client.get(u).send()?; let p = mk(); p.map(|r| r.status()) }",
-        "fn a(&self) -> ExitStatus { self.response.status() }",
-        "fn a() -> reqwest::StatusCode { let response = mk(); response.status() }",
-        "fn a() { let resp = req.send()?; let resp = Command::new(\"x\"); resp.status(); }",
-        "fn a() { let resp = req.send()?; { let resp = mk_cmd(); resp.status(); } }",
-        "fn a() { f(|r: &Response| 1); let r = Command::new(\"x\"); r.status(); }",
-        "fn a() { match c.get(u).send() { _ => 0 }; if let Ok(r) = mk_cmd() { r.status(); } }",
-        "fn a() { match c.get(u).send() { Ok(x) => { if let Ok(r) = mk_cmd() { r.status(); } } _ => {} } }",
-        "fn a() { use x::download::Download; let download = Command::new(\"x\"); download.status(); }",
-        "fn a() { let r = Command::new(\"curl\").arg(\"send(1)\"); r.status(); }",
-        "fn a() { let r = Command::new(r#\"curl send(1)\"#); r.status(); }",
-        "fn a() { let r = { tx.send(1)?; Command::new(\"x\") }; r.status(); }",
-        "fn a(&self) -> StatusCode { self.response.status().ok(); StatusCode::OK }",
-        "fn a() { let resp = req.send()?; run(|resp| resp.status()) }",
-        "fn a() { if x { let resp = req.send()?; } else { let resp = Command::new(\"x\"); resp.status(); } }",
-        "fn a() { let resp = Command::new(\"x\"); if x { let resp = req.send()?; } resp.status(); }",
-        "fn a() { let r = Command::new(\"x\"); match c.get(u).send() { Ok(r) => {} _ => {} } r.status(); }",
-        "fn a() { let resp = c.send(); let r = Command::new(\"x\"); resp.map(|r| 1); r.status(); }",
-        "fn a() { let r = Command::new(\"x\"); f(|r: &Response| 1); r.status(); }",
-        "fn a() { let resp = req.send()?; run(|x, resp| resp.status()) }",
-        "fn a() { let resp = req.send()?; run(|mut resp| resp.status()) }",
-        "fn a() { let resp = req.send()?; for resp in cmds { resp.status(); } }",
-        "fn a() { let resp = req.send()?; if let Some(resp) = cmd { resp.status(); } }",
-        "fn a() { let r = req.send()?; cmds.iter_mut().for_each(|(_, r)| { r.status(); }) }",
-        "fn a() { let resp = req.send()?; let (resp, _) = mk(); resp.status(); }",
-        "fn a() { let resp = req.send()?; match cmd { Some(resp) => resp.status(), None => 0 } }",
-        "fn a() { let r = Command::new(\"x\").arg(tx.send(1).is_ok().to_string()); r.status(); }",
-        "fn a() { let resp = if tx.send(1).is_ok() { Command::new(\"x\") } else { Command::new(\"y\") }; resp.status(); }",
-        "fn a() { let resp = req.send()?; let resp = Command::new(\"x\").arg(if c == '{' { \"a\" } else { \"b\" }); resp.status(); }",
-        "fn a() { f(); // a \"quote\n Command::new(\"x\").status(); }",
-        "fn a() { /* \" */ Command::new(\"y\").status(); }",
-        "fn a() { let s = \"a\n// b\";\n Command::new(\"x\").status(); }",
-        "fn a(&mut self) { let response = c.send()?; self.response.status(); }",
-        "fn a() { let resp = req.send()?; if let Ok(resp) = mk_cmd() { resp.status(); } }",
-        "fn a() { match c.get(u).send() { Ok(x) => 1, _ => if let Ok(r) = mk_cmd() { r.status() } else { 0 } } }",
-        "fn a(r: Command) { match c.get(u).send() { Err(_) => { keep(Ok(r)); r.status() } _ => 0 } }",
-        "fn a(r: Command) { match c.get(u).send() { Err(_) => { keep(Ok(r).map(|_| r.status())) } _ => 0 } }",
-        "fn a(download: Command) { let t = x::download::Download::new(); download.status() }",
-        "fn a() { let q = '\"'; Command::new(\"x\").status(); }",
-        "fn a() { let resp = Command::new(\"x\"); match c.get(u).send() { Ok(resp) => { log(resp) } Err(_) => { resp.status(); } } }",
-        "fn a() { let resp = req.send()?; f(x, &|resp| resp.status()) }",
-        "fn a() { let resp = req.send()?; run({ |resp| resp.status() }) }",
-        "fn a() { let resp = req.send()?; let f = x && |resp| resp.status(); }",
-        "fn a() { let resp = req.send()?; f(|| { return |resp| resp.status() }) }",
-        "fn a() { let resp = req.send()?; match cmd { (resp, _) => resp.status() } }",
-        "fn a() { let resp = req.send()?; match cmd { S { resp } => resp.status(), _ => 0 } }",
-        "fn a() { let r = mk_cmd(tx.send(1).is_ok()); r.status(); }",
-        "fn a() { let resp = req.send()?; let resp; resp = Command::new(\"x\"); resp.status(); }",
-        "fn a() { let r = match tx.send(1) { Ok(_) => Command::new(\"x\"), Err(_) => Command::new(\"y\") }; r.status(); }",
-        "fn a() { let resp = if a { c.get(u).send()? } else { Command::new(\"x\") }; resp.status(); }",
-        "fn a() { let resp = if a { Command::new(\"x\") } else { c.get(u).send()? }; resp.status(); }",
-        "fn a() { let x = br\"\\\"; // \"\n Command::new(\"x\").status(); }",
-        "fn a() { let x = br#\"a\"b\"#; // \"\n Command::new(\"x\").status(); }",
-    ] {
-        if unrecorded_spawns(body).is_empty() {
-            missed.push(body);
-        }
-    }
-    for body in [
-        "fn a() { let resp = client.get(u).send()?; let s = resp.status(); }",
-        "fn a(response: &reqwest::Response) { if !response.status().is_success() {} }",
-        "fn a() { let r = client.get(u).send()?; let s = r.status(); }",
-        "fn a(download: reqwest::Response) -> u16 { download.status().as_u16() }",
-        "fn a() { let resp = self\n    .get(&path)\n    .send()\n    .with_context(|| x)?;\n    let status = resp.status(); }",
-        "fn a() { let resp = match req.send() { Ok(r) => r, Err(e) => return e }; resp.status() }",
-        "fn a() { match client.get(u).send() { Ok(resp) if resp.status().is_success() => 1, _ => 0 } }",
-        "fn a() { let resp = client.patch(u).send(); match resp { Ok(r) => r.status(), Err(_) => 0 } }",
-        "fn a(result: reqwest::Result<reqwest::blocking::Response>) { match result { Ok(resp) => resp.status() } }",
-        "fn a() { let fut = send(attempt); async move { match fut.await { Ok(resp) => resp.status() } } }",
-        "fn a() { retry_body(send, |resp: &reqwest::blocking::Response| (resp.status(), 1)) }",
-        "fn a() { retry_body(send, |download: &crate::http::Download| download.status()) }",
-        "fn a(resp: Option<&reqwest::Response>) -> u16 { resp.map(|r| r.status().as_u16()).unwrap_or(0) }",
-        "fn a() { let download = client.download(req)?; let status = download.status(); }",
-        "fn a() { retry(|_| match client\n    .get(format!(\"{base}/v2/userinfo\"))\n    .send()\n{\n    Err(e) => { if x { 1 } else { 2 } }\n    Ok(resp) => resp.status(),\n}) }",
-        "fn status(&self) -> reqwest::StatusCode {\n    self.response.status()\n}",
-        "fn a() { Command::new(\"true\").arg(\"x\").recorded_status()?; let mut p = mk(); p.recorded_status()?; }",
-        "fn a() { cmd.recorded_output()?; c.recorded_status()?; c.recorded_spawn()?; }",
-        "fn a() { std::thread::Builder::new().spawn(move || {}); s.spawn(|| 1); }",
-        "fn a() { log.status(\"x\"); out.status.success(); }",
-        "fn a() {\n    // cmd.output()\n}",
-        "fn a<'b>(x: &'b str) { let q = '\"'; let resp = req.send()?; let s = resp.status(); }",
-        "fn a() { let resp = req.send()?; log(\"x.output()\"); resp.status() }",
-        "fn a() { let resp = c.send()?; let resp = if resp.status() == 401 { retry(resp) } else { resp }; }",
-        "fn a() { if x { let resp = Command::new(\"x\"); } else { let resp = req.send()?; resp.status(); } }",
-        "fn a() { let resp = { let resp = req.send()?; resp }; resp.status(); }",
-        "fn a() { let resp = req.send()?; if x { let resp = mk_cmd(); } resp.status(); }",
-        "fn a() { let resp = req.send()?; if let Some(resp) = cmd { } resp.status(); }",
-        "fn a() { let resp = req.send()?; while let Some(resp) = it.next() { } resp.status(); }",
-        "fn a() { let resp = req.send()?; for resp in cmds { } resp.status(); }",
-        "fn a() { let resp = req.send()?; match x { Some(resp) => 1, None => resp.status() } }",
-        "fn a() { let resp = req.send()?; match x { Some(resp) => { } None => { resp.status(); } } }",
-        "fn a() { let resp; resp = req.send()?; resp.status(); }",
-        "fn a() { let resp = c.post(u).json(&body_for_command(x)).send()?; resp.status(); }",
-        "fn a() { let resp = c.send(retry(|| Command::new(\"x\")))?; resp.status(); }",
-        "fn a() { if let Ok(resp) = req.send() { resp.status(); } }",
-        "fn a() { let Ok(resp) = req.send() else { return }; resp.status(); }",
-        "fn a() { let resp = if a { c.get(u).send()? } else if b { c.post(u).send()? } else { c.put(u).send()? }; resp.status(); }",
-    ] {
-        if !unrecorded_spawns(body).is_empty() {
-            reported.push(body);
-        }
-    }
-    assert!(missed.is_empty(), "not found: {missed:#?}");
-    assert!(reported.is_empty(), "reported: {reported:#?}");
-}
-
-/// Every production `Command` that is run goes through
-/// `RecordedCommand` (`recorded_output`, `recorded_status`,
-/// `recorded_spawn`), `ShellCommand`'s recorded runners or a `run_*`
-/// helper, so an exit of anodizer ends every child it started. The entries
-/// below are the recorder and the code that runs after it has stopped every
-/// later spawn.
-#[test]
-fn every_production_spawn_is_recorded() {
-    use crate::test_helpers::test_sources::{cached_regex, production_corpus};
-    const RECORDERS: &[(&str, &str, &str)] = &[
-        (
-            "core/src/run/untimed.rs",
-            "spawn_recorded",
-            "the recorder: it spawns under the gate and records the child",
-        ),
-        (
-            "core/src/run/untimed.rs",
-            "process_table",
-            "reads the process table on a non-Linux Unix host after the exit path took the gate for good",
-        ),
-        (
-            "core/src/run/exec.rs",
-            "capture_inner",
-            "spawns a timed child under the gate and records its tree",
-        ),
-        (
-            "core/src/run/process_tree.rs",
-            "taskkill_tree",
-            "ends a child tree after the exit path took the gate for good",
-        ),
-    ];
-    // Code that is not part of the anodizer binary.
-    const OUTSIDE_THE_BINARY: &[(&str, &str)] = &[
-        (
-            "core/src/test_helpers/",
-            "test scaffolding behind the test-helpers feature",
-        ),
-        (
-            "xtask/src/",
-            "the repository's build helper, which has no --timeout or exit to end children at",
-        ),
-    ];
-    let name = cached_regex(r"\bfn\s+(\w+)");
-    let mut offenders = Vec::new();
-    let mut hits = vec![0usize; RECORDERS.len()];
-    let mut scanned = 0usize;
-    for source in production_corpus() {
-        let path = source.path.display().to_string().replace('\\', "/");
-        if OUTSIDE_THE_BINARY
-            .iter()
-            .any(|(dir, _)| path.contains(&format!("crates/{dir}")))
-        {
-            continue;
-        }
-        scanned += 1;
-        for item in &source.items {
-            for spawn in unrecorded_spawns(item) {
-                offenders.push(format!("{path}: static or const item: {spawn}"));
-            }
-        }
-        for body in &source.bodies {
-            let spawns = unrecorded_spawns(body);
-            if spawns.is_empty() {
-                continue;
-            }
-            let function = name
-                .captures(body)
-                .map_or("?", |c| c.get(1).map_or("?", |m| m.as_str()));
-            match RECORDERS
+    for (file, function) in RECORDERS {
+        assert!(
+            found
                 .iter()
-                .position(|(file, f, _)| path.ends_with(file) && *f == function)
-            {
-                Some(at) => hits[at] += 1,
-                None => offenders.push(format!("{path}: fn {function}: {}", spawns.join(", "))),
-            }
+                .any(|(path, f)| path.ends_with(file) && f == function),
+            "{file}: fn {function} carries no #[expect(clippy::disallowed_methods)]; remove the entry"
+        );
+    }
+    let mut roots = 0usize;
+    for path in workspace_sources() {
+        let shown = path.display().to_string().replace('\\', "/");
+        let crate_root = shown.ends_with("/src/lib.rs") || shown.ends_with("/src/main.rs");
+        let test_root = path
+            .parent()
+            .is_some_and(|dir| dir.file_name().is_some_and(|n| n == "tests"))
+            && path
+                .parent()
+                .and_then(|dir| dir.parent())
+                .and_then(|krate| krate.parent())
+                .is_some_and(|crates| crates.file_name().is_some_and(|n| n == "crates"));
+        if !crate_root && !test_root {
+            continue;
+        }
+        roots += 1;
+        let text = std::fs::read_to_string(&path).expect("read a crate root");
+        let code = without_comments(&text);
+        let exempt =
+            OUTSIDE_THE_BINARY.iter().any(|f| shown.ends_with(f)) && inner_allow.is_match(&code);
+        if !exempt && !test_allow.is_match(&code) {
+            offenders.push(format!(
+                "{shown}: no #![cfg_attr(test, allow(clippy::disallowed_methods, …))]"
+            ));
         }
     }
-    assert!(scanned > 100, "the scan read {scanned} sources");
+    assert!(roots > 60, "the scan read {roots} crate and test roots");
     assert!(
         offenders.is_empty(),
         "run these through anodizer_core::run::RecordedCommand or a run_* helper: {offenders:#?}"
     );
-    for ((file, function, _), hits) in RECORDERS.iter().zip(&hits) {
-        assert!(
-            *hits > 0,
-            "{file}: fn {function} spawns nothing; remove the entry"
-        );
-    }
-    for (receiver, _) in HTTP_RESPONSE_RECEIVERS {
-        let call = cached_regex(format!(r"\b{receiver}\s*\.\s*status\s*\(\s*\)"));
-        let used = production_corpus().iter().any(|source| {
-            source.bodies.iter().any(|body| {
-                let code = scan_text(body);
-                call.find_iter(&code)
-                    .any(|at| reads_an_http_answer(&code, receiver, at.start()))
-            })
-        });
-        assert!(
-            used,
-            "no response named `{receiver}` has its status read; remove the entry"
-        );
-    }
 }
 
 /// Whether `pid` is gone: no process, or one that has exited and waits only

@@ -8,6 +8,13 @@
 //! axis. The merge leg must identify each shard by the targets it built,
 //! through the same key function that wrote the matrix, so the two flag
 //! combinations reconcile identically.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 mod common;
 

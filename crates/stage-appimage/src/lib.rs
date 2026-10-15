@@ -22,6 +22,13 @@
 //!
 //! with the env it reads (`VERSION`, `ARCH`, `APP`, `OUTPUT`, and optionally
 //! `UPDATE_INFORMATION`) set on the process from config + context.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::path::{Path, PathBuf};
 

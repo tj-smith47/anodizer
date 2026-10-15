@@ -6,6 +6,13 @@
 //! detection picks which crates to bump, one commit covers all bumps,
 //! one tag per crate, push is atomic. Output: two `anodizer-output`
 //! lines (`crates=[...]`, `versions={...}`).
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test runs processes directly; clippy.toml holds only production spawns to the recorded helpers"
+    )
+)]
 
 use std::fs;
 use std::path::Path;
