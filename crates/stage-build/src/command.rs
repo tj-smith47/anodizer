@@ -43,7 +43,7 @@ fn zig_available() -> bool {
             return true;
         }
         ["python3", "python"].iter().any(|py| {
-            std::process::Command::new(py)
+            anodizer_core::tool_detect::command(py)
                 .args(["-c", "import ziglang"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

@@ -274,7 +274,10 @@ pub(crate) fn execute_nfpm_jobs(
     log: &anodizer_core::log::StageLogger,
 ) -> Result<Vec<Artifact>> {
     let run_job = |job: &NfpmJob| -> Result<Artifact> {
-        let mut cmd = Command::new(&job.cmd_args[0]);
+        let mut cmd = anodizer_core::tool_detect::command_for_env(
+            &job.cmd_args[0],
+            job.extra_env.iter().map(|(k, v)| (k, v)),
+        );
         cmd.args(&job.cmd_args[1..]);
         for (k, v) in &job.extra_env {
             cmd.env(k, v);

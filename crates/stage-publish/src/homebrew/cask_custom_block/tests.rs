@@ -1822,3 +1822,23 @@ fn a_question_mark_after_a_method_named_like_a_keyword_opens_a_literal() {
     assert_facts("y = foo.end?=/ /on_linux/", false, false, None);
     assert_facts("y = foo.end?=/ + \"on_linux\"", false, false, None);
 }
+
+/// A steps stanza of a `custom_block` is found by the lexer: a nested
+/// block, an `end` in a string and an `end` in a heredoc body stay inside
+/// it, a stanza inside another block or with code after its `do` is not
+/// one, and the body range stops before the stanza's own `end` line.
+#[test]
+fn custom_block_step_bodies_are_bounded_by_the_lexer() {
+    let block = "postflight_steps do\n  [1].each do |x|\n    puts \"end\"\n  end\n  write_file \"f\", <<~EOS\n    end\n  EOS\nend\non_macos do\n  preflight_steps do\n    run \"x\"\n  end\nend\nuninstall_preflight_steps do\n  remove \"y\"\nend\n";
+    let bodies = super::custom_block_step_bodies(block);
+    let texts: Vec<&str> = bodies.iter().map(|r| &block[r.clone()]).collect();
+    assert_eq!(
+        texts,
+        [
+            "  [1].each do |x|\n    puts \"end\"\n  end\n  write_file \"f\", <<~EOS\n    end\n  EOS",
+            "  remove \"y\"",
+        ]
+    );
+    assert!(super::custom_block_step_bodies("postflight_steps do run \"x\" end").is_empty());
+    assert!(super::custom_block_step_bodies("postflight_steps do\n  run \"x\"\n").is_empty());
+}

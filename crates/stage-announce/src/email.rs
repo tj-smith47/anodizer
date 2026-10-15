@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::process::Command;
 
 use anodizer_core::config::EmailEncryption;
 use anodizer_core::retry::{Retriable, RetryLog, RetryPolicy, is_network_error, retry_sync};
@@ -287,7 +286,7 @@ pub fn send_sendmail(
         );
     };
 
-    let mut cmd = Command::new(program);
+    let mut cmd = anodizer_core::tool_detect::command(program);
     cmd.args(&args);
     anodizer_core::run::run_checked_with_stdin_timeout(
         &mut cmd,

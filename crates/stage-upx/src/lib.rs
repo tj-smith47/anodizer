@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use anyhow::{Context as _, Result};
 
 use anodizer_core::artifact::ArtifactKind;
@@ -225,7 +223,7 @@ impl Stage for UpxStage {
                     );
                 }
 
-                let mut cmd = Command::new(binary);
+                let mut cmd = anodizer_core::tool_detect::command(binary);
                 cmd.arg("--quiet");
                 if let Some(ref level) = upx_cfg.compress {
                     if level == "best" {

@@ -24,8 +24,6 @@
 //! is collected and the remaining repos are still attempted, then the run fails
 //! naming both what was already re-pointed and what failed.
 
-use std::process::Command;
-
 use anodizer_core::config::DockerV2Config;
 use anodizer_core::context::Context;
 use anodizer_core::git::per_crate_tag_prefix;
@@ -132,7 +130,7 @@ fn promote_one(repo: &DockerRepo, req: &PromoteRequest, log: &StageLogger) -> Re
     let dest = format!("{}:{}", repo.repo, req.to);
     let args = imagetools_create_command(&dest, &source);
     log.verbose(&format!("running {}", args.join(" ")));
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     run_checked(&mut cmd, log, "docker buildx imagetools create")
         .with_context(|| format!("failed to re-point {dest} at {source}"))?;

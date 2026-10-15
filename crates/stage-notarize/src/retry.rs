@@ -74,7 +74,7 @@ pub(super) fn is_retriable_notarize_output(
 /// helper because `Command` is not `Clone`-able and each attempt must
 /// re-execute the same invocation.
 pub(super) fn build_command_from_args(args: &[String]) -> Command {
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     cmd
 }

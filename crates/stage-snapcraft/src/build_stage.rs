@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 
 use anyhow::{Context as _, Result};
@@ -489,7 +488,7 @@ fn run_snap_jobs(
 
         thread_log.verbose(&format!("running {}", job.cmd_args.join(" ")));
 
-        let mut command = Command::new(&job.cmd_args[0]);
+        let mut command = anodizer_core::tool_detect::command(&job.cmd_args[0]);
         command.args(&job.cmd_args[1..]);
         anodizer_core::run::run_checked(&mut command, &thread_log, "snapcraft pack")?;
 

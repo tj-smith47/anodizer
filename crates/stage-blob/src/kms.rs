@@ -96,7 +96,7 @@ pub(crate) fn preflight_kms_cli(provider: KmsProvider) -> Result<()> {
 /// concurrent PATH-resolved spawn in the test binary flaky). Same injection point
 /// convention as `stage-publish`'s `run_cargo_dry_run_with_binary`.
 fn preflight_kms_cli_with_binary(binary: &std::path::Path, tool: &str) -> Result<()> {
-    std::process::Command::new(binary)
+    anodizer_core::tool_detect::command(binary)
         .arg("--version")
         .current_dir(anodizer_core::path_util::probe_dir())
         .stdin(std::process::Stdio::null())

@@ -91,54 +91,138 @@ fn path_extensions() -> Vec<String> {
         .collect()
 }
 
-/// The program to spawn for the tool `name`.
+/// The program to spawn for the tool `name`, searched for on this
+/// process's `PATH`. [`program_in`] with no `PATH` of the child's own.
+pub fn program(name: impl AsRef<std::ffi::OsStr>) -> std::ffi::OsString {
+    program_in(name, None)
+}
+
+/// The program to spawn for the tool `name`, for a spawn that gives its
+/// child `child_path` as `PATH` (`None` when it sets none).
 ///
-/// On Windows a bare name is looked up on `PATH` with each `PATHEXT`
-/// extension a process can be started from (`.com`, `.exe`, `.bat`, `.cmd`)
-/// in turn, directory by directory, the way `cmd.exe` finds it, so
-/// a tool installed as a `.cmd` or `.bat` script (`npm.cmd`, `az.cmd`,
-/// `gcloud.cmd`) is found: `Command::new("npm")` looks for `npm.exe` alone and
-/// fails with "program not found". A name whose first match is a `.com` or
-/// `.exe`, a name with a path separator or an extension, a name found
-/// nowhere, and every name on other platforms are returned as given.
-pub fn program(name: &str) -> std::ffi::OsString {
-    if cfg!(windows)
-        && !name.contains(['/', '\\'])
-        && Path::new(name).extension().is_none()
-        && let Some(path_var) = std::env::var_os("PATH")
-    {
-        // `PATHEXT` also lists script types (`.JS`, `.VBS`, `.PS1`) that a
-        // process spawn cannot start; only these four start.
-        let extensions: Vec<String> = path_extensions()
-            .into_iter()
-            .filter(|ext| {
-                [".com", ".exe", ".bat", ".cmd"]
-                    .iter()
-                    .any(|runs| ext.eq_ignore_ascii_case(runs))
-            })
-            .collect();
-        for dir in std::env::split_paths(&path_var) {
-            for ext in &extensions {
-                let candidate = dir.join(format!("{name}{ext}"));
-                if candidate.is_file() {
-                    // A `.com` or `.exe` found first is what the plain
-                    // spawn would start, so the name stays as given.
-                    if ext.eq_ignore_ascii_case(".com") || ext.eq_ignore_ascii_case(".exe") {
-                        return name.into();
-                    }
-                    return candidate.into_os_string();
-                }
+/// On Windows a bare name is looked up in the directories of `child_path`
+/// and then of this process's `PATH`, the order the spawn itself searches
+/// them. In each directory the four `PATHEXT` kinds a process can be started
+/// from (`.com`, `.exe`, `.bat`, `.cmd`) are tried in `PATHEXT` order, so a
+/// tool installed as a `.cmd` or `.bat` script (`npm.cmd`, `az.cmd`,
+/// `gcloud.cmd`) is found: `Command::new("npm")` looks for `npm.exe` alone
+/// and fails with "program not found". A relative `PATH` entry (`.`,
+/// `node_modules\.bin`) is taken relative to the current directory of this
+/// process, and the script found there is returned as an absolute path.
+///
+/// The search covers the `PATH` entries and nothing else. `cmd.exe` looks in
+/// the current directory before `PATH`, and the plain spawn looks in the
+/// directory of `anodizer.exe` and in the Windows system directories after
+/// the child's `PATH` and before this process's; neither of those places is
+/// searched here. So a `.cmd` found on `PATH` is started even where the plain
+/// spawn would have started an `.exe` of the same name from the system
+/// directory. When the first match is a `.com` or `.exe`, the name is
+/// returned as given and the spawn resolves it by its own rules.
+///
+/// A `.bat` or `.cmd` is started through `cmd.exe`, which reads its
+/// arguments again: the standard library quotes each one and escapes `"`
+/// and `%` for that, and refuses an argument holding a carriage return or a
+/// line feed with "batch file arguments are invalid", an error the same
+/// tool installed as an `.exe` never gives.
+///
+/// A name with a path separator or an extension, a name that is not
+/// Unicode, a name found nowhere, and every name on other platforms are
+/// returned as given, so a path the caller already resolved spawns that
+/// path.
+pub fn program_in(
+    name: impl AsRef<std::ffi::OsStr>,
+    child_path: Option<&std::ffi::OsStr>,
+) -> std::ffi::OsString {
+    let given = name.as_ref();
+    let name = match given.to_str() {
+        Some(name)
+            if cfg!(windows)
+                && !name.contains(['/', '\\'])
+                && Path::new(name).extension().is_none() =>
+        {
+            name
+        }
+        _ => return given.to_os_string(),
+    };
+    match locate(name, child_path) {
+        Some(found)
+            if !found.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("com") || ext.eq_ignore_ascii_case("exe")
+            }) =>
+        {
+            found.into_os_string()
+        }
+        _ => name.into(),
+    }
+}
+
+/// The first file a Windows spawn of the bare `name` can start, searched for
+/// as [`program_in`] describes. Always `None` on other platforms, where no
+/// extension is tried.
+fn locate(name: &str, child_path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    // `PATHEXT` also lists script types (`.JS`, `.VBS`, `.PS1`) that a
+    // process spawn cannot start; only these four start.
+    let extensions: Vec<String> = path_extensions()
+        .into_iter()
+        .filter(|ext| {
+            [".com", ".exe", ".bat", ".cmd"]
+                .iter()
+                .any(|runs| ext.eq_ignore_ascii_case(runs))
+        })
+        .collect();
+    let parent_path = std::env::var_os("PATH");
+    let cwd = std::env::current_dir().ok();
+    let dirs = child_path
+        .into_iter()
+        .chain(parent_path.as_deref())
+        .flat_map(std::env::split_paths);
+    for dir in dirs {
+        let dir = match (dir.is_relative(), &cwd) {
+            (false, _) => dir,
+            (true, Some(cwd)) => cwd.join(dir),
+            (true, None) => continue,
+        };
+        for ext in &extensions {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
-    name.into()
+    None
 }
 
 /// A [`Command`] for the tool `name`, its program resolved by [`program`].
-/// Every spawn of a tool named by its bare name is built here, so a tool
-/// that Windows installs as a `.cmd` script runs on Windows as well.
-pub fn command(name: &str) -> Command {
+/// Every spawn of a tool named by its bare name is built here or by
+/// [`command_for_env`] or [`command_in`], so a tool that Windows installs as a `.cmd` script
+/// runs on Windows as well.
+pub fn command(name: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(program(name))
+}
+
+/// [`command`] for a spawn that sets `env` on its child: a `PATH` among
+/// those pairs (its name matched in any letter case, as Windows reads it;
+/// the last one when several are given) is searched before this process's.
+/// The pairs themselves are left for the caller to set.
+pub fn command_for_env<K: AsRef<str>, V: AsRef<str>>(
+    name: impl AsRef<std::ffi::OsStr>,
+    env: impl IntoIterator<Item = (K, V)>,
+) -> Command {
+    let child_path = env
+        .into_iter()
+        .filter(|(key, _)| key.as_ref().eq_ignore_ascii_case("PATH"))
+        .last()
+        .map(|(_, value)| std::ffi::OsString::from(value.as_ref()));
+    command_in(name, child_path.as_deref())
+}
+
+/// A [`Command`] for the tool `name`, its program resolved by [`program_in`]
+/// for a child given `child_path` as its `PATH`.
+pub fn command_in(
+    name: impl AsRef<std::ffi::OsStr>,
+    child_path: Option<&std::ffi::OsStr>,
+) -> Command {
+    Command::new(program_in(name, child_path))
 }
 
 /// The version flag `<name>` answers with a zero exit. `--version` for
@@ -355,25 +439,127 @@ mod tests {
         assert_eq!(tools.calls("findme")[0], ["x"]);
     }
 
-    /// Production code spawns the tools Windows installs as a `.cmd` script
-    /// through [`command`]. `Command::new("<name>")` finds `<name>.exe`
-    /// alone there.
+    /// The `PATH` a spawn gives its child is searched before this process's,
+    /// and a relative entry is read against the current directory and
+    /// returned absolute.
+    #[cfg(windows)]
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn a_child_path_is_searched_first_and_a_relative_entry_is_made_absolute() {
+        let scratch = tempfile::tempdir().unwrap();
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("childonly.cmd"), "@echo off\r\n").unwrap();
+        let _cwd = crate::test_helpers::CwdGuard::new(scratch.path()).unwrap();
+
+        let found =
+            std::path::PathBuf::from(program_in("childonly", Some(std::ffi::OsStr::new("bin"))));
+        assert!(found.is_absolute(), "{found:?}");
+        assert_eq!(
+            std::fs::canonicalize(&found).unwrap(),
+            std::fs::canonicalize(bin.join("childonly.cmd")).unwrap()
+        );
+        assert_eq!(program("childonly"), "childonly");
+
+        let env = [("Path", bin.display().to_string())];
+        let out = command_for_env("childonly", env)
+            .env("Path", bin.as_os_str())
+            .output()
+            .expect("spawn the child-PATH script");
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// The program of every production spawn outside this module is either
+    /// a string literal or resolved here: `Command::new(<expression>)` takes
+    /// a program from config, from the user or from a builder's argv and
+    /// finds `<name>.exe` alone on Windows, so a tool installed as a `.cmd`
+    /// script fails there with "program not found". A literal is a tool
+    /// anodizer names itself, and the script tools among those (npm, az,
+    /// gcloud and the rest of [`SCRIPT_TOOLS`]) go through [`command`] too.
     #[test]
     fn no_windows_script_tool_is_spawned_by_command_new() {
         use crate::test_helpers::test_sources::production_corpus;
-        const SCRIPT_TOOLS: &[&str] = &["npm", "npx", "corepack", "pnpm", "yarn", "az", "gcloud"];
         let mut offenders = Vec::new();
+        let mut routed = 0;
         for source in production_corpus() {
-            for tool in SCRIPT_TOOLS {
-                let raw = format!("Command::new(\"{tool}\")");
-                if source.bodies.iter().any(|body| body.contains(&raw)) {
-                    offenders.push(format!("{}: {raw}", source.path.display()));
-                }
+            // The test helpers build stubs at paths they wrote themselves and
+            // ship in no release.
+            if source.path.ends_with("core/src/tool_detect.rs")
+                || source
+                    .path
+                    .components()
+                    .any(|c| c.as_os_str() == "test_helpers")
+            {
+                continue;
+            }
+            for body in source.bodies.iter().chain(source.items.iter()) {
+                routed += body.matches("tool_detect::command").count();
+                offenders.extend(
+                    command_new_programs(body)
+                        .into_iter()
+                        .filter(|program| {
+                            !program.starts_with('"')
+                                || SCRIPT_TOOLS
+                                    .iter()
+                                    .any(|tool| *program == format!("\"{tool}\""))
+                        })
+                        .map(|program| {
+                            format!("{}: Command::new({program})", source.path.display())
+                        }),
+                );
             }
         }
         assert!(
             offenders.is_empty(),
             "spawn these through anodizer_core::tool_detect::command: {offenders:#?}"
+        );
+        assert!(routed > 40, "the scan read {routed} tool_detect spawns");
+    }
+
+    /// The tools Windows installs as a `.cmd` script with no `.exe`.
+    const SCRIPT_TOOLS: &[&str] = &["npm", "npx", "corepack", "pnpm", "yarn", "az", "gcloud"];
+
+    /// The first argument of every `Command::new(` in `body`, trimmed, for a
+    /// process `Command` (a `clap::Command` builds no process and is left
+    /// out).
+    fn command_new_programs(body: &str) -> Vec<String> {
+        let mut programs = Vec::new();
+        for (at, _) in body.match_indices("Command::new(") {
+            if body[..at].ends_with("clap::") {
+                continue;
+            }
+            let args = &body[at + "Command::new(".len()..];
+            let mut depth = 0usize;
+            let end = args
+                .char_indices()
+                .find(|&(_, c)| match c {
+                    '(' | '[' | '{' => {
+                        depth += 1;
+                        false
+                    }
+                    ')' | ']' | '}' if depth == 0 => true,
+                    ')' | ']' | '}' => {
+                        depth -= 1;
+                        false
+                    }
+                    ',' => depth == 0,
+                    _ => false,
+                })
+                .map_or(args.len(), |(i, _)| i);
+            programs.push(args[..end].trim().to_string());
+        }
+        programs
+    }
+
+    /// The scan reads a literal program as a tool anodizer names and any
+    /// other first argument as one to resolve.
+    #[test]
+    fn command_new_programs_reads_the_first_argument() {
+        let body = r#"let a = Command::new("rustc"); let b = std::process::Command::new(&args[0]);
+            let c = Command::new(tool_path(x, y)); let d = clap::Command::new("cli");"#;
+        assert_eq!(
+            command_new_programs(body),
+            ["\"rustc\"", "&args[0]", "tool_path(x, y)"]
         );
     }
 

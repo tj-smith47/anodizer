@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -333,7 +332,7 @@ pub(crate) fn run_uploads(
                                 snap_name, attempt, max_attempts
                             )); // status-ok: per-attempt start of a multi-minute captured upload
                             log.verbose(&format!("running {}", upload_args.join(" ")));
-                            let mut cmd = Command::new(&upload_args[0]);
+                            let mut cmd = anodizer_core::tool_detect::command(&upload_args[0]);
                             cmd.args(&upload_args[1..]);
                             let upload_output = match run_capture_timeout(
                                 &mut cmd,

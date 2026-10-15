@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -703,7 +702,7 @@ fn execute_msi_build(
     }
 
     log.verbose(&format!("running {}", commands.primary.join(" ")));
-    let output = Command::new(&commands.primary[0])
+    let output = anodizer_core::tool_detect::command(&commands.primary[0])
         .args(&commands.primary[1..])
         .output()
         .with_context(|| {
@@ -733,7 +732,7 @@ fn execute_msi_build(
 
     if let Some(link_cmd) = &commands.link {
         log.verbose(&format!("running {}", link_cmd.join(" ")));
-        let output = Command::new(&link_cmd[0])
+        let output = anodizer_core::tool_detect::command(&link_cmd[0])
             .args(&link_cmd[1..])
             .output()
             .with_context(|| {

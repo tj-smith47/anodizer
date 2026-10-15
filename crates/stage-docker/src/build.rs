@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -205,7 +204,8 @@ pub(crate) fn execute_docker_build(
         &policy,
         job.deadline,
         |attempt| {
-            let mut cmd = Command::new(&job.cmd_args[0]);
+            let mut cmd =
+                anodizer_core::tool_detect::command_for_env(&job.cmd_args[0], job.env_vars.iter());
             cmd.args(&job.cmd_args[1..])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
@@ -443,7 +443,8 @@ fn push_podman_tags(job: &DockerBuildJob, log: &StageLogger) -> Result<BTreeMap<
             &policy,
             job.deadline,
             |attempt| {
-                let mut cmd = Command::new(&push_args[0]);
+                let mut cmd =
+                    anodizer_core::tool_detect::command_for_env(&push_args[0], job.env_vars.iter());
                 cmd.args(&push_args[1..]);
                 for (key, value) in &job.env_vars {
                     cmd.env(key, value);

@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use anyhow::{Context as _, Result};
 
 use anodizer_core::config::CrateConfig;
@@ -98,7 +96,7 @@ pub(crate) fn revision_missing_channels(
     log: &StageLogger,
 ) -> Option<(String, Vec<String>)> {
     let args = snapcraft_list_revisions_command(snap_name);
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     let output = match run_capture_timeout(
         &mut cmd,
@@ -195,7 +193,7 @@ fn probe_revision_for_version(
     log: &StageLogger,
 ) -> Option<String> {
     let args = snapcraft_list_revisions_command(snap_name);
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     let output = run_capture_timeout(
         &mut cmd,
@@ -228,7 +226,7 @@ pub(crate) fn promote_revision(
     for channel in channels {
         let args = snapcraft_release_command(snap_name, revision, channel);
         log.verbose(&format!("running {}", args.join(" ")));
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         let output = run_capture_timeout(
             &mut cmd,

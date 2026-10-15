@@ -342,8 +342,8 @@ impl Stage for DockerSignStage {
                 // The config's template argv. Every decision about the
                 // signer — the harness skip, the verification mode, the
                 // host TUF lock — is taken on the RENDERED per-image argv
-                // below: a `--key` can arrive
-                // through a template.
+                // below, and none on these template strings: a `--key` can
+                // arrive through a template.
                 let args = docker_sign_cfg.resolved_args();
 
                 let docker_filter = docker_sign_cfg.resolved_artifacts();
@@ -564,7 +564,10 @@ impl Stage for DockerSignStage {
                         "docker-sign",
                     )?;
 
-                    let mut command = anodizer_core::tool_detect::command(&cmd);
+                    let mut command = anodizer_core::tool_detect::command_for_env(
+                        &cmd,
+                        docker_rendered_env.iter().map(|(k, v)| (k, v)),
+                    );
                     command
                         .args(fully_resolved)
                         .stdin(stdin_cfg)

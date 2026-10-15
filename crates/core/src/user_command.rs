@@ -53,10 +53,8 @@ pub fn whitelisted_with_env<S: AsRef<OsStr>, E: crate::EnvSource + ?Sized>(
 ) -> Result<Command> {
     anyhow::ensure!(!argv.is_empty(), "user command argv cannot be empty");
     let program = argv[0].as_ref();
-    let mut cmd = match program.to_str() {
-        Some(name) => crate::tool_detect::command(name),
-        None => Command::new(program),
-    };
+    let child_path = env.var("PATH");
+    let mut cmd = crate::tool_detect::command_in(program, child_path.as_deref().map(OsStr::new));
     if argv.len() > 1 {
         cmd.args(&argv[1..]);
     }

@@ -1,7 +1,6 @@
 use anyhow::{Context as _, Result, bail};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 use super::git_output_in;
@@ -44,7 +43,7 @@ pub fn gh_api_get_with_binary_with_env(
     token: Option<&str>,
     env: &[(String, String)],
 ) -> Result<serde_json::Value> {
-    let mut cmd = Command::new(gh_binary);
+    let mut cmd = crate::tool_detect::command(gh_binary);
     cmd.args(["api", endpoint]);
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
@@ -74,7 +73,7 @@ pub fn gh_api_delete_with_binary(
     endpoint: &str,
     token: Option<&str>,
 ) -> Result<()> {
-    let mut cmd = Command::new(gh_binary);
+    let mut cmd = crate::tool_detect::command(gh_binary);
     cmd.args(["api", "-X", "DELETE", endpoint]);
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
@@ -320,7 +319,7 @@ pub fn gh_api_get_paginated_with_binary(
     endpoint: &str,
     token: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    let mut cmd = Command::new(gh_binary);
+    let mut cmd = crate::tool_detect::command(gh_binary);
     cmd.args(["api", "--paginate", endpoint]);
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
@@ -406,7 +405,7 @@ fn gh_api_post_with_binary(
 ) -> Result<serde_json::Value> {
     let body_str = serde_json::to_string(body)?;
 
-    let mut cmd = Command::new(gh_binary);
+    let mut cmd = crate::tool_detect::command(gh_binary);
     cmd.args(["api", "--method", "POST", endpoint, "--input", "-"]);
 
     // `gh api` may echo a token from the parent env (`GITHUB_TOKEN` /
@@ -444,7 +443,7 @@ const SIGN_VIA_API_UNSUPPORTED: &str = "cannot create a signed tag via the GitHu
 /// real run's branch selection — API path vs local-signing fallback — WITHOUT
 /// issuing the real `gh api` tag-creation call.
 fn gh_is_available(gh_binary: &Path) -> bool {
-    Command::new(gh_binary)
+    crate::tool_detect::command(gh_binary)
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -599,6 +598,7 @@ pub fn create_tag_via_github_api_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// `dry_run=true` must short-circuit before any subprocess spawn.
     #[test]

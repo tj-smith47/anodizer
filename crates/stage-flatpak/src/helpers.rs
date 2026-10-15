@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -525,7 +524,7 @@ pub(crate) fn run_flatpak_job(
     let thread_log = anodizer_core::log::StageLogger::new("flatpak", verbosity);
 
     thread_log.verbose(&format!("running {}", job.builder_args.join(" ")));
-    let output = Command::new(&job.builder_args[0])
+    let output = anodizer_core::tool_detect::command(&job.builder_args[0])
         .args(&job.builder_args[1..])
         .current_dir(&job.work_dir)
         .output()
@@ -538,7 +537,7 @@ pub(crate) fn run_flatpak_job(
     thread_log.check_output(output, "flatpak-builder")?;
 
     thread_log.verbose(&format!("running {}", job.bundle_args.join(" ")));
-    let output = Command::new(&job.bundle_args[0])
+    let output = anodizer_core::tool_detect::command(&job.bundle_args[0])
         .args(&job.bundle_args[1..])
         .current_dir(&job.work_dir)
         .output()

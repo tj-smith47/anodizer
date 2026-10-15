@@ -7095,6 +7095,13 @@ fn style_fixture_casks() -> Vec<(&'static str, String)> {
     );
     casks.push(("steps_crate_cask", steps_crate));
     casks.push(("steps_top_level_cask", steps_top_level));
+    // Every templated field set, with StagedPath and AppDir wherever the
+    // cask allows them, a steps stanza in its custom_block and two
+    // deprecated hooks beside two steps hooks.
+    casks.push((
+        "custom_block_every_field",
+        super::cask_hooks_tests::every_field_crate_cask(),
+    ));
     casks
 }
 
@@ -7484,7 +7491,12 @@ fn rubocop_summary_reads_a_coloured_summary() {
 ///   is placed first in the body, so a stanza written there sits ahead of
 ///   `version`. Those fixtures are there to show brew raises no
 ///   `Homebrew/OSDependsOn` offence beside the block's own dependency or
-///   Linux block.
+///   Linux block, and that the every-field cask is otherwise clean.
+/// - `Cask/InstallSteps` in `custom_block_every_field` too, whose two
+///   deprecated hooks keep the legacy stanzas.
+///
+/// The every-field cask is also loaded with `brew info --cask`, so a
+/// variable written where Homebrew cannot evaluate it fails.
 ///
 /// Every offence in RuboCop's summary count must be one of those, so an
 /// offence of any severity (`C`, `W`, `E`, `F`, `R`) fails the test.
@@ -7565,6 +7577,7 @@ fn rendered_casks_pass_brew_style_opt_in() {
         );
         let allowed: &[&str] = match stem {
             "multi_platform" => &["Cask/InstallSteps:"],
+            "custom_block_every_field" => &["Cask/StanzaOrder:", "Cask/InstallSteps:"],
             _ if stem.starts_with("custom_block_") => &["Cask/StanzaOrder:"],
             _ => &[],
         };
@@ -7576,6 +7589,14 @@ fn rendered_casks_pass_brew_style_opt_in() {
             total, allowed_offences,
             "brew style reported offences other than {allowed:?} for the {stem} cask:\n{report}\n--- cask ---\n{body}"
         );
+        if stem == "custom_block_every_field" {
+            let info = brew(&["info", "--cask", &format!("{tap}/mytool")]);
+            assert!(
+                info.status.success(),
+                "brew info --cask could not load the {stem} cask:\n{}\n--- cask ---\n{body}",
+                String::from_utf8_lossy(&info.stderr)
+            );
+        }
     }
 }
 
@@ -8101,11 +8122,12 @@ fn every_ruby_example_in_the_cask_docs_is_what_the_renderer_produces() {
         "aarch64-unknown-linux-gnu",
     ];
     // The builds released beside each ```ruby block, in page order: the
-    // hooks fragment, the quoted Homebrew token fragment, the dependencies
-    // fragment, the `depends_on_macos:`
-    // cask, the livecheck fragment, the multi-arch cask, the single-arch
-    // cask, and the universal binary beside Linux.
+    // custom_block steps stanza fragment, the hooks fragment, the quoted
+    // Homebrew token fragment, the dependencies fragment, the
+    // `depends_on_macos:` cask, the livecheck fragment, the multi-arch
+    // cask, the single-arch cask, and the universal binary beside Linux.
     let releases = [
+        both_macs,
         both_macs,
         both_macs,
         both_macs,

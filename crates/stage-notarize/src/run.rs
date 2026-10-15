@@ -2,8 +2,6 @@
 //! (rcodesign) and native (codesign + xcrun notarytool), including the
 //! DMG and PKG native variants.
 
-use std::process::Command;
-
 use anyhow::{Context as _, Result, bail};
 
 use anodizer_core::artifact::{Artifact, ArtifactKind};
@@ -436,7 +434,7 @@ fn run_native_dmg(
             log.status(&format!("(dry-run) would run: {}", codesign_args.join(" ")));
         } else {
             let label = format!("codesign for {}", bundle.name());
-            let mut cmd = Command::new(&codesign_args[0]);
+            let mut cmd = anodizer_core::tool_detect::command(&codesign_args[0]);
             cmd.args(&codesign_args[1..]);
             anodizer_core::run::run_checked(&mut cmd, log, &label)?;
         }
@@ -535,7 +533,7 @@ fn run_native_dmg(
                 log.status(&format!("stapling {}", dmg.name()));
 
                 let staple_label = format!("xcrun stapler staple for {}", dmg.name());
-                let mut cmd = Command::new(staple_args[0]);
+                let mut cmd = anodizer_core::tool_detect::command(staple_args[0]);
                 cmd.args(&staple_args[1..]);
                 anodizer_core::run::run_checked(&mut cmd, log, &staple_label)?;
             }
@@ -607,7 +605,7 @@ fn run_native_pkg(
             log.status(&format!("(dry-run) would run: {}", sign_args.join(" ")));
         } else {
             let label = format!("productsign for {}", pkg.name());
-            let mut cmd = Command::new(&sign_args[0]);
+            let mut cmd = anodizer_core::tool_detect::command(&sign_args[0]);
             cmd.args(&sign_args[1..]);
             anodizer_core::run::run_checked(&mut cmd, log, &label)?;
 
@@ -674,7 +672,7 @@ fn run_native_pkg(
                 log.status(&format!("stapling {}", pkg.name()));
 
                 let staple_label = format!("xcrun stapler staple for {}", pkg.name());
-                let mut cmd = Command::new(staple_args[0]);
+                let mut cmd = anodizer_core::tool_detect::command(staple_args[0]);
                 cmd.args(&staple_args[1..]);
                 anodizer_core::run::run_checked(&mut cmd, log, &staple_label)?;
             }

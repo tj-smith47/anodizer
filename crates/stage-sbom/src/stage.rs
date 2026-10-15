@@ -299,7 +299,10 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
             rendered_args.push(rendered_arg);
         }
 
-        let mut command = anodizer_core::tool_detect::command(cmd);
+        let mut command = anodizer_core::tool_detect::command_for_env(
+            cmd,
+            rendered_env.iter().map(|(k, v)| (k, v)),
+        );
         command.args(&rendered_args);
         command.current_dir(dist);
         command.env_clear();

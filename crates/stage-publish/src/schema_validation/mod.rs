@@ -261,7 +261,7 @@ where
         args.push(path.into_os_string());
     }
 
-    let output = std::process::Command::new(tool)
+    let output = anodizer_core::tool_detect::command(tool)
         .args(&args)
         .output()
         .with_context(|| format!("{publisher}: run {tool}"))?;

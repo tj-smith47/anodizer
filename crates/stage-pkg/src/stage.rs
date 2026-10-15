@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -555,7 +554,7 @@ impl Stage for PkgStage {
 
                                 log.verbose(&format!("running {}", cmd_args.join(" ")));
 
-                                let output = Command::new(&cmd_args[0])
+                                let output = anodizer_core::tool_detect::command(&cmd_args[0])
                                     .args(&cmd_args[1..])
                                     .output()
                                     .with_context(|| {

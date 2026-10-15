@@ -31,7 +31,6 @@ use anodizer_core::promote::{
 use anodizer_core::run::run_capture_timeout;
 use anodizer_core::{PublishEvidenceExtra, PublishReport};
 use anyhow::{Context as _, Result, bail};
-use std::process::Command;
 
 use crate::command::{
     SNAPCRAFT_PROBE_TIMEOUT, SNAPCRAFT_UPLOAD_TIMEOUT, is_snap_absent_from_store,
@@ -174,7 +173,7 @@ fn release_one(req: &PromoteRequest, snap_name: &str, log: &StageLogger) -> Resu
     for revision in &revisions {
         let args = snapcraft_release_command(snap_name, revision, &req.to);
         log.verbose(&format!("running {}", args.join(" ")));
-        let mut cmd = Command::new(&args[0]);
+        let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         let output =
             run_capture_timeout(&mut cmd, log, "snapcraft release", SNAPCRAFT_UPLOAD_TIMEOUT)
@@ -331,7 +330,7 @@ fn recorded_revisions(report: &PublishReport, snap_name: &str) -> Vec<String> {
 /// connectivity fault), which must be reported as an error.
 fn list_revisions(snap_name: &str, log: &StageLogger) -> Result<Option<String>> {
     let args = snapcraft_list_revisions_command(snap_name);
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     let output = run_capture_timeout(
         &mut cmd,
@@ -386,7 +385,7 @@ pub fn preflight() -> Result<()> {
     }
     let log = StageLogger::new("snapcraft-promote", Verbosity::Normal);
     let args = snapcraft_whoami_command();
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = anodizer_core::tool_detect::command(&args[0]);
     cmd.args(&args[1..]);
     match run_capture_timeout(&mut cmd, &log, "snapcraft whoami", SNAPCRAFT_PROBE_TIMEOUT) {
         Ok(output) if output.status.success() => Ok(()),

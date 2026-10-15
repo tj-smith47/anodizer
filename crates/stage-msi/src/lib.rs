@@ -2628,7 +2628,7 @@ crates:
                 &out_path.to_string_lossy(),
             )?;
             let run = |argv: &[String]| {
-                std::process::Command::new(&argv[0])
+                anodizer_core::tool_detect::command(&argv[0])
                     .args(&argv[1..])
                     .current_dir(tmp.path())
                     // Pin the bind timestamp; WiX ignores it for the summary

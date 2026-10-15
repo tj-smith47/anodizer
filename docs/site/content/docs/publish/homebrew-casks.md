@@ -166,9 +166,35 @@ Every string a cask entry writes into the cask is a template: `description`,
 `binaries`, `manpages`, `completions`, `dependencies`, `conflicts`,
 `uninstall` and `zap`, the `url` options (`using`, `referer`, `user_agent`,
 `headers`, `cookies`, `data`), `livecheck`, and every hook body. Each of them
-can use `{{ .StagedPath }}` and `{{ .AppDir }}`, written as `{{staged_path}}`
-and `{{appdir}}` in a `*_steps` body and as `#{staged_path}` and `#{appdir}`
-elsewhere (see [Hooks](#hooks)).
+can use `{{ .StagedPath }}` and `{{ .AppDir }}`. Each is written as Homebrew
+reads it at the place it ends up:
+
+| Where the variable ends up | Written as |
+|----------------------------|------------|
+| a `*_steps` hook body, or a `*_steps do … end` stanza at the top level of `custom_block` | `{{staged_path}}`, `{{appdir}}` |
+| a quoted value anodizer writes (`binary`, `zap`, `url` options, `desc`, …) | `"#{staged_path}/x"`; a value that is only the variable is written `staged_path.to_s` |
+| `caveats` | `#{staged_path}` |
+| `custom_block` outside its steps stanzas, a deprecated `install` / `uninstall` hook body | an error naming the field |
+
+In Ruby you write yourself, anodizer cannot tell whether a spot is code, a
+comment or a single-quoted string, so the variable is refused there. Write
+Homebrew's own `#{staged_path}` inside a double-quoted string, or put the line
+in a steps stanza:
+
+```yaml
+homebrew_casks:
+  - name: myapp
+    custom_block: |
+      postflight_steps do
+        symlink "{{ .StagedPath }}/myapp", "{{ .AppDir }}/myapp"
+      end
+```
+
+```ruby
+  postflight_steps do
+    symlink "{{staged_path}}/myapp", "{{appdir}}/myapp"
+  end
+```
 
 | Field | Rendered | `StagedPath` / `AppDir` |
 |-------|----------|-------------------------|
@@ -240,9 +266,9 @@ A `*_steps` body uses Homebrew's install steps (`run`, `remove`, `mkdir_p`,
 arbitrary Ruby. Every hook body is a template. `{{ .StagedPath }}` and
 `{{ .AppDir }}` stand for Homebrew's own staged path and app directory. In a
 `*_steps` body they render the install steps tokens `{{staged_path}}` and
-`{{appdir}}`. Everywhere else in the cask, which is Ruby (a deprecated hook
-body, `binary`, `caveats` and every other templated field), they render the
-interpolations `#{staged_path}` and `#{appdir}`:
+`{{appdir}}`. In a deprecated raw Ruby body they are an error naming the hook;
+write Homebrew's `#{staged_path}` and `#{appdir}` there yourself (see
+[Templated fields](#templated-fields)):
 
 ```yaml
 homebrew_casks:
@@ -305,7 +331,8 @@ homebrew_casks:
 
 `{% raw %}{{version}}{% endraw %}` writes the same text.
 
-A token written this way is accepted only inside a `*_steps` stanza, and only
+A token written this way is accepted only inside a `*_steps` stanza (a steps
+hook, or a steps stanza at the top level of `custom_block`), and only
 when it is one Homebrew expands there (`version`, `token`, `arch`, `appdir`,
 `staged_path`, `HOMEBREW_PREFIX`, …). Anywhere else in the cask, a `{{…}}`
 fails the check for unrendered templates, the same as a template that was

@@ -157,7 +157,7 @@ fn create_image(
         policy,
         deadline,
         |_attempt| {
-            let output = Command::new(&cmd_args[0])
+            let output = anodizer_core::tool_detect::command(&cmd_args[0])
                 .args(&cmd_args[1..])
                 .output()
                 .map_err(|e| ControlFlow::Break(CreateFailure::Spawn(e)))?;
@@ -2879,7 +2879,7 @@ crates:
                 &dmg_path.to_string_lossy(),
                 Some(hdiutil_image_size_mb(staging.path())),
             );
-            let status = Command::new(&argv[0])
+            let status = anodizer_core::tool_detect::command(&argv[0])
                 .args(&argv[1..])
                 .env("SOURCE_DATE_EPOCH", "1700000000")
                 .output()

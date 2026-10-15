@@ -447,7 +447,10 @@ pub(crate) fn derive_cosign_public_key(
     env: Option<&[(String, String)]>,
     out_path: &std::path::Path,
 ) -> Result<()> {
-    let mut command = anodizer_core::tool_detect::command(cmd);
+    let mut command = anodizer_core::tool_detect::command_for_env(
+        cmd,
+        env.into_iter().flatten().map(|(k, v)| (k, v)),
+    );
     command
         .arg("public-key")
         .arg(format!("--key={key_ref}"))
@@ -503,7 +506,10 @@ fn run_verify_command_with_timeout(
     log: &StageLogger,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output> {
-    let mut command = anodizer_core::tool_detect::command(&job.cmd);
+    let mut command = anodizer_core::tool_detect::command_for_env(
+        &job.cmd,
+        job.env.iter().flatten().map(|(k, v)| (k, v)),
+    );
     command.args(&job.args).stdin(Stdio::null());
     if let Some(ref env_vars) = job.env {
         for (k, v) in env_vars {

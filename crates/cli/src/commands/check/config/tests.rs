@@ -422,10 +422,10 @@ fn check_workspace_membership_dep_with_cargo_skip_still_errors() {
 fn check_workspace_membership_discriminates_distinct_cargo_workspace_roots() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
-    // Two SEPARATE physical Cargo workspaces, each rooted below `root`
-    // (no Cargo.toml at `root` itself) — proves `find_cargo_workspace_root`
-    // climbs per crate and reaches `base_dir` by design,
-    // and that `member_cache` keys on the resolved root without
+    // Two SEPARATE physical Cargo workspaces, each rooted below `root`.
+    // `root` holds no Cargo.toml, so this proves `find_cargo_workspace_root`
+    // climbs from each crate to its own workspace root and stops there, and
+    // that `member_cache` keys on the resolved root without
     // cross-contaminating the two workspaces' member sets.
     write_disk_workspace(
         &root.join("ws-a"),

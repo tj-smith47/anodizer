@@ -646,10 +646,10 @@ impl anodizer_core::Publisher for HomebrewPublisher {
             selected.len(),
         ));
         // `processed` counts crates whose configured predicate passed and
-        // whose `publish_to_homebrew` invocation was reached — NOT crates that
-        // pushed, and also crates stopped by their own gate: a crate
-        // that disqualified itself inside the call is still counted, which is
-        // why the done line says "considered". The dry-run / skip_upload paths
+        // whose `publish_to_homebrew` invocation was reached. That includes a
+        // crate that stopped itself at its own gate inside the call and a
+        // crate that pushed nothing, which is why the done line says
+        // "considered". The dry-run / skip_upload paths
         // inside `publish_to_homebrew` return Ok(false) without pushing; that
         // is still a successful run of the correct code path, so it must not
         // trigger the no-eligible-crates warning. `any_pushed` (below) tracks

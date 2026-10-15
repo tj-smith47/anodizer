@@ -310,17 +310,17 @@ const HOMEBREW_STEP_TOKENS: [&str; 31] = [
 ];
 
 /// Finish a generated cask: run the residual-delimiter guard, then write
-/// each [`CASK_STEP_TOKENS`] token where its variable was rendered, as the
-/// install steps placeholder inside a steps body and as a Ruby
-/// interpolation elsewhere (see [`with_written_tokens`]).
+/// each [`CASK_STEP_TOKENS`] variable where it was rendered, as Homebrew
+/// reads it at that place (see [`with_written_tokens`]).
 ///
 /// The guard sees a token variable's stand-in, which carries no delimiter,
 /// so `{{ .AppDir }}` may be used in any templated field. A `{{…}}` written
 /// literally (`{{ "{{version}}" }}` or a `{% raw %}` span) passes only when
 /// it is one of Homebrew's own placeholders ([`HOMEBREW_STEP_TOKENS`])
 /// inside the body of an install steps stanza, the one place Homebrew
-/// expands it. Anywhere else, and for any other name, it fails the guard. A
-/// stand-in character left once the tokens are written is an error.
+/// expands it: a steps hook, or a steps stanza the `custom_block` opens.
+/// Anywhere else, and for any other name, it fails the guard. A stand-in
+/// character left once the tokens are written is an error.
 pub(super) fn finish_cask_text(
     ctx: &Context,
     log: &StageLogger,
@@ -332,16 +332,63 @@ pub(super) fn finish_cask_text(
         "homebrew cask",
         &without_step_tokens(&cask.text, &cask.step_bodies),
     )?;
-    let text = with_written_tokens(&cask.text, &cask.step_bodies);
+    let text = with_written_tokens(&cask)?;
     refuse_stand_in_marks("the generated cask", &text)?;
     Ok(text)
 }
 
-/// `text` with each token variable's stand-in written as Homebrew reads it
-/// at that spot: the install steps placeholder (`{{appdir}}`) inside one of
-/// the `step_bodies` ranges, and the Ruby interpolation of the same cask
-/// method (`#{appdir}`) everywhere else, where the cask is Ruby.
-fn with_written_tokens(text: &str, step_bodies: &[Range<usize>]) -> String {
+/// The Ruby method a token variable stands for: `staged_path` for
+/// `StagedPath`, `appdir` for `AppDir`.
+fn method_of(token: &str) -> &str {
+    &token[2..token.len() - 2]
+}
+
+/// True when `range` lies inside one of `spans`.
+fn within(spans: &[Range<usize>], range: &Range<usize>) -> bool {
+    spans
+        .iter()
+        .any(|span| span.start <= range.start && range.end <= span.end)
+}
+
+/// Whether the end of `prefix`, the start of a line of the generated cask,
+/// is inside a double-quoted Ruby string: each `"` that no `\` escapes
+/// opens or closes one.
+fn in_double_quoted(prefix: &str) -> bool {
+    let mut inside = false;
+    let mut escaped = false;
+    for c in prefix.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if inside => escaped = true,
+            '"' => inside = !inside,
+            _ => {}
+        }
+    }
+    inside
+}
+
+/// The text of the generated cask with each token variable's stand-in
+/// written as Homebrew reads it at that place:
+///
+/// - inside a steps body ([`GeneratedCask::step_bodies`]), the install
+///   steps placeholder (`{{appdir}}`);
+/// - inside the caveats heredoc, the Ruby interpolation of the cask method
+///   (`#{appdir}`);
+/// - inside a double-quoted string anodizer wrote, the same interpolation,
+///   and the bare method as a string (`appdir.to_s`) when the variable is
+///   the string's whole value, which is what RuboCop's
+///   `Style/RedundantInterpolation` asks for.
+///
+/// A stand-in in Ruby the user wrote ([`GeneratedCask::raw_ruby`]: the
+/// `custom_block` outside its steps stanzas, a deprecated hook body) is an
+/// error naming the field, since anodizer cannot tell whether Ruby reads
+/// that spot as code, a comment or a single-quoted string. So is one
+/// outside every string of the text anodizer wrote.
+fn with_written_tokens(cask: &GeneratedCask) -> Result<String> {
+    let text = &cask.text;
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     while let Some(open) = text[copied..].find(STAND_IN_MARKS[0]) {
@@ -354,20 +401,71 @@ fn with_written_tokens(text: &str, step_bodies: &[Range<usize>]) -> String {
             copied = start + STAND_IN_MARKS[0].len_utf8();
             continue;
         };
-        let end = start + stand_in(name).len();
+        let at = start..start + stand_in(name).len();
+        let method = method_of(token);
         out.push_str(&text[copied..start]);
-        if step_bodies
-            .iter()
-            .any(|body| body.start <= start && end <= body.end)
-        {
+        copied = at.end;
+        if within(&cask.step_bodies, &at) {
             out.push_str(token);
-        } else {
-            out.push_str(&format!("#{{{}}}", &token[2..token.len() - 2]));
+            continue;
         }
-        copied = end;
+        if let Some((_, field)) = cask
+            .raw_ruby
+            .iter()
+            .find(|(span, _)| within(std::slice::from_ref(span), &at))
+        {
+            bail!(
+                "homebrew cask: {field} uses {name} outside an install steps stanza, where \
+                 anodizer cannot tell how Ruby reads it; write Homebrew's own \
+                 #{{{method}}} inside a double-quoted Ruby string there, or move the line \
+                 into a *_steps stanza (the hook's install_steps or uninstall_steps, or a \
+                 steps stanza in custom_block), where {name} is written as Homebrew's \
+                 install steps token"
+            );
+        }
+        if within(&cask.heredoc_bodies, &at) {
+            out.push_str(&format!("#{{{method}}}"));
+            continue;
+        }
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let prefix = &text[line_start..start];
+        if !in_double_quoted(prefix) {
+            let line = text[line_start..].lines().next().unwrap_or_default();
+            bail!(
+                "homebrew cask: {name} is written outside a Ruby string in {line:?}; \
+                 StagedPath and AppDir can stand only inside a quoted value of a cask field"
+            );
+        }
+        let whole = prefix.ends_with('"')
+            && !in_double_quoted(&prefix[..prefix.len() - 1])
+            && text[at.end..].starts_with('"');
+        if whole {
+            out.pop();
+            out.push_str(&format!("{method}.to_s"));
+            copied += 1;
+        } else {
+            out.push_str(&format!("#{{{method}}}"));
+        }
     }
     out.push_str(&text[copied..]);
-    out
+    Ok(out)
+}
+
+/// `literal`, a double-quoted Ruby string anodizer writes, as
+/// [`with_written_tokens`] will write it, so a list sorted or a hash
+/// aligned by its literals is sorted and aligned by the text the cask
+/// ends up holding.
+pub(super) fn written_literal(literal: &str) -> String {
+    for (name, token) in CASK_STEP_TOKENS {
+        if literal == format!("\"{}\"", stand_in(name)) {
+            return format!("{}.to_s", method_of(token));
+        }
+    }
+    CASK_STEP_TOKENS
+        .iter()
+        .fold(literal.to_string(), |text, (name, token)| {
+            text.replace(&stand_in(name), &format!("#{{{}}}", method_of(token)))
+        })
 }
 
 /// `text` with every Homebrew placeholder that lies inside one of the

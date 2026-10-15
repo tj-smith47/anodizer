@@ -285,6 +285,65 @@ pub(super) fn line_code_edges(block: &str) -> Vec<LineEdges> {
         .collect()
 }
 
+/// The byte range, within `block`, of the body of every install steps
+/// stanza (`preflight_steps do`, `postflight_steps do`,
+/// `uninstall_preflight_steps do`, `uninstall_postflight_steps do`) that
+/// `block` opens at its top level.
+///
+/// The stanza is found by the lexer: its opening line holds only the
+/// stanza name and `do` in code, and it ends on the first later line that
+/// holds only `end` in code and returns to the top level, so an `end`
+/// inside a string, a heredoc or a nested block does not close it. A body
+/// from the line past the stanza's opening up to the line before its
+/// `end`, without that line's newline, matches the range the cask writer
+/// records for a steps body it writes itself. A stanza that reaches the
+/// place the lexer cannot read past is left out.
+pub(super) fn custom_block_step_bodies(block: &str) -> Vec<std::ops::Range<usize>> {
+    const STANZAS: [&str; 4] = [
+        "preflight_steps",
+        "postflight_steps",
+        "uninstall_preflight_steps",
+        "uninstall_postflight_steps",
+    ];
+    let lexed = lex_block(block);
+    let readable = lexed.unread.map_or(usize::MAX, |u| u.line - 1);
+    let mut line_starts = Vec::with_capacity(lexed.lines.len() + 1);
+    let mut at = 0;
+    for line in block.split_inclusive('\n') {
+        line_starts.push(at);
+        at += line.len();
+    }
+    line_starts.push(block.len());
+    let opens = |n: usize| {
+        let mut words = lexed.lines[n].text.split_whitespace();
+        lexed.starts[n]
+            && lexed.depths[n] == 1
+            && lexed.depths[n + 1] == 2
+            && words.next().is_some_and(|w| STANZAS.contains(&w))
+            && words.next() == Some("do")
+            && words.next().is_none()
+    };
+    let mut bodies = Vec::new();
+    let mut n = 0;
+    while n < lexed.lines.len().min(readable) {
+        if !opens(n) {
+            n += 1;
+            continue;
+        }
+        let close = (n + 1..lexed.lines.len().min(readable))
+            .find(|&m| lexed.depths[m + 1] == 1)
+            .filter(|&m| lexed.lines[m].text.trim() == "end");
+        let Some(m) = close else {
+            n += 1;
+            continue;
+        };
+        let start = line_starts[n + 1];
+        bodies.push(start..line_starts[m].saturating_sub(1).max(start));
+        n = m + 1;
+    }
+    bodies
+}
+
 /// Warn through `log` when the `custom_block` of the cask `params` render
 /// could not be read to its end and no `depends_on_macos:` decides the
 /// verdict in its place.

@@ -415,9 +415,7 @@ pub(super) fn run_cargo_dry_run_spawning(
     log: &StageLogger,
     spawn: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> DryRunOutcome {
-    use std::process::Command;
-
-    let mut cmd = Command::new(cargo_binary);
+    let mut cmd = anodizer_core::tool_detect::command(cargo_binary);
     cmd.args(["publish", "--dry-run"]);
     for name in crates {
         cmd.args(["-p", name]);

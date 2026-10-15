@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -513,7 +512,7 @@ pub(crate) fn run_sequential(
             .cmd
             .as_ref()
             .context("build job has no cmd (programmer bug: planner should populate)")?;
-        let mut command = Command::new(&cmd.program);
+        let mut command = anodizer_core::tool_detect::command_for_env(&cmd.program, &cmd.env);
         command.args(&cmd.args).envs(&cmd.env).current_dir(&cmd.cwd);
         let child_log = exec.log.with_child_env(&command);
         child_log.verbose(&child_log.redact(&format!(
@@ -694,7 +693,7 @@ pub(crate) fn run_parallel(
                             )?;
                         }
 
-                        let mut command = Command::new(&program);
+                        let mut command = anodizer_core::tool_detect::command_for_env(&program, &env);
                         command.args(&args).envs(&env).current_dir(&cwd);
                         let child_log = thread_log.with_child_env(&command);
                         child_log.verbose(&child_log.redact(&format!(

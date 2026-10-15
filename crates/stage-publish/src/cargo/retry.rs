@@ -144,7 +144,7 @@ pub(crate) fn run_cargo_publish_with_retry(
     // Trusted Publishing: inject the issued token via env only. Passing it
     // as `--token` on the argv would expose it in the process list.
     let build_command = || {
-        let mut command = Command::new(&cmd[0]);
+        let mut command = anodizer_core::tool_detect::command(&cmd[0]);
         command.args(&cmd[1..]);
         if let Some(tok) = registry_token {
             command.env("CARGO_REGISTRY_TOKEN", tok);

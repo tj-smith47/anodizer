@@ -6964,7 +6964,7 @@
           }
         },
         "custom_block": {
-          "description": "Arbitrary Ruby code inserted into the cask block.",
+          "description": "Arbitrary Ruby code inserted into the cask block. Templates: allowed. `{{ .StagedPath }}` and `{{ .AppDir }}` are written as Homebrew's `{{staged_path}}` and `{{appdir}}` inside a `*_steps do … end` stanza at the top level of the block, and are an error anywhere else in it.",
           "default": null,
           "type": [
             "string",
@@ -7314,7 +7314,7 @@
       "type": "object",
       "properties": {
         "install": {
-          "description": "**Deprecated:** use `install_steps`. Ruby code for the `preflight` / `postflight` stanza, which Homebrew deprecated. Templates: allowed. It is still rendered when `install_steps` is set, so it must remain a valid template, but only `install_steps` is written.",
+          "description": "**Deprecated:** use `install_steps`. Ruby code for the `preflight` / `postflight` stanza, which Homebrew deprecated. Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, which are an error here; write Homebrew's `#{staged_path}` and `#{appdir}` inside a double-quoted string. It is still rendered when `install_steps` is set, so it must remain a valid template, but only `install_steps` is written.",
           "default": null,
           "deprecated": true,
           "type": [
@@ -7323,7 +7323,7 @@
           ]
         },
         "install_steps": {
-          "description": "Install steps written into the `preflight_steps` / `postflight_steps` stanza. The body uses Homebrew's declarative install steps (`run`, `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby. Templates: allowed, with `StagedPath` and `AppDir` rendering Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is written in place of `install`.",
+          "description": "Install steps written into the `preflight_steps` / `postflight_steps` stanza. The body uses Homebrew's declarative install steps (`run`, `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby. Templates: allowed, with `{{ .StagedPath }}` and `{{ .AppDir }}` rendering Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is written in place of `install`.",
           "default": null,
           "type": [
             "string",
@@ -7331,7 +7331,7 @@
           ]
         },
         "uninstall": {
-          "description": "**Deprecated:** use `uninstall_steps`. Ruby code for the `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew deprecated. Templates: allowed. It is still rendered when `uninstall_steps` is set, but only `uninstall_steps` is written.",
+          "description": "**Deprecated:** use `uninstall_steps`. Ruby code for the `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew deprecated. Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, as in `install`. It is still rendered when `uninstall_steps` is set, but only `uninstall_steps` is written.",
           "default": null,
           "deprecated": true,
           "type": [

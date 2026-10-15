@@ -170,7 +170,7 @@ fn build_subprocess_command(spec: &ChildInvocation<'_>) -> Command {
         crate_name,
         verbosity,
     } = *spec;
-    let mut cmd = Command::new(anodizer_binary);
+    let mut cmd = crate::tool_detect::command(anodizer_binary);
     // The replica pipeline runs in a deliberately credential-less hermetic
     // env (env_clear + identity-only re-population): its run paths skip
     // gracefully when keys/tools are absent, nothing publishes (see the

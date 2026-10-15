@@ -512,10 +512,16 @@ written into the cask (the hook bodies under `hooks.pre.*` and `hooks.post.*`,
 `caveats`, `custom_block`, `url`, `binaries`, `zap`, …) binds two more
 variables:
 
-| Variable | In a `*_steps` body | Elsewhere in the cask | Stands for |
-|----------|---------------------|-----------------------|------------|
+| Variable | In a `*_steps` body | In a quoted cask value or the caveats | Stands for |
+|----------|---------------------|---------------------------------------|------------|
 | `StagedPath` | `{{staged_path}}` | `#{staged_path}` | where the cask's contents are staged |
 | `AppDir` | `{{appdir}}` | `#{appdir}` | where `.app` bundles are installed |
+
+A quoted value that is only the variable is written as `staged_path.to_s` or
+`appdir.to_s`. In Ruby the user writes (`custom_block` outside its `*_steps`
+stanzas, a deprecated `install` / `uninstall` hook body) either variable is an
+error naming the field; see
+[Templated fields](../publish/homebrew-casks.md#templated-fields).
 
 Homebrew writes its install steps tokens with the same `{{ }}` delimiters as
 these templates, so the two variables write the most common ones. Any other

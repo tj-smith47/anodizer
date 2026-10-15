@@ -161,7 +161,10 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
         }
     }
 
-    let mut command = anodizer_core::tool_detect::command(&job.cmd);
+    let mut command = anodizer_core::tool_detect::command_for_env(
+        &job.cmd,
+        job.env.iter().flatten().map(|(k, v)| (k, v)),
+    );
     command
         .args(&job.args)
         .stdin(stdin_cfg)

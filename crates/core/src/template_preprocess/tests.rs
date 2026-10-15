@@ -945,8 +945,9 @@ fn test_optional_index_dot_survives_go_leading_dot_strip() {
     // `?[` is tera 2.0's optional-index operator, the sibling of `?.`
     // (same lexer family: exactly two `?` tokens exist). A `.` immediately
     // after the `]` that closes `Some?[0]` is chained field access
-    // (`Some?[0].Field`) with no Go-style leading dot — stripping it would
-    // corrupt the template into the parse error `Some?[0]Field`.
+    // (`Some?[0].Field`), which the leading-dot strip must keep: it is no
+    // Go-style leading dot, and stripping it would corrupt the template into
+    // the parse error `Some?[0]Field`.
     let input = "{{ Some?[0].Field or \"fallback\" }}";
     let result = preprocess(input);
     assert_eq!(result, "{{ Some?[0].Field or \"fallback\" }}");
@@ -1917,22 +1918,31 @@ fn test_endraw_inside_a_quote_still_ends_the_raw_span() {
     );
 }
 
-/// A production function that finds where a `{{ … }}` or `{% … %}` block
-/// ends asks [`super::block_len`] (or a reader built on it), which skips a
-/// string literal whole. A function's own search for `}}` closes
-/// `{{ "}}" ~ Env.TOKEN }}` at the quoted brace and reads the rest of the
-/// block as text. A body that names `{{` and spells `}}` as a string of its
-/// own (`find("}}")`, `ends_with("}}")`) or as a `\}\}` pattern fails,
-/// outside the preprocessor, which owns the lexer.
+/// Whether `unit`, a function body or a module-level `static` / `const`
+/// item, searches for a template block's close delimiter itself: a `"}}"`,
+/// `" }}"`, `"%}"` or `" %}"` string, or a `\}\}` / `%\}` pattern in a
+/// raw or an escaped regex. A `"}}"` whose opening quote is escaped
+/// (`\"}}"`) is the end of a longer literal, such as a JSON `format!`.
+fn searches_a_block_close(unit: &str) -> bool {
+    const LITERALS: [&str; 4] = ["\"}}\"", "\" }}\"", "\"%}\"", "\" %}\""];
+    const PATTERNS: [&str; 4] = ["\\}\\}", "\\\\}\\\\}", "%\\}", "%\\\\}"];
+    LITERALS.iter().any(|needle| {
+        unit.match_indices(needle)
+            .any(|(at, _)| !unit[..at].ends_with('\\'))
+    }) || PATTERNS.iter().any(|needle| unit.contains(needle))
+}
+
+/// A production function or module-level item that finds where a
+/// `{{ … }}` or `{% … %}` block ends asks [`super::block_len`] (or a reader
+/// built on it), which skips a string literal whole. A search of its own
+/// for `}}` closes `{{ "}}" ~ Env.TOKEN }}` at the quoted brace and reads
+/// the rest of the block as text. Any function body or `static` / `const`
+/// initializer outside the preprocessor, which owns the lexer, that
+/// searches for a close delimiter fails, whether or not it names `{{`
+/// itself, since a helper can hold the search for a caller that does.
 #[test]
 fn every_block_end_is_found_by_block_len() {
     use crate::test_helpers::test_sources::production_corpus;
-    let searches_close = |body: &str| {
-        ["\"}}\"", "\\\\}\\\\}", "\\}\\}"]
-            .iter()
-            .any(|needle| body.contains(needle))
-    };
-    let names_open = |body: &str| body.contains("{{") || body.contains("\\{\\{");
     let mut offenders = Vec::new();
     let mut sources = 0;
     for source in production_corpus() {
@@ -1941,17 +1951,12 @@ fn every_block_end_is_found_by_block_len() {
         if path.contains("/template_preprocess/") {
             continue;
         }
-        for body in &source.bodies {
-            if !(searches_close(body) && names_open(body)) {
+        for unit in source.bodies.iter().chain(&source.items) {
+            if !searches_a_block_close(unit) {
                 continue;
             }
-            let name = body
-                .split("fn ")
-                .nth(1)
-                .and_then(|rest| rest.split(['(', '<']).next())
-                .unwrap_or("")
-                .trim();
-            offenders.push(format!("{path}: fn {name}"));
+            let head = unit.lines().next().unwrap_or("").trim();
+            offenders.push(format!("{path}: {head}"));
         }
     }
     assert!(sources > 500, "the scan found only {sources} sources");
@@ -1960,4 +1965,29 @@ fn every_block_end_is_found_by_block_len() {
         "find a block's end with anodizer_core::template::block_len or \
          live_block_ranges: {offenders:#?}"
     );
+}
+
+/// The shapes a hand-written block-end search has taken are each reported,
+/// and code that only writes or names an opening delimiter is not.
+#[test]
+fn a_hand_written_block_end_search_is_reported_in_every_shape() {
+    for unit in [
+        "fn a(s: &str) -> Option<usize> { s.find(\"}}\") }",
+        "fn b(s: &str) -> bool { s.trim_end().ends_with(\" }}\") }",
+        "fn c(s: &str) -> Option<usize> { s.find(\"%}\") }",
+        "fn d(s: &str) -> Option<usize> { s.find(\" %}\") }",
+        "static BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| static_regex(r\"(?s)\\{\\{(.*?)\\}\\}\"));",
+        "static ESCAPED: LazyLock<Regex> = LazyLock::new(|| static_regex(\"\\\\{\\\\{(.*?)\\\\}\\\\}\"));",
+        "const TAG: &str = r\"\\{%-?\\s*raw\\s*-?%\\}\";",
+        "const TAG: &str = \"\\\\{%\\\\s*raw\\\\s*%\\\\}\";",
+    ] {
+        assert!(searches_a_block_close(unit), "not reported: {unit}");
+    }
+    for unit in [
+        "fn e(s: &str) -> Option<usize> { anodizer_core::template::block_len(s) }",
+        "fn f(s: &str) -> Option<usize> { s.find(\"{{\") }",
+        "fn g(b: &str) -> String { format!(\"{{\\\"a\\\":\\\"{b}\\\"}}\") }",
+    ] {
+        assert!(!searches_a_block_close(unit), "reported: {unit}");
+    }
 }

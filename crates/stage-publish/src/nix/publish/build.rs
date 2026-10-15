@@ -467,7 +467,7 @@ pub(super) fn run_formatter(nix_cfg: &NixConfig, nix_file: &Path, log: &StageLog
     }
 
     let nix_file_str = nix_file.to_string_lossy();
-    let output = std::process::Command::new(formatter)
+    let output = anodizer_core::tool_detect::command(formatter)
         .arg(&*nix_file_str)
         .output()
         .with_context(|| format!("nix: spawn formatter '{formatter}'"))?;

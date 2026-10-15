@@ -4,7 +4,8 @@ use anodizer_core::template::{TemplateVars, ruby_escape_str};
 use anyhow::{Context as _, Result};
 use std::ops::Range;
 
-use super::cask_custom_block::custom_block_os_facts;
+use super::cask_custom_block::{custom_block_os_facts, custom_block_step_bodies};
+use super::cask_template::written_literal;
 use super::formula::{reindent, reindent_code};
 
 /// Column of the first argument of a top-level `url "…"` stanza, where its
@@ -307,10 +308,13 @@ fn render_arg_value(value: &ArgValue, base: usize) -> String {
             out
         }
         ArgValue::Hash(entries) => {
-            let key_width = entries.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+            // Measured as the finished cask writes each key, so a key that
+            // holds a StagedPath or AppDir stand-in lines up once written.
+            let width = |k: &str| written_literal(k).chars().count();
+            let key_width = entries.iter().map(|(k, _)| width(k)).max().unwrap_or(0);
             let mut out = String::from("{\n");
             for (k, v) in entries {
-                let pad = " ".repeat(key_width - k.len());
+                let pad = " ".repeat(key_width - width(k));
                 out.push_str(&format!("{inner}{k}{pad} => {v},\n"));
             }
             out.push_str(&close);
@@ -321,10 +325,11 @@ fn render_arg_value(value: &ArgValue, base: usize) -> String {
 }
 
 /// String literals for an array that `Cask/ArrayAlphabetization` checks,
-/// in the order it requires: by each element's source line, ignoring case.
+/// in the order it requires: by each element's source line, ignoring case,
+/// as the finished cask writes it.
 fn sorted_string_literals(items: &[String]) -> Vec<String> {
     let mut literals: Vec<String> = items.iter().map(|s| ruby_string(s)).collect();
-    literals.sort_by_key(|lit| format!("{lit},").to_lowercase());
+    literals.sort_by_key(|lit| format!("{},", written_literal(lit)).to_lowercase());
     literals
 }
 
@@ -614,15 +619,22 @@ fn render_do_block(name: &str, body: &str) -> (String, Range<usize>) {
     (format!("{head}{body}\n{STANZA_INDENT}end"), span)
 }
 
-/// A generated cask: its text, and the byte range of the body of every
-/// install steps stanza (`preflight_steps`, …) in it, the one place
-/// Homebrew expands its `{{token}}` placeholders.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A generated cask: its text, and the byte ranges that decide how a
+/// `StagedPath` or `AppDir` variable is written at each place in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeneratedCask {
     /// The cask's Ruby source.
     pub text: String,
-    /// Where each install steps body sits in [`Self::text`].
+    /// Where each install steps body sits in [`Self::text`], the one place
+    /// Homebrew expands its `{{token}}` placeholders: the steps hooks, and
+    /// each steps stanza a `custom_block` opens at its top level.
     pub step_bodies: Vec<Range<usize>>,
+    /// Where each piece of Ruby the user wrote sits, with the config field
+    /// it came from: the `custom_block` and each deprecated raw Ruby hook
+    /// body that is written.
+    pub raw_ruby: Vec<(Range<usize>, &'static str)>,
+    /// Where each heredoc body that interpolates sits (the caveats).
+    pub heredoc_bodies: Vec<Range<usize>>,
 }
 
 /// Generate a Homebrew Cask Ruby file string from the given parameters.
@@ -680,11 +692,17 @@ pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
         .depends_on_macos
         .unwrap_or(!has_linux_block && !custom.os_dependency);
     let mut groups: Vec<String> = Vec::new();
-    // `(group index, body range within the group)` of each steps stanza.
-    let mut step_groups: Vec<(usize, Range<usize>)> = Vec::new();
+    // `(group index, range within the group, kind)` of each place that
+    // decides how a `StagedPath` or `AppDir` variable is written.
+    let mut spans: Vec<(usize, Range<usize>, Span)> = Vec::new();
 
     if let Some(block) = non_blank(params.custom_block) {
-        groups.push(reindent_code(block, STANZA_INDENT));
+        let block = reindent_code(block, STANZA_INDENT);
+        for body in custom_block_step_bodies(&block) {
+            spans.push((groups.len(), body, Span::Steps));
+        }
+        spans.push((groups.len(), 0..block.len(), Span::Raw("cask.custom_block")));
+        groups.push(block);
     }
 
     let mut version = vec![format!("  version {}", ruby_string(params.version))];
@@ -788,11 +806,19 @@ pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
         groups.push(artifacts.join("\n"));
     }
 
-    for (stanza, flight) in [
-        ("preflight", params.preflight),
-        ("postflight", params.postflight),
-        ("uninstall_preflight", params.uninstall_preflight),
-        ("uninstall_postflight", params.uninstall_postflight),
+    for (stanza, field, flight) in [
+        ("preflight", "cask.hooks.pre.install", params.preflight),
+        ("postflight", "cask.hooks.post.install", params.postflight),
+        (
+            "uninstall_preflight",
+            "cask.hooks.pre.uninstall",
+            params.uninstall_preflight,
+        ),
+        (
+            "uninstall_postflight",
+            "cask.hooks.post.uninstall",
+            params.uninstall_postflight,
+        ),
     ] {
         let Some(flight) = flight else { continue };
         if let Some(body) = non_blank(Some(flight.body)) {
@@ -802,9 +828,12 @@ pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
                 stanza.to_string()
             };
             let (block, span) = render_do_block(&stanza, body);
-            if flight.steps {
-                step_groups.push((groups.len(), span));
-            }
+            let kind = if flight.steps {
+                Span::Steps
+            } else {
+                Span::Raw(field)
+            };
+            spans.push((groups.len(), span, kind));
             groups.push(block);
         }
     }
@@ -816,10 +845,14 @@ pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
     }
 
     if let Some(caveats) = non_blank(params.caveats) {
-        groups.push(format!(
-            "  caveats <<~EOS\n{}\n  EOS",
-            reindent(caveats, BLOCK_INDENT)
+        let head = "  caveats <<~EOS\n";
+        let body = reindent(caveats, BLOCK_INDENT);
+        spans.push((
+            groups.len(),
+            head.len()..head.len() + body.len(),
+            Span::Heredoc,
         ));
+        groups.push(format!("{head}{body}\n  EOS"));
     }
 
     const GROUP_SEPARATOR: &str = "\n\n";
@@ -834,14 +867,26 @@ pub fn generate_cask_parts(params: &CaskParams<'_>) -> Result<GeneratedCask> {
         group_starts.push(at);
         at += group.len() + GROUP_SEPARATOR.len();
     }
-    let step_bodies = step_groups
-        .into_iter()
-        .map(|(group, span)| group_starts[group] + span.start..group_starts[group] + span.end)
-        .collect();
-    Ok(GeneratedCask {
+    let mut cask = GeneratedCask {
         text: format!("{head}{}\nend\n", groups.join(GROUP_SEPARATOR)),
-        step_bodies,
-    })
+        ..GeneratedCask::default()
+    };
+    for (group, span, kind) in spans {
+        let span = group_starts[group] + span.start..group_starts[group] + span.end;
+        match kind {
+            Span::Steps => cask.step_bodies.push(span),
+            Span::Raw(field) => cask.raw_ruby.push((span, field)),
+            Span::Heredoc => cask.heredoc_bodies.push(span),
+        }
+    }
+    Ok(cask)
+}
+
+/// What a recorded range of a generated cask holds.
+enum Span {
+    Steps,
+    Raw(&'static str),
+    Heredoc,
 }
 
 #[cfg(test)]

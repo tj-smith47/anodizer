@@ -126,7 +126,7 @@ fn taskkill_tree(pid: i32) {
                 .join("taskkill.exe")
         })
         .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
-    let _ = std::process::Command::new(taskkill)
+    let _ = crate::tool_detect::command(taskkill)
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

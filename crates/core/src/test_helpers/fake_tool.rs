@@ -65,6 +65,14 @@ const ARG_SEP: char = '\u{1f}';
 #[cfg(unix)]
 const REC_SEP: char = '\u{1e}';
 
+/// The line the Windows stub writes at the start of each invocation.
+#[cfg(not(unix))]
+const WIN_CALL_LINE: &str = "--call--";
+
+/// The prefix of the line the Windows stub writes for each argument.
+#[cfg(not(unix))]
+const WIN_ARG_PREFIX: &str = "arg:";
+
 /// A temporary directory of installed fake-tool stubs.
 ///
 /// Lives for the duration of a test; the backing temp dir (and every stub in
@@ -200,13 +208,29 @@ impl FakeToolDir {
                 })
                 .collect()
         }
-        // The `.cmd` stub writes one line per invocation, its arguments
-        // joined by spaces, so an argument holding a space reads back split.
+        // The `.cmd` stub writes a `WIN_CALL_LINE` per invocation and then
+        // one `WIN_ARG_PREFIX` line per argument. The standard library
+        // quotes every argument of a batch file that is empty or holds a
+        // space or ASCII punctuation outside `#$*+-./:?@\_` (so `--key=x`,
+        // `a,b`, `(x)` and `a&b`), and the stub's `for` loop takes each one
+        // with that quoting removed (`%%~a`), so it reads back as given. An
+        // unquoted `*` or `?` is a wildcard to that loop and a `%` is
+        // escaped for `cmd.exe` on the way in, so an argument holding one
+        // does not read back as given.
         #[cfg(not(unix))]
         {
-            raw.lines()
-                .map(|rec| rec.split_whitespace().map(str::to_string).collect())
-                .collect()
+            let mut records: Vec<Vec<String>> = Vec::new();
+            for line in raw.lines() {
+                if line == WIN_CALL_LINE {
+                    records.push(Vec::new());
+                } else if let (Some(arg), Some(record)) =
+                    (line.strip_prefix(WIN_ARG_PREFIX), records.last_mut())
+                    && !arg.is_empty()
+                {
+                    record.push(arg.to_string());
+                }
+            }
+            records
         }
     }
 
@@ -354,9 +378,14 @@ impl ToolSpec<'_> {
             "fake_tool: .script()/.creates() are unix-only"
         );
         let mut s = String::from("@echo off\r\n");
-        // `echo(` prints an empty line for a call with no arguments, where a
-        // bare `echo` prints its "ECHO is off." status.
-        s.push_str(&format!(">>\"{}\" echo(%*\r\n", calls.display()));
+        // `echo(` prints its text even when that text is empty, where a bare
+        // `echo` prints its "ECHO is off." status. A `for` variable is
+        // expanded after `cmd.exe` reads `&`, `|` and `>`, so an argument
+        // holding one is written as text.
+        s.push_str(&format!(
+            ">>\"{calls}\" echo({WIN_CALL_LINE}\r\nfor %%a in (%*) do >>\"{calls}\" echo({WIN_ARG_PREFIX}%%~a\r\n",
+            calls = calls.display()
+        ));
         if !self.stdout.is_empty() {
             s.push_str(&format!(
                 "echo|set /p=\"{}\"\r\n",
@@ -638,6 +667,27 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    /// The Windows stub records each argument as it was given, the ones the
+    /// standard library quotes for `cmd.exe` included.
+    #[test]
+    fn a_quoted_argument_reads_back_as_given() {
+        let tools = FakeToolDir::new();
+        tools.tool("widget").stdout("ok\n").install();
+        let args = ["--key=x", "a,b", "(x)", "a&b", "two words", "a|b", "plain"];
+        let out = std::process::Command::new(tools.tool_path("widget"))
+            .args(args)
+            .output()
+            .expect("spawn the stub");
+        assert!(out.status.success(), "{out:?}");
+        std::process::Command::new(tools.tool_path("widget"))
+            .output()
+            .expect("spawn the stub");
+        assert_eq!(
+            tools.calls("widget"),
+            [args.map(String::from).to_vec(), Vec::new()]
+        );
+    }
 
     /// A bare spawn of a stubbed name never reaches the `.cmd` stub on
     /// Windows, so a directory holding a real `<name>.exe` is left off

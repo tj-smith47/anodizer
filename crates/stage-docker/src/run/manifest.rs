@@ -149,7 +149,8 @@ pub(crate) fn process_docker_manifest(
         // run / new tag), and any other failure (auth, network, daemon
         // offline) will show up when `manifest create` runs right after, with
         // a more actionable error.
-        let mut rm_cmd = Command::new(manifest_bin);
+        let mut rm_cmd =
+            anodizer_core::tool_detect::command_for_env(manifest_bin, manifest_env_vars.iter());
         rm_cmd.args(["manifest", "rm", &manifest_name]);
         for (key, value) in manifest_env_vars {
             rm_cmd.env(key, value);
@@ -327,7 +328,10 @@ fn run_manifest_create_with_retry(
         &policy,
         deadline,
         |attempt| {
-            let mut create_command = Command::new(&create_cmd[0]);
+            let mut create_command = anodizer_core::tool_detect::command_for_env(
+                &create_cmd[0],
+                manifest_env_vars.iter(),
+            );
             create_command.args(&create_cmd[1..]);
             for (key, value) in manifest_env_vars {
                 create_command.env(key, value);
@@ -405,7 +409,8 @@ fn run_manifest_push_with_retry(
         &policy,
         deadline,
         |attempt| {
-            let mut push_command = Command::new(&push_cmd[0]);
+            let mut push_command =
+                anodizer_core::tool_detect::command_for_env(&push_cmd[0], manifest_env_vars.iter());
             push_command.args(&push_cmd[1..]);
             for (key, value) in manifest_env_vars {
                 push_command.env(key, value);

@@ -43,6 +43,11 @@ pub(super) struct Lexed {
     pub(super) code_ends: Vec<Option<usize>>,
     /// The first place the block cannot be read with confidence.
     pub(super) unread: Option<Unreadable>,
+    /// The levels of nesting open before each line, `1` at the top level,
+    /// and one more entry for the end of the block. A `do`, `{`, `def`,
+    /// `class`, `module`, `begin`, `case`, `for` and a leading `if`,
+    /// `unless`, `while` or `until` open a level; `end` and `}` close one.
+    pub(super) depths: Vec<usize>,
 }
 
 /// What carries from one line of a block to the next.
@@ -140,7 +145,9 @@ pub(super) fn lex_block(block: &str) -> Lexed {
     let mut out = Vec::with_capacity(lines.len());
     let mut starts = Vec::with_capacity(lines.len());
     let mut code_ends = Vec::with_capacity(lines.len());
+    let mut depths = Vec::with_capacity(lines.len() + 1);
     for (n, line) in lines.iter().enumerate() {
+        depths.push(carry.scopes.levels.len());
         code_ends.push(None);
         if carry.comment.is_some() {
             if is_comment_marker(line, "=end") {
@@ -229,11 +236,13 @@ pub(super) fn lex_block(block: &str) -> Lexed {
         .into_iter()
         .flatten()
         .min_by_key(|u| (u.line, matches!(u.reason, UnreadReason::Unclosed)));
+    depths.push(carry.scopes.levels.len());
     Lexed {
         lines: out,
         starts,
         code_ends,
         unread,
+        depths,
     }
 }
 

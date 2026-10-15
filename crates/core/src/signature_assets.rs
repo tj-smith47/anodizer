@@ -43,8 +43,8 @@ use crate::config::{Config, SignConfig};
 /// determinism harness has no equivalent kind signal and relies on the
 /// suffix set alone, so a dynamic-tail template stays unclassified there.
 pub fn signature_template_suffix(template: &str) -> Option<String> {
-    let tail = match template.rfind("}}") {
-        Some(idx) => &template[idx + 2..],
+    let tail = match crate::template::live_block_ranges(template).last() {
+        Some(block) => &template[block.end..],
         None => template,
     };
     let tail = tail.trim();

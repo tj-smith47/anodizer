@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use anyhow::{Context as _, Result};
 
@@ -585,7 +584,7 @@ impl Stage for NsisStage {
 
                         log.verbose(&format!("running {}", cmd_args.join(" ")));
 
-                        let output = Command::new(&cmd_args[0])
+                        let output = anodizer_core::tool_detect::command(&cmd_args[0])
                             .args(&cmd_args[1..])
                             .output()
                             .with_context(|| {
@@ -837,7 +836,7 @@ mod tests {
             .unwrap();
 
             let argv = nsis_command(&script.to_string_lossy());
-            let status = Command::new(&argv[0])
+            let status = anodizer_core::tool_detect::command(&argv[0])
                 .args(&argv[1..])
                 // NSIS 3.x reads SOURCE_DATE_EPOCH for the embedded build
                 // timestamp; pin it so the two builds share one clock.

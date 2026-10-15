@@ -200,10 +200,9 @@ fn steps_hooks_render_with(version_token: &str) {
     }
 }
 
-/// The deprecated raw Ruby bodies keep the old stanzas, rendered through the
-/// template engine with the same two variables, which a raw Ruby body
-/// writes as Ruby's own `#{staged_path}` and `#{appdir}` interpolation, and
-/// an interpolation written in the body passes through untouched.
+/// The deprecated raw Ruby bodies keep the old stanzas and are rendered
+/// through the template engine, and a `#{staged_path}` or `#{appdir}`
+/// interpolation written in the body passes through untouched.
 #[test]
 fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
     let hooks = HomebrewCaskHooks {
@@ -211,7 +210,7 @@ fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
             None,
             Some("system_command \"/usr/bin/true\", args: [\"{{ .Version }}\"]"),
             None,
-            Some("system_command \"/bin/rm\", args: [\"{{ .AppDir }}/x\"]"),
+            Some("system_command \"/bin/rm\", args: [\"#{appdir}/x\"]"),
         ),
         post: hook(
             None,
@@ -219,7 +218,7 @@ fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
                 "system_command \"/usr/bin/xattr\", args: [\"#{staged_path}/{{ .ProjectName }}\"]",
             ),
             None,
-            Some("system_command \"/bin/echo\", args: [\"{{ .StagedPath }}\"]"),
+            Some("system_command \"/bin/echo\", args: [\"#{staged_path}\"]"),
         ),
     };
     let want = "  preflight do
@@ -242,6 +241,105 @@ fn legacy_hooks_keep_the_old_stanzas_and_are_rendered() {
         for (label, cask) in render_both(mode, &hooks) {
             assert!(cask.contains(want), "{label}:\n{cask}");
             assert!(!cask.contains("_steps do"), "{label}:\n{cask}");
+        }
+    }
+}
+
+/// `StagedPath` or `AppDir` in Ruby the user wrote outside an install steps
+/// stanza fails naming the field and the two forms that work: a variable
+/// in a deprecated hook body, where it could end up in code, a comment or a
+/// single-quoted string, and one in a `custom_block` line outside its
+/// steps stanzas. A steps stanza the `custom_block` opens writes the
+/// variables as Homebrew's tokens, and a Homebrew token written there with
+/// `{% raw %}` passes the guard.
+#[test]
+fn a_step_variable_in_user_ruby_is_written_only_inside_a_steps_stanza() {
+    for (label, cask, field) in [
+        (
+            "deprecated hook",
+            cask_with(HomebrewCaskHooks {
+                pre: None,
+                post: hook(
+                    None,
+                    Some("set_permissions {{ .StagedPath }}/bin/x, \"0755\"\nputs '{{ .AppDir }}/y'"),
+                    None,
+                    None,
+                ),
+            }),
+            "cask.hooks.post.install",
+        ),
+        (
+            "custom block outside a steps stanza",
+            HomebrewCaskConfig {
+                custom_block: Some("STAGED = \"{{ .StagedPath }}\".freeze".to_string()),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.custom_block",
+        ),
+        (
+            "custom block after its steps stanza",
+            HomebrewCaskConfig {
+                custom_block: Some(
+                    "postflight_steps do\n  run \"{{ .StagedPath }}/x\"\nend\nX = \"{{ .AppDir }}\""
+                        .to_string(),
+                ),
+                ..cask_with(HomebrewCaskHooks::default())
+            },
+            "cask.custom_block",
+        ),
+    ] {
+        for mode in MODES {
+            let crate_ctx = ctx_in(mode, Some(&cask), None);
+            let err = super::render_homebrew_cask_for_crate(
+                &crate_ctx,
+                "mytool",
+                &crate_ctx.logger("publish"),
+            )
+            .map(|_| ())
+            .expect_err(label);
+            let err = format!("{err:#}");
+            for want in [field, "outside an install steps stanza", "#{", "*_steps stanza"] {
+                assert!(err.contains(want), "{mode:?} {label}: {want}: {err}");
+            }
+        }
+    }
+    let cask = HomebrewCaskConfig {
+        custom_block: Some(
+            "postflight_steps do\n  symlink \"{{ .StagedPath }}/x\", \"{{ .AppDir }}/x\"\n  \
+             write_file \"{% raw %}{{staged_path}}{% endraw %}/v\", <<~EOS\n    end\n  EOS\nend"
+                .to_string(),
+        ),
+        ..cask_with(HomebrewCaskHooks::default())
+    };
+    let want = "  postflight_steps do
+    symlink \"{{staged_path}}/x\", \"{{appdir}}/x\"
+    write_file \"{{staged_path}}/v\", <<~EOS
+    end
+    EOS
+  end
+";
+    for mode in MODES {
+        let crate_ctx = ctx_in(mode, Some(&cask), None);
+        let top_ctx = ctx_in(mode, None, Some(&cask));
+        let crate_cask = super::render_homebrew_cask_for_crate(
+            &crate_ctx,
+            "mytool",
+            &crate_ctx.logger("publish"),
+        )
+        .unwrap_or_else(|e| panic!("{mode:?}: crate cask render failed: {e:#}"))
+        .expect("crate cask configured")
+        .content;
+        let top_cask = super::publish_top::render_top_level_cask_entry(
+            &top_ctx,
+            0,
+            &cask,
+            &top_ctx.logger("publish"),
+        )
+        .unwrap_or_else(|e| panic!("{mode:?}: top-level cask render failed: {e:#}"))
+        .expect("top-level cask applies")
+        .content;
+        for (label, text) in [("crate cask", crate_cask), ("top-level cask", top_cask)] {
+            assert!(text.contains(want), "{mode:?} {label}:\n{text}");
         }
     }
 }
@@ -352,7 +450,7 @@ fn generated(
 fn text_only(text: &str) -> super::cask::GeneratedCask {
     super::cask::GeneratedCask {
         text: text.to_string(),
-        step_bodies: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -637,7 +735,9 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
         description: Some("Lives in {{ .AppDir }}".to_string()),
         homepage: Some("https://h.example/{{ .ProjectName }}".to_string()),
         caveats: Some("Installed in {{ .AppDir }}/{{ .ProjectName }}.app".to_string()),
-        custom_block: Some("STAGED = \"{{ .StagedPath }}\".freeze".to_string()),
+        custom_block: Some(
+            "uninstall_postflight_steps do\n  remove \"{{ .StagedPath }}/custom\"\nend".to_string(),
+        ),
         service: Some("{{ .ProjectName }}.service".to_string()),
         livecheck: Some(HomebrewLivecheck {
             skip: Some(false),
@@ -684,7 +784,7 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
         hooks: Some(HomebrewCaskHooks {
             pre: hook(
                 None,
-                Some("system_command \"{{ .StagedPath }}/pre\""),
+                Some("system_command \"#{staged_path}/{{ .ProjectName }}-pre\""),
                 Some("remove \"{{ .AppDir }}/pre.app\""),
                 None,
             ),
@@ -692,7 +792,7 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
                 Some("run \"{{ .StagedPath }}/post\""),
                 Some("system_command \"{{ .ProjectName }}-beside-steps\""),
                 None,
-                Some("system_command \"{{ .AppDir }}/post-uninstall\""),
+                Some("system_command \"#{appdir}/{{ .ProjectName }}-post-uninstall\""),
             ),
         }),
         uninstall: Some(removal("uninstall")),
@@ -702,11 +802,11 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
     let want = vec![
         "?d=#{appdir}\"",
         "using:      :mytool,",
-        "\"c-mytool\" => \"#{appdir}\",",
+        "\"c-mytool\" => appdir.to_s,",
         "referer:    \"https://r.example/mytool\",",
         "header:     [\"X-Dir: #{staged_path}\"],",
         "user_agent: \"mytool-agent\",",
-        "\"d-mytool\" => \"#{staged_path}\",",
+        "\"d-mytool\" => staged_path.to_s,",
         "  name \"mytool-alias\"\n",
         "  desc \"Lives in #{appdir}\"\n",
         "  homepage \"https://h.example/mytool\"\n",
@@ -724,24 +824,37 @@ fn every_field_cask() -> (HomebrewCaskConfig, Vec<&'static str>) {
         "shell_parameter_format: :cobra,",
         "shells:                 [:bash]",
         "  service \"mytool.service\"\n",
-        "  preflight do\n    system_command \"#{staged_path}/pre\"\n  end\n",
+        "  preflight do\n    system_command \"#{staged_path}/mytool-pre\"\n  end\n",
         "  postflight_steps do\n    run \"{{staged_path}}/post\"\n  end\n",
         "  uninstall_preflight_steps do\n    remove \"{{appdir}}/pre.app\"\n  end\n",
-        "  uninstall_postflight do\n    system_command \"#{appdir}/post-uninstall\"\n  end\n",
+        "  uninstall_postflight do\n    system_command \"#{appdir}/mytool-post-uninstall\"\n  end\n",
         "  uninstall launchctl:  \"uninstall.launchctl.mytool\",\n            quit:       \"uninstall.quit.mytool\",\n            login_item: \"uninstall login mytool\",\n            delete:     \"#{appdir}/uninstall-delete\",\n            trash:      \"#{staged_path}/uninstall-trash\"\n",
         "  zap launchctl:  \"zap.launchctl.mytool\",\n      quit:       \"zap.quit.mytool\",\n      login_item: \"zap login mytool\",\n      delete:     \"#{appdir}/zap-delete\",\n      trash:      \"#{staged_path}/zap-trash\"\n",
         "    Installed in #{appdir}/mytool.app\n",
-        "  STAGED = \"#{staged_path}\".freeze\n",
+        "  uninstall_postflight_steps do\n    remove \"{{staged_path}}/custom\"\n  end\n",
     ];
     (cask, want)
 }
 
+/// [`every_field_cask`] rendered as a single-crate crate cask, for the
+/// `brew style` check.
+pub(super) fn every_field_crate_cask() -> String {
+    let (cask, _) = every_field_cask();
+    let ctx = ctx_in(Mode::SingleCrate, Some(&cask), None);
+    super::render_homebrew_cask_for_crate(&ctx, "mytool", &ctx.logger("publish"))
+        .expect("every-field cask renders")
+        .expect("crate cask configured")
+        .content
+}
+
 /// `StagedPath` and `AppDir` render in every templated cask field: the url
 /// and its options, the names, description and homepage, the livecheck,
-/// the relations, every artifact stanza, the hooks (the deprecated bodies
-/// included), uninstall, zap, caveats and the custom block. Each field is
-/// rendered on the crate cask and the top-level cask in every mode, and
-/// passes the guard on a live release with no stand-in left behind.
+/// the relations, every artifact stanza, the steps hooks, uninstall, zap,
+/// caveats and a steps stanza in the custom block. The deprecated hook
+/// bodies render the other variables beside a `#{…}` the user wrote. Each
+/// field is rendered on the crate cask and the top-level cask in every
+/// mode, and passes the guard on a live release with no stand-in left
+/// behind.
 #[test]
 fn every_templated_cask_field_can_use_staged_path_and_app_dir() {
     let (cask, want) = every_field_cask();

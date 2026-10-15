@@ -299,7 +299,10 @@ pub struct HomebrewCaskConfig {
     pub caveats: Option<String>,
 
     // Ruby block
-    /// Arbitrary Ruby code inserted into the cask block.
+    /// Arbitrary Ruby code inserted into the cask block. Templates: allowed.
+    /// `{{ .StagedPath }}` and `{{ .AppDir }}` are written as Homebrew's `{{staged_path}}`
+    /// and `{{appdir}}` inside a `*_steps do … end` stanza at the top level
+    /// of the block, and are an error anywhere else in it.
     pub custom_block: Option<String>,
     /// Path of a macOS Services bundle (for example `MyTool.workflow`) inside
     /// the download, written as `service "<path>"`.
@@ -560,7 +563,7 @@ pub struct HomebrewCaskHook {
     /// Install steps written into the `preflight_steps` / `postflight_steps`
     /// stanza. The body uses Homebrew's declarative install steps (`run`,
     /// `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby.
-    /// Templates: allowed, with `StagedPath` and `AppDir` rendering
+    /// Templates: allowed, with `{{ .StagedPath }}` and `{{ .AppDir }}` rendering
     /// Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is
     /// written in place of `install`.
     pub install_steps: Option<String>,
@@ -570,15 +573,18 @@ pub struct HomebrewCaskHook {
     pub uninstall_steps: Option<String>,
     /// **Deprecated:** use `install_steps`. Ruby code for the
     /// `preflight` / `postflight` stanza, which Homebrew deprecated.
-    /// Templates: allowed. It is still rendered when `install_steps` is set,
-    /// so it must remain a valid template, but only `install_steps` is
-    /// written.
+    /// Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, which are an
+    /// error here; write Homebrew's `#{staged_path}` and `#{appdir}` inside
+    /// a double-quoted string. It is still rendered when
+    /// `install_steps` is set, so it must remain a valid template, but only
+    /// `install_steps` is written.
     #[schemars(extend("deprecated" = true))]
     pub install: Option<String>,
     /// **Deprecated:** use `uninstall_steps`. Ruby code for the
     /// `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew
-    /// deprecated. Templates: allowed. It is still rendered when
-    /// `uninstall_steps` is set, but only `uninstall_steps` is written.
+    /// deprecated. Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, as
+    /// in `install`. It is still rendered when `uninstall_steps` is set, but
+    /// only `uninstall_steps` is written.
     #[schemars(extend("deprecated" = true))]
     pub uninstall: Option<String>,
 }

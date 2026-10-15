@@ -1471,7 +1471,7 @@ mod tests {
             format,
             &pkg_path.to_string_lossy(),
         );
-        let output = Command::new(&args[0])
+        let output = anodizer_core::tool_detect::command(&args[0])
             .args(&args[1..])
             .output()
             .expect("run nfpm");
@@ -1549,7 +1549,7 @@ mod tests {
             "deb",
             &pkg_path.to_string_lossy(),
         );
-        let output = Command::new(&args[0])
+        let output = anodizer_core::tool_detect::command(&args[0])
             .args(&args[1..])
             .output()
             .expect("run nfpm");
