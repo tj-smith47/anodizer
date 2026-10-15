@@ -1361,25 +1361,36 @@ fn block_end(code: &str, from: usize) -> usize {
     code.len()
 }
 
-/// The offset of the `}` that closes the first block opened after `from`
-/// outside brackets (the body of an `if let`, `while let` or `for`), or
-/// the end of `code`.
-fn block_after(code: &str, from: usize) -> usize {
+/// The offset of the first `{` after `from` outside brackets, or the end of
+/// `code`.
+fn block_open(code: &str, from: usize) -> usize {
     let mut brackets = 0usize;
     for (at, c) in code[from..].char_indices() {
         match c {
             '(' | '[' => brackets += 1,
             ')' | ']' => brackets = brackets.saturating_sub(1),
-            '{' if brackets == 0 => return block_end(code, from + at + 1),
+            '{' if brackets == 0 => return from + at,
             _ => {}
         }
     }
     code.len()
 }
 
+/// The offset of the `}` that closes the first block opened after `from`
+/// outside brackets (the body of an `if let`, `while let` or `for`), or
+/// the end of `code`.
+fn block_after(code: &str, from: usize) -> usize {
+    let open = block_open(code, from);
+    if open < code.len() {
+        block_end(code, open + 1)
+    } else {
+        code.len()
+    }
+}
+
 /// Where the expression that starts at `from` ends: at a `,` or `;`
 /// outside brackets, or at the bracket that closes one opened before
-/// `from`. A closure body and a match arm end there.
+/// `from`. A closure body ends there.
 fn expression_end(code: &str, from: usize) -> usize {
     let mut depth = 0usize;
     for (at, c) in code[from..].char_indices() {
@@ -1401,46 +1412,178 @@ fn last_word(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Whether the `let` statement whose value starts at `from` binds an HTTP
-/// answer, and the offset where the statement ends. It is one when it
-/// sends a request (`HTTP_SEND`) and builds no `Command` anywhere in it
-/// (`Command::new(`, `command(`, `git_command(`), so
-/// `let resp = { let resp = req.send()?; resp };` is one and a `Command`
-/// whose argument or `if` condition sends is not.
-fn statement_answers(code: &str, from: usize) -> (bool, usize) {
+/// The offset of the first non-blank character at or after `from`.
+fn skip_blank(code: &str, from: usize) -> usize {
+    let rest = &code[from..];
+    from + rest.len() - rest.trim_start().len()
+}
+
+/// The arms of the `match` whose `{` is at `open`, each as (where the arm
+/// starts, where its pattern ends: at a guard's `if` or at `=>`, where the
+/// arm ends). An arm whose body is a block ends at the `}` that closes it,
+/// with or without a `,` after it; any other arm ends at its `,` or at the
+/// `}` of the `match`.
+fn match_arms(code: &str, open: usize) -> Vec<(usize, usize, usize)> {
     use crate::test_helpers::test_sources::cached_regex;
+    let mut arms = Vec::new();
+    let mut at = open + 1;
+    loop {
+        at = skip_blank(code, at);
+        while code[at..].starts_with(',') {
+            at = skip_blank(code, at + 1);
+        }
+        if at >= code.len() || code[at..].starts_with('}') {
+            return arms;
+        }
+        let mut depth = 0usize;
+        let mut arrow = None;
+        for (i, c) in code[at..].char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => break,
+                ')' | ']' | '}' => depth -= 1,
+                '=' if depth == 0 && code[at + i..].starts_with("=>") => {
+                    arrow = Some(at + i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(arrow) = arrow else {
+            return arms;
+        };
+        let pattern_end = cached_regex(r"\bif\b")
+            .find(&code[at..arrow])
+            .map_or(arrow, |m| at + m.start());
+        let body = skip_blank(code, arrow + 2);
+        let (end, next) = if code[body..].starts_with('{') {
+            let close = block_end(code, body + 1);
+            (close, close + 1)
+        } else {
+            let end = expression_end(code, body);
+            (end, end)
+        };
+        arms.push((at, pattern_end, end));
+        if next >= code.len() {
+            return arms;
+        }
+        at = next;
+    }
+}
+
+/// The offset after the last `;` outside brackets between `from` and `to`,
+/// or `from`: where a block's tail expression starts.
+fn tail_start(code: &str, from: usize, to: usize) -> usize {
     let mut depth = 0usize;
+    let mut tail = from;
+    for (at, c) in code[from..to].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => tail = from + at + 1,
+            _ => {}
+        }
+    }
+    tail
+}
+
+/// Whether the value from `from` to `to` is an HTTP answer. It is decided
+/// on its outermost expression:
+///
+/// - a block (`{ let resp = req.send()?; resp }`) by its tail expression;
+/// - an `if` by the tail of every branch, so both must answer;
+/// - a `match` by its scrutinee, when no arm builds a `Command`;
+/// - a name, awaited or with `?` (`resp`, `fut.await`), by what the name
+///   holds there, followed `depth` bindings deep;
+/// - anything else by its call chain outside brackets, which must call
+///   `send(` or `download(` (`c.get(u).send()?`, `req.send().with_context(…)?`),
+///   so a send inside an argument (`mk_cmd(tx.send(1).is_ok())`) does not
+///   count and a `Command` built inside the send's argument
+///   (`c.send(retry(|| Command::new("x")))`) does not hide it.
+fn value_answers(code: &str, from: usize, to: usize, depth: u8) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let start = skip_blank(code, from);
+    if start >= to {
+        return false;
+    }
+    let text = code[start..to].trim_end();
+    if text.starts_with('{') {
+        let close = block_end(code, start + 1).min(to);
+        return value_answers(code, tail_start(code, start + 1, close), close, depth);
+    }
+    if cached_regex(r"^if\b").is_match(text) {
+        let mut at = start + 2;
+        loop {
+            let open = block_open(code, at);
+            if open >= to {
+                return false;
+            }
+            let close = block_end(code, open + 1);
+            if !value_answers(code, tail_start(code, open + 1, close), close, depth) {
+                return false;
+            }
+            let after = skip_blank(code, (close + 1).min(to));
+            if !code[after..to].starts_with("else") {
+                return false;
+            }
+            let branch = skip_blank(code, after + 4);
+            if code[branch..to].starts_with('{') {
+                let close = block_end(code, branch + 1);
+                return value_answers(code, tail_start(code, branch + 1, close), close, depth);
+            }
+            at = branch + 2;
+        }
+    }
+    if cached_regex(r"^match\b").is_match(text) {
+        let open = block_open(code, start + 5);
+        return open < to
+            && value_answers(code, start + 5, open, depth)
+            && !cached_regex(r"\bCommand\s*::\s*new\b").is_match(text);
+    }
+    if let Some(n) = cached_regex(r"^(\w+)(?:\s*\.\s*await)?\s*\??$").captures(text) {
+        return depth > 0 && holds_an_http_answer(code, &n[1], start, depth - 1);
+    }
+    let mut outside = String::with_capacity(text.len());
+    let mut brackets = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => {
+                if brackets == 0 {
+                    outside.push(c);
+                }
+                brackets += 1;
+            }
+            ')' | ']' | '}' => {
+                brackets = brackets.saturating_sub(1);
+                if brackets == 0 {
+                    outside.push(c);
+                }
+            }
+            _ if brackets == 0 => outside.push(c),
+            _ => {}
+        }
+    }
+    cached_regex(HTTP_SEND).is_match(&outside)
+}
+
+/// Whether the statement whose value starts at `from` (after a `let … =`
+/// or an assignment's `=`) binds an HTTP answer (`value_answers`), and the
+/// offset where the statement ends.
+fn statement_answers(code: &str, from: usize, depth: u8) -> (bool, usize) {
+    let mut braces = 0usize;
     let mut end = code.len();
     for (at, c) in code[from..].char_indices() {
         match c {
-            '{' => depth += 1,
-            '}' | ';' if depth == 0 => {
+            '{' => braces += 1,
+            '}' | ';' if braces == 0 => {
                 end = from + at;
                 break;
             }
-            '}' => depth -= 1,
+            '}' => braces -= 1,
             _ => {}
         }
     }
-    let text = &code[from..end];
-    let answer = cached_regex(HTTP_SEND).is_match(text)
-        && !cached_regex(r"\bCommand\s*::\s*new\b|\w*command\s*\(").is_match(text);
-    (answer, end)
-}
-
-/// The brace depth at `at` counted from the `{` at `open`, or `None` when
-/// the block closes first.
-fn depth_inside(code: &str, open: usize, at: usize) -> Option<usize> {
-    let mut depth = 1usize;
-    for c in code[open + 1..at].chars() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 1 => return None,
-            '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    Some(depth)
+    (value_answers(code, from, end, depth), end)
 }
 
 /// Whether `code` (as `scan_text` returns it) holds an HTTP answer in
@@ -1450,40 +1593,45 @@ fn depth_inside(code: &str, open: usize, at: usize) -> Option<usize> {
 /// - a parameter, typed `let` or closure argument (`name:` followed by a
 ///   type, not a `name::` path) is an answer when its type names `Response`
 ///   or `Download` (`resp: &reqwest::Response`, `|download: &Download|`);
-/// - `let [mut] <name> = …` binds where its statement ends, so the old
-///   binding is still read inside it, and is an answer when the statement
-///   sends a request and builds no `Command` (`statement_answers`);
-/// - an untyped closure argument (`|resp|`, `|x, mut resp|`, `|(_, r)|`)
-///   is not one, unless it is the argument of a `.map(` on a name holding
-///   an answer (`resp.map(|r| r.status())`);
-/// - `Ok(<name>)` as an arm at brace depth 1 of a `match` whose scrutinee
-///   sends a request or is a name holding an answer (`match resp {`,
-///   `match fut.await {`) is one;
-/// - the name anywhere else in a pattern (`if let Ok(resp) =`,
-///   `if let Some(resp) =`, `let (resp, _) =`, `for resp in`,
-///   `Some(resp) =>`) is not one.
+/// - `let [mut] <name> = …` and an assignment `<name> = …` bind where the
+///   statement ends, so the old binding is still read inside it, and are
+///   an answer when the value is one (`value_answers`), so
+///   `let resp; resp = req.send()?;` is one;
+/// - a closure argument opens at a `|` after `(`, `,`, `=`, `{`, `&`, `;`,
+///   `||`, `return` or `move`; untyped (`|resp|`, `|x, mut resp|`,
+///   `|(_, r)|`) it is not an answer, unless it is the argument of a
+///   `.map(` on a name holding one (`resp.map(|r| r.status())`);
+/// - a match arm whose pattern holds the name anywhere before its guard
+///   (`Some(resp) =>`, `(resp, _) =>`, `S { resp } =>`) is an answer only
+///   as `Ok(<name>)` in a `match` whose scrutinee is one (`match req.send() {`,
+///   `match resp {`, `match fut.await {`);
+/// - the name in a `let`, `if let` or `while let` pattern is an answer only
+///   as `Ok(<name>)` with a value that is one (`if let Ok(resp) =
+///   req.send()`, `let Ok(resp) = req.send() else { … }`); anywhere else in
+///   a pattern (`if let Some(resp) =`, `let (resp, _) =`, `for resp in`) it
+///   is not.
 ///
-/// A `let` holds to the end of its block, a closure argument or arm to the
-/// end of its expression, an `if let`, `while let` or `for` binding to the
-/// end of the block that follows. The scrutinee and `.map(` receivers are
-/// followed `depth` bindings deep.
+/// A `let` holds to the end of its block, a closure argument to the end of
+/// its expression, a match arm to the end of the arm (the `}` of a block
+/// body, else its `,` or the end of the `match`), an `if let`, `while let`
+/// or `for` binding to the end of the block that follows. A name a value
+/// or a scrutinee reads is followed `depth` bindings deep.
 fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
     use crate::test_helpers::test_sources::cached_regex;
-    let follows = |receiver: &str, from: usize| {
-        depth > 0 && holds_an_http_answer(code, receiver, from, depth - 1)
-    };
     let word = cached_regex(format!(r"\b{name}\b"));
     let typed = cached_regex(format!(r"\b{name}\s*:[^:]"));
+    let ok_only = cached_regex(format!(r"^Ok\s*\(\s*(?:mut\s+)?{name}\s*\)$"));
     // (start, end of scope, is an answer)
     let mut bindings: Vec<(usize, usize, bool)> = Vec::new();
     // (opening `|`, where the body starts, the argument list)
-    let closures: Vec<(usize, usize, &str)> = cached_regex(r"(?:[(,=]|\bmove)\s*(\|)([^|]*)\|")
-        .captures_iter(code)
-        .filter_map(|c| {
-            let args = c.get(2)?;
-            Some((c.get(1)?.start(), args.end() + 1, args.as_str()))
-        })
-        .collect();
+    let closures: Vec<(usize, usize, &str)> =
+        cached_regex(r"(?:[(,={&;]|\|\||\breturn\b|\bmove)\s*(\|)([^|]*)\|")
+            .captures_iter(code)
+            .filter_map(|c| {
+                let args = c.get(2)?;
+                Some((c.get(1)?.start(), args.end() + 1, args.as_str()))
+            })
+            .collect();
     for c in cached_regex(format!(r"\b{name}\s*:([^:][^,)=;{{|]*)")).captures_iter(code) {
         let start = c.get(0).map_or(0, |m| m.start());
         let end = closures
@@ -1503,13 +1651,24 @@ fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
         if word.is_match(args) && !typed.is_match(args) {
             let answer = cached_regex(r"(\w+)\s*\.\s*map\s*\(\s*$")
                 .captures(&code[..*open])
-                .is_some_and(|r| follows(&r[1], *open));
+                .is_some_and(|r| depth > 0 && holds_an_http_answer(code, &r[1], *open, depth - 1));
             bindings.push((*open, expression_end(code, *body), answer));
         }
     }
     for m in cached_regex(format!(r"\blet\s+(?:mut\s+)?{name}\s*=")).find_iter(code) {
-        let (answer, end) = statement_answers(code, m.end());
+        let (answer, end) = statement_answers(code, m.end(), depth);
         bindings.push((end, block_end(code, m.start()), answer));
+    }
+    for c in cached_regex(format!(r"\b{name}\s*(=)[^=>]")).captures_iter(code) {
+        let (Some(whole), Some(eq)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        let before = code[..whole.start()].trim_end();
+        if before.ends_with('.') || matches!(last_word(before), "let" | "mut" | "ref") {
+            continue;
+        }
+        let (answer, end) = statement_answers(code, eq.end(), depth);
+        bindings.push((end, block_end(code, whole.start()), answer));
     }
     let plain = cached_regex(format!(r"^(?:mut\s+)?{name}\s*(?::|$)"));
     for c in cached_regex(r"\blet\s+([^=;]*?)\s*=").captures_iter(code) {
@@ -1522,12 +1681,18 @@ fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
         if plain.is_match(pattern.as_str()) {
             continue;
         }
-        let end = if matches!(last_word(&code[..whole.start()]), "if" | "while") {
-            block_after(code, whole.end())
+        let ok = ok_only.is_match(pattern.as_str().trim());
+        let (end, answer) = if matches!(last_word(&code[..whole.start()]), "if" | "while") {
+            let open = block_open(code, whole.end());
+            (
+                block_after(code, whole.end()),
+                ok && value_answers(code, whole.end(), open, depth),
+            )
         } else {
-            block_end(code, whole.start())
+            let answer = ok && statement_answers(code, whole.end(), depth).0;
+            (block_end(code, whole.start()), answer)
         };
-        bindings.push((pattern.start() + bound.start(), end, false));
+        bindings.push((pattern.start() + bound.start(), end, answer));
     }
     for c in cached_regex(r"\bfor\s+([^{;]*?)\s+in\b").captures_iter(code) {
         let (Some(whole), Some(pattern)) = (c.get(0), c.get(1)) else {
@@ -1541,45 +1706,25 @@ fn holds_an_http_answer(code: &str, name: &str, at: usize, depth: u8) -> bool {
             ));
         }
     }
-    let after_ok = |start: usize| {
-        code[..start]
-            .trim_end()
-            .strip_suffix('(')
-            .is_some_and(|before| last_word(before) == "Ok")
-    };
-    for c in cached_regex(format!(r"\b{name}\s*(?:\)\s*)*(=>|\bif\b)")).captures_iter(code) {
-        let (Some(whole), Some(arrow)) = (c.get(0), c.get(1)) else {
+    for m in cached_regex(r"\bmatch\b").find_iter(code) {
+        let open = block_open(code, m.end());
+        if open >= code.len() {
             continue;
-        };
-        if !after_ok(whole.start()) {
-            bindings.push((whole.start(), expression_end(code, arrow.end()), false));
         }
-    }
-    let scrutinee = cached_regex(r#"\bmatch\s+((?:[^{"]|"(?:[^"\\]|\\.)*")*)\{"#);
-    for arm in cached_regex(format!(r"\bOk\s*\(\s*{name}\s*\)")).find_iter(code) {
-        let start = arm.start();
-        let enclosing = scrutinee
-            .captures_iter(&code[..start])
-            .filter_map(|c| {
-                let open = c.get(0).map_or(0, |m| m.end() - 1);
-                depth_inside(code, open, start).map(|d| (c, d))
-            })
-            .last();
-        let Some((c, 1)) = enclosing else {
-            continue;
-        };
-        let head = c[1].trim();
-        let from = c.get(0).map_or(0, |m| m.start());
-        let answer = cached_regex(HTTP_SEND).is_match(head)
-            || cached_regex(r"^(\w+)(?:\s*\.\s*await)?$")
-                .captures(head)
-                .is_some_and(|n| follows(&n[1], from));
-        bindings.push((start, expression_end(code, start), answer));
+        for (start, pattern_end, end) in match_arms(code, open) {
+            let pattern = &code[start..pattern_end];
+            let Some(bound) = word.find(pattern) else {
+                continue;
+            };
+            let answer =
+                ok_only.is_match(pattern.trim()) && value_answers(code, m.end(), open, depth);
+            bindings.push((start + bound.start(), end, answer));
+        }
     }
     bindings
         .into_iter()
         .filter(|(start, end, _)| *start < at && at < *end)
-        .max_by_key(|(start, _, answer)| (*start, *answer))
+        .max_by_key(|(start, _, _)| *start)
         .is_some_and(|(_, _, answer)| answer)
 }
 
@@ -1690,6 +1835,20 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a(r: Command) { match c.get(u).send() { Err(_) => { keep(Ok(r).map(|_| r.status())) } _ => 0 } }",
         "fn a(download: Command) { let t = x::download::Download::new(); download.status() }",
         "fn a() { let q = '\"'; Command::new(\"x\").status(); }",
+        "fn a() { let resp = Command::new(\"x\"); match c.get(u).send() { Ok(resp) => { log(resp) } Err(_) => { resp.status(); } } }",
+        "fn a() { let resp = req.send()?; f(x, &|resp| resp.status()) }",
+        "fn a() { let resp = req.send()?; run({ |resp| resp.status() }) }",
+        "fn a() { let resp = req.send()?; let f = x && |resp| resp.status(); }",
+        "fn a() { let resp = req.send()?; f(|| { return |resp| resp.status() }) }",
+        "fn a() { let resp = req.send()?; match cmd { (resp, _) => resp.status() } }",
+        "fn a() { let resp = req.send()?; match cmd { S { resp } => resp.status(), _ => 0 } }",
+        "fn a() { let r = mk_cmd(tx.send(1).is_ok()); r.status(); }",
+        "fn a() { let resp = req.send()?; let resp; resp = Command::new(\"x\"); resp.status(); }",
+        "fn a() { let r = match tx.send(1) { Ok(_) => Command::new(\"x\"), Err(_) => Command::new(\"y\") }; r.status(); }",
+        "fn a() { let resp = if a { c.get(u).send()? } else { Command::new(\"x\") }; resp.status(); }",
+        "fn a() { let resp = if a { Command::new(\"x\") } else { c.get(u).send()? }; resp.status(); }",
+        "fn a() { let x = br\"\\\"; // \"\n Command::new(\"x\").status(); }",
+        "fn a() { let x = br#\"a\"b\"#; // \"\n Command::new(\"x\").status(); }",
     ] {
         if unrecorded_spawns(body).is_empty() {
             missed.push(body);
@@ -1723,6 +1882,17 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() { if x { let resp = Command::new(\"x\"); } else { let resp = req.send()?; resp.status(); } }",
         "fn a() { let resp = { let resp = req.send()?; resp }; resp.status(); }",
         "fn a() { let resp = req.send()?; if x { let resp = mk_cmd(); } resp.status(); }",
+        "fn a() { let resp = req.send()?; if let Some(resp) = cmd { } resp.status(); }",
+        "fn a() { let resp = req.send()?; while let Some(resp) = it.next() { } resp.status(); }",
+        "fn a() { let resp = req.send()?; for resp in cmds { } resp.status(); }",
+        "fn a() { let resp = req.send()?; match x { Some(resp) => 1, None => resp.status() } }",
+        "fn a() { let resp = req.send()?; match x { Some(resp) => { } None => { resp.status(); } } }",
+        "fn a() { let resp; resp = req.send()?; resp.status(); }",
+        "fn a() { let resp = c.post(u).json(&body_for_command(x)).send()?; resp.status(); }",
+        "fn a() { let resp = c.send(retry(|| Command::new(\"x\")))?; resp.status(); }",
+        "fn a() { if let Ok(resp) = req.send() { resp.status(); } }",
+        "fn a() { let Ok(resp) = req.send() else { return }; resp.status(); }",
+        "fn a() { let resp = if a { c.get(u).send()? } else if b { c.post(u).send()? } else { c.put(u).send()? }; resp.status(); }",
     ] {
         if !unrecorded_spawns(body).is_empty() {
             reported.push(body);

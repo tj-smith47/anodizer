@@ -887,8 +887,9 @@ pub fn production_corpus() -> &'static [ProductionSource] {
 
 /// `body` with its `//` and `/* */` comments left out (a block comment,
 /// nested ones included, becomes one space; a line comment ends before its
-/// newline); string, raw string and character literals are kept as written,
-/// so a `//` inside a string and a `"` inside a comment are both read right.
+/// newline); string, raw string (`r"…"`, `br#"…"#`) and character literals
+/// are kept as written, so a `//` inside a string and a `"` inside a comment
+/// are both read right.
 pub fn without_comments(body: &str) -> String {
     let chars: Vec<char> = body.chars().collect();
     let mut out = String::with_capacity(body.len());
@@ -917,13 +918,16 @@ pub fn without_comments(body: &str) -> String {
                 }
             }
             out.push(' ');
-        } else if c == 'r'
-            && matches!(next, Some('"' | '#'))
-            && !out
-                .chars()
-                .next_back()
-                .is_some_and(|p| p.is_alphanumeric() || p == '_')
-        {
+        } else if c == 'r' && matches!(next, Some('"' | '#')) && {
+            // `r`, `br` or `cr` starts a raw string only where no other
+            // identifier character stands before it.
+            let ident = |p: &char| p.is_alphanumeric() || *p == '_';
+            let mut before = out.chars().rev();
+            match before.next() {
+                Some('b' | 'c') => !before.next().is_some_and(|p| ident(&p)),
+                p => !p.is_some_and(|p| ident(&p)),
+            }
+        } {
             let hashes = chars[i + 1..].iter().take_while(|&&h| h == '#').count();
             let open = i + 1 + hashes;
             if chars.get(open) != Some(&'"') {
@@ -1019,10 +1023,8 @@ mod tests {
                 || body.contains("test_sources("))
     }
 
-    /// The renderer internals a documented-render test needs are re-exported
-    /// only under the `test-helpers` feature. Ungated they are permanent
-    /// public API of a consumer-facing library, and un-promising them later is
-    /// a breaking change — the cheaper direction is not to promise them.
+    /// `without_comments` leaves out nested block comments and line
+    /// comments and keeps string, raw string and char literals as written.
     #[test]
     fn comments_are_left_out_and_literals_kept() {
         assert_eq!(
@@ -1031,6 +1033,20 @@ mod tests {
         );
     }
 
+    /// A byte raw string (`br"…"`, `br#"…"#`) is read as a raw string: a
+    /// `\` in it escapes nothing and a `/*` in it opens no comment.
+    #[test]
+    fn a_byte_raw_string_is_kept_whole() {
+        assert_eq!(
+            without_comments("a br#\"/* i\"# b br\"\\\" // c\nd"),
+            "a br#\"/* i\"# b br\"\\\" \nd"
+        );
+    }
+
+    /// The renderer internals a documented-render test needs are re-exported
+    /// only under the `test-helpers` feature. Ungated they are permanent
+    /// public API of a consumer-facing library, and un-promising them later is
+    /// a breaking change — the cheaper direction is not to promise them.
     #[test]
     fn the_renderer_internals_are_re_exported_only_under_the_test_feature() {
         let mod_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/log/mod.rs");
