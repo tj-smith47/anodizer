@@ -528,12 +528,18 @@ tasks:
     # on Linux and macOS and breaks only the Windows CI job. The GNU target
     # type-checks the same cfg(windows) code with mingw, which this host can
     # install, where the MSVC target needs a C compiler for ring it cannot.
-    desc: "Type-check every test target for Windows (x86_64-pc-windows-gnu); skips when the target or mingw is missing."
+    desc: "Type-check every test target for Windows (x86_64-pc-windows-gnu); skips when the target or mingw is missing, and fails then under CI."
     cmds:
       - |
         set -eu
         if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu \
           || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+          # CI installs both, so a missing one there is a broken setup that a
+          # skip would turn into a pass.
+          if [ -n "${CI:-}" ]; then
+            echo "check:windows-tests: FAIL — CI is set and the x86_64-pc-windows-gnu target or x86_64-w64-mingw32-gcc is missing (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64)." >&2
+            exit 1
+          fi
           echo "check:windows-tests: skip — needs the x86_64-pc-windows-gnu target and x86_64-w64-mingw32-gcc (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64)."
           exit 0
         fi
@@ -541,15 +547,21 @@ tasks:
 
   clippy:windows:
     # Clippy reads only the code compiled for the target it checks, so the
-    # clippy.toml spawn rule reaches a cfg(windows) spawn (taskkill_tree)
-    # only through a Windows target.
-    desc: "Run clippy on every target for Windows (x86_64-pc-windows-gnu) with warnings as errors; skips when the target or mingw is missing."
+    # clippy.toml spawn rule reaches a cfg(windows) spawn (the taskkill in
+    # taskkill_tree) only through a Windows target.
+    desc: "Run clippy on every target for Windows (x86_64-pc-windows-gnu) with warnings as errors; skips when the target or mingw is missing, and fails then under CI."
     deps: [_check:tmp-headroom]
     cmds:
       - |
         set -eu
         if ! rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu \
           || ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+          # CI installs both, so a missing one there is a broken setup that a
+          # skip would turn into a pass.
+          if [ -n "${CI:-}" ]; then
+            echo "clippy:windows: FAIL — CI is set and the x86_64-pc-windows-gnu target or x86_64-w64-mingw32-gcc is missing (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64)." >&2
+            exit 1
+          fi
           echo "clippy:windows: skip — needs the x86_64-pc-windows-gnu target and x86_64-w64-mingw32-gcc (rustup target add x86_64-pc-windows-gnu; apt install gcc-mingw-w64-x86-64)."
           exit 0
         fi

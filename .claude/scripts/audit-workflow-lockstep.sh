@@ -59,6 +59,13 @@
 #      Every publish-oidc.yml job must declare timeout-minutes: a job without
 #      one runs under GitHub's 360-minute default, which no waiter covers, and
 #      reading it as 0 would let the check pass on exactly that job.
+#  12. Clippy on every host OS: clippy reads only the code compiled for the
+#      target it checks, so the clippy.toml spawn rule reaches a cfg(windows)
+#      spawn only through ci.yml's clippy job (`task clippy:windows`, with the
+#      x86_64-pc-windows-gnu target) and a macOS-only spawn only through the
+#      macOS test leg (`task clippy` under `runner.os == 'macOS'`, with the
+#      clippy component). A step dropped there leaves those spawns unlinted
+#      while every job still passes.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -498,6 +505,19 @@ if (( wait_timeout < waited_timeout + OIDC_WAIT_MARGIN )); then
     fail "dispatch wait window: ${REL} job 'dispatch-oidc' has timeout-minutes ${wait_timeout}, below ${OIDC}'s longest job timeout (${waited_timeout}) plus the ${OIDC_WAIT_MARGIN}-minute margin — the waiter would time out before the publish it waits on."
 fi
 
+# --- 12. Clippy on every host OS -------------------------------------------
+windows_clippy=$(yqr -r '[.jobs.clippy.steps[]? | select(.run == "task clippy:windows")] | length' "$CI")
+windows_target=$(yqr -r '[.jobs.clippy.steps[]? | select(.uses == "./.github/actions/setup-rust") | .with.targets // "" | select(test("x86_64-pc-windows-gnu"))] | length' "$CI")
+if (( windows_clippy == 0 || windows_target == 0 )); then
+    fail "clippy per host OS: ${CI} job 'clippy' must run 'task clippy:windows' with the x86_64-pc-windows-gnu target set up — without it no cfg(windows) spawn is linted."
+fi
+macos_clippy=$(yqr -r '[.jobs.test.steps[]? | select(.run == "task clippy" and .if == "runner.os == '"'"'macOS'"'"'")] | length' "$CI")
+macos_component=$(yqr -r '[.jobs.test.steps[]? | select(.uses == "./.github/actions/setup-rust") | .with.components // "" | select(test("macos-latest.*clippy"))] | length' "$CI")
+macos_leg=$(yqr -r '[.jobs.test.strategy.matrix.os[]? | select(. == "macos-latest")] | length' "$CI")
+if (( macos_clippy == 0 || macos_component == 0 || macos_leg == 0 )); then
+    fail "clippy per host OS: ${CI} job 'test' must keep its macos-latest leg, install the clippy component there and run 'task clippy' under runner.os == 'macOS' — without it no macOS-only spawn is linted."
+fi
+
 if [[ -n "$failures" ]]; then
     echo "audit-workflow-lockstep: FAIL — hand-synced workflow copies have drifted." >&2
     echo "" >&2
@@ -505,4 +525,4 @@ if [[ -n "$failures" ]]; then
     exit 1
 fi
 
-echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, and the dispatch wait window are in lockstep."
+echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, the dispatch wait window, and clippy on every host OS are in lockstep."

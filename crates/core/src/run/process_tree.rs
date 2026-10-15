@@ -87,7 +87,7 @@ impl ChildTree {
     /// watcher passes `SIGTERM` (let a well-behaved child clean up first); it is
     /// ignored on Windows, which has no graceful disposition for an opaque
     /// subtree.
-    fn reap(self, signal: i32) {
+    pub(super) fn reap(self, signal: i32) {
         #[cfg(unix)]
         {
             // Negative pid targets the process GROUP. SAFETY: `kill(2)` with a
@@ -112,16 +112,15 @@ impl ChildTree {
     }
 }
 
-/// Best-effort `taskkill /T /F /PID <pid>` — the Windows fallback used ONLY when
-/// a child could not be enclosed in a Job Object. Traverses the process tree from a
-/// LIVE root (a terminated root is absent from the snapshot, so this cannot reap
-/// a drain-orphaned grandchild — that is the Job Object's role). Resolved by
+/// Best-effort `taskkill /T /F /PID <pid>`: how an untimed child's tree is
+/// ended on Windows, and the timeout watchdog's fallback when a child could not
+/// be enclosed in a Job Object. Traverses the process tree from a LIVE root (a
+/// terminated root is absent from the snapshot, so this cannot reap a
+/// drain-orphaned grandchild — that is the Job Object's role). Resolved by
 /// absolute System32 path so a sanitized PATH can't strip the tool. NOT
-/// signal-safe (spawns a subprocess); only a normal watcher thread calls it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "ends a child tree after the exit path took the spawn gate for good"
-)]
+/// signal-safe (spawns a subprocess); only a normal thread calls it. The
+/// `taskkill` child is started through [`super::untimed::ending_tool_output`],
+/// so off the exit path it is recorded like any other child.
 #[cfg(windows)]
 pub(super) fn taskkill_tree(pid: i32) {
     let taskkill = std::env::var_os("SystemRoot")
@@ -131,12 +130,13 @@ pub(super) fn taskkill_tree(pid: i32) {
                 .join("taskkill.exe")
         })
         .unwrap_or_else(|| std::path::PathBuf::from("taskkill.exe"));
-    let _ = crate::tool_detect::command(taskkill)
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = super::untimed::ending_tool_output(
+        crate::tool_detect::command(taskkill)
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
 }
 
 /// Reap `child` and its whole subtree (via [`ChildTree::reap`]), then the direct
@@ -372,6 +372,20 @@ pub(super) fn spawn_gate() -> std::sync::MutexGuard<'static, ()> {
     ENDING.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+thread_local! {
+    /// Set on the thread that took the spawn gate for good in
+    /// [`end_children_and_restore_console`]. A tool that thread starts to end
+    /// a child cannot wait for the gate it holds itself.
+    static HOLDS_THE_GATE_FOR_GOOD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread took the spawn gate for good, so no child can start
+/// after a spawn it makes.
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+pub(super) fn holds_the_gate_for_good() -> bool {
+    HOLDS_THE_GATE_FOR_GOOD.with(std::cell::Cell::get)
+}
+
 /// Reap every registered child subtree. Run by the watcher thread (NOT a signal
 /// handler), so locking the registry and issuing the kills is safe. Returns the
 /// number of trees reaped. Unix uses `SIGTERM` (a well-behaved child cleans up
@@ -402,6 +416,7 @@ pub(super) fn terminate_all_child_trees() -> usize {
 /// [`exit_ending_children`] calls it before `std::process::exit`.
 pub fn end_children_and_restore_console() {
     std::mem::forget(spawn_gate());
+    HOLDS_THE_GATE_FOR_GOOD.with(|held| held.set(true));
     crate::tool_detect::lock_batch_files_for_exit();
     terminate_all_child_trees();
     super::untimed::end_untimed_children();

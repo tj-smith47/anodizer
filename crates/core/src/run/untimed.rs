@@ -283,6 +283,25 @@ pub(super) fn spawn_recorded(cmd: &mut Command) -> io::Result<(Child, UntimedChi
     ))
 }
 
+/// Run a short-lived tool that ends a child or reads the process table for
+/// that (`taskkill`, `ps`) and collect its output. Started through
+/// [`spawn_recorded`], so an exit while it runs ends it too, except on the
+/// thread that took the spawn gate for good: that thread would wait for the
+/// gate it holds, and no child can start after the tool, so the tool is
+/// started directly.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "on the thread that holds the spawn gate for good the tool starts directly, as no child can start after it"
+)]
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+pub(super) fn ending_tool_output(cmd: &mut Command) -> io::Result<Output> {
+    if super::process_tree::holds_the_gate_for_good() {
+        cmd.stdin(Stdio::null()).output()
+    } else {
+        cmd.recorded_output()
+    }
+}
+
 #[cfg(unix)]
 fn place_in_own_group(cmd: &mut Command) -> bool {
     use std::os::unix::process::CommandExt as _;
@@ -408,19 +427,10 @@ fn process_table() -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// `(pid, parent pid)` for every process. The exit path has taken the spawn
-/// gate for good by now, so `ps` is started directly.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "reads the process table after the exit path took the spawn gate for good, so no later spawn can be missed"
-)]
+/// `(pid, parent pid)` for every process, read with `ps`.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_table() -> Vec<(u32, u32)> {
-    let Ok(out) = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    let Ok(out) = ending_tool_output(Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]))
     else {
         return Vec::new();
     };

@@ -105,7 +105,7 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
       RUSTC_WRAPPER: sccache
     steps:
@@ -196,6 +196,8 @@ jobs:
           sccache: "true"
           task: "true"
           tools: cargo-nextest
+          # The macOS leg runs clippy, which reaches the macOS-only spawns.
+          components: ${{ matrix.os == 'macos-latest' && 'clippy' || '' }}
           # The Linux determinism integration test drives the nfpm stage, which
           # the gate hard-fails on (no silent skip) when nfpm is absent.
           nfpm: "true"
@@ -228,6 +230,13 @@ jobs:
 
       - name: Tests
         run: task test
+
+      # Clippy reads only the code compiled for the host it runs on, so the
+      # clippy.toml spawn rule reaches the macOS-only spawns (the `ps`
+      # process-table read) only here.
+      - name: Clippy (macOS)
+        if: runner.os == 'macOS'
+        run: task clippy
 
       # The runner image ships whatever Homebrew it was built with, and
       # `brew style` checks a cask against that copy's stanza order. A tap

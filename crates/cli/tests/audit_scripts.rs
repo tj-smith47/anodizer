@@ -2722,6 +2722,50 @@ fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
     );
 }
 
+/// Clippy reaches a cfg(windows) spawn only through the Windows-target step
+/// and a macOS-only spawn only through the macOS leg's clippy step; the audit
+/// fails when either step, the Windows target or the macOS clippy component
+/// is gone.
+#[test]
+fn lockstep_audit_holds_clippy_on_every_host_os() {
+    if Command::new("yq").arg("--version").output().is_err() {
+        eprintln!("yq not on PATH; skipping");
+        return;
+    }
+    let ci = ".github/workflows/ci.yml";
+    for (from, to, finding) in [
+        (
+            "        run: task clippy:windows\n",
+            "        run: echo skipped\n",
+            "job 'clippy' must run 'task clippy:windows'",
+        ),
+        (
+            "          targets: x86_64-pc-windows-gnu\n",
+            "",
+            "job 'clippy' must run 'task clippy:windows'",
+        ),
+        (
+            "        if: runner.os == 'macOS'\n        run: task clippy\n",
+            "        if: runner.os == 'Linux'\n        run: task clippy\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            "          components: ${{ matrix.os == 'macos-latest' && 'clippy' || '' }}\n",
+            "",
+            "job 'test' must keep its macos-latest leg",
+        ),
+    ] {
+        let root = lockstep_root();
+        let path = root.path().join(ci);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{ci} no longer holds {from:?}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 1, "{from:?}:\n{output}");
+        assert!(output.contains(finding), "{from:?}:\n{output}");
+    }
+}
+
 /// release.yml and nightly.yml share one concurrency group so a nightly
 /// publish never runs beside a release. The run CI starts for the version-bump
 /// commit goes to a group of its own: inside the shared one it waits as the

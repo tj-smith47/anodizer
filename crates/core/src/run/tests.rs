@@ -1261,115 +1261,475 @@ fn an_exit_import_is_found_in_every_spelling() {
     }
 }
 
+/// The recorders: the only production functions that may call a disallowed
+/// `Command` method, each under `#[expect(clippy::disallowed_methods)]`.
+const RECORDERS: &[(&str, &str)] = &[
+    ("core/src/run/untimed.rs", "spawn_recorded"),
+    ("core/src/run/untimed.rs", "ending_tool_output"),
+    ("core/src/run/exec.rs", "capture_inner"),
+];
+
+/// The two sources outside the shipped binary that may carry an inner
+/// `#![allow(clippy::disallowed_methods)]`.
+const OUTSIDE_THE_BINARY: &[&str] = &["core/src/test_helpers/mod.rs", "xtask/src/main.rs"];
+
+/// The attribute whose `#` is at `start` in a source whose literals are
+/// empty ([`without_comments_or_literals`]), up to its closing `]`, and the
+/// offset just past it. `None` when no `[` follows the `#`.
+///
+/// [`without_comments_or_literals`]: crate::test_helpers::test_sources::without_comments_or_literals
+fn attribute_at(code: &str, start: usize) -> Option<(&str, usize)> {
+    let mut depth = 0usize;
+    for (offset, c) in code[start..].char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let end = start + offset + 1;
+                    return Some((&code[start..end], end));
+                }
+            }
+            '#' | '!' => {}
+            _ if depth == 0 && !c.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text of the item that follows an attribute ending at `at`: past any
+/// further attributes and whitespace. Comments are already gone.
+fn item_after(code: &str, mut at: usize) -> &str {
+    loop {
+        let rest = code[at..].trim_start();
+        at = code.len() - rest.len();
+        match rest
+            .starts_with('#')
+            .then(|| attribute_at(code, at))
+            .flatten()
+        {
+            Some((_, end)) => at = end,
+            None => return rest,
+        }
+    }
+}
+
+/// What one production source (comments left out and literals emptied) says about spawn
+/// exemptions: the functions carrying `#[expect(clippy::disallowed_methods)]`
+/// and every offender, each with its own advice. `path` is the source's
+/// path with `/` separators.
+fn spawn_exemptions(path: &str, code: &str) -> (Vec<String>, Vec<String>) {
+    use crate::test_helpers::test_sources::cached_regex;
+    let attribute_start = cached_regex(r"#\s*!?\s*\[");
+    let lint = cached_regex(r"\bclippy\s*::\s*disallowed_methods\b");
+    let group = cached_regex(r"\bclippy\s*::\s*(?:style|all)\b|\bwarnings\b");
+    let silences = cached_regex(r"\b(?:allow|expect)\s*\(");
+    let inner = cached_regex(r"^#\s*!");
+    let test_only = cached_regex(r"^#\s*!?\s*\[\s*cfg_attr\s*\(\s*test\s*,");
+    let inner_test_allow = cached_regex(r"^#\s*!\s*\[\s*cfg_attr\s*\(\s*test\s*,\s*allow\s*\(");
+    let inner_allow = cached_regex(r"^#\s*!\s*\[\s*allow\s*\(");
+    let outer_expect = cached_regex(r"^#\s*\[\s*expect\s*\(");
+    let fn_item = cached_regex(
+        r#"^(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|safe|default)\s+|extern\s+(?:"[^"]*"\s+)?)*fn\s+(\w+)"#,
+    );
+    let outside = OUTSIDE_THE_BINARY.iter().any(|f| path.ends_with(f));
+    let mut found: Vec<String> = Vec::new();
+    let mut offenders = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(m) = attribute_start.find_at(code, at) {
+        let Some((attr, end)) = attribute_at(code, m.start()) else {
+            at = m.end();
+            continue;
+        };
+        spans.push((m.start(), end));
+        at = end;
+        let shown = attr.split_whitespace().collect::<Vec<_>>().join(" ");
+        if silences.is_match(attr) && group.is_match(attr) && !test_only.is_match(attr) {
+            offenders.push(format!(
+                "{path}: `{shown}` silences clippy::disallowed_methods through its group \
+                 (clippy::style, clippy::all or warnings); allow each lint it means by name"
+            ));
+        }
+        if !lint.is_match(attr) {
+            continue;
+        }
+        if inner.is_match(attr) {
+            if inner_test_allow.is_match(attr) || (outside && inner_allow.is_match(attr)) {
+                continue;
+            }
+            if inner_allow.is_match(attr) {
+                offenders.push(format!(
+                    "{path}: `{shown}` allows spawns outside test code; only {OUTSIDE_THE_BINARY:?} may"
+                ));
+                continue;
+            }
+        } else if outer_expect.is_match(attr) {
+            let item = item_after(code, end);
+            match fn_item.captures(item) {
+                Some(c) => found.push(c[1].to_string()),
+                None => {
+                    let head = item.lines().next().unwrap_or("").trim();
+                    offenders.push(format!(
+                        "{path}: `{shown}` sits on `{head}`, not on a fn; put it on a recorder \
+                         function listed in RECORDERS"
+                    ));
+                }
+            }
+            continue;
+        }
+        offenders.push(format!(
+            "{path}: `{shown}` names clippy::disallowed_methods; only a recorder's \
+             #[expect(…)] and a crate root's #![cfg_attr(test, allow(…))] may"
+        ));
+    }
+    for m in lint.find_iter(code) {
+        if !spans.iter().any(|&(s, e)| s <= m.start() && m.end() <= e) {
+            offenders.push(format!(
+                "{path}: clippy::disallowed_methods is named outside an attribute"
+            ));
+        }
+    }
+    for (i, function) in found.iter().enumerate() {
+        if found[..i].contains(function) {
+            offenders.push(format!(
+                "{path}: fn {function} carries #[expect(clippy::disallowed_methods)] more than once; \
+                 give each recorder its own name"
+            ));
+        } else if !RECORDERS
+            .iter()
+            .any(|(file, f)| path.ends_with(file) && f == function)
+        {
+            offenders.push(format!(
+                "{path}: fn {function} spawns outside the recorded helpers; run it through \
+                 anodizer_core::run::RecordedCommand or a run_* helper"
+            ));
+        }
+    }
+    (found, offenders)
+}
+
+/// Whether `path` (`/` separators) is a crate root or an integration test
+/// root: `src/lib.rs`, `src/main.rs`, `tests/<name>.rs` or
+/// `tests/<dir>/main.rs` of a crate.
+fn is_target_root(path: &str) -> bool {
+    crate::test_helpers::test_sources::cached_regex(
+        r"/crates/[^/]+/(?:src/(?:lib|main)\.rs|tests/[^/]+\.rs|tests/[^/]+/main\.rs)$",
+    )
+    .is_match(path)
+}
+
+/// Whether a crate or test root (comments removed) lets its test code spawn:
+/// `#![cfg_attr(test, allow(clippy::disallowed_methods, …))]`, or a plain
+/// inner allow in a root outside the shipped binary.
+fn root_allows_test_spawns(path: &str, code: &str) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let test_allow = cached_regex(
+        r"#\s*!\s*\[\s*cfg_attr\s*\(\s*test\s*,\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b",
+    );
+    let inner_allow = cached_regex(r"#\s*!\s*\[\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b");
+    test_allow.is_match(code)
+        || (OUTSIDE_THE_BINARY.iter().any(|f| path.ends_with(f)) && inner_allow.is_match(code))
+}
+
 /// Every production spawn goes through `RecordedCommand`, `ShellCommand`'s
 /// recorded runners or a `run_*` helper, so an exit of anodizer ends every
 /// child it started. `clippy.toml` disallows `Command::spawn`, `status` and
 /// `output` (std and tokio), and clippy resolves the receiver's type, so an
-/// HTTP response's `.status()` is never reported. The recorders below are the
-/// only production functions that may call them, each under
+/// HTTP response's `.status()` is never reported. The recorders are the only
+/// production functions that may call them, each under
 /// `#[expect(clippy::disallowed_methods)]`, so an expect that no longer
-/// matches a call fails clippy too. Test code is allowed through one
+/// matches a call fails clippy too. An allow or expect of a group that holds
+/// the lint (`clippy::style`, `clippy::all`, `warnings`) would silence it, so
+/// none is allowed in production code. Test code is allowed through one
 /// `cfg_attr(test, allow(…))` in every crate root and integration test root;
 /// `test_helpers/` and `xtask` carry a plain `allow` of their own.
 #[test]
 fn every_spawn_exemption_is_a_listed_recorder() {
     use crate::test_helpers::test_sources::{
-        cached_regex, production_corpus, without_comments, workspace_sources,
+        production_corpus, without_comments, without_comments_or_literals, workspace_sources,
     };
-    const RECORDERS: &[(&str, &str)] = &[
-        ("core/src/run/untimed.rs", "spawn_recorded"),
-        ("core/src/run/untimed.rs", "process_table"),
-        ("core/src/run/exec.rs", "capture_inner"),
-        ("core/src/run/process_tree.rs", "taskkill_tree"),
-    ];
-    const OUTSIDE_THE_BINARY: &[&str] = &["core/src/test_helpers/mod.rs", "xtask/src/main.rs"];
-    let lint = cached_regex(r"clippy\s*::\s*disallowed_methods");
-    let test_allow = cached_regex(
-        r"#!\s*\[\s*cfg_attr\s*\(\s*test\s*,\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b",
-    );
-    let inner_allow = cached_regex(r"#!\s*\[\s*allow\s*\(\s*clippy\s*::\s*disallowed_methods\b");
-    let expect = cached_regex(r"#\s*\[\s*expect\s*\(\s*clippy\s*::\s*disallowed_methods\b");
-    let next_fn = cached_regex(r"\bfn\s+(\w+)");
     let mut found: Vec<(String, String)> = Vec::new();
     let mut offenders = Vec::new();
     for source in production_corpus() {
         let path = source.path.display().to_string().replace('\\', "/");
-        let code = without_comments(&source.text);
-        let outside = OUTSIDE_THE_BINARY.iter().any(|f| path.ends_with(f));
-        let mut allowed: Vec<usize> = Vec::new();
-        for m in test_allow.find_iter(&code) {
-            allowed.push(m.end());
-        }
-        for m in inner_allow.find_iter(&code) {
-            if outside {
-                allowed.push(m.end());
-            } else {
-                offenders.push(format!("{path}: an allow outside test code"));
-            }
-        }
-        for m in expect.find_iter(&code) {
-            allowed.push(m.end());
-            let function = next_fn
-                .captures(&code[m.end()..])
-                .map_or("?", |c| c.get(1).map_or("?", |f| f.as_str()));
-            found.push((path.clone(), function.to_string()));
-        }
-        for m in lint.find_iter(&code) {
-            if !allowed.contains(&m.end()) {
-                offenders.push(format!(
-                    "{path}: clippy::disallowed_methods named outside a recorder's expect"
-                ));
-            }
-        }
+        let (functions, mut own) =
+            spawn_exemptions(&path, &without_comments_or_literals(&source.text));
+        found.extend(functions.into_iter().map(|f| (path.clone(), f)));
+        offenders.append(&mut own);
     }
-    for (path, function) in &found {
-        if !RECORDERS
+    for (file, function) in RECORDERS {
+        if !found
             .iter()
-            .any(|(file, f)| path.ends_with(file) && f == function)
+            .any(|(path, f)| path.ends_with(file) && f == function)
         {
             offenders.push(format!(
-                "{path}: fn {function} spawns outside the recorded helpers"
+                "{file}: fn {function} carries no #[expect(clippy::disallowed_methods)]; remove its RECORDERS entry"
             ));
         }
     }
-    for (file, function) in RECORDERS {
-        assert!(
-            found
-                .iter()
-                .any(|(path, f)| path.ends_with(file) && f == function),
-            "{file}: fn {function} carries no #[expect(clippy::disallowed_methods)]; remove the entry"
-        );
-    }
+    let clippy_toml = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clippy.toml");
+    let config = std::fs::read_to_string(&clippy_toml).expect("read clippy.toml");
+    let mut paths: Vec<&str> =
+        crate::test_helpers::test_sources::cached_regex(r#"\bpath\s*=\s*"([^"]*)""#)
+            .captures_iter(&config)
+            .map(|c| c.get(1).map_or("", |p| p.as_str()))
+            .collect();
+    paths.sort_unstable();
+    // Clippy only warns of a path that names no function, and -D warnings
+    // does not make that warning an error, so a misspelled entry would turn
+    // itself off in silence.
+    assert_eq!(
+        paths,
+        [
+            "std::process::Command::output",
+            "std::process::Command::spawn",
+            "std::process::Command::status",
+            "tokio::process::Command::output",
+            "tokio::process::Command::spawn",
+            "tokio::process::Command::status",
+        ],
+        "clippy.toml's disallowed-methods paths"
+    );
+    assert!(
+        !config.contains("allow-invalid"),
+        "clippy.toml: allow-invalid hides a path that names no function"
+    );
     let mut roots = 0usize;
     for path in workspace_sources() {
         let shown = path.display().to_string().replace('\\', "/");
-        let crate_root = shown.ends_with("/src/lib.rs") || shown.ends_with("/src/main.rs");
-        let test_root = path
-            .parent()
-            .is_some_and(|dir| dir.file_name().is_some_and(|n| n == "tests"))
-            && path
-                .parent()
-                .and_then(|dir| dir.parent())
-                .and_then(|krate| krate.parent())
-                .is_some_and(|crates| crates.file_name().is_some_and(|n| n == "crates"));
-        if !crate_root && !test_root {
+        if !is_target_root(&shown) {
             continue;
         }
         roots += 1;
         let text = std::fs::read_to_string(&path).expect("read a crate root");
-        let code = without_comments(&text);
-        let exempt =
-            OUTSIDE_THE_BINARY.iter().any(|f| shown.ends_with(f)) && inner_allow.is_match(&code);
-        if !exempt && !test_allow.is_match(&code) {
+        if !root_allows_test_spawns(&shown, &without_comments(&text)) {
             offenders.push(format!(
-                "{shown}: no #![cfg_attr(test, allow(clippy::disallowed_methods, …))]"
+                "{shown}: no #![cfg_attr(test, allow(clippy::disallowed_methods, reason = \"…\"))], \
+                 so this target's test code cannot spawn; add it"
             ));
         }
     }
     assert!(roots > 60, "the scan read {roots} crate and test roots");
     assert!(
         offenders.is_empty(),
-        "run these through anodizer_core::run::RecordedCommand or a run_* helper: {offenders:#?}"
+        "spawn exemption offenders: {offenders:#?}"
+    );
+}
+
+/// Each spelling the exemption scan reads, in both directions.
+#[test]
+fn a_spawn_exemption_is_credited_to_the_item_it_sits_on() {
+    use crate::test_helpers::test_sources::without_comments_or_literals;
+    let untimed = "crates/core/src/run/untimed.rs";
+    let read = |path: &str, code: &str| spawn_exemptions(path, &without_comments_or_literals(code));
+
+    let listed = "/// Spawns.\n#[expect(\n    clippy::disallowed_methods,\n    reason = \"the recorder\"\n)]\n#[cfg(unix)]\npub(super) unsafe fn spawn_recorded() {}\n";
+    assert_eq!(
+        read(untimed, listed),
+        (vec!["spawn_recorded".to_string()], vec![])
+    );
+
+    let on_a_statement = "pub(super) fn zz_probe_d() -> bool {\n    #[expect(clippy::disallowed_methods, reason = \"probe\")]\n    let ok = Command::new(\"x\").status().is_ok();\n    ok\n}\n#[expect(clippy::disallowed_methods, reason = \"the recorder\")]\npub(super) fn spawn_recorded() {}\n";
+    let (found, offenders) = read(untimed, on_a_statement);
+    assert_eq!(found, ["spawn_recorded"]);
+    assert_eq!(offenders.len(), 1, "{offenders:#?}");
+    assert!(
+        offenders[0].contains("sits on `let ok = Command::new(\"\").status().is_ok();`"),
+        "{offenders:#?}"
+    );
+
+    let on_an_impl = "#[expect(clippy::disallowed_methods)]\nimpl Spawner for X {\n    fn spawn_recorded() {}\n}\n";
+    let (found, offenders) = read(untimed, on_an_impl);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        offenders.len() == 1 && offenders[0].contains("sits on `impl Spawner for X {`"),
+        "{offenders:#?}"
+    );
+
+    let after_an_open_bracket_in_a_literal =
+        "const OPEN: &str = \"#[\";\n#[expect(clippy::disallowed_methods)]\nconst X: u8 = 1;\n";
+    let (_, offenders) = read(untimed, after_an_open_bracket_in_a_literal);
+    assert!(
+        offenders.len() == 1 && offenders[0].contains("sits on `const X: u8 = 1;`"),
+        "{offenders:#?}"
+    );
+
+    let in_a_comment = "// #[expect(clippy::disallowed_methods)]\n/* #[expect(clippy::disallowed_methods)] */\n/// #[allow(clippy::style)]\npub(super) fn spawn_recorded() {}\n";
+    assert_eq!(read(untimed, in_a_comment), (vec![], vec![]));
+
+    let twice = "#[expect(clippy::disallowed_methods)]\n#[cfg(unix)]\nfn spawn_recorded() {}\n#[expect(clippy::disallowed_methods)]\n#[cfg(windows)]\nfn spawn_recorded() {}\n";
+    let (_, offenders) = read(untimed, twice);
+    assert!(
+        offenders.len() == 1 && offenders[0].contains("more than once"),
+        "{offenders:#?}"
+    );
+
+    let unlisted = "#[expect(clippy::disallowed_methods)]\nfn spawn_recorded() {}\n";
+    let (_, offenders) = read("crates/stage-upx/src/lib.rs", unlisted);
+    assert!(
+        offenders.len() == 1
+            && offenders[0].contains("fn spawn_recorded spawns outside the recorded helpers"),
+        "{offenders:#?}"
+    );
+
+    for (code, advice) in [
+        (
+            "#[allow(clippy::disallowed_methods)]\nfn f() {}\n",
+            "names clippy::disallowed_methods",
+        ),
+        (
+            "#[cfg_attr(not(test), expect(clippy::disallowed_methods))]\nfn f() {}\n",
+            "names clippy::disallowed_methods",
+        ),
+        (
+            "#![expect(clippy::disallowed_methods)]\n",
+            "names clippy::disallowed_methods",
+        ),
+        (
+            "#![allow(clippy::disallowed_methods, reason = \"x\")]\n",
+            "allows spawns outside test code",
+        ),
+        (
+            "spawn_attr!(clippy::disallowed_methods);\n",
+            "named outside an attribute",
+        ),
+    ] {
+        let (_, offenders) = read("crates/stage-upx/src/lib.rs", code);
+        assert!(
+            offenders.len() == 1 && offenders[0].contains(advice),
+            "{code}: {offenders:#?}"
+        );
+    }
+    for root in [
+        "crates/core/src/test_helpers/mod.rs",
+        "crates/xtask/src/main.rs",
+    ] {
+        assert_eq!(
+            read(
+                root,
+                "#![allow(clippy::disallowed_methods, reason = \"x\")]\n"
+            ),
+            (vec![], vec![])
+        );
+    }
+    assert_eq!(
+        read(
+            "crates/stage-upx/src/lib.rs",
+            "#![cfg_attr(test, allow(clippy::disallowed_methods, reason = \"x\"))]\n"
+        ),
+        (vec![], vec![])
+    );
+}
+
+/// A production allow or expect of a group that holds disallowed_methods
+/// silences it, outer or inner, plain or under a `cfg_attr` that holds in a
+/// production build; a reason's words and a test-only `cfg_attr` do not.
+#[test]
+fn a_group_that_holds_the_spawn_lint_is_reported_in_every_spelling() {
+    use crate::test_helpers::test_sources::without_comments_or_literals as without_comments;
+    let path = "crates/stage-upx/src/lib.rs";
+    for attr in [
+        "#[allow(clippy::style)]",
+        "#[expect(clippy::style, reason = \"x\")]",
+        "#[allow(clippy::all)]",
+        "#[allow(warnings)]",
+        "#![allow(clippy::style)]",
+        "#![expect(warnings)]",
+        "#[allow(dead_code, clippy :: all)]",
+        "#[cfg_attr(feature = \"x\", allow(clippy::style))]",
+        "#![cfg_attr(not(test), allow(warnings))]",
+    ] {
+        let code = format!(
+            "{attr}\npub fn zz_probe_c() -> bool {{ std::process::Command::new(\"x\").status().is_ok() }}\n"
+        );
+        let (_, offenders) = spawn_exemptions(path, &without_comments(&code));
+        assert!(
+            offenders.len() == 1 && offenders[0].contains("through its group"),
+            "{attr}: {offenders:#?}"
+        );
+    }
+    for attr in [
+        "#[allow(dead_code, reason = \"no warnings from clippy::all here\")]",
+        "#[allow(clippy::style_lints_like_this)]",
+        "#[deny(warnings)]",
+        "#[cfg_attr(test, allow(warnings))]",
+        "#![cfg_attr(test, allow(clippy::all))]",
+        "// #[allow(clippy::style)]",
+    ] {
+        let (_, offenders) =
+            spawn_exemptions(path, &without_comments(&format!("{attr}\nfn f() {{}}\n")));
+        assert!(offenders.is_empty(), "{attr}: {offenders:#?}");
+    }
+}
+
+/// The roots the scan holds to the test allow, `tests/<dir>/main.rs`
+/// included, and the allow's spellings.
+#[test]
+fn every_crate_and_test_root_is_held_to_the_test_allow() {
+    for root in [
+        "/w/crates/core/src/lib.rs",
+        "/w/crates/cli/src/main.rs",
+        "/w/crates/cli/tests/integration.rs",
+        "/w/crates/cli/tests/suite/main.rs",
+    ] {
+        assert!(is_target_root(root), "{root}");
+    }
+    for other in [
+        "/w/crates/core/src/run/tests.rs",
+        "/w/crates/cli/tests/suite/helpers.rs",
+        "/w/crates/cli/tests/fixtures/x/main.rs/y.rs",
+        "/w/crates/core/src/bin/lib.rs",
+    ] {
+        assert!(!is_target_root(other), "{other}");
+    }
+    let allow = "#![cfg_attr(test, allow(clippy::disallowed_methods, reason = \"x\"))]\n";
+    assert!(root_allows_test_spawns("/w/crates/core/src/lib.rs", allow));
+    assert!(!root_allows_test_spawns(
+        "/w/crates/core/src/lib.rs",
+        "fn main() {}\n"
+    ));
+    let plain = "#![allow(clippy::disallowed_methods, reason = \"x\")]\n";
+    assert!(!root_allows_test_spawns("/w/crates/core/src/lib.rs", plain));
+    assert!(root_allows_test_spawns(
+        "/w/crates/xtask/src/main.rs",
+        plain
+    ));
+}
+
+/// The timeout watchdog's fallback for a child with no Job Object ends the
+/// tree with `taskkill`, which is started as a recorded child: it waits for
+/// the spawn gate, so an exit that holds the gate either finds it recorded or
+/// leaves it never started.
+#[cfg(windows)]
+#[test]
+fn the_watchdog_taskkill_fallback_waits_for_the_spawn_gate() {
+    let mut child = Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ping");
+    let tree = ChildTree {
+        pid: child.id() as i32,
+        job: None,
+    };
+    let gate = spawn_gate();
+    let reaper = std::thread::spawn(move || tree.reap(0));
+    std::thread::sleep(Duration::from_millis(500));
+    let waited = !reaper.is_finished();
+    let alive = matches!(child.try_wait(), Ok(None));
+    drop(gate);
+    reaper.join().expect("the reaper thread");
+    assert!(
+        waited,
+        "taskkill started without waiting for the spawn gate"
+    );
+    assert!(alive, "the tree ended before the spawn gate was released");
+    let status = child.wait().expect("wait for ping");
+    assert!(
+        !status.success(),
+        "ping ran to its end instead of being ended by taskkill: {status:?}"
     );
 }
 
