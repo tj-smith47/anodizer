@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::publisher_helpers::count_noun;
+use anodizer_core::run::RecordedCommand as _;
 
 // Publisher trait adapter around `publish_to_cargo`. Classified as
 // `Submitter` + `required=true`: crates.io publish is effectively one-way
@@ -444,7 +445,7 @@ impl anodizer_core::Publisher for CargoPublisher {
             if let Some((k, v)) = &env_pair {
                 command.env(k, v);
             }
-            let output = command.output()?;
+            let output = command.recorded_output()?;
             if output.status.success() {
                 yanked += 1;
             } else {

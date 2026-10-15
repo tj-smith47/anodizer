@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -586,7 +587,7 @@ impl Stage for NsisStage {
 
                         let output = anodizer_core::tool_detect::command(&cmd_args[0])
                             .args(&cmd_args[1..])
-                            .output()
+                            .recorded_output()
                             .with_context(|| {
                                 format!(
                                     "execute makensis for crate {} target {:?}",
@@ -841,7 +842,7 @@ mod tests {
                 // NSIS 3.x reads SOURCE_DATE_EPOCH for the embedded build
                 // timestamp; pin it so the two builds share one clock.
                 .env("SOURCE_DATE_EPOCH", "1700000000")
-                .output()
+                .recorded_output()
                 .ok()?;
             status.status.success().then(|| std::fs::read(&out).ok())?
         };

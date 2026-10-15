@@ -1,3 +1,4 @@
+use crate::run::RecordedCommand as _;
 use anyhow::Result;
 use std::path::Path;
 
@@ -13,7 +14,7 @@ pub fn has_remote_in(cwd: &Path, remote: &str) -> bool {
     crate::git::git_command()
         .current_dir(cwd)
         .args(["remote", "get-url", remote])
-        .output()
+        .recorded_output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }

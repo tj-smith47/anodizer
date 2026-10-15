@@ -47,10 +47,13 @@
 //! - `process_tree` — child-subtree isolation and reaping (Unix process
 //!   group, Windows Job Object), the live-subtree registry, and the external
 //!   SIGTERM/SIGINT handler that empties it.
+//! - `untimed` — the spawn path of every other production command
+//!   ([`RecordedCommand`]) and the record of each child run with no timeout.
 
 mod exec;
 mod pipe;
 mod process_tree;
+mod untimed;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +62,7 @@ pub use exec::{
     run_capture, run_capture_timeout, run_checked, run_checked_timeout, run_checked_with_stdin,
     run_checked_with_stdin_timeout,
 };
-pub(crate) use process_tree::spawn_recorded;
 pub use process_tree::{
     end_children_and_restore_console, exit_ending_children, install_termination_handler,
 };
+pub use untimed::{RecordedChild, RecordedCommand};

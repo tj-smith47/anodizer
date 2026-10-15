@@ -352,35 +352,23 @@ fn test_build_help_shows_timeout_flag() {
     );
 }
 
-/// `--timeout` ends a release whose `before` hook outlasts it with exit 124,
-/// ends the hook with it, and leaves the console code pages as they were (a
-/// Windows host with no `sh` runs the hook of several lines as a batch file
-/// that switches the console to 65001).
-#[test]
-fn test_timeout_kills_long_running_release() {
+/// A project whose `before` hook writes `started`, runs `wait`, then writes
+/// `late`. The config is committed so the dirty-repo check passes and the
+/// release reaches the hook. Returns the project and the two marker paths.
+fn project_with_a_long_hook(wait: &str) -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
     use anodizer_core::test_helpers::shell_script::HookShell;
 
     let tmp = TempDir::new().unwrap();
     create_test_project(tmp.path());
     init_git_repo(tmp.path());
-
-    // The hook writes `started`, waits 8 s, then writes `late`; a 3 s
-    // timeout leaves time for the hook to start and ends it before `late`.
     let shell = HookShell::on_this_host();
     let (started, late) = (tmp.path().join("started"), tmp.path().join("late"));
-    let wait = match shell {
-        HookShell::Sh => "sleep 8".to_string(),
-        HookShell::Cmd => "ping -n 9 127.0.0.1 >nul".to_string(),
-    };
     let hook = [
         shell.write_literal("started", &started),
-        wait,
+        wait.to_string(),
         shell.write_literal("late", &late),
     ]
     .join("\n        ");
-    // The git pipe (including the dirty-repo gate) runs BEFORE the before-hooks,
-    // so the config file must be committed — otherwise the dirty-repo check aborts
-    // with exit 1 before the hook gets a chance to hit the timeout.
     create_config(
         tmp.path(),
         &format!(
@@ -397,60 +385,100 @@ crates:
 "#
         ),
     );
-    // Commit the freshly-written config so the repo is clean.
-    let _ = anodizer_core::test_helpers::output_with_spawn_retry(
-        || {
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(["add", "-A"]).current_dir(tmp.path());
-            cmd
-        },
-        "git",
-    );
-    let _ = anodizer_core::test_helpers::output_with_spawn_retry(
-        || {
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(["commit", "--amend", "--no-edit"])
-                .current_dir(tmp.path());
-            cmd
-        },
-        "git",
-    );
-    // Re-tag HEAD so tag_points_at_head still succeeds after amending.
-    let _ = anodizer_core::test_helpers::output_with_spawn_retry(
-        || {
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(["tag", "-f", "v0.1.0"]).current_dir(tmp.path());
-            cmd
-        },
-        "git",
-    );
+    for args in [
+        &["add", "-A"][..],
+        &["commit", "--amend", "--no-edit"],
+        &["tag", "-f", "v0.1.0"],
+    ] {
+        let _ = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = std::process::Command::new("git");
+                cmd.args(args).current_dir(tmp.path());
+                cmd
+            },
+            "git",
+        );
+    }
+    (tmp, started, late)
+}
 
-    let pages_before = console_code_page();
-    let start = Instant::now();
-
-    // Use spawn + try_wait instead of output(): a hook left running would
-    // hold inherited pipe fds open and make output() wait for it.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-        .args(["release", "--timeout", "3s"])
-        .current_dir(tmp.path())
+/// Start `anodizer <args>` in `dir` with its output discarded. Spawned
+/// rather than run with `output()`: a hook left running would hold the
+/// inherited pipes open and make `output()` wait for it.
+fn start_anodizer(dir: &Path, args: &[&str]) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        .args(args)
+        .current_dir(dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
 
-    let poll_deadline = Instant::now() + Duration::from_secs(20);
-    let exit_status = loop {
-        match child.try_wait().unwrap() {
-            Some(status) => break status,
-            None => {
-                if Instant::now() > poll_deadline {
-                    child.kill().ok();
-                    panic!("anodizer process did not exit within 20s (timeout was 3s)");
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+/// Wait up to 20 s for `child` to exit.
+fn wait_for_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > deadline {
+            child.kill().ok();
+            panic!("anodizer did not exit within 20s");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A `sleep` the hook runs with an argument no other process carries, and
+/// the `pgrep -f` pattern that finds it.
+#[cfg(unix)]
+fn unique_wait(seconds: u32) -> (String, String) {
+    let wait = format!("sleep {seconds}.{}", std::process::id() % 1000);
+    let pattern = format!("^{}$", wait.replace('.', "[.]"));
+    (wait, pattern)
+}
+
+/// Whether a process matching `pattern` is still running 5 s after
+/// anodizer exited (a signal is delivered at once, but the process takes
+/// a moment to end).
+#[cfg(unix)]
+fn still_running(pattern: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = still_running_now(pattern);
+        if !found || Instant::now() > deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// `--timeout` ends a release whose `before` hook outlasts it with exit 124,
+/// ends the hook and every process it started with it, and leaves the
+/// console code pages as they were (a Windows host with no `sh` runs the
+/// hook of several lines as a batch file that switches the console to
+/// 65001).
+#[test]
+fn test_timeout_kills_long_running_release() {
+    // On Unix the hook's own `sleep` must be gone after the exit. Elsewhere
+    // the hook waits 8 s and the test checks it never wrote `late`.
+    #[cfg(unix)]
+    let (wait, pattern) = unique_wait(42);
+    #[cfg(not(unix))]
+    let wait = {
+        use anodizer_core::test_helpers::shell_script::HookShell;
+        match HookShell::on_this_host() {
+            HookShell::Sh => "sleep 8".to_string(),
+            HookShell::Cmd => "ping -n 9 127.0.0.1 >nul".to_string(),
         }
     };
+    let (tmp, started, late) = project_with_a_long_hook(&wait);
+
+    let pages_before = console_code_page();
+    let start = Instant::now();
+    let mut child = start_anodizer(tmp.path(), &["release", "--timeout", "3s"]);
+    let exit_status = wait_for_exit(&mut child);
     let elapsed = start.elapsed();
     assert_eq!(
         exit_status.code(),
@@ -465,10 +493,67 @@ crates:
     assert!(started.exists(), "the hook never started");
     assert_eq!(console_code_page(), pages_before);
 
-    // Past the hook's own 8 s wait, a hook still running would have written
-    // `late`.
-    std::thread::sleep(Duration::from_secs(10).saturating_sub(start.elapsed()));
-    assert!(!late.exists(), "the hook kept running after the timeout");
+    #[cfg(unix)]
+    {
+        assert!(
+            !still_running(&pattern),
+            "the hook's `{wait}` kept running after the timeout"
+        );
+        assert!(!late.exists(), "the hook kept running after the timeout");
+    }
+    #[cfg(not(unix))]
+    {
+        // Past the hook's own 8 s wait, a hook still running would have
+        // written `late`.
+        std::thread::sleep(Duration::from_secs(10).saturating_sub(start.elapsed()));
+        assert!(!late.exists(), "the hook kept running after the timeout");
+    }
+}
+
+/// SIGINT (the terminal's Ctrl+C, sent to anodizer alone) ends a running
+/// release, and the hook it was running with every process the hook
+/// started.
+#[test]
+#[cfg(unix)]
+fn sigint_ends_the_running_hook_and_what_it_started() {
+    let (wait, pattern) = unique_wait(43);
+    let (tmp, started, _late) = project_with_a_long_hook(&wait);
+    let mut child = start_anodizer(tmp.path(), &["release"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !(started.exists() && still_running_now(&pattern)) {
+        if Instant::now() > deadline {
+            child.kill().ok();
+            panic!("the hook did not start its wait within 20s");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let status = wait_for_exit(&mut child);
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(
+        status.signal(),
+        Some(2),
+        "anodizer ends with SIGINT: {status:?}"
+    );
+    assert!(
+        !still_running(&pattern),
+        "the hook's `{wait}` kept running after SIGINT"
+    );
+}
+
+/// Whether a process matching `pattern` runs right now.
+#[cfg(unix)]
+fn still_running_now(pattern: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-f", pattern])
+        .output()
+        .expect("pgrep runs")
+        .status
+        .success()
 }
 
 /// The console's active code page as `chcp` prints it, on Windows; `None`

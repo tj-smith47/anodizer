@@ -3,6 +3,7 @@
 //! Centralised here so all `Command::new("docker")` shell-outs live inside
 //! the module-boundaries allow-list.
 
+use crate::run::RecordedCommand as _;
 use std::io;
 use std::process::Command;
 
@@ -20,6 +21,6 @@ pub fn buildx_available() -> io::Result<bool> {
     Command::new("docker")
         .args(["buildx", "version"])
         .current_dir(crate::path_util::probe_dir())
-        .output()
+        .recorded_output()
         .map(|o| o.status.success())
 }

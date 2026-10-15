@@ -22,9 +22,10 @@ use super::pipe::{AbandonableReader, RawPipe, write_payload};
 #[cfg(windows)]
 use super::process_tree::windows_job;
 use super::process_tree::{
-    ChildTree, TreeRegistration, UntimedChild, kill_child_tree, register_child_tree,
-    set_own_process_group, spawn_gate,
+    ChildTree, TreeRegistration, kill_child_tree, register_child_tree, set_own_process_group,
+    spawn_gate,
 };
+use super::untimed::{UntimedChild, spawn_recorded};
 
 /// Poll cadence for the bounded-wait watchdog and for the calling thread's wait
 /// for the pipe threads in `await_readers`. Short enough that a child that
@@ -276,12 +277,6 @@ fn capture_inner(
     timeout: Option<Duration>,
 ) -> Result<Output> {
     let verbose = log.is_verbose();
-    // A timeout-bounded child runs in its own process group so the watchdog can
-    // kill its whole subtree on expiry (a forked grandchild holding the
-    // inherited pipe would otherwise keep the readers blocked past the kill).
-    if timeout.is_some() {
-        set_own_process_group(cmd);
-    }
     // With no stdin payload, detach the child's stdin on every path: an
     // inherited stdin lets a tool that reads fd 0 (a stray `cargo login`, a git
     // credential helper honoring piped input) block forever on input that never
@@ -291,12 +286,26 @@ fn capture_inner(
     if stdin.is_none() {
         cmd.stdin(Stdio::null());
     }
-    // Held until the child is recorded below, so an exit that ends every
-    // recorded child cannot miss this one, and none starts after it.
-    let spawn_gate = spawn_gate();
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to spawn {label}"))?;
+    // A timeout-bounded child runs in its own process group so the watchdog can
+    // kill its whole subtree on expiry (a forked grandchild holding the
+    // inherited pipe would otherwise keep the readers blocked past the kill).
+    // The gate is held until the child is recorded below, so an exit that ends
+    // every recorded child cannot miss this one, and none starts after it. A
+    // child with no timeout is spawned and recorded by `spawn_recorded`, which
+    // takes the same gate.
+    let mut untimed: Option<UntimedChild> = None;
+    let mut spawn_gate_held = None;
+    let mut child = if timeout.is_some() {
+        set_own_process_group(cmd);
+        spawn_gate_held = Some(spawn_gate());
+        cmd.spawn()
+            .with_context(|| format!("failed to spawn {label}"))?
+    } else {
+        let (child, record) =
+            spawn_recorded(cmd).with_context(|| format!("failed to spawn {label}"))?;
+        untimed = Some(record);
+        child
+    };
 
     // Windows: enclose the timeout-bounded child (and every process it spawns)
     // in a kill-on-close Job Object so the watchdog can reap the WHOLE subtree
@@ -334,12 +343,7 @@ fn capture_inner(
         register_child_tree(tree);
         TreeRegistration(tree)
     });
-    // A child with no timeout is recorded by pid alone, so a `--timeout`
-    // exit or a termination signal still ends it.
-    let _untimed = timeout
-        .is_none()
-        .then(|| UntimedChild::register(child.id()));
-    drop(spawn_gate);
+    drop(spawn_gate_held);
 
     let child_stdin = match stdin {
         Some(_) => Some(
@@ -457,7 +461,13 @@ fn capture_inner(
             stop_tx
         });
 
-        match await_readers(child_ref, &reader_rx, pipe_threads, POST_EXIT_DRAIN_WINDOW) {
+        match await_readers(
+            child_ref,
+            &mut untimed,
+            &reader_rx,
+            pipe_threads,
+            POST_EXIT_DRAIN_WINDOW,
+        ) {
             Ok(cut_off) => drain_cut_off = cut_off,
             Err(e) => {
                 abandon.store(true, Ordering::Release);
@@ -514,7 +524,9 @@ fn capture_inner(
     // lock.
     let reaped = {
         let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
-        guard.wait()
+        let reaped = guard.wait();
+        drop(untimed.take());
+        reaped
     };
 
     if let Some(e) = watchdog_err.or(drain_wait_err) {
@@ -732,8 +744,13 @@ fn spawn_writer(
 /// `drain_window` has passed since `child` exited. Returns `true` when the
 /// window ran out with a thread still blocked, which happens only when a
 /// process the child started still holds the pipes.
+///
+/// The child's record (`untimed`, for a child run with no timeout) is
+/// dropped as soon as `try_wait` reaps it, under the same lock, so an exit
+/// during the window never signals a pid the system has handed on.
 fn await_readers(
     child: &Mutex<Child>,
+    untimed: &mut Option<UntimedChild>,
     finished: &Receiver<()>,
     reader_count: usize,
     drain_window: Duration,
@@ -756,6 +773,7 @@ fn await_readers(
             None => {
                 let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
                 if guard.try_wait()?.is_some() {
+                    *untimed = None;
                     cut_off_at = Some(Instant::now() + drain_window);
                 }
             }

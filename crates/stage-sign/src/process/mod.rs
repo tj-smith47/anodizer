@@ -6,6 +6,7 @@
 //! Split out from `lib.rs` so the per-job flow (filter → render → execute)
 //! is independently reviewable without scrolling through SignStage glue.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::io::Write;
 use std::process::Stdio;
 
@@ -183,7 +184,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     }
     let log = &log.with_child_env(&command);
 
-    let mut child = match command.spawn() {
+    let mut child = match command.recorded_spawn() {
         Ok(child) => child,
         Err(e) => {
             cleanup_rename_temp(job);
@@ -197,7 +198,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     };
 
     if let Some(ref data) = job.stdin_data {
-        if let Some(mut child_stdin) = child.stdin.take() {
+        if let Some(mut child_stdin) = child.take_stdin() {
             child_stdin.write_all(data).with_context(|| {
                 log.redact(&format!(
                     "{}: failed to write stdin for {}",

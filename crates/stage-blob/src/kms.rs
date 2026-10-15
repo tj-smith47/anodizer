@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 
@@ -102,7 +103,7 @@ fn preflight_kms_cli_with_binary(binary: &std::path::Path, tool: &str) -> Result
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .recorded_status()
         .with_context(|| format!("blobs: '{tool}' CLI not found on PATH (required for client-side KMS encryption)"))
         .and_then(|status| {
             if status.success() {

@@ -11,6 +11,7 @@
 //! harness's one call site here keeps the security-relevant code
 //! reviewable.
 
+use crate::run::RecordedCommand as _;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -113,7 +114,7 @@ pub fn run_build_pipeline_subprocess(spec: &ChildInvocation<'_>) -> Result<()> {
     );
     cmd.stdin(std::process::Stdio::null());
     let status = cmd
-        .status()
+        .recorded_status()
         .context("spawning anodizer release for determinism harness")?;
     anyhow::ensure!(
         status.success(),
@@ -371,7 +372,7 @@ fn prefetch_deps_with(
     for attempt in 1..=attempts {
         let mut cmd = build_fetch_command(manifest_dir, cargo_home);
         cmd.stdin(std::process::Stdio::null());
-        match cmd.status() {
+        match cmd.recorded_status() {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) => last = Some(format!("cargo fetch exited {:?}", status.code())),
             Err(e) => last = Some(format!("spawning cargo fetch: {e}")),

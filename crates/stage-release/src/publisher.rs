@@ -693,11 +693,12 @@ mod gh_cli_client {
     /// `Err(_)` otherwise. The error string preserves "404 Not Found"
     /// so the caller can bucket it via substring match.
     fn gh_api_delete(endpoint: &str) -> anyhow::Result<()> {
+        use anodizer_core::run::RecordedCommand as _;
         use anyhow::Context as _;
         use std::process::Command;
         let output = Command::new("gh")
             .args(["api", "--method", "DELETE", endpoint])
-            .output()
+            .recorded_output()
             .context("failed to spawn gh CLI")?;
         if output.status.success() {
             return Ok(());

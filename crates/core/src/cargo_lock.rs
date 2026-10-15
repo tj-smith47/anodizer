@@ -5,6 +5,7 @@
 //! `Command::new("cargo")` from inside the CLI crate — that was outside
 //! the allow-list and counted as a boundary violation.
 
+use crate::run::RecordedCommand as _;
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -24,5 +25,5 @@ pub fn cargo_update_workspace(dir: Option<&Path>) -> io::Result<bool> {
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    cmd.output().map(|o| o.status.success())
+    cmd.recorded_output().map(|o| o.status.success())
 }

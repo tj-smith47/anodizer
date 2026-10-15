@@ -5,6 +5,7 @@
 //! `--sort=-version:*` ordering or a Rust-side SemVer sort. The previous-tag
 //! (range-start) question lives in [`super::previous`].
 
+use crate::run::RecordedCommand as _;
 use anyhow::Result;
 use regex::Regex;
 use std::path::Path;
@@ -326,7 +327,7 @@ pub fn list_tags_with_prefix(
         .arg(workspace_root)
         .args(["tag", "--list", "--sort=-v:refname"])
         .arg(format!("{prefix}*"))
-        .output()?;
+        .recorded_output()?;
     if !out.status.success() {
         return Ok(Vec::new());
     }

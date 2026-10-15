@@ -307,7 +307,7 @@ fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLog
     log.verbose(&format!(
         "running runtime_harvest command through {shell}: {cmd}"
     ));
-    let output = command.output().with_context(|| {
+    let output = command.recorded_output().with_context(|| {
         format!("appimage: spawn runtime_harvest command `{cmd}` through {shell}")
     })?;
     if !output.status.success() {

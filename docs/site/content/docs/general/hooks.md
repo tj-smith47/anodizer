@@ -224,10 +224,16 @@ caller's single skip list does not have to vary by command.
   to keep that wait out of the run. The same window applies to every tool
   anodizer runs. On Windows, a stdin payload the leftover process never
   reads keeps its pipe open until that process reads or exits
-- When `--timeout` expires while a hook runs, anodizer ends the hook (its
-  shell gets `SIGTERM` on Linux and macOS; on Windows its whole process
-  tree is ended), puts the console's code page back on Windows, and exits
-  with status 124
+- When `--timeout` expires while a hook runs, anodizer ends the hook and
+  the processes it started, puts the console's code page back on Windows,
+  and exits with status 124. A `SIGTERM` or Ctrl+C sent to anodizer ends
+  them the same way before anodizer exits. The same holds for every tool
+  anodizer runs (`cargo`, `docker`, `git`, a signing tool). On Linux and
+  macOS the hook runs in a process group of its own, which gets `SIGTERM`;
+  while anodizer is the foreground job of a terminal the hook stays in
+  anodizer's group instead, so a hook can still read a passphrase from the
+  terminal, and anodizer sends `SIGTERM` to the hook and every process
+  below it. On Windows the hook's whole process tree is ended
 - If any `before` or `before_publish` hook fails (non-zero exit), the
   pipeline aborts before any subsequent stage runs
 - Hooks are skipped in `--dry-run` mode (logged but not executed)

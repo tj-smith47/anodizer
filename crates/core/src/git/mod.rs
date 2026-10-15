@@ -1,3 +1,4 @@
+use crate::run::RecordedCommand as _;
 use anyhow::{Result, bail};
 use std::path::Path;
 use std::process::Command;
@@ -143,9 +144,11 @@ pub(crate) const COLOR_UI_NEVER: [&str; 2] = ["-c", "color.ui=never"];
 /// the value set here.
 ///
 /// ```no_run
+/// use anodizer_core::run::RecordedCommand as _;
+///
 /// let out = anodizer_core::git::git_command()
 ///     .args(["rev-parse", "--show-toplevel"])
-///     .output()?;
+///     .recorded_output()?;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn git_command() -> Command {
@@ -160,9 +163,11 @@ pub fn git_command() -> Command {
 /// [`git_command`] with its working directory set to `dir`.
 ///
 /// ```no_run
+/// use anodizer_core::run::RecordedCommand as _;
+///
 /// let out = anodizer_core::git::git_command_in(std::path::Path::new("."))
 ///     .args(["status", "--porcelain"])
-///     .output()?;
+///     .recorded_output()?;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn git_command_in(dir: &Path) -> Command {
@@ -185,7 +190,7 @@ pub fn git_command_in(dir: &Path) -> Command {
 /// `https://ghp_xxx@github.com/...` produced by an `extraHeader` config
 /// leak) is scrubbed in the bail message.
 pub(crate) fn git_output_in(cwd: &Path, args: &[&str]) -> Result<String> {
-    let output = git_command_in(cwd).args(args).output()?;
+    let output = git_command_in(cwd).args(args).recorded_output()?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let stderr_trim = stderr_raw.trim();

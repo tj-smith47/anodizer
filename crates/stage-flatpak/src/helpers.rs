@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -527,7 +528,7 @@ pub(crate) fn run_flatpak_job(
     let output = anodizer_core::tool_detect::command(&job.builder_args[0])
         .args(&job.builder_args[1..])
         .current_dir(&job.work_dir)
-        .output()
+        .recorded_output()
         .with_context(|| {
             format!(
                 "execute flatpak-builder for crate {} target {:?}",
@@ -540,7 +541,7 @@ pub(crate) fn run_flatpak_job(
     let output = anodizer_core::tool_detect::command(&job.bundle_args[0])
         .args(&job.bundle_args[1..])
         .current_dir(&job.work_dir)
-        .output()
+        .recorded_output()
         .with_context(|| {
             format!(
                 "execute flatpak build-bundle for crate {} target {:?}",

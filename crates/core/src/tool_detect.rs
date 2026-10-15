@@ -21,6 +21,7 @@
 //! counted as a boundary violation. Capability probes in other core
 //! modules delegate here for the same reason.
 
+use crate::run::RecordedCommand as _;
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -329,25 +330,19 @@ impl ShellCommand {
     }
 
     /// Run the script to completion and collect its output, as
-    /// [`Command::output`]. The child is recorded while it runs, so a
-    /// `--timeout` exit or a termination signal ends it.
-    pub fn output(&mut self) -> io::Result<std::process::Output> {
+    /// [`crate::run::RecordedCommand::recorded_output`]: the child is
+    /// recorded while it runs, so a `--timeout` exit or a termination signal
+    /// ends it.
+    pub fn recorded_output(&mut self) -> io::Result<std::process::Output> {
         let _batch = self.batch_run();
-        self.command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let (child, _record) = crate::run::spawn_recorded(&mut self.command)?;
-        child.wait_with_output()
+        crate::run::RecordedCommand::recorded_output(&mut self.command)
     }
 
     /// Run the script to completion and return its exit status, as
-    /// [`Command::status`]. The child is recorded while it runs, as in
-    /// [`ShellCommand::output`].
-    pub fn status(&mut self) -> io::Result<std::process::ExitStatus> {
+    /// [`crate::run::RecordedCommand::recorded_status`].
+    pub fn recorded_status(&mut self) -> io::Result<std::process::ExitStatus> {
         let _batch = self.batch_run();
-        let (mut child, _record) = crate::run::spawn_recorded(&mut self.command)?;
-        child.wait()
+        crate::run::RecordedCommand::recorded_status(&mut self.command)
     }
 
     /// Run the script through [`crate::run::run_checked`]: its output is
@@ -606,7 +601,7 @@ pub fn runs(name: &str) -> ToolProbe {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .recorded_status()
     {
         Ok(status) if status.success() => ToolProbe::Available,
         Ok(_) => ToolProbe::Unavailable,
@@ -652,7 +647,7 @@ pub fn tool_version(name: &str) -> io::Result<Option<String>> {
     let output = command(name)
         .arg(version_flag(name))
         .current_dir(crate::path_util::probe_dir())
-        .output()?;
+        .recorded_output()?;
     if output.status.success() {
         Ok(extract_version_line(
             &String::from_utf8_lossy(&output.stdout),
@@ -677,7 +672,7 @@ pub fn tool_runs_with_args(name: &str, args: &[&str]) -> bool {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .recorded_status()
         .map(|s| s.success())
         .unwrap_or(false)
 }
@@ -942,7 +937,7 @@ mod tests {
             "sh -c"
         };
         assert_eq!(command.shell(), expected);
-        let out = command.output().expect("spawn the host shell");
+        let out = command.recorded_output().expect("spawn the host shell");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hook-ran");
     }
@@ -962,7 +957,7 @@ mod tests {
         let out = shell_command_on(r#"echo "two words"& echo second"#, None, parent)
             .unwrap()
             .current_dir(dir.path())
-            .output()
+            .recorded_output()
             .expect("spawn cmd.exe");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
@@ -978,7 +973,7 @@ mod tests {
         let out = shell_command_on("ignored", Some(dir.path().as_os_str()), parent)
             .unwrap()
             .current_dir(dir.path())
-            .output()
+            .recorded_output()
             .expect("spawn the child-PATH sh");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "sh-ran");
     }
@@ -1008,7 +1003,7 @@ mod tests {
         let out = command
             .env("SCRIPT_PROBE", "probe-value")
             .current_dir(tmp.path())
-            .output()
+            .recorded_output()
             .expect("spawn cmd.exe");
         assert_eq!(out.status.code(), Some(3), "{out:?}");
         assert_eq!(
@@ -1056,14 +1051,14 @@ mod tests {
         )
         .unwrap()
         .current_dir(tmp.path())
-        .output()
+        .recorded_output()
         .unwrap();
         assert!(out.status.success(), "{out:?}");
         let script = format!("echo first\nmkdir \"{}\"", several.display());
         let out = shell_command_on(&script, None, Some(&system32))
             .unwrap()
             .current_dir(tmp.path())
-            .output()
+            .recorded_output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let mut names: Vec<String> = std::fs::read_dir(tmp.path())
@@ -1090,7 +1085,7 @@ mod tests {
         .unwrap()
         .env("TD_SET_PROBE", "set")
         .current_dir(tmp.path())
-        .output()
+        .recorded_output()
         .unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
@@ -1127,7 +1122,7 @@ mod tests {
             let out = shell_command_on(script, None, Some(&system32))
                 .unwrap()
                 .current_dir(tmp.path())
-                .output()
+                .recorded_output()
                 .unwrap();
             assert_eq!(settled_code_pages().0, before, "{script:?}: {out:?}");
             if before.is_some() {
@@ -1168,7 +1163,7 @@ mod tests {
                         )
                         .unwrap()
                         .current_dir(dir)
-                        .output()
+                        .recorded_output()
                         .unwrap()
                     })
                 })
@@ -1328,7 +1323,7 @@ mod tests {
         )
         .unwrap()
         .current_dir(std::env::current_dir().unwrap())
-        .output()
+        .recorded_output()
         .unwrap();
         panic!("the script was not interrupted: {out:?}");
     }
@@ -1354,7 +1349,7 @@ mod tests {
             let status = shell_command_on(script, None, Some(&system32))
                 .unwrap()
                 .current_dir(tmp.path())
-                .status()
+                .recorded_status()
                 .unwrap();
             assert_eq!(status.code(), Some(code), "{script:?}");
         }
@@ -1379,7 +1374,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut command = shell_command_on("echo first a%20b\n\n", None, Some(&system32)).unwrap();
         assert!(command.script_file.is_none());
-        let out = command.current_dir(tmp.path()).output().unwrap();
+        let out = command.current_dir(tmp.path()).recorded_output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim_end(),

@@ -39,6 +39,7 @@
 //!     Publishing, NO token fallback (a failed exchange fails the release loud).
 
 use crate::publisher_helpers::count_noun;
+use anodizer_core::run::RecordedCommand as _;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -836,7 +837,7 @@ pub(crate) fn run_npm_publish(
             registry,
             dist_tag
         )));
-        let out = match cmd.output() {
+        let out = match cmd.recorded_output() {
             Ok(o) => o,
             Err(e) => {
                 return Err(ControlFlow::Break(anyhow::Error::from(e).context(format!(
@@ -930,7 +931,7 @@ pub(crate) fn run_npm_unpublish(
         package, version, registry
     ));
     let out = cmd
-        .output()
+        .recorded_output()
         .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

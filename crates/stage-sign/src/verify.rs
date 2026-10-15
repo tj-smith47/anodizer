@@ -18,6 +18,7 @@
 //! verbose line naming exactly what was missing), with no silent pass and
 //! no spurious failure.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result};
@@ -466,7 +467,7 @@ pub(crate) fn derive_cosign_public_key(
     }
     command.env(crate::process::COSIGN_CONSENT_ENV, "true");
     let output = command
-        .output()
+        .recorded_output()
         .with_context(|| format!("sign verify: failed to spawn '{cmd} public-key'"))?;
     if !output.status.success() {
         // The child ran under the job env, which may hold a literal secret

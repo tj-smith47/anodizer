@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 
 use anodizer_core::artifact::ArtifactKind;
@@ -240,7 +241,7 @@ impl Stage for UpxStage {
                 }
                 cmd.args(&upx_cfg.args);
                 cmd.arg(artifact_path);
-                let output = cmd.output().with_context(|| {
+                let output = cmd.recorded_output().with_context(|| {
                     format!("upx: failed to spawn '{}' for {}", binary, artifact_str)
                 })?;
 

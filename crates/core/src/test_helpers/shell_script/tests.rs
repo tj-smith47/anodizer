@@ -11,7 +11,7 @@ fn run(script: &str, env: &[(&str, &str)]) -> std::process::Output {
     for (key, value) in env {
         command.env(key, value);
     }
-    command.output().expect("the shell starts")
+    command.recorded_output().expect("the shell starts")
 }
 
 #[test]

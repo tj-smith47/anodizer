@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -176,7 +177,7 @@ pub(crate) fn execute_appimage_job(
     if let Some(epoch) = job.sde_epoch {
         command.env("SOURCE_DATE_EPOCH", epoch.to_string());
     }
-    let output = command.output().with_context(|| {
+    let output = command.recorded_output().with_context(|| {
         format!(
             "appimage: failed to spawn 'linuxdeploy' for {} (is linuxdeploy on PATH?)",
             job.filename

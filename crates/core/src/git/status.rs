@@ -1,3 +1,4 @@
+use crate::run::RecordedCommand as _;
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -62,7 +63,7 @@ pub fn check_git_available() -> Result<()> {
     let output = crate::git::git_command()
         .arg("--version")
         .current_dir(crate::path_util::probe_dir())
-        .output();
+        .recorded_output();
     match output {
         Ok(o) if o.status.success() => Ok(()),
         _ => bail!("git is not installed or not in PATH. Install git and try again."),

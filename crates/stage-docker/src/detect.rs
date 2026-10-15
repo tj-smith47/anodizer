@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -111,8 +112,12 @@ pub(crate) fn docker_supports_provenance() -> bool {
         // Fall back to `docker build --help` for non-buildx installs.
         let output = Command::new("docker")
             .args(["buildx", "build", "--help"])
-            .output()
-            .or_else(|_| Command::new("docker").args(["build", "--help"]).output());
+            .recorded_output()
+            .or_else(|_| {
+                Command::new("docker")
+                    .args(["build", "--help"])
+                    .recorded_output()
+            });
 
         match output {
             Ok(o) => {
@@ -140,7 +145,7 @@ pub(crate) fn is_docker_daemon_available() -> bool {
             .arg("info")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .recorded_status()
             .map(|s| s.success())
             .unwrap_or(false)
     })
@@ -213,7 +218,7 @@ pub(crate) fn probe_buildx_version() -> BuildxVersionProbe {
     let output = Command::new("docker")
         .args(["buildx", "version"])
         .current_dir(anodizer_core::path_util::probe_dir())
-        .output();
+        .recorded_output();
     match output {
         Err(_) => BuildxVersionProbe::DockerMissing,
         Ok(o) if o.status.success() => BuildxVersionProbe::Available,
@@ -241,7 +246,9 @@ pub(crate) fn check_buildx_version(log: &StageLogger) {
 /// check ensures users know their setup may not work for multi-platform builds.
 pub(crate) fn check_buildx_driver(log: &StageLogger) {
     // Capability probe — no context env injection needed (reads driver info only).
-    let output = Command::new("docker").args(["buildx", "inspect"]).output();
+    let output = Command::new("docker")
+        .args(["buildx", "inspect"])
+        .recorded_output();
     match output {
         Ok(o) => {
             let stdout = String::from_utf8_lossy(&o.stdout);

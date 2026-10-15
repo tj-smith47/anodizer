@@ -1,4 +1,5 @@
 use super::*;
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
@@ -355,7 +356,7 @@ pub fn stage_and_commit_in(cwd: &Path, files: &[&str], message: &str) -> Result<
         .current_dir(cwd)
         .args(["diff", "--cached", "--quiet", "--"])
         .args(files)
-        .status()?;
+        .recorded_status()?;
     if diff.success() {
         return Ok(false);
     }
@@ -395,7 +396,7 @@ pub fn log_subjects_for_range(
             "--",
             rel_path,
         ])
-        .output()?;
+        .recorded_output()?;
     if !out.status.success() {
         // A range whose base doesn't exist yet (no prior tag, empty repo)
         // is a legitimate "no commits" outcome. Any other fatal (e.g. an
@@ -430,7 +431,7 @@ pub fn add_path_in(workspace_root: &std::path::Path, rel: &std::path::Path) -> R
         .arg(workspace_root)
         .arg("add")
         .arg(rel)
-        .output()
+        .recorded_output()
         .context("failed to invoke git add")?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
@@ -449,7 +450,9 @@ pub fn commit_in(workspace_root: &std::path::Path, message: &str, sign: bool) ->
         cmd.arg("-S");
     }
     cmd.arg("-m").arg(message);
-    let out = cmd.output().context("failed to invoke git commit")?;
+    let out = cmd
+        .recorded_output()
+        .context("failed to invoke git commit")?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
         let raw = format!("git commit failed: {}", stderr_raw.trim());
@@ -481,7 +484,7 @@ pub fn paths_changed_since_tag_in(cwd: &Path, tag: &str, paths: &[&str]) -> Resu
     let output = crate::git::git_command()
         .current_dir(cwd)
         .args(&arg_refs)
-        .output()?;
+        .recorded_output()?;
     if output.status.success() {
         Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
     } else {

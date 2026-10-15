@@ -14,6 +14,7 @@
 //! Operators can still run `git worktree prune` to reap the stale
 //! administrative entry after such a leak.
 
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
@@ -61,7 +62,7 @@ impl Worktree {
             .args(["worktree", "add", "--detach"])
             .arg(path)
             .arg(commit)
-            .output()
+            .recorded_output()
             .with_context(|| format!("spawn 'git worktree add' for {}", path.display()))?;
         if !out.status.success() {
             anyhow::bail!(
@@ -97,7 +98,7 @@ impl Drop for Worktree {
             .arg(&self.repo_root)
             .args(["worktree", "remove", "--force"])
             .arg(&self.path)
-            .output()
+            .recorded_output()
         {
             Ok(out) if out.status.success() => {}
             Ok(out) => {

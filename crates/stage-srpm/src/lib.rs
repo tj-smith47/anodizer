@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -344,7 +345,7 @@ impl Stage for SrpmStage {
 
         rpmbuild_cmd.arg(&spec_dest);
         let output = rpmbuild_cmd
-            .output()
+            .recorded_output()
             .with_context(|| "srpm: failed to spawn rpmbuild")?;
 
         // Route through the logger so stderr/stdout are passed through

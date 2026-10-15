@@ -3,6 +3,7 @@
 //! shell-style variable expansion. Lifted out of the SignStage monolith
 //! so the per-decision logic is independently reviewable.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::process::Stdio;
 
@@ -558,7 +559,7 @@ pub(crate) fn default_sign_cmd() -> String {
         .get_or_init(|| {
             if let Ok(output) = anodizer_core::git::git_command()
                 .args(["config", "gpg.program"])
-                .output()
+                .recorded_output()
             {
                 let cmd = String::from_utf8_lossy(&output.stdout).trim().to_string();
                 if !cmd.is_empty() {

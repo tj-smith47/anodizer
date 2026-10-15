@@ -24,6 +24,7 @@
 //! with a bare remote so the helper exercises the same code path it
 //! will hit in production.
 
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -246,7 +247,7 @@ fn git_succeeds(repo_path: &Path, args: &[&str]) -> Result<bool> {
     let status = anodizer_core::git::git_command()
         .args(args)
         .current_dir(repo_path)
-        .output()
+        .recorded_output()
         .with_context(|| {
             format!(
                 "git_revert: git {} in {}",
@@ -261,7 +262,7 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = anodizer_core::git::git_command()
         .args(args)
         .current_dir(repo_path)
-        .output()
+        .recorded_output()
         .with_context(|| {
             format!(
                 "git_revert: git {} in {}",
@@ -302,7 +303,7 @@ fn revert_commit_in(path: &Path, commit: &str) -> Result<()> {
     let status = anodizer_core::git::git_command()
         .args(["status", "--porcelain"])
         .current_dir(path)
-        .output()
+        .recorded_output()
         .with_context(|| format!("git_revert: git status in {}", path.display()))?;
     if !status.status.success() {
         anyhow::bail!(
@@ -328,7 +329,7 @@ fn revert_commit_in(path: &Path, commit: &str) -> Result<()> {
         .env("GIT_AUTHOR_EMAIL", &author_email)
         .env("GIT_COMMITTER_NAME", &author_name)
         .env("GIT_COMMITTER_EMAIL", &author_email)
-        .output()
+        .recorded_output()
         .with_context(|| format!("git_revert: git revert in {}", path.display()))?;
     if !output.status.success() {
         // Best effort: a conflicted revert leaves the clone mid-revert, and
@@ -336,7 +337,7 @@ fn revert_commit_in(path: &Path, commit: &str) -> Result<()> {
         let _ = anodizer_core::git::git_command()
             .args(["revert", "--abort"])
             .current_dir(path)
-            .output();
+            .recorded_output();
         anyhow::bail!(
             "git_revert: git revert {commit} failed in {} (exit {})\nstderr: {}",
             path.display(),

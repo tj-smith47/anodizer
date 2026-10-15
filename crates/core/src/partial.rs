@@ -3,6 +3,7 @@
 //! Partial-build target resolution — resolves which build targets
 //! to include when running in split mode.
 
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 
 use crate::EnvSource;
@@ -232,7 +233,7 @@ fn run_rustc_vv() -> Result<String> {
     // in a guaranteed-existing dir so host detection is cwd-independent.
     cmd.current_dir(crate::path_util::probe_dir());
     tracing::debug!(args = ?cmd.get_args(), "spawning rustc -vV for host/version detection");
-    let output = cmd.output().context("failed to run `rustc -vV`")?;
+    let output = cmd.recorded_output().context("failed to run `rustc -vV`")?;
 
     if !output.status.success() {
         anyhow::bail!(

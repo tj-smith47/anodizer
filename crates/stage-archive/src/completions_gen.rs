@@ -323,7 +323,7 @@ fn run_generate(
         "running {kind} generate command through {shell}: {cmd}"
     ));
     let output = command
-        .output()
+        .recorded_output()
         .with_context(|| format!("{kind}: spawn generate command `{cmd}` through {shell}"))?;
     if !output.status.success() {
         bail!(

@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -47,7 +48,7 @@ fn zig_available() -> bool {
                 .args(["-c", "import ziglang"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status()
+                .recorded_status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         })

@@ -5,6 +5,7 @@
 //! shared across backends (`relative_filter`, `should_preempt_scm_to_git`).
 //! The per-SCM compare-API fetchers live in sibling files.
 
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 
 use anodizer_core::git::{
@@ -92,7 +93,7 @@ fn git_log_args(
 fn run_git_log(args: &[String], range: &str) -> Result<Option<String>> {
     let out = anodizer_core::git::git_command()
         .args(args.iter().map(|s| s.as_str()))
-        .output()
+        .recorded_output()
         .with_context(|| "failed to invoke git log".to_string())?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

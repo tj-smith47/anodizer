@@ -12,6 +12,7 @@
 //! verify-release stage. Stage crates are allow-listed for direct subprocess
 //! spawn (see `.claude/rules/module-boundaries.md`).
 
+use anodizer_core::run::RecordedCommand as _;
 use std::process::Command;
 
 /// The Linux package type a smoke-test targets.
@@ -366,7 +367,7 @@ fn emulation_probe_failure(platform: &str, image: &str) -> Option<String> {
     let failure = match Command::new("docker")
         .args(build_emulation_probe_argv(platform, image))
         .current_dir(anodizer_core::path_util::probe_dir())
-        .output()
+        .recorded_output()
     {
         Ok(out) if out.status.success() => None,
         Ok(out) => Some(output_detail(&out)),
@@ -513,7 +514,7 @@ pub fn docker_available() -> bool {
     Command::new("docker")
         .arg("version")
         .current_dir(anodizer_core::path_util::probe_dir())
-        .output()
+        .recorded_output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -599,7 +600,7 @@ fn probe_mount_strategy(probe_image: &str) -> MountStrategy {
     let out = Command::new("docker")
         .args(&argv)
         .current_dir(&dir)
-        .output();
+        .recorded_output();
     let _ = std::fs::remove_file(&sentinel);
     match out {
         Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).contains(token) => {
@@ -642,7 +643,7 @@ fn run_smoke_bind(job: &SmokeJob) -> anyhow::Result<SmokeOutcome> {
     let argv = build_smoke_argv(job);
     let output = Command::new("docker")
         .args(&argv)
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("verify-release: spawning `docker run` failed: {e}"))?;
     if output.status.success() {
         Ok(SmokeOutcome::Passed)
@@ -659,7 +660,7 @@ fn run_smoke_bind(job: &SmokeJob) -> anyhow::Result<SmokeOutcome> {
 fn run_smoke_copy(job: &SmokeJob) -> anyhow::Result<SmokeOutcome> {
     let create = Command::new("docker")
         .args(build_copy_create_argv(job))
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("verify-release: spawning `docker create` failed: {e}"))?;
     if !create.status.success() {
         return Ok(SmokeOutcome::Failed {
@@ -678,7 +679,7 @@ fn run_smoke_copy(job: &SmokeJob) -> anyhow::Result<SmokeOutcome> {
     // Best-effort teardown regardless of how the run above resolved.
     let _ = Command::new("docker")
         .args(build_copy_rm_argv(&container_id))
-        .output();
+        .recorded_output();
 
     outcome
 }
@@ -688,7 +689,7 @@ fn run_smoke_copy(job: &SmokeJob) -> anyhow::Result<SmokeOutcome> {
 fn run_smoke_copy_inner(job: &SmokeJob, container_id: &str) -> anyhow::Result<SmokeOutcome> {
     let cp = Command::new("docker")
         .args(build_copy_cp_argv(job, container_id))
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("verify-release: spawning `docker cp` failed: {e}"))?;
     if !cp.status.success() {
         return Ok(SmokeOutcome::Failed {
@@ -697,7 +698,7 @@ fn run_smoke_copy_inner(job: &SmokeJob, container_id: &str) -> anyhow::Result<Sm
     }
     let start = Command::new("docker")
         .args(build_copy_start_argv(container_id))
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("verify-release: spawning `docker start` failed: {e}"))?;
     if start.status.success() {
         Ok(SmokeOutcome::Passed)

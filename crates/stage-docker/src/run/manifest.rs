@@ -1,4 +1,5 @@
 use super::*;
+use anodizer_core::run::RecordedCommand as _;
 
 /// Process one `docker_manifests[N]` entry: render templates, build/push the
 /// manifest (with retry), and register a `DockerManifest` artifact in
@@ -155,7 +156,7 @@ pub(crate) fn process_docker_manifest(
         for (key, value) in manifest_env_vars {
             rm_cmd.env(key, value);
         }
-        rm_cmd.output().ok();
+        rm_cmd.recorded_output().ok();
 
         // Manifest create/push with retry logic — registry operations can
         // fail transiently. Uses the manifest's retry config (same as docker

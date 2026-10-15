@@ -2,6 +2,7 @@
 //! the WiX compile/link invocation, dry-run logging, artifact creation, and
 //! the `before:` / `after:` hook execution.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -704,7 +705,7 @@ fn execute_msi_build(
     log.verbose(&format!("running {}", commands.primary.join(" ")));
     let output = anodizer_core::tool_detect::command(&commands.primary[0])
         .args(&commands.primary[1..])
-        .output()
+        .recorded_output()
         .with_context(|| {
             format!(
                 "msi: execute {} for crate {} target {:?}",
@@ -734,7 +735,7 @@ fn execute_msi_build(
         log.verbose(&format!("running {}", link_cmd.join(" ")));
         let output = anodizer_core::tool_detect::command(&link_cmd[0])
             .args(&link_cmd[1..])
-            .output()
+            .recorded_output()
             .with_context(|| {
                 format!(
                     "msi: execute {} for crate {} target {:?}",

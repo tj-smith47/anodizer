@@ -8,6 +8,7 @@
 //! already-absent tag succeeds. Reads that inform those decisions live in
 //! [`super::position`].
 
+use crate::run::RecordedCommand as _;
 use anyhow::Result;
 use std::path::Path;
 
@@ -164,7 +165,7 @@ pub fn delete_local_tag_in(cwd: &Path, tag: &str) -> Result<()> {
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["tag", "-d", tag])
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("failed to invoke git tag -d {tag}: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -193,7 +194,7 @@ pub fn delete_remote_tag_in(cwd: &Path, tag: &str) -> Result<()> {
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["push", "origin", &refspec])
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("failed to invoke git push origin {refspec}: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

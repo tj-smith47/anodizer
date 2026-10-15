@@ -4343,3 +4343,146 @@ fn a_published_crate_download_outlasts_the_api_request_limit() {
     .expect("the body is read while it moves, past the request limit");
     assert_eq!(bytes, vec![7u8; 5]);
 }
+
+/// The `cargo` stand-in for the exit probe: it starts a long wait in a
+/// process of its own, writes that process's pid to `wait.pid` and waits
+/// for it. Returns the argv the publish path runs.
+fn long_cargo_stand_in(dir: &std::path::Path) -> Vec<String> {
+    let pid_file = dir.join("wait.pid");
+    if cfg!(windows) {
+        let script = dir.join("cargo.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                "$p = Start-Process -FilePath ping -ArgumentList '-n','43','127.0.0.1' -NoNewWindow -PassThru\r\n\
+                 Set-Content -Path '{}' -Value $p.Id -Encoding ascii\r\n\
+                 $p.WaitForExit()\r\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        ["powershell", "-NoProfile", "-NonInteractive", "-File"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([script.display().to_string()])
+            .collect()
+    } else {
+        let script = dir.join("cargo");
+        std::fs::write(
+            &script,
+            format!("sleep 42 & echo $! > '{}'\nwait\n", pid_file.display()),
+        )
+        .unwrap();
+        vec!["sh".to_string(), script.display().to_string()]
+    }
+}
+
+/// Run by `a_cargo_publish_running_at_exit_is_ended_with_anodizer` in a
+/// process of its own: starts `cargo publish` through the publisher's
+/// retry path with the stand-in, then exits through `exit_ending_children`,
+/// as the `--timeout` watchdog does.
+#[test]
+#[ignore = "run by its outer test in a process of its own, since it exits"]
+fn cargo_publish_exit_probe() {
+    let dir = std::path::PathBuf::from(
+        std::env::var("ANODIZER_PUBLISH_PROBE_DIR").expect("the outer test sets the directory"),
+    );
+    let cmd = long_cargo_stand_in(&dir);
+    std::thread::spawn(move || {
+        let log = anodizer_core::log::StageLogger::new(
+            "publish-test",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        let _ = run_cargo_publish_with_retry(
+            &cmd,
+            "stand-in publish",
+            &log,
+            std::time::Duration::from_millis(1),
+            None,
+        );
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !dir.join("wait.pid").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stand-in did not start its wait"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    anodizer_core::run::exit_ending_children(124);
+}
+
+/// Whether `pid` still runs (a process that exited and waits only to be
+/// reaped does not).
+fn pid_runs(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        match stat {
+            Ok(stat) => stat
+                .rsplit(')')
+                .next()
+                .and_then(|after| after.split_whitespace().next())
+                .is_some_and(|state| state != "Z"),
+            Err(_) => std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()),
+        }
+    }
+}
+
+/// A `cargo publish` still running when anodizer exits (a `--timeout`, a
+/// signal) is ended with it, together with the processes it started.
+#[test]
+fn a_cargo_publish_running_at_exit_is_ended_with_anodizer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut probe = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cargo::tests::cargo_publish_exit_probe",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env("ANODIZER_PUBLISH_PROBE_DIR", dir.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = probe.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            probe.kill().ok();
+            panic!("the probe did not exit within 60s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(
+        status.code(),
+        Some(124),
+        "the probe exits through the helper"
+    );
+    let pid: u32 = std::fs::read_to_string(dir.path().join("wait.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while pid_runs(pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        !pid_runs(pid),
+        "the wait {pid} the cargo stand-in started outlived anodizer's exit"
+    );
+}

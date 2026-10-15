@@ -21,6 +21,7 @@
 //! The expected control values are read from the generated YAML this validator
 //! already schema-checked, so both layers share one source of truth.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -345,7 +346,7 @@ fn check_deb_control(path: &Path, expected: &ExpectedControl) -> Result<Vec<Sche
         .arg("Version")
         .arg("Architecture")
         .arg("Maintainer")
-        .output()
+        .recorded_output()
         .context("nfpm: run dpkg-deb -f")?;
 
     if !output.status.success() {
@@ -365,7 +366,7 @@ fn check_rpm_control(path: &Path, expected: &ExpectedControl) -> Result<Vec<Sche
     let output = Command::new("rpm")
         .arg("-qip")
         .arg(path)
-        .output()
+        .recorded_output()
         .context("nfpm: run rpm -qip")?;
 
     if !output.status.success() {

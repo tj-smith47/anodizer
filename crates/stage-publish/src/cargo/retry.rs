@@ -2,6 +2,7 @@
 //! network and sparse-index propagation failures.
 
 use super::*;
+use anodizer_core::run::RecordedCommand as _;
 
 /// Heuristic: does this cargo-publish stderr look like it failed because
 /// the sparse index hadn't caught up with a just-published dependency?
@@ -160,7 +161,7 @@ pub(crate) fn run_cargo_publish_with_retry(
         None,
         |_attempt| -> RetryStep<std::process::Output, PublishFailure> {
             let mut command = build_command();
-            let output = match command.output() {
+            let output = match command.recorded_output() {
                 Ok(o) => o,
                 Err(e) => {
                     return RetryStep::Fail(PublishFailure::Spawn(

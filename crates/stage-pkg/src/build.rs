@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::fs;
 use std::process::Command;
 
@@ -143,13 +144,12 @@ fn cpio_gzip_archive(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .spawn()
+        .recorded_spawn()
         .with_context(|| format!("execute cpio for {}", src_root.display()))?;
     {
         use std::io::Write as _;
         let mut stdin = child
-            .stdin
-            .take()
+            .take_stdin()
             .context("cpio stdin was not piped despite being requested")?;
         stdin
             .write_all(name_list.as_bytes())
@@ -319,7 +319,7 @@ pub fn build_flat_pkg_linux(
         .arg("0")
         .arg(&pkgroot)
         .arg(&bom_out)
-        .output()
+        .recorded_output()
         .with_context(|| format!("execute mkbom for {}", pkgroot.display()))?;
     log.check_output(output, "mkbom")?;
 
@@ -406,7 +406,7 @@ pub fn build_flat_pkg_linux(
         .arg("Distribution")
         .arg("base.pkg")
         .current_dir(&flatdir)
-        .output()
+        .recorded_output()
         .with_context(|| format!("execute xar for {}", pkg_abs.display()))?;
     log.check_output(output, "xar")?;
 

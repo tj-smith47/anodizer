@@ -1,5 +1,6 @@
 //! Source archive generation via `git archive`, with optional extra-files staging.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -167,7 +168,7 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
         commit,
     ));
     let output = cmd
-        .output()
+        .recorded_output()
         .context("source: failed to run 'git archive'")?;
 
     if !output.status.success() {
@@ -525,7 +526,7 @@ pub(crate) fn get_repo_root(cwd: &Path, log: &anodizer_core::log::StageLogger) -
     let output = anodizer_core::git::git_command()
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .recorded_output()
         .context("source: failed to run 'git rev-parse --show-toplevel'")?;
 
     if !output.status.success() {

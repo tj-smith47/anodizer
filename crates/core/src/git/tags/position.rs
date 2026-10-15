@@ -7,6 +7,7 @@
 //! Everything here is a read-only revision query; the write side lives in
 //! [`super::mutate`].
 
+use crate::run::RecordedCommand as _;
 use anyhow::Result;
 use std::path::Path;
 
@@ -76,7 +77,7 @@ pub fn tag_position_in(cwd: &Path, tag: &str) -> Result<TagPosition> {
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["merge-base", "--is-ancestor", &tag_sha, "HEAD"])
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("failed to invoke git merge-base --is-ancestor: {e}"))?;
     if out.status.success() {
         return Ok(TagPosition::AncestorOfHead);
@@ -103,7 +104,7 @@ pub(super) fn rev_parse_verify_in(cwd: &Path, rev: &str) -> Result<Option<String
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["rev-parse", "--verify", "--quiet", rev])
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("failed to invoke git rev-parse {rev}: {e}"))?;
     if !out.status.success() {
         return Ok(None);
@@ -148,7 +149,7 @@ pub fn head_is_at_tag(repo: &std::path::Path) -> Result<bool> {
         .arg("-C")
         .arg(repo)
         .args(["describe", "--tags", "--exact-match", "HEAD"])
-        .output()
+        .recorded_output()
         .map_err(|e| {
             anyhow::anyhow!("failed to invoke git describe --tags --exact-match HEAD: {e}")
         })?;
@@ -209,7 +210,7 @@ pub fn get_tags_at_sha_in(cwd: &Path, sha: &str) -> Result<Vec<String>> {
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["tag", "--points-at", sha])
-        .output()
+        .recorded_output()
         .map_err(|e| anyhow::anyhow!("failed to invoke git tag --points-at {sha}: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

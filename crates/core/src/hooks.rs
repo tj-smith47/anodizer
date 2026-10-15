@@ -2545,7 +2545,7 @@ mod tests {
                 .env("PATH", &child_path)
                 .env("ANODIZER_ERROR", payload)
                 .env("ARGV_OUT", &argv_out)
-                .status()
+                .recorded_status()
                 .expect("the example hook runs");
             assert!(status.success(), "error text {payload:?}");
             let argv = std::fs::read_to_string(&argv_out).expect("the probe ran");

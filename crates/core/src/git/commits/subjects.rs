@@ -1,3 +1,4 @@
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
@@ -76,7 +77,7 @@ pub fn changelog_regenerated_recorded_in(
             "--",
             changelog_rel_path,
         ])
-        .output()
+        .recorded_output()
         .context("failed to invoke git log for the changelog provenance marker")?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

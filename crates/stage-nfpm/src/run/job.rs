@@ -1,4 +1,5 @@
 use super::*;
+use anodizer_core::run::RecordedCommand as _;
 
 /// The Debian architecture variant a build stamps, or `None` when it stamps
 /// none.
@@ -284,7 +285,7 @@ pub(crate) fn execute_nfpm_jobs(
         }
         let thread_log = log.with_child_env(&cmd);
         thread_log.verbose(&thread_log.redact(&format!("running {}", job.cmd_args.join(" "))));
-        let output = cmd.output().with_context(|| {
+        let output = cmd.recorded_output().with_context(|| {
             format!(
                 "execute nfpm for format {} (crate {} target {:?})",
                 job.format, job.crate_name, job.target

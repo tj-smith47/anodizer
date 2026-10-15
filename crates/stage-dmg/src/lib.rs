@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -159,7 +160,7 @@ fn create_image(
         |_attempt| {
             let output = anodizer_core::tool_detect::command(&cmd_args[0])
                 .args(&cmd_args[1..])
-                .output()
+                .recorded_output()
                 .map_err(|e| ControlFlow::Break(CreateFailure::Spawn(e)))?;
             if hdiutil_resource_busy(&output) {
                 return Err(ControlFlow::Continue(CreateFailure::Busy(output)));
@@ -740,7 +741,7 @@ impl Stage for DmgStage {
                             let mount_path = format!("/Volumes/{vol_name}");
                             let detach = Command::new("hdiutil")
                                 .args(["detach", "-force", &mount_path])
-                                .output();
+                                .recorded_output();
                             if let Ok(out) = detach
                                 && out.status.success()
                             {
@@ -2882,7 +2883,7 @@ crates:
             let status = anodizer_core::tool_detect::command(&argv[0])
                 .args(&argv[1..])
                 .env("SOURCE_DATE_EPOCH", "1700000000")
-                .output()
+                .recorded_output()
                 .ok()?;
             status
                 .status

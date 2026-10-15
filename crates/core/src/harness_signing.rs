@@ -13,6 +13,7 @@
 //! doesn't fail the run; signature *verification* is the right gate
 //! and belongs downstream of the harness.
 
+use crate::run::RecordedCommand as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -200,7 +201,7 @@ fn gpg_on_path_is_msys() -> bool {
     *IS_MSYS.get_or_init(|| {
         std::process::Command::new("gpg")
             .arg("--version")
-            .output()
+            .recorded_output()
             .ok()
             .and_then(|out| {
                 String::from_utf8_lossy(&out.stdout)
@@ -216,7 +217,7 @@ fn provision_cosign(tmpdir: &Path) -> Result<String> {
     if Command::new("cosign")
         .arg("version")
         .current_dir(crate::path_util::probe_dir())
-        .output()
+        .recorded_output()
         .map(|o| !o.status.success())
         .unwrap_or(true)
     {
@@ -234,7 +235,7 @@ fn provision_cosign(tmpdir: &Path) -> Result<String> {
         .args(["generate-key-pair"])
         .current_dir(tmpdir)
         .env("COSIGN_PASSWORD", HARNESS_COSIGN_PASSWORD)
-        .output()
+        .recorded_output()
         .context("harness signing: spawn `cosign generate-key-pair`")?;
     if !output.status.success() {
         bail!(
@@ -286,7 +287,7 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
         // the run.
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .recorded_status()
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok {
@@ -317,7 +318,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     if Command::new("gpg")
         .arg("--version")
         .current_dir(crate::path_util::probe_dir())
-        .output()
+        .recorded_output()
         .map(|o| !o.status.success())
         .unwrap_or(true)
     {
@@ -360,7 +361,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     let _ = Command::new("gpgconf")
         .args(["--launch", "gpg-agent"])
         .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
-        .output();
+        .recorded_output();
 
     let creation_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(sde, 0)
         .ok_or_else(|| anyhow::anyhow!("harness signing: SDE {} out of range", sde))?;
@@ -374,7 +375,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
         .args(["--batch", "--gen-key"])
         .arg(path_for_subprocess_env(&batch_path))
         .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
-        .output()
+        .recorded_output()
         .context("harness signing: spawn `gpg --batch --gen-key`")?;
     if !gen_out.status.success() {
         bail!(
@@ -388,7 +389,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     let list_out = Command::new("gpg")
         .args(["--list-secret-keys", "--with-colons"])
         .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
-        .output()
+        .recorded_output()
         .context("harness signing: spawn `gpg --list-secret-keys`")?;
     if !list_out.status.success() {
         bail!(
@@ -409,7 +410,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     let export_out = Command::new("gpg")
         .args(["--batch", "--armor", "--export-secret-keys", &fingerprint])
         .env("GNUPGHOME", path_for_subprocess_env(&gnupg_home))
-        .output()
+        .recorded_output()
         .context("harness signing: spawn `gpg --export-secret-keys`")?;
     if !export_out.status.success() {
         bail!(

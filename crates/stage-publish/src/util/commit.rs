@@ -5,6 +5,7 @@
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::RetryPolicy;
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -298,7 +299,7 @@ pub(crate) fn commit_and_push_with_opts(
                 &format!("refs/remotes/origin/{}", branch_name),
             ])
             .current_dir(repo_path)
-            .output()
+            .recorded_output()
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -325,14 +326,14 @@ pub(crate) fn commit_and_push_with_opts(
         let remote_tree = anodizer_core::git::git_command()
             .args(["rev-parse", &format!("{}^{{tree}}", sha)])
             .current_dir(repo_path)
-            .output()
+            .recorded_output()
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
         let staged_tree = anodizer_core::git::git_command()
             .args(["write-tree"])
             .current_dir(repo_path)
-            .output()
+            .recorded_output()
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
@@ -348,7 +349,7 @@ pub(crate) fn commit_and_push_with_opts(
     let diff_output = anodizer_core::git::git_command()
         .args(["diff", "--cached", "--quiet"])
         .current_dir(repo_path)
-        .status();
+        .recorded_status();
     if let Ok(status) = diff_output
         && status.success()
     {
@@ -463,7 +464,7 @@ pub(crate) fn commit_and_push_with_opts(
     let head = anodizer_core::git::git_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(repo_path)
-        .output()
+        .recorded_output()
         .with_context(|| format!("{label}: git rev-parse HEAD after push"))?;
     if !head.status.success() {
         anyhow::bail!(

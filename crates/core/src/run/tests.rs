@@ -1171,15 +1171,12 @@ fn every_process_exit_ends_the_child_trees_first() {
         ),
     ];
     let call = cached_regex(r"\bprocess\s*::\s*exit\s*\(".to_string());
-    let import = cached_regex(
-        r"\buse\s+(?:::)?std\s*::\s*process\s*::\s*(?:exit\b|\{[^}]*\bexit\b)".to_string(),
-    );
     let name = cached_regex(r"\bfn\s+(\w+)".to_string());
     let mut offenders = Vec::new();
     let mut hits = vec![0usize; DIRECT_EXITS.len()];
     for source in production_corpus() {
         let path = source.path.display().to_string().replace('\\', "/");
-        if import.is_match(&source.text) {
+        if imports_process_exit(&source.text) {
             offenders.push(format!("{path}: use std::process::exit"));
         }
         for body in &source.bodies {
@@ -1213,4 +1210,409 @@ fn every_process_exit_ends_the_child_trees_first() {
             "{file}: fn {function} has no process::exit; remove the entry"
         );
     }
+}
+
+/// Whether `text` imports `std::process::exit`, or the `process` module
+/// under another name, in any `use` item: `use std::process::exit;`,
+/// `use std::{process::exit};`, `use std::{io, process::{exit}};`,
+/// `use std::process::{self, exit};`, `use std::process as p;`. Comment
+/// lines are skipped.
+fn imports_process_exit(text: &str) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let item = cached_regex(r"\buse\b[^;]*;");
+    let exit = cached_regex(
+        r"\bprocess\s*::\s*(?:exit\b|\{[^}]*\bexit\b)|\bprocess\s+as\s+\w|\bprocess\s*::\s*\{[^}]*\bself\s+as\b",
+    );
+    item.find_iter(&code)
+        .any(|found| exit.is_match(found.as_str()))
+}
+
+#[test]
+fn an_exit_import_is_found_in_every_spelling() {
+    for import in [
+        "use std::process::exit;",
+        "use ::std::process::exit as quit;",
+        "use std::{process::exit};",
+        "use std::{io, process::exit};",
+        "use std::{process::{exit}};",
+        "use std::{io::Write, process::{Command, exit}};",
+        "use std::process::{self, exit};",
+        "use std::process::{\n    Command,\n    exit,\n};",
+        "use std::process as p;",
+        "use std::process::{self as p, Command};",
+    ] {
+        assert!(imports_process_exit(import), "not found: {import}");
+    }
+    for import in [
+        "use std::process;",
+        "use std::process::{Command, ExitStatus};",
+        "use std::{io, process::Command};",
+        "use std::{process::{self, Command}, thread};",
+        "use crate::run::exit_ending_children;",
+        "use std::io::exit_code;",
+        "// use std::process::exit;",
+    ] {
+        assert!(!imports_process_exit(import), "reported: {import}");
+    }
+}
+
+/// The spawns in one function body that bypass the recorded path:
+/// `.output()`, `.spawn()` and `Command::output/status/spawn(` anywhere,
+/// and `.status()` at the start of a builder line, on a receiver named like
+/// a command (`cmd`, `command`, `rm_cmd`), or on a variable the body binds
+/// to a command or takes as `&mut Command`. A response's `resp.status()` is
+/// none of those. Comment lines are skipped.
+fn unrecorded_spawns(body: &str) -> Vec<String> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let code: String = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found: Vec<String> = cached_regex(
+        r"\.\s*(?:output|spawn)\s*\(\s*\)|\bCommand\s*::\s*(?:output|status|spawn)\s*\(",
+    )
+    .find_iter(&code)
+    .map(|m| m.as_str().to_string())
+    .collect();
+    found.extend(
+        cached_regex(r"(?m)^\s*\.\s*status\s*\(\s*\)")
+            .find_iter(&code)
+            .map(|m| m.as_str().trim().to_string()),
+    );
+    for captures in cached_regex(r"\b(\w+)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
+        let receiver = &captures[1];
+        let named_like_a_command = receiver.ends_with("cmd") || receiver.ends_with("command");
+        let bound_to_a_command = cached_regex(format!(
+            r"\blet\s+(?:mut\s+)?{receiver}\b[^=;]*=[^;]*\b(?:Command|command|command_in|command_for_env|git_command|git_command_in)\b|\b{receiver}\s*:\s*&\s*mut\s+(?:std\s*::\s*process\s*::\s*)?Command\b"
+        ))
+        .is_match(&code);
+        if named_like_a_command || bound_to_a_command {
+            found.push(format!("{receiver}.status()"));
+        }
+    }
+    found
+}
+
+#[test]
+fn an_unrecorded_spawn_is_found_in_every_spelling() {
+    for body in [
+        "fn a() { let o = Command::new(\"git\").arg(\"x\").output(); }",
+        "fn a() { let c = command(\"npm\")\n    .arg(\"x\")\n    .spawn()?; }",
+        "fn a() { git_command().args([\"a\"])\n    .status()?; }",
+        "fn a(cmd: &mut Command) { cmd.status() }",
+        "fn a() { let mut probe = tool_detect::command(\"x\"); probe.arg(\"y\"); probe.status() }",
+        "fn a(p: &mut std::process::Command) { p.status() }",
+        "fn a() { let mut rm_cmd = x(); rm_cmd.status().ok(); }",
+        "fn a() { std::process::Command::output(&mut c) }",
+        "fn a() { run(|cmd| cmd.output()) }",
+    ] {
+        assert!(!unrecorded_spawns(body).is_empty(), "not found: {body}");
+    }
+    for body in [
+        "fn a() { let resp = client.get(u).send()?; let s = resp.status(); }",
+        "fn a() { if !response.status().is_success() {} }",
+        "fn a() { cmd.recorded_output()?; c.recorded_status()?; c.recorded_spawn()?; }",
+        "fn a() { std::thread::Builder::new().spawn(move || {}); s.spawn(|| 1); }",
+        "fn a() { log.status(\"x\"); out.status.success(); }",
+        "fn a() {\n    // cmd.output()\n}",
+    ] {
+        assert!(unrecorded_spawns(body).is_empty(), "reported: {body}");
+    }
+}
+
+/// Every production `Command` that is run goes through
+/// `RecordedCommand` (`recorded_output`, `recorded_status`,
+/// `recorded_spawn`), `ShellCommand`'s recorded runners or a `run_*`
+/// helper, so an exit of anodizer ends every child it started. The entries
+/// below are the recorder and the code that runs after it has stopped every
+/// later spawn.
+#[test]
+fn every_production_spawn_is_recorded() {
+    use crate::test_helpers::test_sources::{cached_regex, production_corpus};
+    const RECORDERS: &[(&str, &str, &str)] = &[
+        (
+            "core/src/run/untimed.rs",
+            "spawn_recorded",
+            "the recorder: it spawns under the gate and records the child",
+        ),
+        (
+            "core/src/run/untimed.rs",
+            "process_table",
+            "reads the process table on a non-Linux Unix host after the exit path took the gate for good",
+        ),
+        (
+            "core/src/run/exec.rs",
+            "capture_inner",
+            "spawns a timed child under the gate and records its tree",
+        ),
+        (
+            "core/src/run/process_tree.rs",
+            "taskkill_tree",
+            "ends a child tree after the exit path took the gate for good",
+        ),
+    ];
+    // Code that is not part of the anodizer binary.
+    const OUTSIDE_THE_BINARY: &[(&str, &str)] = &[
+        (
+            "core/src/test_helpers/",
+            "test scaffolding behind the test-helpers feature",
+        ),
+        (
+            "xtask/src/",
+            "the repository's build helper, which has no --timeout or exit to end children at",
+        ),
+    ];
+    let name = cached_regex(r"\bfn\s+(\w+)");
+    let mut offenders = Vec::new();
+    let mut hits = vec![0usize; RECORDERS.len()];
+    let mut scanned = 0usize;
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        if OUTSIDE_THE_BINARY
+            .iter()
+            .any(|(dir, _)| path.contains(&format!("crates/{dir}")))
+        {
+            continue;
+        }
+        scanned += 1;
+        for item in &source.items {
+            for spawn in unrecorded_spawns(item) {
+                offenders.push(format!("{path}: static or const item: {spawn}"));
+            }
+        }
+        for body in &source.bodies {
+            let spawns = unrecorded_spawns(body);
+            if spawns.is_empty() {
+                continue;
+            }
+            let function = name
+                .captures(body)
+                .map_or("?", |c| c.get(1).map_or("?", |m| m.as_str()));
+            match RECORDERS
+                .iter()
+                .position(|(file, f, _)| path.ends_with(file) && *f == function)
+            {
+                Some(at) => hits[at] += 1,
+                None => offenders.push(format!("{path}: fn {function}: {}", spawns.join(", "))),
+            }
+        }
+    }
+    assert!(scanned > 100, "the scan read {scanned} sources");
+    assert!(
+        offenders.is_empty(),
+        "run these through anodizer_core::run::RecordedCommand or a run_* helper: {offenders:#?}"
+    );
+    for ((file, function, _), hits) in RECORDERS.iter().zip(&hits) {
+        assert!(
+            *hits > 0,
+            "{file}: fn {function} spawns nothing; remove the entry"
+        );
+    }
+}
+
+/// Whether `pid` is gone: no process, or one that has exited and waits only
+/// to be reaped.
+#[cfg(unix)]
+fn process_gone(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let after = &stat[stat.rfind(')').map_or(0, |at| at + 1)..];
+        return after.split_whitespace().next() == Some("Z");
+    }
+    // SAFETY: signal 0 only checks that the pid exists.
+    unsafe { libc::kill(pid as i32, 0) != 0 }
+}
+
+/// Wait up to `limit` for `pid` to be gone.
+#[cfg(unix)]
+fn wait_until_gone(pid: u32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if process_gone(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    process_gone(pid)
+}
+
+/// A recorded child that starts a 30 s `sleep` in the background and writes
+/// its pid; returns the child and the sleep's pid.
+#[cfg(unix)]
+fn child_with_a_background_sleep(dir: &std::path::Path) -> (super::untimed::RecordedChild, u32) {
+    use super::untimed::RecordedCommand as _;
+    let pid_file = dir.join("sleep.pid");
+    let child = sh(&format!(
+        "sleep 30 & echo $! > '{}'; wait",
+        pid_file.display()
+    ))
+    .recorded_spawn()
+    .expect("spawn sh");
+    let line = wait_for_line(&pid_file, Duration::from_secs(10)).expect("the sleep's pid");
+    (child, line.trim().parse().expect("a pid"))
+}
+
+#[test]
+#[cfg(unix)]
+fn an_untimed_child_leads_its_own_group_off_the_terminal_foreground() {
+    use super::untimed::RecordedCommand as _;
+    let mut child = sh("sleep 30").recorded_spawn().expect("spawn sh");
+    // SAFETY: `getpgid` and `getpgrp` read process attributes only.
+    let (group, own) = unsafe { (libc::getpgid(child.id() as i32), libc::getpgrp()) };
+    super::untimed::end_recorded(child.id());
+    child.wait().expect("wait");
+    if super::untimed::holds_terminal_foreground() {
+        assert_eq!(
+            group, own,
+            "a child stays in the terminal's foreground group"
+        );
+    } else {
+        assert_eq!(group, child.id() as i32, "a child leads a group of its own");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn ending_an_untimed_child_ends_the_processes_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, background) = child_with_a_background_sleep(dir.path());
+    super::untimed::end_recorded(child.id());
+    child.wait().expect("wait");
+    assert!(
+        wait_until_gone(background, Duration::from_secs(5)),
+        "the background process {background} outlived its ended parent"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn the_process_table_finds_the_processes_below_a_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, background) = child_with_a_background_sleep(dir.path());
+    let below = super::untimed::descendants(child.id());
+    super::untimed::end_recorded(child.id());
+    // SAFETY: a signal to a pid this test started.
+    unsafe {
+        libc::kill(background as i32, libc::SIGKILL);
+    }
+    child.wait().expect("wait");
+    assert!(below.contains(&background), "{background} not in {below:?}");
+    assert!(!below.contains(&child.id()));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_reaped_child_leaves_the_record_before_the_drain_window_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("sh.pid");
+    // The shell exits at once; the background process it leaves holds
+    // stdout, so the capture waits out the drain window after the shell is
+    // reaped.
+    let mut cmd = sh(&format!(
+        "echo $$ > '{}'; sleep 4 & exit 0",
+        pid_file.display()
+    ));
+    let capture = std::thread::spawn(move || {
+        let log = StageLogger::new("drain-record", Verbosity::Normal);
+        let started = Instant::now();
+        run_capture(&mut cmd, &log, "drain-record").expect("capture");
+        started.elapsed()
+    });
+    let shell: u32 = wait_for_line(&pid_file, Duration::from_secs(10))
+        .expect("the shell's pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    // SAFETY: signal 0 only checks that the pid exists; a reaped shell is
+    // gone, a zombie still answers.
+    let reaped = |pid: u32| unsafe { libc::kill(pid as i32, 0) != 0 };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !reaped(shell) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(reaped(shell), "the shell was not reaped within 3s");
+    let recorded_after_reap = super::untimed::recorded_pids().contains(&shell);
+    let elapsed = capture.join().expect("capture thread");
+    assert!(
+        elapsed >= Duration::from_secs(3),
+        "the capture returned after {elapsed:?}, before the drain window"
+    );
+    assert!(
+        !recorded_after_reap,
+        "the reaped shell {shell} was still recorded during the drain window"
+    );
+}
+
+/// Run by `an_untimed_child_reads_the_terminal_anodizer_holds` inside a
+/// terminal, where this process is the foreground group.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "run by its outer test under `script`, which gives it a terminal"]
+fn untimed_child_terminal_probe() {
+    use super::untimed::RecordedCommand as _;
+    let out = std::env::var("ANODIZER_TTY_PROBE_OUT").expect("the outer test sets the file");
+    assert!(
+        super::untimed::holds_terminal_foreground(),
+        "the probe runs in the terminal's foreground group"
+    );
+    let mut child = sh(&format!("read line </dev/tty && echo \"$line\" > '{out}'"))
+        .recorded_spawn()
+        .expect("spawn sh");
+    // SAFETY: `getpgid` and `getpgrp` read process attributes only.
+    let (group, own) = unsafe { (libc::getpgid(child.id() as i32), libc::getpgrp()) };
+    assert_eq!(group, own, "the child shares the foreground group");
+    assert!(child.wait().expect("wait").success());
+}
+
+/// A recorded child can read the terminal while anodizer is its foreground
+/// group: a child in a group of its own would be stopped by `SIGTTIN`.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_untimed_child_reads_the_terminal_anodizer_holds() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("line");
+    let exe = std::env::current_exe().unwrap();
+    let probe = format!(
+        "'{}' --exact run::tests::untimed_child_terminal_probe --ignored --test-threads=1",
+        exe.display()
+    );
+    let mut script = Command::new("script")
+        .args(["-qec", &probe, "/dev/null"])
+        .env("ANODIZER_TTY_PROBE_OUT", &out)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("util-linux `script` gives the probe a terminal");
+    let mut input = script.stdin.take().unwrap();
+    input.write_all(b"from-the-terminal\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = script.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            script.kill().ok();
+            panic!("the probe did not finish in 30s: a child outside the foreground group stops");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(input);
+    let output = script.wait_with_output().unwrap();
+    assert!(
+        status.success(),
+        "probe failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap().trim(),
+        "from-the-terminal"
+    );
 }

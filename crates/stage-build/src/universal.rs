@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::process::Command;
 
@@ -268,7 +269,7 @@ pub(crate) fn build_universal_binary(
                 &arm64_path.to_string_lossy(),
                 &x86_64_path.to_string_lossy(),
             ])
-            .output()
+            .recorded_output()
             .with_context(|| format!("failed to spawn lipo for {crate_name}"))?;
 
         if !output.status.success() {

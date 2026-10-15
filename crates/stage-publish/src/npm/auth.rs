@@ -1,6 +1,7 @@
 //! NPM publish auth and registry probes: token/OIDC credential resolution,
 //! the per-package auth decision, and package/version/dist-tag existence probes.
 
+use anodizer_core::run::RecordedCommand as _;
 use std::path::Path;
 
 use anodizer_core::config::{NpmAuthMode, NpmConfig};
@@ -37,7 +38,7 @@ pub(crate) fn version_already_published(
         .arg("version")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let out = match cmd.output() {
+    let out = match cmd.recorded_output() {
         Ok(o) => o,
         Err(e) => {
             log.warn(&format!(

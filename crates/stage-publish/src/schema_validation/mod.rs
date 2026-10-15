@@ -20,6 +20,7 @@
 //! publisher, the offending field, and what the schema expected.
 
 use crate::publisher_helpers::count_noun;
+use anodizer_core::run::RecordedCommand as _;
 use std::ffi::OsString;
 use std::fmt;
 
@@ -263,7 +264,7 @@ where
 
     let output = anodizer_core::tool_detect::command(tool)
         .args(&args)
-        .output()
+        .recorded_output()
         .with_context(|| format!("{publisher}: run {tool}"))?;
     if output.status.success() {
         return Ok(Vec::new());

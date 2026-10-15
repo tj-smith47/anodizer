@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -556,7 +557,7 @@ impl Stage for PkgStage {
 
                                 let output = anodizer_core::tool_detect::command(&cmd_args[0])
                                     .args(&cmd_args[1..])
-                                    .output()
+                                    .recorded_output()
                                     .with_context(|| {
                                         format!(
                                             "execute pkgbuild for crate {} target {:?}",

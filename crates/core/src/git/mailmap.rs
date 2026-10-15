@@ -12,6 +12,7 @@
 //! leaves the identity unchanged (the helper returns `None`), so callers treat
 //! the absence of a mailmap as a no-op.
 
+use crate::run::RecordedCommand as _;
 use std::path::Path;
 
 /// Canonicalize an author identity to its `.mailmap` email in `cwd`'s repo.
@@ -35,12 +36,12 @@ pub fn canonical_author_email_in(cwd: &Path, name: &str, email: &str) -> Option<
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .recorded_spawn()
         .ok()?;
 
     {
         use std::io::Write as _;
-        let mut stdin = child.stdin.take()?;
+        let mut stdin = child.take_stdin()?;
         writeln!(stdin, "{name} <{email}>").ok()?;
     }
 

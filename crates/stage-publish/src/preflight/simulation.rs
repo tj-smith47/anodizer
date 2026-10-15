@@ -2,6 +2,7 @@ use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::preflight::{PreflightReport, PublisherState};
 use anodizer_core::retry::RetryPolicy;
+use anodizer_core::run::RecordedCommand as _;
 use anyhow::Result;
 
 use super::*;
@@ -398,16 +399,16 @@ pub(super) fn run_cargo_dry_run_with_binary(
     crates: &[String],
     log: &StageLogger,
 ) -> DryRunOutcome {
-    run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| cmd.output())
+    run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| cmd.recorded_output())
 }
 
 /// Sibling of [`run_cargo_dry_run_with_binary`] taking the spawn as an
 /// argument: `spawn` builds the
-/// `cargo publish --dry-run` output. Production passes `|cmd| cmd.output()`;
+/// `cargo publish --dry-run` output. Production passes `|cmd| cmd.recorded_output()`;
 /// tests that install a `FakeToolDir` stub and exec it immediately inject
 /// `output_retrying_etxtbsy` so the write-then-exec `ETXTBSY` race a sibling
 /// test thread's `fork` window opens does not flake the real spawn+classify
-/// path. Production never writes-then-execs `cargo`, so its raw `.output()`
+/// path. Production never writes-then-execs `cargo`, so its `.recorded_output()`
 /// cannot hit that race.
 pub(super) fn run_cargo_dry_run_spawning(
     cargo_binary: &std::path::Path,

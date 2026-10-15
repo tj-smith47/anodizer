@@ -23,8 +23,9 @@ use std::sync::{Mutex, OnceLock};
 /// around the real tool, or a relay that double-forks) would keep those pipes
 /// open after the parent died, so the reader threads never hit EOF and the run
 /// would hang until the grandchild exited on its own. Killing the process group
-/// closes every inherited pipe at once. Applied ONLY on the timeout path so the
-/// untimed `Command` setup is byte-for-byte unchanged.
+/// closes every inherited pipe at once. A child run with no timeout is placed
+/// by `untimed::spawn_recorded`, which keeps it in anodizer's group while
+/// anodizer holds the terminal foreground.
 #[cfg(unix)]
 pub(super) fn set_own_process_group(cmd: &mut Command) {
     use std::os::unix::process::CommandExt as _;
@@ -118,7 +119,7 @@ impl ChildTree {
 /// absolute System32 path so a sanitized PATH can't strip the tool. NOT
 /// signal-safe (spawns a subprocess); only a normal watcher thread calls it.
 #[cfg(windows)]
-fn taskkill_tree(pid: i32) {
+pub(super) fn taskkill_tree(pid: i32) {
     let taskkill = std::env::var_os("SystemRoot")
         .map(|root| {
             std::path::Path::new(&root)
@@ -367,66 +368,6 @@ pub(super) fn spawn_gate() -> std::sync::MutexGuard<'static, ()> {
     ENDING.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Children run with no timeout, by pid. They stay in anodizer's own process
-/// group, so a terminal's Ctrl+C reaches them directly and a tool that reads
-/// the terminal is not stopped as a background job; only the child itself is
-/// known, and [`end_children_and_restore_console`] ends it (with its
-/// descendants on Windows, through `taskkill /T`) as anodizer exits. Kept
-/// apart from [`LIVE_CHILD_TREES`], which only the termination watcher and
-/// the timeout path read.
-static UNTIMED_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-fn untimed_children() -> std::sync::MutexGuard<'static, Vec<u32>> {
-    UNTIMED_CHILDREN.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// A child run with no timeout, recorded in [`UNTIMED_CHILDREN`] until it is
-/// dropped after the child has been waited for.
-pub(crate) struct UntimedChild(u32);
-
-impl UntimedChild {
-    pub(super) fn register(pid: u32) -> Self {
-        untimed_children().push(pid);
-        UntimedChild(pid)
-    }
-}
-
-/// Spawn `cmd` with no timeout and record the child until the returned
-/// record is dropped, which the caller does after waiting for the child.
-pub(crate) fn spawn_recorded(cmd: &mut Command) -> std::io::Result<(Child, UntimedChild)> {
-    let _gate = spawn_gate();
-    let child = cmd.spawn()?;
-    let record = UntimedChild::register(child.id());
-    Ok((child, record))
-}
-
-impl Drop for UntimedChild {
-    fn drop(&mut self) {
-        let mut children = untimed_children();
-        if let Some(at) = children.iter().position(|pid| *pid == self.0) {
-            children.swap_remove(at);
-        }
-    }
-}
-
-/// End every child run with no timeout: `SIGTERM` to the child on Unix,
-/// `taskkill /T /F` on its tree on Windows.
-fn end_untimed_children() {
-    let pids = untimed_children().clone();
-    for pid in pids {
-        #[cfg(unix)]
-        // SAFETY: `kill(2)` has no memory effects; the pid is recorded from
-        // its spawn until its child has been waited for.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
-        #[cfg(windows)]
-        taskkill_tree(pid as i32);
-        #[cfg(not(any(unix, windows)))]
-        let _ = pid;
-    }
-}
-
 /// Reap every registered child subtree. Run by the watcher thread (NOT a signal
 /// handler), so locking the registry and issuing the kills is safe. Returns the
 /// number of trees reaped. Unix uses `SIGTERM` (a well-behaved child cleans up
@@ -459,7 +400,7 @@ pub fn end_children_and_restore_console() {
     std::mem::forget(spawn_gate());
     crate::tool_detect::lock_batch_files_for_exit();
     terminate_all_child_trees();
-    end_untimed_children();
+    super::untimed::end_untimed_children();
     crate::tool_detect::restore_console_code_pages();
 }
 
@@ -473,10 +414,12 @@ pub fn exit_ending_children(code: i32) -> ! {
 }
 
 /// Install a one-shot handler so an EXTERNAL SIGTERM/SIGINT (a GitHub Actions
-/// job cancel, a runner job-timeout, an operator `Ctrl-C`) propagates to every
-/// group-isolated child subtree before anodizer exits — instead of orphaning a
-/// hung snapcraft/docker subtree that then holds the CI runner open long after
-/// anodizer is gone.
+/// job cancel, a runner job-timeout, an operator `Ctrl-C`) ends every running
+/// child and the processes it started before anodizer exits, timed or not.
+/// Without it a hung snapcraft or docker subtree would hold the CI runner
+/// open long after anodizer is gone. Each child gets `SIGTERM`, whichever
+/// signal reached anodizer: a background process a non-interactive shell
+/// starts ignores `SIGINT`.
 ///
 /// Idempotent and infallible from the caller's view: call once, early, before
 /// the pipeline runs. A second call (or a platform without the primitive) is a
@@ -488,7 +431,7 @@ pub fn exit_ending_children(code: i32) -> ! {
 /// Unix uses the classic **self-pipe**: the installed `sigaction` handler does
 /// nothing but `write(2)` a single byte to a pipe — the one syscall guaranteed
 /// async-signal-safe — and a normal watcher thread blocked on `read(2)` does
-/// the actual work (lock the registry, group-`SIGTERM` each child tree, then
+/// the actual work (lock the registries, `SIGTERM` each child tree, then
 /// reset the signal to its default disposition and re-raise so anodizer dies
 /// WITH the right signal exit code, AFTER its children got the signal). The
 /// handler never locks, allocates, or logs.

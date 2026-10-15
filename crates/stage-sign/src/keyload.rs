@@ -14,6 +14,7 @@
 //! rule (which would false-fail an unencrypted production key).
 
 use anodizer_core::log::StageLogger;
+use anodizer_core::run::RecordedCommand as _;
 use anodizer_core::{EnvSource, ProcessEnvSource};
 use std::process::Command;
 
@@ -128,7 +129,7 @@ pub fn verify_cosign_key_loads_with_env(
         command.env(COSIGN_PASSWORD_ENV, password);
     }
 
-    let output = match command.output() {
+    let output = match command.recorded_output() {
         Ok(o) => o,
         Err(e) => {
             return CosignKeyLoad::Failed(format!(

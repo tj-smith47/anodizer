@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -319,7 +320,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
         )));
 
         let output = command
-            .output()
+            .recorded_output()
             .with_context(|| format!("sbom[{}]: failed to run '{}'", id, cmd))?;
 
         if !output.status.success() {

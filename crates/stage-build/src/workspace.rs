@@ -1,3 +1,4 @@
+use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -238,7 +239,7 @@ pub(crate) fn ensure_targets_installed(
             .current_dir(dir)
             .envs(&prep.env);
         let child_log = log.with_child_env(&command);
-        let output = command.output();
+        let output = command.recorded_output();
         match output {
             Ok(o) if o.status.success() => {
                 log.verbose(&format!(

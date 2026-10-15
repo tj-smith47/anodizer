@@ -1,3 +1,4 @@
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,7 +52,7 @@ pub fn gh_api_get_with_binary_with_env(
     let output = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .recorded_output()
         .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
@@ -81,7 +82,7 @@ pub fn gh_api_delete_with_binary(
     let output = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .recorded_output()
         .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
@@ -327,7 +328,7 @@ pub fn gh_api_get_paginated_with_binary(
     let output = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output()
+        .recorded_output()
         .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
 
     if !output.status.success() {
@@ -447,7 +448,7 @@ fn gh_is_available(gh_binary: &Path) -> bool {
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .recorded_status()
         .is_ok()
 }
 

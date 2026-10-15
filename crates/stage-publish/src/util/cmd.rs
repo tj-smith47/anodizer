@@ -10,6 +10,7 @@
 use anodizer_core::git::git_command_in;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{RetryLog, RetryPolicy, is_retriable, retry_sync_deadline};
+use anodizer_core::run::RecordedCommand as _;
 use anodizer_core::run::run_capture_timeout;
 use anyhow::{Context as _, Result};
 use std::ops::ControlFlow;
@@ -48,7 +49,7 @@ pub(crate) fn run_git_in_envs(
         cmd.env(k, v);
     }
     let output = cmd
-        .output()
+        .recorded_output()
         .with_context(|| format!("{label}: failed to run git {}", args.join(" ")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -139,10 +140,13 @@ pub(crate) fn run_git_in_redacted(
     label: &str,
     secret: Option<&str>,
 ) -> Result<()> {
-    let output = git_command_in(dir).args(args).output().with_context(|| {
-        let joined = redact_str(&args.join(" "), secret);
-        format!("{label}: failed to run git {joined}")
-    })?;
+    let output = git_command_in(dir)
+        .args(args)
+        .recorded_output()
+        .with_context(|| {
+            let joined = redact_str(&args.join(" "), secret);
+            format!("{label}: failed to run git {joined}")
+        })?;
     if !output.status.success() {
         let output = redact_output_token(output, secret);
         let stderr = String::from_utf8_lossy(&output.stderr);

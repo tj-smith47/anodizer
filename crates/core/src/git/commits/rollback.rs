@@ -1,4 +1,5 @@
 use super::*;
+use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 use std::process::Command;
@@ -60,7 +61,7 @@ pub(super) fn read_git_identity(cwd: &Path) -> (Option<String>, Option<String>) 
         let out = crate::git::git_command()
             .current_dir(cwd)
             .args(["config", "--get", key])
-            .output()
+            .recorded_output()
             .ok()?;
         if !out.status.success() {
             return None;
@@ -126,7 +127,7 @@ pub fn revert_commit_in(
     let status = crate::git::git_command()
         .args(["status", "--porcelain", "--untracked-files=no"])
         .current_dir(cwd)
-        .output()
+        .recorded_output()
         .with_context(|| format!("revert_commit_in: git status in {}", cwd.display()))?;
     if !status.status.success() {
         let stderr_raw = String::from_utf8_lossy(&status.stderr);
@@ -147,7 +148,7 @@ pub fn revert_commit_in(
         .args(["revert", "--no-edit", sha]);
     identity.apply_to(&mut revert_cmd);
     let out = revert_cmd
-        .output()
+        .recorded_output()
         .with_context(|| format!("revert_commit_in: git revert in {}", cwd.display()))?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
@@ -156,7 +157,7 @@ pub fn revert_commit_in(
         let _ = crate::git::git_command()
             .current_dir(cwd)
             .args(["revert", "--abort"])
-            .output();
+            .recorded_output();
         let raw = format!(
             "git revert {sha} hit conflicts and was aborted (working tree restored). \
              The bump commit overlaps with later changes — resolve manually, \
@@ -171,7 +172,7 @@ pub fn revert_commit_in(
             .current_dir(cwd)
             .args(["commit", "--amend", "-m", msg]);
         identity.apply_to(&mut amend_cmd);
-        let out = amend_cmd.output().with_context(|| {
+        let out = amend_cmd.recorded_output().with_context(|| {
             format!("revert_commit_in: git commit --amend in {}", cwd.display())
         })?;
         if !out.status.success() {
@@ -202,7 +203,7 @@ pub fn push_branch_in(cwd: &Path, branch: &str) -> Result<()> {
     let out = crate::git::git_command()
         .current_dir(cwd)
         .args(["push", "origin", &refspec])
-        .output()
+        .recorded_output()
         .with_context(|| format!("push_branch_in: git push origin {refspec}"))?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);

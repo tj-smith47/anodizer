@@ -11,6 +11,7 @@
 //! public-key derivation), `expected` (the signature assets a config
 //! promises) and `tuf_cache` (the keyless cosign host lock).
 
+use anodizer_core::run::RecordedCommand as _;
 use std::io::Write;
 use std::process::Stdio;
 
@@ -581,7 +582,7 @@ impl Stage for DockerSignStage {
                     }
 
                     let log = &log.with_child_env(&command);
-                    let mut child = command.spawn().with_context(|| {
+                    let mut child = command.recorded_spawn().with_context(|| {
                         log.redact(&format!(
                             "sign: failed to spawn '{}' for docker image {}",
                             cmd, image_str
@@ -589,7 +590,7 @@ impl Stage for DockerSignStage {
                     })?;
 
                     if let Some(data) = stdin_data {
-                        if let Some(mut child_stdin) = child.stdin.take() {
+                        if let Some(mut child_stdin) = child.take_stdin() {
                             child_stdin.write_all(&data).with_context(|| {
                                 log.redact(&format!(
                                     "sign: failed to write stdin for docker image {}",
