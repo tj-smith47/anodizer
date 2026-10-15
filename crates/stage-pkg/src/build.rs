@@ -146,14 +146,21 @@ fn cpio_gzip_archive(
         .stderr(std::process::Stdio::piped())
         .recorded_spawn()
         .with_context(|| format!("execute cpio for {}", src_root.display()))?;
-    {
-        use std::io::Write as _;
-        let mut stdin = child
-            .take_stdin()
-            .context("cpio stdin was not piped despite being requested")?;
-        stdin
-            .write_all(name_list.as_bytes())
-            .with_context(|| format!("write cpio name list for {}", src_root.display()))?;
+    let written = match child.take_stdin() {
+        Some(mut stdin) => {
+            use std::io::Write as _;
+            stdin
+                .write_all(name_list.as_bytes())
+                .with_context(|| format!("write cpio name list for {}", src_root.display()))
+        }
+        None => Err(anyhow::anyhow!(
+            "cpio stdin was not piped despite being requested"
+        )),
+    };
+    if let Err(e) = written {
+        // cpio may still be running after it stopped reading its stdin.
+        let _ = child.end();
+        return Err(e);
     }
     let output = child
         .wait_with_output()

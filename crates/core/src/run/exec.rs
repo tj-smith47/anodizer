@@ -525,7 +525,9 @@ fn capture_inner(
     let reaped = {
         let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
         let reaped = guard.wait();
-        drop(untimed.take());
+        if let Some(record) = untimed.as_mut() {
+            record.reaped();
+        }
         reaped
     };
 
@@ -745,9 +747,12 @@ fn spawn_writer(
 /// window ran out with a thread still blocked, which happens only when a
 /// process the child started still holds the pipes.
 ///
-/// The child's record (`untimed`, for a child run with no timeout) is
-/// dropped as soon as `try_wait` reaps it, under the same lock, so an exit
-/// during the window never signals a pid the system has handed on.
+/// The child's record (`untimed`, for a child run with no timeout) is told
+/// of the reap as soon as `try_wait` makes it, under the same lock: a record
+/// kept by pid is withdrawn then, so an exit during the window never signals
+/// a pid the system has handed on, and a record kept by process group stays
+/// until `capture_inner` returns, so an exit during the window still ends
+/// what the child left running.
 fn await_readers(
     child: &Mutex<Child>,
     untimed: &mut Option<UntimedChild>,
@@ -773,7 +778,9 @@ fn await_readers(
             None => {
                 let mut guard = child.lock().unwrap_or_else(|p| p.into_inner());
                 if guard.try_wait()?.is_some() {
-                    *untimed = None;
+                    if let Some(record) = untimed.as_mut() {
+                        record.reaped();
+                    }
                     cut_off_at = Some(Instant::now() + drain_window);
                 }
             }

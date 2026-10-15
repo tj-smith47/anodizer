@@ -402,9 +402,9 @@ crates:
     (tmp, started, late)
 }
 
-/// Start `anodizer <args>` in `dir` with its output discarded. Spawned
-/// rather than run with `output()`: a hook left running would hold the
-/// inherited pipes open and make `output()` wait for it.
+/// Start `anodizer <args>` in `dir` with its output discarded. Spawned and
+/// polled: with `output()`, a hook left running would hold the inherited
+/// pipes open and make it wait.
 fn start_anodizer(dir: &Path, args: &[&str]) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_anodizer"))
         .args(args)
@@ -543,6 +543,58 @@ fn sigint_ends_the_running_hook_and_what_it_started() {
         !still_running(&pattern),
         "the hook's `{wait}` kept running after SIGINT"
     );
+}
+
+/// A process a hook leaves running in the background, holding the hook's
+/// output, is ended by a `--timeout` that expires after the hook's shell has
+/// exited, while anodizer still reads the hook's pipes. With anodizer in the
+/// foreground of a terminal the hook shares anodizer's process group, and
+/// that process keeps running: the limit `general/hooks.md` states.
+#[test]
+#[cfg(unix)]
+fn a_timeout_after_the_hook_exits_ends_what_the_hook_left_running() {
+    let (wait, pattern) = unique_wait(44);
+    let (tmp, started, late) = project_with_a_long_hook(&format!("{wait} &"));
+    let mut child = start_anodizer(tmp.path(), &["release", "--timeout", "3s"]);
+    let status = wait_for_exit(&mut child);
+    assert_eq!(status.code(), Some(124), "expected the timeout's exit 124");
+    assert!(
+        started.exists() && late.exists(),
+        "the hook did not run to its end"
+    );
+    if holds_terminal_foreground() {
+        let left = still_running_now(&pattern);
+        let _ = Command::new("pkill").args(["-f", &pattern]).status();
+        assert!(
+            left,
+            "under a terminal's foreground the hook's `{wait}` is documented to outlive the timeout"
+        );
+    } else {
+        assert!(
+            !still_running(&pattern),
+            "the `{wait}` the hook left running outlived the timeout"
+        );
+    }
+}
+
+/// Whether this test's process group is the foreground job of its
+/// controlling terminal, which the anodizer it starts inherits.
+#[cfg(unix)]
+fn holds_terminal_foreground() -> bool {
+    let out = Command::new("ps")
+        .args([
+            "-o",
+            "pgid=",
+            "-o",
+            "tpgid=",
+            "-p",
+            &std::process::id().to_string(),
+        ])
+        .output()
+        .expect("ps runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    matches!(fields.as_slice(), [pgid, tpgid] if pgid == tpgid)
 }
 
 /// Whether a process matching `pattern` runs right now.

@@ -2,13 +2,20 @@
 //! goes through ([`RecordedCommand`]), the record of each child while it
 //! runs, and how those children are ended as anodizer exits.
 //!
-//! A child is recorded from its spawn until it has been waited for, so a
-//! `--timeout` exit, a termination signal or any other exit of the anodizer
-//! binary ([`super::exit_ending_children`]) ends it together with the
-//! processes it started.
+//! A child is recorded from its spawn, so a `--timeout` exit, a termination
+//! signal or any other exit of the anodizer binary
+//! ([`super::exit_ending_children`]) ends it together with the processes it
+//! started. On Unix a child leading a process group of its own stays
+//! recorded until its owner is done with it, even after a wait reaped it:
+//! the system does not hand the group's id to another process while any
+//! process of the group lives, so a process the child left running is still
+//! ended through the group. A child in anodizer's group, and every child on
+//! Windows, is ended through its pid, which the system may hand on once the
+//! child is reaped, so its record goes at the reap.
 
 use std::io;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::process_tree::spawn_gate;
@@ -41,7 +48,9 @@ pub trait RecordedCommand {
     fn recorded_status(&mut self) -> io::Result<ExitStatus>;
 
     /// Start the command, as [`Command::spawn`]. The child stays recorded
-    /// until [`RecordedChild`] has waited for it.
+    /// while it runs, also when the [`RecordedChild`] is dropped without a
+    /// wait: like a dropped [`Child`], that leaves the process running, and
+    /// an exit of anodizer still ends it.
     fn recorded_spawn(&mut self) -> io::Result<RecordedChild>;
 }
 
@@ -60,53 +69,119 @@ impl RecordedCommand for Command {
     fn recorded_spawn(&mut self) -> io::Result<RecordedChild> {
         let (child, record) = spawn_recorded(self)?;
         Ok(RecordedChild {
-            child,
+            pid: child.id(),
+            child: Some(child),
             record: Some(record),
         })
     }
 }
 
-/// A child started by [`RecordedCommand::recorded_spawn`]. Its record is
-/// removed the moment a wait reaps it, so a pid the system hands to another
-/// process afterwards is never signalled.
+/// A child started by [`RecordedCommand::recorded_spawn`].
+///
+/// A wait that reaps the child withdraws a record kept by pid at once, so a
+/// pid the system hands to another process afterwards is never signalled. A
+/// record kept by process group stays until the `RecordedChild` is dropped.
+/// Dropped before any wait, the child keeps running and keeps its record
+/// until it exits; [`RecordedChild::end`] ends it instead.
 #[derive(Debug)]
 pub struct RecordedChild {
-    child: Child,
+    pid: u32,
+    /// `None` only inside [`RecordedChild::wait_with_output`], which takes it.
+    child: Option<Child>,
+    /// `None` only once [`Drop`] has handed it to the children left running.
     record: Option<UntimedChild>,
 }
 
 impl RecordedChild {
     /// The child's pid.
     pub fn id(&self) -> u32 {
-        self.child.id()
+        self.pid
     }
 
     /// Take the write end of the child's stdin, when it was set to
     /// `Stdio::piped()`. Dropping it closes the child's stdin.
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
-        self.child.stdin.take()
+        self.child.as_mut()?.stdin.take()
     }
 
     /// Wait for the child to exit, as [`Child::wait`].
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.child.wait();
-        self.record = None;
+        let status = match self.child.as_mut() {
+            Some(child) => child.wait(),
+            None => Err(io::Error::other("the child was already waited for")),
+        };
+        self.reaped();
         status
     }
 
     /// Close stdin, read stdout and stderr to their end and wait for the
     /// child, as [`Child::wait_with_output`].
     pub fn wait_with_output(mut self) -> io::Result<Output> {
-        let output = self.child.wait_with_output();
-        self.record = None;
+        let output = match self.child.take() {
+            Some(child) => child.wait_with_output(),
+            None => Err(io::Error::other("the child was already waited for")),
+        };
+        self.reaped();
         output
+    }
+
+    /// End the child and the processes it started, as an exit of anodizer
+    /// ends them (`SIGTERM` to its group or its tree on Unix, `taskkill /T
+    /// /F` on Windows), then kill the child itself, as [`Child::kill`], and
+    /// wait for it. For an error path that must not leave the child running,
+    /// such as a failed write to its stdin.
+    pub fn end(&mut self) -> io::Result<ExitStatus> {
+        if let Some(record) = &self.record {
+            record.end();
+        }
+        if let Some(child) = self.child.as_mut() {
+            // An error here means the child already exited; the wait below
+            // reaps it either way.
+            let _ = child.kill();
+        }
+        self.wait()
+    }
+
+    fn reaped(&mut self) {
+        if let Some(record) = self.record.as_mut() {
+            record.reaped();
+        }
     }
 }
 
-/// A recorded child: its pid, and on Unix whether it leads a process group
-/// of its own.
+impl Drop for RecordedChild {
+    /// A child dropped before any wait keeps running, as a dropped [`Child`]
+    /// does. Its handle and its record are kept with the other children left
+    /// running, so its pid stays its own and the exit path still ends it,
+    /// until a later drop finds it exited and reaps it.
+    fn drop(&mut self) {
+        let unreaped = self.record.as_ref().is_some_and(|r| !r.reaped);
+        if let (true, Some(child), Some(record)) = (unreaped, self.child.take(), self.record.take())
+        {
+            leave_running(child, record);
+        }
+    }
+}
+
+/// Children dropped before any wait, with their records. Each is reaped,
+/// and its record withdrawn, the first time a later drop finds it exited.
+static LEFT_RUNNING: Mutex<Vec<(Child, UntimedChild)>> = Mutex::new(Vec::new());
+
+fn leave_running(mut child: Child, record: UntimedChild) {
+    // Closed as a dropped `Child` closes them, so a child writing to a pipe
+    // nobody reads gets `EPIPE` instead of blocking.
+    drop((child.stdin.take(), child.stdout.take(), child.stderr.take()));
+    let mut left = LEFT_RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    left.retain_mut(|(child, _)| matches!(child.try_wait(), Ok(None)));
+    left.push((child, record));
+}
+
+/// A recorded child: the serial that tells its record from a later one of
+/// the same pid, its pid, and on Unix whether it leads a process group of
+/// its own.
 #[derive(Clone, Copy, Debug)]
 struct Recorded {
+    serial: u64,
     pid: u32,
     #[cfg_attr(not(unix), allow(dead_code, reason = "a Windows child has no group"))]
     own_group: bool,
@@ -116,8 +191,17 @@ struct Recorded {
 /// `process_tree`, which the timeout watchdog also reads.
 static UNTIMED_CHILDREN: Mutex<Vec<Recorded>> = Mutex::new(Vec::new());
 
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
+
 fn untimed_children() -> MutexGuard<'static, Vec<Recorded>> {
     UNTIMED_CHILDREN.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn withdraw(serial: u64) {
+    let mut children = untimed_children();
+    if let Some(at) = children.iter().position(|c| c.serial == serial) {
+        children.swap_remove(at);
+    }
 }
 
 /// The pids recorded now, for a test that checks when a record goes away.
@@ -126,22 +210,46 @@ pub(super) fn recorded_pids() -> Vec<u32> {
     untimed_children().iter().map(|c| c.pid).collect()
 }
 
-/// The record of one running child, removed when it is dropped.
+/// The record of one child, withdrawn when it is dropped, or at the reap
+/// when the child is ended through its pid.
 #[derive(Debug)]
-pub(super) struct UntimedChild(u32);
+pub(super) struct UntimedChild {
+    serial: u64,
+    own_group: bool,
+    reaped: bool,
+}
 
-impl Drop for UntimedChild {
-    fn drop(&mut self) {
-        let mut children = untimed_children();
-        if let Some(at) = children.iter().position(|c| c.pid == self.0) {
-            children.swap_remove(at);
+impl UntimedChild {
+    /// Note that a wait reaped the child. A record kept by pid is withdrawn
+    /// now; a record kept by process group stays until this value is dropped.
+    pub(super) fn reaped(&mut self) {
+        self.reaped = true;
+        if !self.own_group {
+            withdraw(self.serial);
+        }
+    }
+
+    /// End the child as the exit path does, while it is still recorded.
+    fn end(&self) {
+        let child = untimed_children()
+            .iter()
+            .copied()
+            .find(|c| c.serial == self.serial);
+        if let Some(child) = child {
+            end_child(child);
         }
     }
 }
 
+impl Drop for UntimedChild {
+    fn drop(&mut self) {
+        withdraw(self.serial);
+    }
+}
+
 /// Spawn `cmd` with no timeout and record the child until the returned
-/// record is dropped, which the caller does as soon as it has reaped the
-/// child.
+/// record is dropped, or until [`UntimedChild::reaped`] for a child ended
+/// through its pid.
 ///
 /// On Unix the child leads a process group of its own, so the processes it
 /// starts are ended with it, except while anodizer is the foreground process
@@ -149,14 +257,26 @@ impl Drop for UntimedChild {
 /// (`SIGTTIN`) when it reads the terminal, which would hang a passphrase
 /// prompt. There the child stays in anodizer's group, the terminal's Ctrl+C
 /// reaches it and everything it started, and an exit ends it and the
-/// processes found below it in the process table.
+/// processes found below it in the process table, until it is reaped.
 pub(super) fn spawn_recorded(cmd: &mut Command) -> io::Result<(Child, UntimedChild)> {
     let own_group = place_in_own_group(cmd);
     let _gate = spawn_gate();
     let child = cmd.spawn()?;
     let pid = child.id();
-    untimed_children().push(Recorded { pid, own_group });
-    Ok((child, UntimedChild(pid)))
+    let serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
+    untimed_children().push(Recorded {
+        serial,
+        pid,
+        own_group,
+    });
+    Ok((
+        child,
+        UntimedChild {
+            serial,
+            own_group,
+            reaped: false,
+        },
+    ))
 }
 
 #[cfg(unix)]
@@ -229,8 +349,11 @@ fn end_child(child: Recorded) {
                 .collect()
         };
         for target in targets {
-            // SAFETY: `kill(2)` has no memory effects; the pid or group is
-            // recorded from its spawn until its child is reaped.
+            // SAFETY: `kill(2)` has no memory effects. A pid is recorded
+            // only until its child is reaped. A group id stays recorded past
+            // its leader's reap until the leader's owner returns (for a
+            // `run_*` child, at most the 5 s pipe window), and the system
+            // does not reuse it while any process of the group lives.
             unsafe {
                 libc::kill(target, libc::SIGTERM);
             }

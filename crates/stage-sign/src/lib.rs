@@ -591,13 +591,18 @@ impl Stage for DockerSignStage {
 
                     if let Some(data) = stdin_data {
                         if let Some(mut child_stdin) = child.take_stdin() {
-                            child_stdin.write_all(&data).with_context(|| {
-                                log.redact(&format!(
-                                    "sign: failed to write stdin for docker image {}",
-                                    image_str
-                                ))
-                            })?;
+                            let written = child_stdin.write_all(&data);
                             drop(child_stdin);
+                            if let Err(e) = written {
+                                // A signer that stopped reading may still be running.
+                                let _ = child.end();
+                                return Err(e).with_context(|| {
+                                    log.redact(&format!(
+                                        "sign: failed to write stdin for docker image {}",
+                                        image_str
+                                    ))
+                                });
+                            }
                         } else {
                             log.warn(&log.redact(&format!(
                                 "stdin data provided but child process stdin unavailable for docker image {}",

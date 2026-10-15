@@ -233,7 +233,13 @@ caller's single skip list does not have to vary by command.
   while anodizer is the foreground job of a terminal the hook stays in
   anodizer's group instead, so a hook can still read a passphrase from the
   terminal, and anodizer sends `SIGTERM` to the hook and every process
-  below it. On Windows the hook's whole process tree is ended
+  below it. On Windows the hook's whole process tree is ended.
+  A process the hook leaves running in the background (`./sidecar.sh &`)
+  is ended this way while anodizer still waits on the hook: on Linux and
+  macOS, until the hook's shell exits and for up to 5 seconds more while
+  that process holds the hook's output. While anodizer is the foreground
+  job of a terminal, and on Windows, it is ended only until the hook's
+  shell exits. After that, anodizer does not end it
 - If any `before` or `before_publish` hook fails (non-zero exit), the
   pipeline aborts before any subsequent stage runs
 - Hooks are skipped in `--dry-run` mode (logged but not executed)

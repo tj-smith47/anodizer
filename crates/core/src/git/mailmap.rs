@@ -39,10 +39,14 @@ pub fn canonical_author_email_in(cwd: &Path, name: &str, email: &str) -> Option<
         .recorded_spawn()
         .ok()?;
 
-    {
+    let written = child.take_stdin().is_some_and(|mut stdin| {
         use std::io::Write as _;
-        let mut stdin = child.take_stdin()?;
-        writeln!(stdin, "{name} <{email}>").ok()?;
+        writeln!(stdin, "{name} <{email}>").is_ok()
+    });
+    if !written {
+        // git may still be running after it stopped reading its stdin.
+        let _ = child.end();
+        return None;
     }
 
     let output = child.wait_with_output().ok()?;

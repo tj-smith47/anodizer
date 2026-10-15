@@ -1261,12 +1261,29 @@ fn an_exit_import_is_found_in_every_spelling() {
     }
 }
 
-/// The spawns in one function body that bypass the recorded path:
-/// `.output()`, `.spawn()` and `Command::output/status/spawn(` anywhere,
-/// and `.status()` at the start of a builder line, on a receiver named like
-/// a command (`cmd`, `command`, `rm_cmd`), or on a variable the body binds
-/// to a command or takes as `&mut Command`. A response's `resp.status()` is
-/// none of those. Comment lines are skipped.
+/// Receivers of a `.status()` call that are HTTP responses, with the reason.
+/// One counts only in a body that shows an HTTP answer
+/// (`HTTP_ANSWER_IN_BODY`), so a `Command` bound to one of these names is
+/// still reported.
+const HTTP_RESPONSE_RECEIVERS: &[(&str, &str)] = &[
+    ("resp", "a reqwest response"),
+    ("response", "a reqwest response"),
+    ("r", "a reqwest response in a closure over a send result"),
+    (
+        "download",
+        "a `crate::http::Download`, a reqwest response with its deadline",
+    ),
+];
+
+/// A body that sends a request, starts a download or names a response type.
+const HTTP_ANSWER_IN_BODY: &str =
+    r"\.\s*(?:send|download)\s*\(|\b(?:Response|Download|StatusCode)\b";
+
+/// The spawns in one function body that bypass the recorded path: every
+/// `.output()`, `.spawn()` and `.status()` call with no argument, whatever
+/// built its receiver, and `Command::output/status/spawn(` in UFCS form.
+/// A `.status()` on an HTTP response (`HTTP_RESPONSE_RECEIVERS`) is not one.
+/// Comment lines are skipped.
 fn unrecorded_spawns(body: &str) -> Vec<String> {
     use crate::test_helpers::test_sources::cached_regex;
     let code: String = body
@@ -1280,19 +1297,14 @@ fn unrecorded_spawns(body: &str) -> Vec<String> {
     .find_iter(&code)
     .map(|m| m.as_str().to_string())
     .collect();
-    found.extend(
-        cached_regex(r"(?m)^\s*\.\s*status\s*\(\s*\)")
-            .find_iter(&code)
-            .map(|m| m.as_str().trim().to_string()),
-    );
-    for captures in cached_regex(r"\b(\w+)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
+    let sends_a_request = cached_regex(HTTP_ANSWER_IN_BODY).is_match(&code);
+    for captures in cached_regex(r"(\w*)\s*\.\s*status\s*\(\s*\)").captures_iter(&code) {
         let receiver = &captures[1];
-        let named_like_a_command = receiver.ends_with("cmd") || receiver.ends_with("command");
-        let bound_to_a_command = cached_regex(format!(
-            r"\blet\s+(?:mut\s+)?{receiver}\b[^=;]*=[^;]*\b(?:Command|command|command_in|command_for_env|git_command|git_command_in)\b|\b{receiver}\s*:\s*&\s*mut\s+(?:std\s*::\s*process\s*::\s*)?Command\b"
-        ))
-        .is_match(&code);
-        if named_like_a_command || bound_to_a_command {
+        let a_response = sends_a_request
+            && HTTP_RESPONSE_RECEIVERS
+                .iter()
+                .any(|(name, _)| *name == receiver);
+        if !a_response {
             found.push(format!("{receiver}.status()"));
         }
     }
@@ -1311,12 +1323,19 @@ fn an_unrecorded_spawn_is_found_in_every_spelling() {
         "fn a() { let mut rm_cmd = x(); rm_cmd.status().ok(); }",
         "fn a() { std::process::Command::output(&mut c) }",
         "fn a() { run(|cmd| cmd.output()) }",
+        "fn a() -> bool { std::process::Command::new(\"true\").arg(\"x\").status().is_ok() }",
+        "fn a() -> bool { let mut p = mk(); p.status().is_ok() }",
+        "fn a() { let mut p = npm_command(x); p.status() }",
+        "fn a() { let mut r = mk(); r.status() }",
     ] {
         assert!(!unrecorded_spawns(body).is_empty(), "not found: {body}");
     }
     for body in [
         "fn a() { let resp = client.get(u).send()?; let s = resp.status(); }",
-        "fn a() { if !response.status().is_success() {} }",
+        "fn a(response: &reqwest::Response) { if !response.status().is_success() {} }",
+        "fn a() { let r = client.get(u).send()?; let s = r.status(); }",
+        "fn a(download: reqwest::Response) -> u16 { download.status().as_u16() }",
+        "fn a() { Command::new(\"true\").arg(\"x\").recorded_status()?; let mut p = mk(); p.recorded_status()?; }",
         "fn a() { cmd.recorded_output()?; c.recorded_status()?; c.recorded_spawn()?; }",
         "fn a() { std::thread::Builder::new().spawn(move || {}); s.spawn(|| 1); }",
         "fn a() { log.status(\"x\"); out.status.success(); }",
@@ -1414,6 +1433,20 @@ fn every_production_spawn_is_recorded() {
             "{file}: fn {function} spawns nothing; remove the entry"
         );
     }
+    for (receiver, _) in HTTP_RESPONSE_RECEIVERS {
+        let call = cached_regex(format!(r"\b{receiver}\s*\.\s*status\s*\(\s*\)"));
+        let sends = cached_regex(HTTP_ANSWER_IN_BODY);
+        let used = production_corpus().iter().any(|source| {
+            source
+                .bodies
+                .iter()
+                .any(|body| call.is_match(body) && sends.is_match(body))
+        });
+        assert!(
+            used,
+            "no response named `{receiver}` has its status read; remove the entry"
+        );
+    }
 }
 
 /// Whether `pid` is gone: no process, or one that has exited and waits only
@@ -1506,29 +1539,37 @@ fn the_process_table_finds_the_processes_below_a_child() {
     assert!(!below.contains(&child.id()));
 }
 
+/// A child that exits while a process it started still holds its pipes.
+/// Leading a group of its own, it stays recorded through the drain window,
+/// so an exit inside the window ends that process through the group, whose
+/// id the system keeps while any member lives. In anodizer's group (a
+/// terminal's foreground) its record leaves at the reap, since a reaped pid
+/// may be handed to another process.
 #[test]
 #[cfg(unix)]
-fn a_reaped_child_leaves_the_record_before_the_drain_window_ends() {
+fn a_reaped_childs_group_is_ended_during_the_drain_window() {
     let dir = tempfile::tempdir().unwrap();
-    let pid_file = dir.path().join("sh.pid");
+    let (shell_file, sleep_file) = (dir.path().join("sh.pid"), dir.path().join("sleep.pid"));
     // The shell exits at once; the background process it leaves holds
     // stdout, so the capture waits out the drain window after the shell is
     // reaped.
     let mut cmd = sh(&format!(
-        "echo $$ > '{}'; sleep 4 & exit 0",
-        pid_file.display()
+        "echo $$ > '{}'; sleep 4 & echo $! > '{}'; exit 0",
+        shell_file.display(),
+        sleep_file.display()
     ));
     let capture = std::thread::spawn(move || {
         let log = StageLogger::new("drain-record", Verbosity::Normal);
-        let started = Instant::now();
         run_capture(&mut cmd, &log, "drain-record").expect("capture");
-        started.elapsed()
     });
-    let shell: u32 = wait_for_line(&pid_file, Duration::from_secs(10))
-        .expect("the shell's pid")
-        .trim()
-        .parse()
-        .expect("a pid");
+    let read_pid = |file: &std::path::Path| -> u32 {
+        wait_for_line(file, Duration::from_secs(10))
+            .expect("a pid file")
+            .trim()
+            .parse()
+            .expect("a pid")
+    };
+    let (shell, background) = (read_pid(&shell_file), read_pid(&sleep_file));
     // SAFETY: signal 0 only checks that the pid exists; a reaped shell is
     // gone, a zombie still answers.
     let reaped = |pid: u32| unsafe { libc::kill(pid as i32, 0) != 0 };
@@ -1538,14 +1579,57 @@ fn a_reaped_child_leaves_the_record_before_the_drain_window_ends() {
     }
     assert!(reaped(shell), "the shell was not reaped within 3s");
     let recorded_after_reap = super::untimed::recorded_pids().contains(&shell);
-    let elapsed = capture.join().expect("capture thread");
+    if super::untimed::holds_terminal_foreground() {
+        capture.join().expect("capture thread");
+        assert!(
+            !recorded_after_reap,
+            "the reaped shell {shell} in anodizer's group was still recorded"
+        );
+        return;
+    }
     assert!(
-        elapsed >= Duration::from_secs(3),
-        "the capture returned after {elapsed:?}, before the drain window"
+        recorded_after_reap,
+        "the reaped shell {shell}, leader of its own group, left the record during the drain window"
     );
+    super::untimed::end_recorded(shell);
     assert!(
-        !recorded_after_reap,
-        "the reaped shell {shell} was still recorded during the drain window"
+        wait_until_gone(background, Duration::from_secs(3)),
+        "the background process {background} outlived the end of its group"
+    );
+    capture.join().expect("capture thread");
+    assert!(
+        !super::untimed::recorded_pids().contains(&shell),
+        "the shell {shell} stayed recorded after the capture returned"
+    );
+}
+
+/// A recorded child dropped without a wait keeps running, as a dropped
+/// `std::process::Child` does, and stays recorded, so the exit path still
+/// ends it. The child closes its stdin, so the write fails the way a
+/// signer's early exit from reading fails it.
+#[test]
+#[cfg(unix)]
+fn a_child_dropped_without_a_wait_stays_recorded_until_the_exit_ends_it() {
+    use super::untimed::RecordedCommand as _;
+    use std::io::Write as _;
+    let mut child = sh("exec 0<&-; exec sleep 30")
+        .stdin(std::process::Stdio::piped())
+        .recorded_spawn()
+        .expect("spawn sh");
+    let pid = child.id();
+    let mut stdin = child.take_stdin().expect("piped stdin");
+    let written = stdin.write_all(&vec![b'x'; 4 * pipe_capacity()]);
+    assert!(written.is_err(), "the write to a closed stdin succeeded");
+    drop(stdin);
+    drop(child);
+    assert!(
+        super::untimed::recorded_pids().contains(&pid),
+        "the dropped child {pid} left the record while it still runs"
+    );
+    super::untimed::end_recorded(pid);
+    assert!(
+        wait_until_gone(pid, Duration::from_secs(5)),
+        "the dropped child {pid} outlived the exit path"
     );
 }
 

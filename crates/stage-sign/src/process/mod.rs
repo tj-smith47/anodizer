@@ -112,9 +112,10 @@ struct SignJob {
 ///
 /// The osslsigncode path signs to a sibling temp (`rename_after.0`) and only
 /// renames it over the original on success. Any failure before the rename
-/// (spawn, wait, or a non-zero signer exit) must clean up the partial temp so
-/// no `.authenticode-tmp` litter file is left behind. No-op for the detached
-/// (cosign/gpg) and in-place signtool paths, which carry no `rename_after`.
+/// (spawn, the stdin write, wait, or a non-zero signer exit) must clean up
+/// the partial temp so no `.authenticode-tmp` litter file is left behind.
+/// No-op for the detached (cosign/gpg) and in-place signtool paths, which
+/// carry no `rename_after`.
 fn cleanup_rename_temp(job: &SignJob) {
     if let Some((from, _)) = &job.rename_after {
         let _ = std::fs::remove_file(from);
@@ -199,16 +200,23 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
 
     if let Some(ref data) = job.stdin_data {
         if let Some(mut child_stdin) = child.take_stdin() {
-            child_stdin.write_all(data).with_context(|| {
-                log.redact(&format!(
-                    "{}: failed to write stdin for {}",
-                    job.label, job.artifact_display
-                ))
-            })?;
+            let written = child_stdin.write_all(data);
             drop(child_stdin); // Explicitly close stdin so child sees EOF
+            if let Err(e) = written {
+                // A signer that stopped reading may still be running.
+                let _ = child.end();
+                cleanup_rename_temp(job);
+                return Err(e).with_context(|| {
+                    log.redact(&format!(
+                        "{}: failed to write stdin for {}",
+                        job.label, job.artifact_display
+                    ))
+                });
+            }
         } else {
             // Proceeding would run the signer WITHOUT its intended stdin,
             // producing a signature over missing input. Fail hard instead.
+            let _ = child.end();
             cleanup_rename_temp(job);
             anyhow::bail!(log.redact(&format!(
                 "{}: stdin data was provided but the child process stdin is \

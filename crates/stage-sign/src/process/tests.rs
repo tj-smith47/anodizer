@@ -402,6 +402,45 @@ mod missing_output_warning {
         );
     }
 
+    /// A signer that closes its stdin and keeps running fails the stdin
+    /// write; the job ends the signer before it returns the error, so no
+    /// signer outlives a failed job.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_stdin_write_ends_the_signer_before_the_job_returns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid_file = dir.path().join("signer.pid");
+        let job = SignJob {
+            cmd: "sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                format!(
+                    "echo $$ > '{}'; exec 0<&-; exec sleep 30",
+                    pid_file.display()
+                ),
+            ],
+            stdin_data: Some(vec![b'x'; 16 << 20]),
+            ..job_registering(&noop_signer(), &[])
+        };
+        let (log, _cap) = StageLogger::with_capture("sign", Verbosity::Normal);
+        let err = execute_sign_job(&job, &log).expect_err("the stdin write fails");
+        assert!(
+            format!("{err:#}").contains("failed to write stdin for app.tar.gz"),
+            "{err:#}"
+        );
+        let pid = std::fs::read_to_string(&pid_file).expect("the signer wrote its pid");
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success();
+        if alive {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+        assert!(!alive, "the signer {} outlived the failed job", pid.trim());
+    }
+
     #[test]
     fn sign_job_with_no_new_artifacts_never_warns() {
         // The in-place Authenticode shape registers nothing, so there is no
