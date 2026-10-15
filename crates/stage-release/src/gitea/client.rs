@@ -1,10 +1,6 @@
 use super::*;
 
-/// The limit of every Gitea API call, and the least time an asset upload
-/// is given.
-pub(crate) const GITEA_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// Build a [`reqwest::Client`] configured for Gitea API access.
+/// Build the client for Gitea API access and asset uploads.
 ///
 /// - `token`: the GITEA_TOKEN value.
 /// - `skip_tls_verify`: when true, disable TLS certificate verification.
@@ -20,10 +16,12 @@ pub(crate) fn build_gitea_client(token: &str, skip_tls_verify: bool) -> Result<C
 
     // The limit bounds the API calls; an asset upload sets a deadline that
     // grows with the file.
-    let builder = anodizer_core::http::UPLOAD_POLICY
-        .async_builder(GITEA_REQUEST_LIMIT)
-        .default_headers(headers)
-        .danger_accept_invalid_certs(skip_tls_verify);
-
-    builder.build().context("gitea: build HTTP client")
+    anodizer_core::http::UPLOAD_POLICY
+        .async_builder(anodizer_core::http::request_limit::GITEA)
+        .configure(|b| {
+            b.default_headers(headers)
+                .danger_accept_invalid_certs(skip_tls_verify)
+        })
+        .build()
+        .context("gitea: build HTTP client")
 }

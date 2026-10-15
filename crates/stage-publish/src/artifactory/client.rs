@@ -2,21 +2,16 @@ use super::*;
 
 // build_reqwest_client
 
-/// The limit of every Artifactory request but an upload, and the least time
-/// an upload is given.
-pub(crate) const ARTIFACTORY_REQUEST_LIMIT: std::time::Duration =
-    std::time::Duration::from_secs(300);
-
 /// Build a reqwest blocking client with optional mTLS and trusted CA certs.
 pub fn build_reqwest_client(
     client_cert_path: Option<&str>,
     client_key_path: Option<&str>,
     trusted_certs_pem: Option<&str>,
-) -> Result<reqwest::blocking::Client> {
+) -> Result<anodizer_core::http::TransferClient<reqwest::blocking::Client>> {
     // The limit bounds the probes; an upload sets a deadline that grows with
     // the file, so a large artifact on a slow link is not cut off.
-    let mut builder =
-        anodizer_core::http::UPLOAD_POLICY.blocking_builder(ARTIFACTORY_REQUEST_LIMIT);
+    let mut builder = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(anodizer_core::http::request_limit::ARTIFACTORY);
 
     // mTLS client certificate
     if let (Some(cert_path), Some(key_path)) = (client_cert_path, client_key_path) {
@@ -30,7 +25,7 @@ pub fn build_reqwest_client(
         combined_pem.extend_from_slice(&key_pem);
         let identity = reqwest::Identity::from_pem(&combined_pem)
             .context("artifactory: failed to load client certificate identity")?;
-        builder = builder.identity(identity);
+        builder = builder.configure(|b| b.identity(identity));
     } else if client_cert_path.is_some() != client_key_path.is_some() {
         bail!(
             "artifactory: client_x509_cert and client_x509_key must both be set (or both omitted)"
@@ -56,9 +51,11 @@ pub fn build_reqwest_client(
                  (check PEM headers and that the bundle is not truncated)"
             );
         }
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
+        builder = builder.configure(|b| {
+            certs
+                .into_iter()
+                .fold(b, |b, cert| b.add_root_certificate(cert))
+        });
     }
 
     builder

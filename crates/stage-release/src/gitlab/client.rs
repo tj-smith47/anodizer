@@ -1,10 +1,6 @@
 use super::*;
 
-/// The limit of every GitLab API call, and the least time an asset upload
-/// is given.
-pub(crate) const GITLAB_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// Build a [`reqwest::Client`] configured for GitLab API access.
+/// Build the client for GitLab API access and asset uploads.
 ///
 /// - `token`: the GITLAB_TOKEN or CI_JOB_TOKEN value.
 /// - `skip_tls_verify`: when true, disable TLS certificate verification.
@@ -37,7 +33,7 @@ pub(crate) fn build_gitlab_probe_client(
     use_job_token: bool,
 ) -> Result<Client> {
     gitlab_client_builder(token, skip_tls_verify, use_job_token)?
-        .redirect(reqwest::redirect::Policy::none())
+        .configure(|b| b.redirect(reqwest::redirect::Policy::none()))
         .build()
         .context("gitlab: build HTTP probe client")
 }
@@ -48,7 +44,7 @@ fn gitlab_client_builder(
     token: &str,
     skip_tls_verify: bool,
     use_job_token: bool,
-) -> Result<reqwest::ClientBuilder> {
+) -> Result<anodizer_core::http::TransferBuilder<reqwest::ClientBuilder>> {
     let header_name = auth_header(use_job_token);
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -61,7 +57,9 @@ fn gitlab_client_builder(
     // The limit bounds the API calls; an asset upload sets a deadline that
     // grows with the file.
     Ok(anodizer_core::http::UPLOAD_POLICY
-        .async_builder(GITLAB_REQUEST_LIMIT)
-        .default_headers(headers)
-        .danger_accept_invalid_certs(skip_tls_verify))
+        .async_builder(anodizer_core::http::request_limit::GITLAB)
+        .configure(|b| {
+            b.default_headers(headers)
+                .danger_accept_invalid_certs(skip_tls_verify)
+        }))
 }

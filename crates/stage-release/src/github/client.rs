@@ -88,10 +88,9 @@ pub(crate) fn build_octocrab_client(
     // transforms it. octocrab's error mapping runs after all layers, so by
     // the time it strips headers the capture has already stored the value.
     //
-    // Both branches duplicate the 7-line builder chain because the hyper
-    // client types differ (TimeoutConnector vs plain HttpsConnector) and
-    // naming the body type (`octocrab::body::OctoBody`) is impossible from
-    // outside the crate. Inlining lets type inference resolve it.
+    // The service chain is built inline because its body type
+    // (`octocrab::body::OctoBody`) cannot be named outside octocrab; type
+    // inference resolves it here.
 
     let connector = if skip_tls {
         release_log()

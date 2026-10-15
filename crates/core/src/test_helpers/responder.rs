@@ -272,15 +272,6 @@ pub fn spawn_request_capturing_responder(
     (addr, captured)
 }
 
-/// Consume one HTTP request from `stream` (headers + Content-Length-
-/// bound body), then write `resp`, flush, and shut down both halves of
-/// the connection.
-///
-/// The full-request read is the fix for the v0.3.0 CI flake: closing
-/// the socket before the client has finished uploading its request body
-/// raced the client's send buffer and produced `BrokenPipe` on the
-/// client side, which was then mis-classified as a transport-layer
-/// failure and triggered a spurious retry.
 /// Answer one request with `head` (a status line and headers, ending in a
 /// blank line), then send the body as `chunks` pieces of `chunk` bytes of
 /// `7`, `gap` apart, and close: a download whose body keeps moving for
@@ -319,6 +310,15 @@ pub fn spawn_trickling_http_responder(
     addr
 }
 
+/// Consume one HTTP request from `stream` (headers + Content-Length-
+/// bound body), then write `resp`, flush, and shut down both halves of
+/// the connection.
+///
+/// The full-request read is the fix for the v0.3.0 CI flake: closing
+/// the socket before the client has finished uploading its request body
+/// raced the client's send buffer and produced `BrokenPipe` on the
+/// client side, which was then mis-classified as a transport-layer
+/// failure and triggered a spurious retry.
 fn serve_one(stream: TcpStream, resp: &[u8]) {
     serve_one_capturing(stream, resp, None);
 }

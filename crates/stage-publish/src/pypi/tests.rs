@@ -458,11 +458,17 @@ fn wheel_bytes_are_deterministic() {
 
 fn upload_ctx_pieces(
     tmp: &std::path::Path,
-) -> (std::path::PathBuf, WheelSpec, reqwest::blocking::Client) {
+) -> (
+    std::path::PathBuf,
+    WheelSpec,
+    anodizer_core::http::TransferClient<reqwest::blocking::Client>,
+) {
     let s = spec("musllinux_1_2_x86_64");
     let path = build_wheel(&s, b"#!fake-binary", tmp, Some(1700000000), "1.0.0").expect("wheel");
-    let client =
-        anodizer_core::http::blocking_client(std::time::Duration::from_secs(5)).expect("client");
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
     (path, s, client)
 }
 
@@ -1971,8 +1977,10 @@ fn sdist_upload_form_carries_pkg_info_metadata_version() {
     s.version = "9.9.9".to_string();
     let file = tmp.path().join("my_tool-9.9.9.tar.gz");
     std::fs::write(&file, b"fake-sdist-bytes").expect("write");
-    let client =
-        anodizer_core::http::blocking_client(std::time::Duration::from_secs(5)).expect("client");
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
         path_pattern: "/legacy/",
@@ -2748,8 +2756,10 @@ fn upload_carries_optional_author_project_url_and_content_type_fields() {
     let tmp = tempfile::TempDir::new().expect("tmp");
     let path =
         build_wheel(&s, b"#!fake-binary", tmp.path(), Some(1700000000), "1.0.0").expect("wheel");
-    let client =
-        anodizer_core::http::blocking_client(std::time::Duration::from_secs(5)).expect("client");
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
     let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
         method: "POST",
         path_pattern: "/legacy/",

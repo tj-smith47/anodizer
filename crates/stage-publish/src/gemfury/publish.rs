@@ -11,7 +11,6 @@
 
 use crate::publisher_helpers::count_noun;
 use std::ops::ControlFlow;
-use std::time::Duration;
 
 use anodizer_core::artifact::ArtifactKind;
 use anodizer_core::config::{ArchivesConfig, GemFuryConfig};
@@ -355,9 +354,6 @@ pub(super) enum PushOutcome {
     AlreadyPresent,
 }
 
-/// The limit of every Gemfury API call, and the least time a push is given.
-const GEMFURY_REQUEST_LIMIT: Duration = Duration::from_secs(60);
-
 /// Probe-then-push one artifact to Fury, returning whether it was uploaded (a
 /// rollback target) or was an idempotent no-op. Self-contained so the account
 /// loop can run it under bounded parallelism: it builds its own multipart
@@ -366,7 +362,7 @@ const GEMFURY_REQUEST_LIMIT: Duration = Duration::from_secs(60);
 /// touches no shared mutable state.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     account: &str,
     version: &str,
     push_url: &str,
@@ -436,7 +432,7 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
             let form = reqwest::blocking::multipart::Form::new().part("package", file_part);
             let req = client
                 .post(push_url)
-                .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64, GEMFURY_REQUEST_LIMIT))
+                .timeout(client.deadline_for(file_bytes.len() as u64))
                 .basic_auth(push_token, Some(""))
                 .multipart(form);
             let resp = match req.send() {
@@ -645,7 +641,7 @@ pub fn publish_to_gemfury(
         }
 
         let client = UPLOAD_POLICY
-            .blocking_builder(GEMFURY_REQUEST_LIMIT)
+            .blocking_builder(anodizer_core::http::request_limit::GEMFURY)
             .build()
             .context("gemfury: build HTTP client")?;
 

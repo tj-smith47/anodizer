@@ -371,24 +371,25 @@ fn published_signature_source(
     source
 }
 
-/// The limit of a request for a release asset's answer when the asset's
-/// size is not known, and the least time a download is given.
-const ASSET_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
-
 /// The client release assets are downloaded through.
-fn asset_client() -> Result<reqwest::blocking::Client> {
+fn asset_client() -> Result<AssetClient> {
     use anyhow::Context as _;
     anodizer_core::http::UPLOAD_POLICY
-        .blocking_builder(ASSET_REQUEST_LIMIT)
+        .blocking_builder(anodizer_core::http::request_limit::VERIFY_RELEASE_ASSET)
         .build()
         .context("build the release asset download client")
 }
 
+/// A client built by the upload policy, which release assets are
+/// downloaded through.
+type AssetClient = anodizer_core::http::TransferClient<reqwest::blocking::Client>;
+
 /// Open an authenticated download of a release asset of `size` bytes,
-/// failing on any non-success HTTP status. The download is given the upload
-/// policy's time for `size` bytes.
+/// failing on any non-success HTTP status. The answer and each read of the
+/// body wait up to the client's request limit, and the whole download is
+/// given the upload policy's time for `size` bytes.
 fn asset_download(
-    client: &reqwest::blocking::Client,
+    client: &AssetClient,
     url: &str,
     token: Option<&str>,
     size: u64,
@@ -400,8 +401,7 @@ fn asset_download(
         // the presigned URL host.
         req = req.header("Authorization", format!("Bearer {token}"));
     }
-    let download =
-        anodizer_core::http::UPLOAD_POLICY.download(req, ASSET_REQUEST_LIMIT, Some(size))?;
+    let download = client.download(req, Some(size))?;
     let status = download.status();
     if !status.is_success() {
         anyhow::bail!("GET {url} returned HTTP {status}");
@@ -412,7 +412,7 @@ fn asset_download(
 /// Download a release asset of `size` bytes into `dest`, refusing to write
 /// more than `cap` bytes.
 fn download_to_file(
-    client: &reqwest::blocking::Client,
+    client: &AssetClient,
     url: &str,
     token: Option<&str>,
     size: u64,
@@ -431,7 +431,7 @@ fn download_to_file(
 /// refusing to read more than `cap` bytes — the digest fallback must never
 /// turn into an unbounded re-download.
 fn download_sha256(
-    client: &reqwest::blocking::Client,
+    client: &AssetClient,
     url: &str,
     token: Option<&str>,
     size: u64,
@@ -459,25 +459,20 @@ fn download_sha256(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anodizer_core::test_helpers::scripted_responder::{
-        ScriptedRoute, spawn_scripted_responder_with_delays,
-    };
 
-    /// A release asset server that answers after 450 ms.
+    /// A release asset of 5 bytes whose body moves for 450 ms, one byte
+    /// every 90 ms.
     fn slow_asset() -> String {
-        let (addr, _log) = spawn_scripted_responder_with_delays(vec![(
-            ScriptedRoute {
-                method: "GET",
-                path_pattern: "/asset",
-                response: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
-                times: None,
-            },
-            std::time::Duration::from_millis(450),
-        )]);
+        let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+            1,
+            5,
+            std::time::Duration::from_millis(90),
+        );
         format!("http://{addr}/asset")
     }
 
-    fn short_client() -> reqwest::blocking::Client {
+    fn short_client() -> AssetClient {
         anodizer_core::http::UPLOAD_POLICY
             .blocking_builder(std::time::Duration::from_millis(200))
             .build()
@@ -487,10 +482,10 @@ mod tests {
     #[test]
     fn a_digest_download_outlasts_the_api_request_limit() {
         let sha = download_sha256(&short_client(), &slow_asset(), None, 5, 64)
-            .expect("the download is given the policy's time for its size");
+            .expect("the body is read while it moves, past the request limit");
         assert_eq!(
             sha,
-            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+            "dcaee57a8101f9b948dd74b43f69c82b8c4d2382abee8e60b997a362e888c576"
         );
     }
 
@@ -499,8 +494,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("sig");
         download_to_file(&short_client(), &slow_asset(), None, 5, 64, &dest)
-            .expect("the download is given the policy's time for its size");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+            .expect("the body is read while it moves, past the request limit");
+        assert_eq!(std::fs::read(&dest).unwrap(), [7u8; 5]);
+    }
+
+    #[test]
+    fn an_asset_whose_body_stalls_ends_at_the_request_limit() {
+        let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
+            "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",
+            10,
+            1,
+            std::time::Duration::from_secs(30),
+        );
+        let started = std::time::Instant::now();
+        download_sha256(
+            &short_client(),
+            &format!("http://{addr}/asset"),
+            None,
+            1_000_000,
+            u64::MAX,
+        )
+        .expect_err("a body that stops moving ends");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

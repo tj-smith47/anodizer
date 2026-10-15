@@ -75,12 +75,13 @@ pub(crate) fn to_object_store_retry(cfg: &RetryConfig) -> ObjectStoreRetryConfig
 /// bounded per part. A file sends up to [`UPLOAD_PART_CONCURRENCY`] parts of
 /// [`UPLOAD_PART_BYTES`] at once over one link, so the limit is the upload
 /// policy's deadline for all of them: each part is given the time the
-/// parts in flight together need at the policy's rate floor (32 KiB/s),
+/// parts in flight together need at the policy's minimum rate (32 KiB/s),
 /// and never less than 300 s. The same limit covers each range read of
 /// the existing-object check, which is one part's size.
 pub(crate) fn object_store_request_limit() -> std::time::Duration {
     let in_flight = (UPLOAD_PART_BYTES * UPLOAD_PART_CONCURRENCY) as u64;
-    anodizer_core::http::UPLOAD_POLICY.deadline_for(in_flight, std::time::Duration::from_secs(300))
+    anodizer_core::http::UPLOAD_POLICY
+        .deadline_for(in_flight, anodizer_core::http::request_limit::BLOB)
 }
 
 /// `ClientOptions` carrying anodizer's standard bucket timeout policy, the
@@ -319,7 +320,7 @@ mod retry_bridge_tests {
         let in_flight = (UPLOAD_PART_BYTES * UPLOAD_PART_CONCURRENCY) as u64;
         assert!(
             limit.as_secs() >= in_flight / anodizer_core::http::UPLOAD_POLICY.min_rate,
-            "{limit:?} carries the parts in flight at the rate floor"
+            "{limit:?} carries the parts in flight at the minimum rate"
         );
         assert_eq!(limit, std::time::Duration::from_secs(150 + 1280));
         let opts = timed_client_options(false, None);

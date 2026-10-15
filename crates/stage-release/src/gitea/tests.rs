@@ -174,10 +174,7 @@ async fn gitea_create_release_retries_5xx_on_list_releases() {
         "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"id\":42}",
     ]);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 3,
         base_delay: Duration::from_millis(1),
@@ -236,10 +233,7 @@ async fn gitea_create_release_redacts_bearer_in_error_body() {
         );
     let (addr, _calls) = spawn_oneshot_http_responder(vec![resp]);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 3,
         base_delay: Duration::from_millis(1),
@@ -287,10 +281,7 @@ async fn gitea_release_tag_empty_bails_with_actionable_error() {
     // cause. Bail message must name owner/repo and include an
     // actionable hint about the snapshot/template state.
     use std::time::Duration;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 1,
         base_delay: Duration::from_millis(1),
@@ -343,10 +334,7 @@ async fn gitea_release_commit_empty_bails_with_actionable_error() {
     // 422. Bail upfront so users see that `ctx.git_info.commit` was
     // not populated.
     use std::time::Duration;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 1,
         base_delay: Duration::from_millis(1),
@@ -414,8 +402,8 @@ fn fast_policy(max_attempts: u32) -> RetryPolicy {
 
 /// Build a reqwest client with a short timeout for the HTTP-flow tests.
 fn test_client() -> Client {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
+    anodizer_core::http::UPLOAD_POLICY
+        .async_builder(std::time::Duration::from_secs(2))
         .build()
         .expect("client")
 }

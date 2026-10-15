@@ -31,7 +31,7 @@ use anodizer_core::log::StageLogger;
 use anyhow::{Context as _, Result, bail};
 
 use super::pep::{normalize_project_name, semver_to_pep440, validate_project_name};
-use super::upload::{DEFAULT_REPOSITORY, FileType, PYPI_REQUEST_LIMIT, UploadOutcome, upload_file};
+use super::upload::{DEFAULT_REPOSITORY, FileType, UploadOutcome, upload_file};
 use super::wheel::{WheelSpec, build_wheel, inspect_binary, platform_tag};
 
 #[cfg(test)]
@@ -566,7 +566,7 @@ pub(crate) fn publish_to_pypi(
         let token =
             resolve_upload_credential(ctx, cfg, &repository, &policy, deadline, &label, log)?;
         let client = anodizer_core::http::UPLOAD_POLICY
-            .blocking_builder(PYPI_REQUEST_LIMIT)
+            .blocking_builder(anodizer_core::http::request_limit::PYPI)
             .build()
             .context("pypi: build HTTP client")?;
         for f in &dist_files {

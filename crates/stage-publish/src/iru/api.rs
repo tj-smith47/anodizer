@@ -11,9 +11,9 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use anodizer_core::http::UPLOAD_POLICY;
+use anodizer_core::http::{TransferClient, UPLOAD_POLICY, request_limit};
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
@@ -28,10 +28,6 @@ use crate::publisher_helpers::count_noun;
 
 /// Path of the Custom App collection under the API base URL.
 pub(crate) const CUSTOM_APPS: &str = "/api/v1/library/custom-apps";
-
-/// Request timeout for API calls. The file upload carries its own deadline,
-/// [`UPLOAD_POLICY`]'s for the file's size.
-const API_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The most listing pages read before the listing is taken as endless.
 const MAX_PAGES: usize = 1000;
@@ -79,7 +75,7 @@ struct Page {
 
 /// An authenticated client for one Iru tenant.
 pub(crate) struct IruApi<'a> {
-    pub(super) client: reqwest::blocking::Client,
+    pub(super) client: TransferClient<reqwest::blocking::Client>,
     pub(super) base: String,
     pub(super) token: String,
     pub(super) policy: RetryPolicy,
@@ -145,7 +141,7 @@ impl<'a> IruApi<'a> {
     ) -> Result<Self> {
         Ok(Self {
             client: UPLOAD_POLICY
-                .blocking_builder(API_TIMEOUT)
+                .blocking_builder(request_limit::IRU)
                 .build()
                 .context("build the Iru HTTP client")?,
             base: base.to_string(),
@@ -224,7 +220,7 @@ impl<'a> IruApi<'a> {
                 let resp = self
                     .client
                     .post(&ticket.post_url)
-                    .timeout(UPLOAD_POLICY.deadline_for(len, API_TIMEOUT))
+                    .timeout(self.client.deadline_for(len))
                     .multipart(form)
                     .send()
                     .map_err(|e| {

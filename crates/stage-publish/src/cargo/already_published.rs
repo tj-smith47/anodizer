@@ -228,10 +228,6 @@ pub(crate) fn local_crate_cksum(
     Ok(Some(LocalCrate { cksum, bytes }))
 }
 
-/// The limit of the request for the published `.crate`'s answer, and of
-/// each read of its body.
-const PUBLISHED_CRATE_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Fetch the published `.crate` tarball bytes for `{name}-{version}` from
 /// crates.io's static CDN — the canonical immutable per-version artifact
 /// path (mirrors how `cargo` itself downloads dependencies). Used by the
@@ -242,7 +238,7 @@ const PUBLISHED_CRATE_REQUEST_LIMIT: std::time::Duration = std::time::Duration::
 /// The tarball is read as bytes (a lossy UTF-8 pass would corrupt it)
 /// through
 /// [`retry_http_blocking_download_deadline`](anodizer_core::retry::retry_http_blocking_download_deadline),
-/// so the download is held to the upload policy's rate floor and not to a
+/// so the download is held to the upload policy's minimum rate in place of a
 /// fixed total time. `deadline` is the invocation's wall-clock retry
 /// budget, shared with the index probe that sent the guard down this slow
 /// path.
@@ -254,7 +250,7 @@ pub(crate) fn fetch_published_crate(
     log: &StageLogger,
 ) -> Result<Vec<u8>> {
     let client = anodizer_core::http::UPLOAD_POLICY
-        .blocking_builder(PUBLISHED_CRATE_REQUEST_LIMIT)
+        .blocking_builder(anodizer_core::http::request_limit::CARGO_PUBLISHED_CRATE)
         .build()
         .context("publish: build HTTP client for published .crate fetch")?;
     let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
@@ -263,7 +259,7 @@ pub(crate) fn fetch_published_crate(
 
 /// [`fetch_published_crate`] from `url` through `client`.
 pub(super) fn fetch_crate_from(
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     url: &str,
     name: &str,
     version: &str,
@@ -279,13 +275,7 @@ pub(super) fn fetch_crate_from(
         policy,
         deadline,
         SuccessClass::Strict,
-        |_| {
-            anodizer_core::http::UPLOAD_POLICY.download(
-                client.get(url),
-                PUBLISHED_CRATE_REQUEST_LIMIT,
-                None,
-            )
-        },
+        |_| client.download(client.get(url), None),
         |status, body| {
             format!(
                 "publish: crates.io static CDN returned {} for '{name}-{version}': {}",

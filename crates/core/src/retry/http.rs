@@ -59,76 +59,31 @@ where
 /// total wall-time past `deadline` (from [`crate::context::Context::retry_deadline`]), so
 /// a long upload storm exits resumable before the outer job timeout instead of
 /// running the full attempt ladder. `deadline: None` is the unbounded form.
+///
+/// A success whose body cannot be read in full is retried as a transport
+/// failure.
 pub fn retry_http_blocking_deadline<F, M>(
     rlog: RetryLog<'_>,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
     success_class: SuccessClass,
-    mut send: F,
+    send: F,
     error_msg: M,
 ) -> anyhow::Result<(reqwest::StatusCode, String)>
 where
     F: FnMut(u32) -> Result<reqwest::blocking::Response, reqwest::Error>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
-    let desc = rlog.desc().to_owned();
-    retry_steps_sync(rlog, policy.max_attempts, deadline, |attempt| {
-        super::driver::controlflow_to_step(
-            policy,
-            attempt,
-            match send(attempt) {
-                Ok(resp) => {
-                    let status = resp.status();
-                    let succeeded = match success_class {
-                        SuccessClass::Strict => status.is_success(),
-                        SuccessClass::AllowRedirects => {
-                            status.is_success() || status.is_redirection()
-                        }
-                    };
-                    let retry_after = rate_limit_retry_after(status.as_u16(), resp.headers());
-                    let body = resp
-                        .text()
-                        .unwrap_or_else(|e| format!("<failed to read body: {e}>"));
-                    if succeeded {
-                        Ok((status, body))
-                    } else {
-                        let msg = error_msg(status, &body);
-                        let inner = anyhow::anyhow!("{msg}");
-                        let wrapped = anyhow::Error::new(
-                            HttpError::new(
-                                std::io::Error::other(inner.to_string()),
-                                status.as_u16(),
-                            )
-                            .with_retry_after(retry_after),
-                        );
-                        // `as_ref()` reaches `HttpError` for every inner shape.
-                        // `root_cause()` reaches it only while the inner error has
-                        // no cause of its own, as here; an inner with a cause
-                        // makes it the leaf, which carries no status. Held by
-                        // `classifier_5xx_via_anyhow_chain_uses_as_ref`.
-                        if is_retriable(wrapped.as_ref()) {
-                            Err(ControlFlow::Continue(wrapped))
-                        } else {
-                            Err(ControlFlow::Break(wrapped))
-                        }
-                    }
-                }
-                Err(e) => {
-                    // Transport-layer failure: always wrap in HttpError(status=0)
-                    // so the classifier, which reads the whole error chain, can see network-error
-                    // substrings via the inner io::Error message.
-                    let err = anyhow::Error::new(HttpError::from_response(e, None))
-                        .context(format!("{}: HTTP transport error", rlog.desc()));
-                    if is_retriable(err.as_ref()) {
-                        Err(ControlFlow::Continue(err))
-                    } else {
-                        Err(ControlFlow::Break(err))
-                    }
-                }
-            },
-        )
-    })
-    .map_err(|e| exhausted_context(&desc, e))
+    retry_body(
+        rlog,
+        policy,
+        deadline,
+        success_class,
+        send,
+        error_msg,
+        |resp| (resp.status(), resp.headers().clone()),
+        |resp| resp.text().map_err(std::io::Error::other),
+    )
 }
 
 /// The exhausted-attempts context belongs on an error the ladder gave up on.
@@ -193,7 +148,7 @@ where
     F: FnMut(u32) -> Result<reqwest::blocking::Response, reqwest::Error>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
-    retry_body_bytes(
+    retry_body(
         rlog,
         policy,
         deadline,
@@ -211,7 +166,7 @@ where
 
 /// [`retry_http_blocking_bytes_deadline`] for a whole-file download: each
 /// attempt's `send` returns a [`Download`](crate::http::Download), and its
-/// body is read under the upload policy's rate floor.
+/// body is read at the upload policy's minimum rate or faster.
 pub fn retry_http_blocking_download_deadline<F, M>(
     rlog: RetryLog<'_>,
     policy: &RetryPolicy,
@@ -224,7 +179,7 @@ where
     F: FnMut(u32) -> Result<crate::http::Download, reqwest::Error>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
-    retry_body_bytes(
+    retry_body(
         rlog,
         policy,
         deadline,
@@ -236,10 +191,11 @@ where
     )
 }
 
-/// The retry loop of the two binary-body helpers above, over any answer
-/// whose status and headers `head` reads and whose body `read` reads.
+/// The retry loop of the text and binary-body helpers above, over any
+/// answer whose status and headers `head` reads and whose body `read`
+/// reads.
 #[allow(clippy::too_many_arguments)]
-fn retry_body_bytes<R, F, M>(
+fn retry_body<R, B, F, M>(
     rlog: RetryLog<'_>,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
@@ -247,9 +203,10 @@ fn retry_body_bytes<R, F, M>(
     mut send: F,
     error_msg: M,
     head: impl Fn(&R) -> (reqwest::StatusCode, reqwest::header::HeaderMap),
-    read: impl Fn(R) -> std::io::Result<Vec<u8>>,
-) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)>
+    read: impl Fn(R) -> std::io::Result<B>,
+) -> anyhow::Result<(reqwest::StatusCode, B)>
 where
+    B: AsRef<[u8]>,
     F: FnMut(u32) -> Result<R, reqwest::Error>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
@@ -275,10 +232,10 @@ where
                                 .context(format!("{desc}: read the response body")),
                         )),
                         (false, body) => {
-                            let bytes = body.unwrap_or_else(|e| {
-                                format!("<failed to read body: {e}>").into_bytes()
-                            });
-                            let body_text = String::from_utf8_lossy(&bytes).into_owned();
+                            let body_text = match &body {
+                                Ok(bytes) => String::from_utf8_lossy(bytes.as_ref()).into_owned(),
+                                Err(e) => format!("<failed to read body: {e}>"),
+                            };
                             let msg = error_msg(status, &body_text);
                             let wrapped = anyhow::Error::new(
                                 HttpError::new(std::io::Error::other(msg), status.as_u16())

@@ -1,6 +1,6 @@
 use super::*;
 use crate::publisher_helpers::count_noun;
-use anodizer_core::http::UPLOAD_POLICY;
+use anodizer_core::http::TransferClient;
 
 /// Retry an HTTP request builder, threading classification through the
 /// shared [`retry_http_blocking`](anodizer_core::retry::retry_http_blocking) helper.
@@ -41,10 +41,6 @@ where
     )
 }
 
-/// The limit of every Cloudsmith API call, and the least time a file
-/// upload is given.
-pub(crate) const CLOUDSMITH_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// Stage a file for upload: request a `files/create` slot (step 1) and push
 /// the bytes to the returned S3 presigned URL (step 2). Returns the
 /// single-use `identifier` the caller passes to `packages/upload` (step 3).
@@ -54,7 +50,7 @@ pub(crate) const CLOUDSMITH_REQUEST_LIMIT: std::time::Duration = std::time::Dura
 /// distribution to obtain N distinct identifiers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stage_cloudsmith_file(
-    client: &reqwest::blocking::Client,
+    client: &TransferClient<reqwest::blocking::Client>,
     api_base: &str,
     organization: &str,
     repository: &str,
@@ -155,7 +151,7 @@ pub(crate) fn stage_cloudsmith_file(
         form = form.part("file", file_part);
         client
             .post(&presigned_url)
-            .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64, CLOUDSMITH_REQUEST_LIMIT))
+            .timeout(client.deadline_for(file_bytes.len() as u64))
             .multipart(form)
             .send()
     })?;

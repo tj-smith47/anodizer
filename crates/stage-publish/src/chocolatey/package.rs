@@ -356,20 +356,16 @@ pub(super) fn push_nupkg(
     deadline: Option<std::time::Instant>,
 ) -> Result<()> {
     let client = anodizer_core::http::UPLOAD_POLICY
-        .blocking_builder(CHOCOLATEY_REQUEST_LIMIT)
-        .user_agent("NuGet Command Line/6.10.0 (anodizer)")
+        .blocking_builder(anodizer_core::http::request_limit::CHOCOLATEY)
+        .configure(|b| b.user_agent("NuGet Command Line/6.10.0 (anodizer)"))
         .build()
         .context("chocolatey: build http client")?;
     push_nupkg_with(&client, nupkg_path, source, api_key, log, policy, deadline)
 }
 
-/// The limit of every request to the gallery but the push, and the least
-/// time the push is given.
-const CHOCOLATEY_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
-
 /// [`push_nupkg`] through `client`.
 fn push_nupkg_with(
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     nupkg_path: &std::path::Path,
     source: &str,
     api_key: &str,
@@ -400,8 +396,7 @@ fn push_nupkg_with(
 
     log.status(&format!("pushing nupkg to {}", push_url));
 
-    let push_deadline = anodizer_core::http::UPLOAD_POLICY
-        .deadline_for(nupkg_data.len() as u64, CHOCOLATEY_REQUEST_LIMIT);
+    let push_deadline = client.deadline_for(nupkg_data.len() as u64);
 
     // push.chocolatey.org is fronted by Cloudflare/IIS, which intermittently
     // returns 403 (and occasionally 503) with an HTML challenge body even for

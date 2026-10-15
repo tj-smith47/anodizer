@@ -122,7 +122,7 @@ pub(crate) enum UploadOutcome {
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_single_artifact(
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     headers: &UploadHeaders<'_>,
     auth: &UploadAuth<'_>,
     custom_headers: &HashMap<String, String>,
@@ -191,7 +191,7 @@ pub(crate) fn render_custom_headers(
 /// the test-gated `upload_single_artifact` for the `ctx`-rendering wrapper.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_single_artifact_prepared(
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     headers: &UploadHeaders<'_>,
     auth: &UploadAuth<'_>,
     artifact: &Artifact,
@@ -302,12 +302,9 @@ pub(crate) fn upload_single_artifact_prepared(
                 req = req.header(k.as_str(), v);
             }
             req = req.header("Content-Length", body.len().to_string());
-            req.timeout(
-                anodizer_core::http::UPLOAD_POLICY
-                    .deadline_for(body.len() as u64, ARTIFACTORY_REQUEST_LIMIT),
-            )
-            .body(body.clone())
-            .send()
+            req.timeout(client.deadline_for(body.len() as u64))
+                .body(body.clone())
+                .send()
         },
         |status, resp_body| {
             // Decode Artifactory's `{"errors":[{...}]}` envelope so the

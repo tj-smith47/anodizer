@@ -1525,6 +1525,37 @@ fn retry_http_blocking_bytes_retries_a_success_whose_body_breaks_off() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+/// The text variant retries a success whose body ends before its
+/// `Content-Length`, as the bytes variant does.
+#[test]
+fn retry_http_blocking_retries_a_success_whose_body_breaks_off() {
+    let (addr, calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"value\":",
+        "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"value\":1}",
+    ]);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(2),
+    };
+    let (status, body) = retry_http_blocking_deadline(
+        RetryLog::new("test", test_logger()),
+        &policy,
+        None,
+        SuccessClass::Strict,
+        |_| client.get(format!("http://{addr}/")).send(),
+        |status, body| format!("{status}: {body}"),
+    )
+    .expect("the second answer is read whole");
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(body, "{\"value\":1}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// The download variant reads each attempt's body under the upload policy
 /// and retries a body that breaks off.
 #[test]
@@ -1548,7 +1579,7 @@ fn retry_http_blocking_download_retries_a_body_that_breaks_off() {
         &policy,
         None,
         SuccessClass::Strict,
-        |_| crate::http::UPLOAD_POLICY.download(client.get(format!("http://{addr}/")), limit, None),
+        |_| client.download(client.get(format!("http://{addr}/")), None),
         |status, body| format!("{status}: {body}"),
     )
     .expect("the second answer is read whole");

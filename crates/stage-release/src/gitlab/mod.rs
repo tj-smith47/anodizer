@@ -15,7 +15,9 @@ use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_async
 use anodizer_core::url::percent_encode_path_segment;
 use anodizer_core::{EnvSource, ProcessEnvSource};
 use anyhow::{Context as _, Result, bail};
-use reqwest::Client;
+/// Every GitLab request goes through a client the upload policy built, so an
+/// asset upload's deadline reads the client's own request limit.
+type Client = anodizer_core::http::TransferClient<reqwest::Client>;
 
 use crate::release_body::compose_body_for_mode;
 

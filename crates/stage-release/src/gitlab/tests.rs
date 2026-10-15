@@ -379,10 +379,7 @@ async fn gitlab_create_release_retries_5xx_on_get_probe() {
         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
     ]);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 3,
         base_delay: Duration::from_millis(1),
@@ -443,10 +440,7 @@ async fn gitlab_create_release_redacts_bearer_in_error_body() {
         );
     let (addr, _calls) = spawn_oneshot_http_responder(vec![resp]);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 3,
         base_delay: Duration::from_millis(1),
@@ -489,7 +483,10 @@ async fn gitlab_release_tag_empty_bails_with_actionable_error() {
     // probe URL is constructed) so users see the real cause. Bail
     // message must name the project and include an actionable hint.
     use std::time::Duration;
-    let client = reqwest::Client::builder().build().expect("client");
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .async_builder(Duration::from_secs(30))
+        .build()
+        .expect("client");
     let policy = RetryPolicy {
         max_attempts: 1,
         base_delay: Duration::from_millis(1),
@@ -542,10 +539,7 @@ async fn gitlab_release_commit_empty_bails_with_actionable_error() {
     use std::time::Duration;
     let (addr, _calls) =
         spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .expect("client");
+    let client = test_client();
     let policy = RetryPolicy {
         max_attempts: 1,
         base_delay: Duration::from_millis(1),
@@ -638,9 +632,9 @@ async fn gitlab_upload_asset_replace_existing_422_deletes_and_retries() {
         "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
     ]);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .pool_idle_timeout(Duration::ZERO)
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .async_builder(Duration::from_secs(5))
+        .configure(|b| b.pool_idle_timeout(Duration::ZERO))
         .build()
         .expect("client");
     let policy = RetryPolicy {
@@ -722,8 +716,8 @@ fn fast_policy(max_attempts: u32) -> RetryPolicy {
 
 /// Build a reqwest client with a short timeout for the HTTP-flow tests.
 fn test_client() -> Client {
-    Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
+    anodizer_core::http::UPLOAD_POLICY
+        .async_builder(std::time::Duration::from_secs(2))
         .build()
         .expect("client")
 }

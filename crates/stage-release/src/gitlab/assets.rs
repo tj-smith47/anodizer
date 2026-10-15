@@ -408,8 +408,7 @@ async fn upload_via_package_registry(
         encode_path_segment(file_name),
     );
 
-    let send_deadline =
-        anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64, GITLAB_REQUEST_LIMIT);
+    let send_deadline = client.deadline_for(data.len() as u64);
 
     // Clone the body bytes per attempt — `RequestBuilder::body` consumes
     // them, and reqwest's reqwest::Body is move-only.
@@ -466,8 +465,7 @@ async fn upload_via_project_uploads(
         .with_context(|| format!("gitlab: read file {}", file_path.display()))?;
 
     let upload_url = format!("{}/projects/{}/uploads", api, encoded_project_id);
-    let send_deadline =
-        anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64, GITLAB_REQUEST_LIMIT);
+    let send_deadline = client.deadline_for(data.len() as u64);
 
     // Multipart `Form` is move-only, so each retry attempt rebuilds it from
     // the cloned body bytes. `mime_str("application/octet-stream")` is

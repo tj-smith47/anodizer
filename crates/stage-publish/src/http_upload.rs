@@ -214,7 +214,7 @@ type UploadJob<'a> = (&'a Artifact, String, Vec<(String, String)>);
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_artifact_set(
     ctx: &Context,
-    client: &reqwest::blocking::Client,
+    client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
     target_template: &str,
     artifacts: &[Artifact],
     req: &UploadEntryRequest<'_>,

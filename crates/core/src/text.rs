@@ -29,15 +29,19 @@ pub fn truncate_with_ellipsis(s: &str, max_len: usize) -> String {
 }
 
 /// `n` followed by `singular` when `n` is 1, else by `plural`, so an
-/// operator line reads `1 crate` and `2 crates`.
+/// operator line reads `1 crate` and `2 crates`. `n` is any integer type.
 ///
 /// ```
 /// use anodizer_core::text::count_noun;
 /// assert_eq!(count_noun(1, "crate", "crates"), "1 crate");
 /// assert_eq!(count_noun(0, "entry", "entries"), "0 entries");
 /// ```
-pub fn count_noun(n: usize, singular: &str, plural: &str) -> String {
-    format!("{n} {}", if n == 1 { singular } else { plural })
+pub fn count_noun<N>(n: N, singular: &str, plural: &str) -> String
+where
+    N: std::fmt::Display + PartialEq + From<u8>,
+{
+    let word = if n == N::from(1) { singular } else { plural };
+    format!("{n} {word}")
 }
 
 #[cfg(test)]

@@ -228,6 +228,35 @@ mod tests {
     }
 
     #[test]
+    fn an_id_token_answer_that_breaks_off_is_fetched_again() {
+        let (addr, calls) = spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"value\":",
+            "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"value\":\"jwt\"}",
+        ]);
+        let url = format!("http://{addr}/token");
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+        };
+        let token = request_id_token(
+            |name| match name {
+                REQUEST_URL_VAR => Some(url.clone()),
+                REQUEST_TOKEN_VAR => Some("request-token".to_string()),
+                _ => None,
+            },
+            "crates.io",
+            &policy,
+            None,
+            &log(),
+            "cargo",
+        )
+        .expect("the second answer is read whole and parsed");
+        assert_eq!(token, "jwt");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
     fn mint_token_post_runs_the_full_ladder_without_a_deadline() {
         let (addr, calls) = spawn_oneshot_http_responder(vec![SERVER_ERROR; 3]);
         let url = format!("http://{addr}/_/oidc/mint-token");
