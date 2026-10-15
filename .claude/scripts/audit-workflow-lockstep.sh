@@ -185,10 +185,16 @@ q="'"
 open_expr='${{'
 
 or='[|][|]'
-# `format('…{0}…', <arg>)` with the literal before and after {0} captured.
+# `format('…{0}…', <arg>)` with the literal before and after {0} captured,
+# each as two groups (the text, then its last character). A doubled quote is
+# GitHub's escaped quote inside a literal.
 fmt_call() {
-    printf '%s\\(%s%s([^%s{]*)\\{0\\}([^%s]*)%s%s,%s%s%s\\)' \
-        "$(ci format)" "$sp" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1" "$sp"
+    printf '%s\\(%s%s(([^%s{]|%s%s)*)\\{0\\}(([^%s]|%s%s)*)%s%s,%s%s%s\\)' \
+        "$(ci format)" "$sp" "$q" "$q" "$q" "$q" "$q" "$q" "$q" "$q" "$sp" "$sp" "$1" "$sp"
+}
+# A format literal's text with each escaped quote read as one quote.
+unquote() {
+    printf '%s' "${1//"$q$q"/"$q"}"
 }
 ctx_repo="$(ci github)\\.$(ci repository)"
 ctx_run="$(ci github)\\.$(ci run_id)"
@@ -218,10 +224,10 @@ render_group() {
     if [[ "$g" =~ $re_var ]]; then
         printf '%s<repo>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     elif [[ "$g" =~ $re_fmt ]]; then
-        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "$(unquote "${BASH_REMATCH[2]}")" "$(unquote "${BASH_REMATCH[4]}")" "${BASH_REMATCH[6]}"
     elif [[ -n "$fallback" && "$g" =~ $re_arm ]]; then
         # Group 2 is the condition.
-        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
+        printf '%s%s<repo>%s%s' "${BASH_REMATCH[1]}" "$(unquote "${BASH_REMATCH[3]}")" "$(unquote "${BASH_REMATCH[5]}")" "${BASH_REMATCH[7]}"
     elif [[ "$g" != *"$open_expr"* ]]; then
         printf '%s' "$g"
     fi
@@ -271,17 +277,17 @@ fi
 bump_ok=false
 if [[ "$rel_expr" =~ $bump_re ]]; then
     # Runs, by capture group: before startsWith (1), after it (3), before the
-    # bump arm (5), after it (9), before the fallback arm (11), after it (15).
+    # bump arm (5), after it (11), before the fallback arm (13), after it (19).
     # The `)` after startsWith close only `(` before it. The `)` after the
     # bump arm close every `(` opened between `&&` and the bump arm and may
     # close more (`left >= 0`), so no `(` opened inside the `&&` arm is still
     # open at the `||`; a `(` still open there groups the whole `a && b || c`.
     # The `)` at the end close what is left open.
     p1=$(parens "${BASH_REMATCH[1]}") p3=$(parens "${BASH_REMATCH[3]}")
-    p5=$(parens "${BASH_REMATCH[5]}") p9=$(parens "${BASH_REMATCH[9]}")
-    p11=$(parens "${BASH_REMATCH[11]}") p15=$(parens "${BASH_REMATCH[15]}")
-    left=$((p1 - p3 - (p9 - p5)))
-    if ((p3 <= p1 && p5 <= p9 && left >= 0 && p15 == left + p11)); then
+    p5=$(parens "${BASH_REMATCH[5]}") p11=$(parens "${BASH_REMATCH[11]}")
+    p13=$(parens "${BASH_REMATCH[13]}") p19=$(parens "${BASH_REMATCH[19]}")
+    left=$((p1 - p3 - (p11 - p5)))
+    if ((p3 <= p1 && p5 <= p11 && left >= 0 && p19 == left + p13)); then
         bump_ok=true
     fi
 fi

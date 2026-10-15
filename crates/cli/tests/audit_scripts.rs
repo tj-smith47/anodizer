@@ -369,6 +369,12 @@ sed 's/,/\\n/g' f
 here=$(readlink -f \"$0\")
 when=$(date -d '1 day ago' +%s)
 size=$(stat -c %s f)
+keys=\"$(printf '%s\\n' \"${LIST[@]}\")\"
+run_scanner v -v allow=\"$keys\" -f - f
+awk -v x='a
+b' 1
+lines=$'a\\nb'
+awk -v y=\"${lines}\" 1
 ";
     let portable = "\
 # grep -oP in a comment is prose
@@ -377,6 +383,9 @@ sed -i.bak 's/a/b/' f
 sed -e 's/a/b/' -e 's/c/d/' f | tr ',' '\\n'
 grep -E 'x|y' f
 size=$(stat -c %s f)  # portable-ok: this line runs only on Linux
+keys=\"$(printf '%s\\n' \"${LIST[@]}\" | paste -sd'|' -)\"
+run_scanner v -v allow=\"$keys\" -f - f
+awk -v e='a\\nb' 'BEGIN { print e }'
 ";
     let roots = [
         ".claude/scripts/demo.sh",
@@ -395,6 +404,23 @@ size=$(stat -c %s f)  # portable-ok: this line runs only on Linux
             assert!(
                 out.contains(&format!("{root}:{line}: ")),
                 "{root}:{line} must be reported:\n{out}"
+            );
+        }
+    }
+    // A newline in an awk `-v` value: a list a variable holds one per line,
+    // a value written across lines and a `$'…\n…'` value. The assignment
+    // line itself is not reported.
+    for root in roots.iter().chain(std::iter::once(&"Taskfile.yml")) {
+        for line in [10, 11, 14] {
+            assert!(
+                out.contains(&format!("{root}:{line}: an awk -v value")),
+                "{root}:{line} must be reported:\n{out}"
+            );
+        }
+        for line in [9, 12, 13] {
+            assert!(
+                !out.contains(&format!("{root}:{line}: ")),
+                "{root}:{line} must not be reported:\n{out}"
             );
         }
     }
@@ -2101,12 +2127,163 @@ fn audit_scripts() -> Vec<std::path::PathBuf> {
     found
 }
 
-/// Words that only prefix another command, so the command word is the next one
-/// along. Matched on the BASENAME, the same half of the word the awk names are
-/// matched on, so `/usr/bin/env awk` peels exactly as `env awk` does.
-const COMMAND_WRAPPERS: &[&str] = &[
-    "command", "exec", "env", "xargs", "nice", "time", "sudo", "busybox", "toybox",
+/// A command that runs the command its remaining words name. The command
+/// word is the first word after the wrapper's options, its `operands` (the
+/// plain words it reads first, such as `timeout`'s duration) and any
+/// `NAME=value` words. Matched on the basename, so `/usr/bin/env awk` peels
+/// exactly as `env awk` does.
+struct Wrapper {
+    name: &'static str,
+    /// Options whose value is the next word unless it is attached
+    /// (`-uroot`, `--user=root`).
+    valued: &'static [&'static str],
+    /// Plain words read before the command.
+    operands: usize,
+    /// Options whose value is a command line the wrapper runs (`env -S`,
+    /// `flock -c`), read as a script.
+    scripts: &'static [&'static str],
+}
+
+const fn wrapper(
+    name: &'static str,
+    valued: &'static [&'static str],
+    operands: usize,
+    scripts: &'static [&'static str],
+) -> Wrapper {
+    Wrapper {
+        name,
+        valued,
+        operands,
+        scripts,
+    }
+}
+
+/// Every wrapper the runner check peels, with the options of each (GNU, BSD
+/// and util-linux spellings) that take a value.
+const WRAPPERS: &[Wrapper] = &[
+    wrapper("builtin", &[], 0, &[]),
+    wrapper("busybox", &[], 0, &[]),
+    wrapper("caffeinate", &["-t", "-w"], 0, &[]),
+    wrapper("chronic", &[], 0, &[]),
+    wrapper(
+        "chrt",
+        &[
+            "-T",
+            "-P",
+            "-D",
+            "--sched-runtime",
+            "--sched-period",
+            "--sched-deadline",
+        ],
+        1,
+        &[],
+    ),
+    wrapper("command", &[], 0, &[]),
+    wrapper("doas", &["-u", "-C"], 0, &[]),
+    wrapper(
+        "env",
+        &["-u", "--unset", "-C", "--chdir", "-P", "-L"],
+        0,
+        &["-S", "--split-string"],
+    ),
+    wrapper("exec", &["-a"], 0, &[]),
+    wrapper(
+        "flock",
+        &["-w", "--wait", "--timeout", "-E", "--conflict-exit-code"],
+        1,
+        &["-c", "--command"],
+    ),
+    wrapper(
+        "ionice",
+        &[
+            "-c",
+            "--class",
+            "-n",
+            "--classdata",
+            "-p",
+            "--pid",
+            "-P",
+            "--pgid",
+            "-u",
+            "--uid",
+        ],
+        0,
+        &[],
+    ),
+    wrapper("nice", &["-n", "--adjustment"], 0, &[]),
+    wrapper("nohup", &[], 0, &[]),
+    wrapper("setsid", &[], 0, &[]),
+    wrapper(
+        "stdbuf",
+        &["-i", "--input", "-o", "--output", "-e", "--error"],
+        0,
+        &[],
+    ),
+    wrapper(
+        "sudo",
+        &[
+            "-u",
+            "--user",
+            "-g",
+            "--group",
+            "-C",
+            "--close-from",
+            "-D",
+            "--chdir",
+            "-p",
+            "--prompt",
+            "-r",
+            "--role",
+            "-t",
+            "--type",
+            "-T",
+            "--command-timeout",
+            "-U",
+            "--other-user",
+            "-R",
+            "--chroot",
+        ],
+        0,
+        &[],
+    ),
+    wrapper("taskset", &[], 1, &[]),
+    wrapper("time", &["-f", "--format", "-o", "--output"], 0, &[]),
+    wrapper("timeout", &["-s", "--signal", "-k", "--kill-after"], 1, &[]),
+    wrapper("toybox", &[], 0, &[]),
+    wrapper(
+        "xargs",
+        &[
+            "-a",
+            "--arg-file",
+            "-d",
+            "--delimiter",
+            "-E",
+            "-I",
+            "-J",
+            "-L",
+            "--max-lines",
+            "-n",
+            "--max-args",
+            "-P",
+            "--max-procs",
+            "-R",
+            "-s",
+            "--max-chars",
+            "-S",
+        ],
+        0,
+        &[],
+    ),
 ];
+
+/// Shells that run a script string given with `-c` (in any cluster: `-ec`,
+/// `-lc`), and the options of theirs that take a value.
+const SHELLS: &[&str] = &["bash", "sh", "dash", "zsh", "ksh", "mksh"];
+const SHELL_VALUED: &[&str] = &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"];
+
+/// The text an expansion inside a script string is read as: a parameter
+/// expansion, so one in command position is reported and one elsewhere is not.
+const EXPANSION: &str = "$__expansion";
 
 /// Builtins that answer whether a program EXISTS. The word after one is the
 /// name being asked about; nothing runs it.
@@ -2176,66 +2353,297 @@ fn source<'a>(body: &'a str, node: &serde_json::Value) -> &'a str {
     body.get(at("Pos")..at("End")).unwrap_or("")
 }
 
-/// The text a word always has, or `None` when an expansion decides it.
-/// Quoting is read through, so `'awk'` and `"awk"` are `awk`.
-fn static_word(word: &serde_json::Value) -> Option<String> {
-    let mut text = String::new();
-    for part in word["Parts"].as_array()? {
+/// The characters of a shfmt word, each paired with whether quoting protects
+/// it, with every quote and escape removed as bash removes them. An expansion
+/// is written as `expansion`, or makes the whole word `None` when that is
+/// `None`. `in_double`: the parts sit inside double quotes, where a backslash
+/// escapes only `$`, `` ` ``, `"`, `\` and a newline.
+fn word_chars(
+    word: &serde_json::Value,
+    in_double: bool,
+    expansion: Option<&str>,
+) -> Option<Vec<(char, bool)>> {
+    let mut out = Vec::new();
+    for part in word["Parts"].as_array().map_or(&[][..], Vec::as_slice) {
         match part["Type"].as_str()? {
-            "Lit" | "SglQuoted" => text.push_str(part["Value"].as_str()?),
-            "DblQuoted" => text.push_str(&static_word(part)?),
-            _ => return None,
+            "Lit" => {
+                let mut chars = part["Value"].as_str()?.chars();
+                while let Some(c) = chars.next() {
+                    if c != '\\' {
+                        out.push((c, in_double));
+                        continue;
+                    }
+                    match chars.next() {
+                        Some(e) if !in_double || matches!(e, '$' | '`' | '"' | '\\' | '\n') => {
+                            out.push((e, true));
+                        }
+                        Some(e) => out.extend([('\\', true), (e, true)]),
+                        None => out.push(('\\', true)),
+                    }
+                }
+            }
+            "SglQuoted" => out.extend(part["Value"].as_str()?.chars().map(|c| (c, true))),
+            "DblQuoted" => out.extend(
+                word_chars(part, true, expansion)?
+                    .into_iter()
+                    .map(|(c, _)| (c, true)),
+            ),
+            _ => out.extend(expansion?.chars().map(|c| (c, in_double))),
         }
     }
-    Some(text)
+    Some(out)
+}
+
+/// The text a word always has, or `None` when an expansion decides it.
+/// Quoting and escapes are read through, so `'awk'`, `"awk"`, `a""wk` and
+/// `a\wk` are `awk`.
+fn static_word(word: &serde_json::Value) -> Option<String> {
+    word_chars(word, false, None).map(|chars| chars.into_iter().map(|(c, _)| c).collect())
+}
+
+/// Every word bash's brace expansion makes of `chars`, in order: `{awk,}` is
+/// `awk`, `x{a,b}` is `xa` and `xb`. Only an unquoted `{…,…}` expands.
+fn brace_expand(chars: Vec<(char, bool)>) -> Vec<Vec<(char, bool)>> {
+    for (open, _) in chars
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c == ('{', false))
+    {
+        let (mut depth, mut cuts, mut close) = (0usize, vec![open], None);
+        for (at, c) in chars.iter().enumerate().skip(open + 1) {
+            match c {
+                ('{', false) => depth += 1,
+                ('}', false) if depth == 0 => {
+                    close = Some(at);
+                    break;
+                }
+                ('}', false) => depth -= 1,
+                (',', false) if depth == 0 => cuts.push(at),
+                _ => {}
+            }
+        }
+        let Some(close) = close.filter(|_| cuts.len() > 1) else {
+            continue;
+        };
+        cuts.push(close);
+        let words: Vec<_> = cuts
+            .windows(2)
+            .flat_map(|alt| {
+                let mut word = chars[..open].to_vec();
+                word.extend_from_slice(&chars[alt[0] + 1..alt[1]]);
+                word.extend_from_slice(&chars[close + 1..]);
+                brace_expand(word)
+            })
+            .collect();
+        // Bash drops an unquoted word the expansion leaves empty.
+        return words.into_iter().filter(|w| !w.is_empty()).collect();
+    }
+    vec![chars]
+}
+
+/// One word of a command line as the runner check reads it.
+struct Word<'a> {
+    /// The text the word always has, or `None` when an expansion decides it.
+    text: Option<String>,
+    /// The word as written, for the message.
+    shown: &'a str,
+    /// A `NAME=value` word, whatever its value.
+    assignment: bool,
+    /// The word's text with each expansion written as `EXPANSION`, for a
+    /// word that is a script string.
+    script: String,
+}
+
+/// The words of a call, after brace expansion.
+fn words_of<'a>(body: &'a str, args: &[serde_json::Value]) -> Vec<Word<'a>> {
+    let mut words = Vec::new();
+    for arg in args {
+        let shown = source(body, arg);
+        let first = &arg["Parts"][0];
+        let leads_with_name =
+            first["Type"] == "Lit" && first["Value"].as_str().is_some_and(is_assignment);
+        let script = word_chars(arg, false, Some(EXPANSION))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        let Some(chars) = word_chars(arg, false, None) else {
+            words.push(Word {
+                text: None,
+                shown,
+                assignment: leads_with_name,
+                script,
+            });
+            continue;
+        };
+        for expanded in brace_expand(chars) {
+            let text: String = expanded.into_iter().map(|(c, _)| c).collect();
+            words.push(Word {
+                assignment: leads_with_name || is_assignment(&text),
+                script: text.clone(),
+                text: Some(text),
+                shown,
+            });
+        }
+    }
+    words
+}
+
+/// Why the script string `script` may not run in an `audit-*.sh`, or `None`.
+/// A string shfmt cannot parse is a reason of its own.
+fn forbidden_script(script: &str, substituted: bool) -> Option<String> {
+    match shell_tree(script) {
+        Err(message) => Some(format!(
+            "a script string shfmt cannot parse (`{script}`): {message}"
+        )),
+        Ok(tree) => {
+            let mut found = Vec::new();
+            forbidden_in(script, &tree, substituted, 0, &mut found);
+            found.sort();
+            found
+                .into_iter()
+                .next()
+                .map(|(_, why)| format!("{why}, in a script string"))
+        }
+    }
+}
+
+/// An option word split into its name and any value attached to it:
+/// `--user=root` is `--user` and `root`. A cluster of short options
+/// (`-it5`) is read up to the first one that takes a value, whose value is
+/// the rest of the word.
+fn split_option(option: &str, takes: impl Fn(&str) -> bool) -> (String, Option<&str>) {
+    if option.starts_with("--") {
+        return match option.split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value)),
+            None => (option.to_string(), None),
+        };
+    }
+    let lead = &option[..1];
+    for (at, c) in option.char_indices().skip(1) {
+        let name = format!("{lead}{c}");
+        if takes(&name) {
+            let rest = &option[at + c.len_utf8()..];
+            return (name, (!rest.is_empty()).then_some(rest));
+        }
+    }
+    (option.to_string(), None)
 }
 
 /// Why the command line `words` (a call's words from its command position on)
-/// may not stand in an `audit-*.sh`, or `None`. `VAR=value` words, options and
-/// their numeric arguments and the wrappers above are peeled off first, so
-/// `exec /usr/bin/gawk -f x` answers for `gawk`. `eval` and a command word an
-/// expansion decides are refused outright: an audit script has no business
-/// with either, and both put a program the check cannot read into command
-/// position.
-fn forbidden_words(body: &str, words: &[serde_json::Value], substituted: bool) -> Option<String> {
+/// may not stand in an `audit-*.sh`, or `None`. `NAME=value` words and the
+/// wrappers above, with their options and operands, are peeled off first, so
+/// `exec -a x /usr/bin/gawk -f x` answers for `gawk`. A shell's `-c` string,
+/// a `trap` action and a wrapper's script option are parsed and read as
+/// scripts. `eval` and a command word an expansion decides are refused
+/// outright: an audit script has no business with either, and both put a
+/// program the check cannot read into command position.
+fn forbidden_words(words: &[Word], substituted: bool) -> Option<String> {
     let mut i = 0;
+    let mut peeling: Option<(&Wrapper, usize)> = None;
     while let Some(word) = words.get(i) {
-        let shown = source(body, word);
-        let Some(text) = static_word(word) else {
-            return Some(format!("a variable in command position (`{shown}`)"));
+        i += 1;
+        if word.assignment {
+            continue;
+        }
+        if let Some((wrapper, operands)) = peeling.as_mut() {
+            if let Some(option) = word
+                .text
+                .as_deref()
+                .filter(|t| t.len() > 1 && t.starts_with('-'))
+            {
+                let takes =
+                    |name: &str| wrapper.valued.contains(&name) || wrapper.scripts.contains(&name);
+                let (name, attached) = split_option(option, takes);
+                if !takes(&name) {
+                    continue;
+                }
+                let value = match attached {
+                    Some(value) => Some(value.to_string()),
+                    None => {
+                        i += 1;
+                        words.get(i - 1).map(|w| w.script.clone())
+                    }
+                };
+                if wrapper.scripts.contains(&name.as_str()) {
+                    return value.and_then(|script| forbidden_script(&script, substituted));
+                }
+                continue;
+            }
+            if *operands > 0 {
+                *operands -= 1;
+                continue;
+            }
+            peeling = None;
+        }
+        let Some(text) = word.text.as_deref() else {
+            return Some(format!("a variable in command position (`{}`)", word.shown));
         };
-        let text = text.trim_start_matches('\\');
         let base = text.rsplit('/').next().unwrap_or(text);
-        let next = words.get(i + 1).and_then(static_word);
-        if PROBES.contains(&base)
-            || (base == "command" && matches!(next.as_deref(), Some("-v" | "-V")))
-        {
+        let next = words.get(i).and_then(|w| w.text.as_deref());
+        if PROBES.contains(&base) || (base == "command" && matches!(next, Some("-v" | "-V"))) {
             return None;
         }
-        if text.is_empty()
-            || text.starts_with('-')
-            || text.chars().all(|c| c.is_ascii_digit())
-            || is_assignment(text)
-            || COMMAND_WRAPPERS.contains(&base)
-        {
-            i += 1;
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(wrapper) = WRAPPERS.iter().find(|w| w.name == base) {
+            peeling = Some((wrapper, wrapper.operands));
             continue;
         }
         if base == "eval" {
             return Some("eval".to_string());
         }
         if AWK_NAMES.contains(&base) {
-            return Some(format!("awk invoked directly (`{shown}`)"));
+            return Some(format!("awk invoked directly (`{}`)", word.shown));
         }
         if substituted && base == "grep" {
-            return Some(format!("a collection outside collect_files (`{shown}`)"));
+            return Some(format!(
+                "a collection outside collect_files (`{}`)",
+                word.shown
+            ));
+        }
+        if SHELLS.contains(&base) {
+            let mut runs_string = false;
+            while let Some(w) = words.get(i) {
+                i += 1;
+                match w.text.as_deref() {
+                    Some("--") => {}
+                    Some(t) if t.len() > 1 && (t.starts_with('-') || t.starts_with('+')) => {
+                        if SHELL_VALUED.contains(&t) {
+                            i += 1;
+                        } else if !t.starts_with("--") && t.starts_with('-') && t.contains('c') {
+                            runs_string = true;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                // The first operand: the script string under `-c`, else a
+                // script file the check does not read.
+                return runs_string
+                    .then(|| forbidden_script(&w.script, substituted))
+                    .flatten();
+            }
+            return None;
+        }
+        if base == "trap" {
+            let action = words[i..].iter().find(|w| {
+                !w.text
+                    .as_deref()
+                    .is_some_and(|t| t == "--" || (t.len() > 1 && t.starts_with('-')))
+            })?;
+            // `trap - SIG` resets the signal and runs nothing.
+            return (action.text.as_deref() != Some("-"))
+                .then(|| forbidden_script(&action.script, substituted))
+                .flatten();
         }
         if base == "find" {
             // `find … -exec awk … {} +` runs awk as surely as a pipeline does.
-            return words.iter().enumerate().skip(i + 1).find_map(|(at, w)| {
-                let opens = static_word(w).is_some_and(|t| EXEC_OPTIONS.contains(&t.as_str()));
+            return words.iter().enumerate().skip(i).find_map(|(at, w)| {
+                let opens = w.text.as_deref().is_some_and(|t| EXEC_OPTIONS.contains(&t));
                 opens
-                    .then(|| forbidden_words(body, &words[at + 1..], substituted))
+                    .then(|| forbidden_words(&words[at + 1..], substituted))
                     .flatten()
             });
         }
@@ -2270,52 +2678,52 @@ fn leading_command(stmt: &serde_json::Value) -> Option<String> {
 /// Every reason, with its line, a command in the syntax tree `node` may not
 /// stand in an `audit-*.sh`. `substituted`: inside a `$(…)`, `<(…)`, `>(…)` or
 /// backtick substitution, where a collection feeds a verdict without the
-/// shared collector's status handling. `backquoted`: inside a backtick
-/// substitution, where shfmt leaves a substitution nested one level further as
-/// text holding a backtick.
+/// shared collector's status handling. `backquotes`: how many backtick
+/// substitutions enclose the node. shfmt parses two levels; a third is left
+/// as text holding a backtick in a word two levels in. One level in, a
+/// backtick in a word is an escaped literal (`"a\\\`b"` prints a`b).
 fn forbidden_in(
     body: &str,
     node: &serde_json::Value,
     substituted: bool,
-    backquoted: bool,
+    backquotes: u32,
     found: &mut Vec<(u64, String)>,
 ) {
     let line = || node["Pos"]["Line"].as_u64().unwrap_or(0);
     match node {
         serde_json::Value::Array(items) => {
             for item in items {
-                forbidden_in(body, item, substituted, backquoted, found);
+                forbidden_in(body, item, substituted, backquotes, found);
             }
             return;
         }
         serde_json::Value::Object(_) => {}
         _ => return,
     }
-    let (mut substituted, mut backquoted) = (substituted, backquoted);
+    let (mut substituted, mut backquotes) = (substituted, backquotes);
     match node["Type"].as_str().unwrap_or("") {
         "CallExpr" => {
-            if let Some(why) = forbidden_words(
-                body,
-                node["Args"].as_array().map_or(&[][..], Vec::as_slice),
-                substituted,
-            ) {
+            let args = node["Args"].as_array().map_or(&[][..], Vec::as_slice);
+            if let Some(why) = forbidden_words(&words_of(body, args), substituted) {
                 found.push((line(), why));
             }
         }
-        // A `true` after `||` swallows the failure before it.
+        // A `true` or `:` after `||` swallows the failure before it.
         "BinaryCmd" if node["Op"] == "||" => {
-            if leading_command(&node["Y"]).is_some_and(|w| w.rsplit('/').next() == Some("true")) {
+            if let Some(word) = leading_command(&node["Y"])
+                .filter(|w| matches!(w.rsplit('/').next(), Some("true" | ":")))
+            {
                 found.push((
                     node["Y"]["Pos"]["Line"].as_u64().unwrap_or(0),
-                    "a swallowed failure (`|| true`)".to_string(),
+                    format!("a swallowed failure (`|| {word}`)"),
                 ));
             }
         }
         "CmdSubst" | "ProcSubst" => {
             substituted = true;
-            backquoted |= node["Backquotes"] == true;
+            backquotes += u32::from(node["Backquotes"] == true);
         }
-        "Lit" if backquoted && node["Value"].as_str().is_some_and(|v| v.contains('`')) => {
+        "Lit" if backquotes >= 2 && node["Value"].as_str().is_some_and(|v| v.contains('`')) => {
             found.push((
                 line(),
                 format!(
@@ -2329,22 +2737,39 @@ fn forbidden_in(
     if let serde_json::Value::Object(fields) = node {
         for (key, child) in fields {
             if !matches!(key.as_str(), "Pos" | "End") {
-                forbidden_in(body, child, substituted, backquoted, found);
+                forbidden_in(body, child, substituted, backquotes, found);
             }
         }
     }
 }
 
+/// Whether line `line` of `body`, or the line above it, carries a
+/// `# runner-ok: <why>` marker.
+fn runner_ok(body: &str, line: u64) -> bool {
+    let marked = |at: u64| {
+        at.checked_sub(1)
+            .and_then(|index| body.lines().nth(index as usize))
+            .and_then(|text| text.split_once("# runner-ok:"))
+            .is_some_and(|(_, why)| !why.trim().is_empty())
+    };
+    marked(line) || marked(line.saturating_sub(1))
+}
+
 /// Every reason, with its line, a command in the bash script `body` may not
 /// stand in an `audit-*.sh`. A script shfmt cannot parse is one reason at
 /// line 0 carrying shfmt's message: a script the check cannot read is not a
-/// clean one.
+/// clean one. A variable in command position on a line marked
+/// `# runner-ok: <why>` (or under one) is the program the script exists to
+/// run, and is not reported; no other reason can be marked.
 fn forbidden_commands(body: &str) -> Vec<(u64, String)> {
     let mut found = Vec::new();
     match shell_tree(body) {
-        Ok(tree) => forbidden_in(body, &tree, false, false, &mut found),
+        Ok(tree) => forbidden_in(body, &tree, false, 0, &mut found),
         Err(message) => found.push((0, format!("shfmt cannot parse it: {message}"))),
     }
+    found.retain(|(line, why)| {
+        !(why.starts_with("a variable in command position") && runner_ok(body, *line))
+    });
     found.sort();
     found
 }
@@ -2374,9 +2799,10 @@ fn every_awk_invocation_goes_through_the_shared_runner() {
         .join("../..")
         .join(".github/actions/setup-rust/action.yml");
     let setup = std::fs::read_to_string(setup).expect("setup-rust action");
-    assert!(
-        setup.contains(&format!("version={SHFMT_VERSION}\n")),
-        "setup-rust's `shfmt` input must install {SHFMT_VERSION}, the release this check reads"
+    assert_eq!(
+        shfmt_step_version(&setup).as_deref(),
+        Some(SHFMT_VERSION),
+        "setup-rust's `Install shfmt` step must install {SHFMT_VERSION}, the release this check reads"
     );
     if !shfmt_available() {
         return;
@@ -2413,6 +2839,67 @@ fn every_awk_invocation_goes_through_the_shared_runner() {
     assert!(
         scanners >= 15,
         "expected every scanning script to be scanned, found {scanners}"
+    );
+}
+
+/// The `version=` its `Install shfmt` step sets, read from that step alone
+/// so another tool's `version=` line elsewhere in the action is not taken
+/// for it.
+fn shfmt_step_version(action: &str) -> Option<String> {
+    let step = action
+        .split("\n    - name: ")
+        .find(|s| s.starts_with("Install shfmt\n"))?;
+    step.lines()
+        .find_map(|l| l.trim().strip_prefix("version="))
+        .map(str::to_string)
+}
+
+#[test]
+fn the_shfmt_pin_is_read_from_the_shfmt_step_alone() {
+    let action = |shfmt: &str, other: &str| {
+        format!(
+            "runs:\n  steps:\n    - name: Install nfpm\n      run: |\n        version={other}\n\n    \
+             - name: Install shfmt\n      run: |\n        version={shfmt}\n\n    - name: Install coverage tools\n"
+        )
+    };
+    assert_eq!(
+        shfmt_step_version(&action("v3.14.1", "v2.0.0")).as_deref(),
+        Some("v3.14.1")
+    );
+    assert_eq!(
+        shfmt_step_version(&action("v3.13.0", "v3.14.1")).as_deref(),
+        Some("v3.13.0")
+    );
+    assert_eq!(
+        shfmt_step_version("runs:\n  steps:\n    - name: Other\n        version=v3.14.1\n"),
+        None
+    );
+}
+
+/// The rule file names every wrapper and shell the runner check peels and
+/// every no-op it reads as a swallowed failure, so a wrapper added to the
+/// check is documented in the same change. `.claude/rules` is gitignored, so
+/// a checkout without the file skips.
+#[test]
+fn the_runner_rule_names_every_wrapper_the_check_peels() {
+    let rule = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".claude/rules/audit-script-runner.md");
+    let Ok(rule) = std::fs::read_to_string(&rule) else {
+        eprintln!("{} is absent (gitignored); skipping", rule.display());
+        return;
+    };
+    let names = WRAPPERS
+        .iter()
+        .map(|w| w.name)
+        .chain(SHELLS.iter().copied())
+        .chain(["trap", "eval", "true", ":"]);
+    let missing: Vec<&str> = names
+        .filter(|name| !rule.contains(&format!("`{name}`")) && !rule.contains(&format!("`{name} ")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        ".claude/rules/audit-script-runner.md does not name {missing:?}"
     );
 }
 
@@ -2549,6 +3036,66 @@ fn the_runner_check_recognises_every_awk_spelling() {
         "f() ( awk -f p f )",
         "f() { awk -f p f; }",
         "x || { true; }",
+        // A no-op after `||`.
+        "x || :",
+        "x || { :; }",
+        // A wrapper whose remaining words are a command, with its options.
+        "timeout 5 awk 1",
+        "timeout -k 5 -s KILL 10 awk 1",
+        "nohup awk 1",
+        "stdbuf -oL awk 1",
+        "stdbuf -o L awk 1",
+        "setsid awk 1",
+        "env -u FOO awk 1",
+        "env -C /tmp awk 1",
+        "env -i PATH=/bin awk 1",
+        "sudo -u root awk 1",
+        "sudo -E -u root LC_ALL=C awk 1",
+        "doas -u root awk 1",
+        "xargs -I {} awk 1 {}",
+        "xargs -0 -n 1 -P 4 gawk 1",
+        "exec -a name awk 1",
+        "builtin eval x",
+        "chronic awk 1",
+        "flock /tmp/l awk 1",
+        "flock -w 5 /tmp/l awk 1",
+        "ionice -c 3 awk 1",
+        "chrt 10 awk 1",
+        "taskset -c 0 awk 1",
+        "caffeinate -i awk 1",
+        "caffeinate -it 5 awk 1",
+        "nice -n5 awk 1",
+        "nice --adjustment=5 awk 1",
+        "time -p awk 1",
+        "\\time -p awk 1",
+        // A script string a shell, `trap` or a wrapper option runs.
+        "bash -c 'awk 1'",
+        "sh -c \"awk 1\"",
+        "bash -ec 'awk 1'",
+        "bash -o pipefail -c 'awk 1'",
+        "dash -c 'x || true'",
+        "zsh -c 'eval x'",
+        "x=$(sh -c 'grep -rl x crates')",
+        "trap 'awk 1' EXIT",
+        "trap -- 'awk 1' EXIT",
+        "env -S 'awk -f p f'",
+        "flock /tmp/l -c 'awk 1'",
+        "xargs sh -c 'awk 1'",
+        "find . -exec sh -c 'awk 1' \\;",
+        "busybox sh -c 'awk 1'",
+        "sh -c \"$script\"",
+        "trap \"$cleanup\" EXIT",
+        "bash -c 'if'",
+        // Quoting and expansion bash removes before it runs the word.
+        "a\"\"wk 1",
+        "a\\wk 1",
+        "{awk,} 1",
+        "{awk,sort} 1",
+        "{,}awk 1",
+        // The marker exempts only a variable in command position, and only
+        // with a reason.
+        "awk 1 # runner-ok: not a variable",
+        "\"$bin\" --list # runner-ok:",
     ] {
         let why = forbidden_command(line);
         assert!(
@@ -2607,6 +3154,34 @@ fn the_runner_check_recognises_every_awk_spelling() {
         // Arithmetic across lines.
         "n=$((\n  $n * 2\n))",
         "cat <<'AWK'\n{ print $0 }\nAWK",
+        // A wrapper's option value or operand that an expansion decides is no
+        // command word, and neither is a `NAME=` word whose value is one.
+        "nice -n \"$n\" sort f",
+        "xargs -n \"$n\" echo",
+        "env LC_ALL=\"$loc\" sort f",
+        "timeout \"$t\" sort f",
+        "sudo -u \"$user\" sort f",
+        "timeout 5 sort f",
+        "flock /tmp/l sort f",
+        // A script string that runs nothing refused, a script file, a reset trap.
+        "bash -c 'sort f'",
+        "trap 'rm -f \"$tmp\"' EXIT",
+        "trap \"rm -rf '$dir'\" RETURN",
+        "trap - EXIT",
+        "bash script.sh",
+        "bash -o pipefail script.sh",
+        // An escaped backtick inside double quotes one backtick level in is a
+        // literal backtick, which bash prints.
+        "x=`printf '%s' \"a\\\\\\`b\"`",
+        // Braces with no comma, and quoted braces, expand to nothing.
+        "find . -exec sort {} +",
+        "printf '%s' '{awk,}'",
+        "echo {a,b}",
+        // Brace expansion makes `sort` the command and `awk` its argument.
+        "{sort,awk} 1",
+        // The program a script exists to run, marked.
+        "# runner-ok: the test binary is what this audit measures\n\"$bin\" --list",
+        "bash -c 'exec \"$1\" --list' _ \"$bin\" # runner-ok: the test binary",
     ] {
         assert!(
             forbidden_command(line).is_none(),
@@ -2982,14 +3557,17 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         assert!(!output.contains("mutex drift"), "{group}:\n{output}");
     }
 
-    // A bump literal holding `$`, `}}` or `{{`, which GitHub's format reads as
-    // text or as an escaped brace, leaves the fallback readable. The bump
-    // check reads a literal with no `{` before `{0}`, so `{{0}}` is reported as
-    // a displacement; the other two are the bump-commit shape.
+    // A bump literal holding `$`, `}}`, `{{` or a doubled quote (GitHub's
+    // escaped quote), which GitHub's format reads as text, an escaped brace
+    // or one quote, leaves the fallback readable. The bump check reads a
+    // literal with no `{` before `{0}`, so `{{0}}` is reported as a
+    // displacement; the others are the bump-commit shape.
     for (literal, displaced) in [
         ("release-bump-${0}", false),
         ("release-}}-{0}", false),
         ("release-{{0}}-{0}", true),
+        ("release-bump-{0}''x", false),
+        ("release-''bump-{0}", false),
     ] {
         let group = format!(
             "${{{{ {condition} && {} || {fallback} }}}}",
@@ -3004,6 +3582,16 @@ fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
         );
         assert_eq!(code, i32::from(displaced), "{group}:\n{output}");
     }
+
+    // A doubled quote in the fallback literal is one quote in the name it
+    // renders, compared with nightly's.
+    let (code, output) = with_release_group(&format!(
+        "${{{{ {condition} && {bump_arm} || {} }}}}",
+        fallback.replace("release-{0}", "release-{0}''x")
+    ));
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("[release-<repo>'x]"), "{output}");
+    assert!(!output.contains("bump-commit displacement"), "{output}");
 
     // A second expression in front is part of the shared name, which the
     // audit cannot read; the condition does not run across it.

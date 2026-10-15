@@ -62,8 +62,8 @@ TAG_PREFIX_RAW_OK=(
     "crates/cli/src/commands/tag/repo_shape.rs::check_shared_prefix_version_coherence — message-only: the DECLARED shared prefix else v, a different question from the repo prefix"
 )
 
-allow_keys="$(printf '%s\n' "${TAG_FAMILY_RAW_OK[@]}" | sed 's/ — .*$//')"
-prefix_keys="$(printf '%s\n' "${TAG_PREFIX_RAW_OK[@]}" | sed 's/ — .*$//')"
+allow_keys="$(printf '%s\n' "${TAG_FAMILY_RAW_OK[@]}" | sed 's/ — .*$//' | paste -sd'|' -)"
+prefix_keys="$(printf '%s\n' "${TAG_PREFIX_RAW_OK[@]}" | sed 's/ — .*$//' | paste -sd'|' -)"
 
 collect_files FILES -rlE --include='*.rs' \
     --exclude-dir=tests --exclude-dir=target --exclude='tests.rs' --exclude='*_tests.rs' \
@@ -75,9 +75,9 @@ fi
 
 run_scanner violations -v allow="$allow_keys" -v pallow="$prefix_keys" -f "$LIB_DIR/rust-lex.awk" -v skip_test_regions=1 -f "$LIB_DIR/test-regions.awk" -f - "${FILES[@]}" <<'AWK'
     BEGIN {
-        n = split(allow, keys, "\n")
+        n = split(allow, keys, "|")
         for (i = 1; i <= n; i++) ok[keys[i]] = 1
-        n = split(pallow, keys, "\n")
+        n = split(pallow, keys, "|")
         for (i = 1; i <= n; i++) pok[keys[i]] = 1
     }
     function trim(s) { sub(/^[[:space:]]+/, "", s); return s }

@@ -36,7 +36,7 @@ BINARY_READ_OK=(
     "crates/core/src/artifact/registry.rs::binary_name_of — the accessor itself"
 )
 
-allow_keys="$(printf '%s\n' "${BINARY_READ_OK[@]}" | sed 's/ — .*$//')"
+allow_keys="$(printf '%s\n' "${BINARY_READ_OK[@]}" | sed 's/ — .*$//' | paste -sd'|' -)"
 
 collect_files FILES -rlE --include='*.rs' \
     --exclude-dir=tests --exclude-dir=target --exclude='tests.rs' --exclude='*_tests.rs' \
@@ -48,7 +48,7 @@ fi
 
 run_scanner violations -v allow="$allow_keys" -f "$LIB_DIR/rust-lex.awk" -v skip_test_regions=1 -f "$LIB_DIR/test-regions.awk" -f - "${FILES[@]}" <<'AWK'
     BEGIN {
-        n = split(allow, keys, "\n")
+        n = split(allow, keys, "|")
         for (i = 1; i <= n; i++) ok[keys[i]] = 1
     }
     function trim(s) { sub(/^[[:space:]]+/, "", s); return s }

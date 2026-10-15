@@ -178,9 +178,6 @@ fi
 
 HAVE_TIMEOUT=0
 command -v timeout >/dev/null 2>&1 && HAVE_TIMEOUT=1
-# Registers the test process under its own pid, then becomes it.
-REGISTER_THEN_EXEC='printf "%s" "$1" > "$2/pids/$$"; exec "${@:3}"'
-
 # Runs one test alone. The test process is registered under its pid before it
 # starts, so a tripwire can name it. The test's own verdict is not this
 # audit's question: only a run that could not happen — a timeout, a binary
@@ -188,10 +185,13 @@ REGISTER_THEN_EXEC='printf "%s" "$1" > "$2/pids/$$"; exec "${@:3}"'
 run_one() {
     local bin="$1" name="$2" out="$3" index="$4" code=0
     local -a args=(_ "$name" "$WORK" "$bin" --exact "$name" --test-threads=1)
+    # The script registers the test process under its own pid, then becomes it.
     if ((HAVE_TIMEOUT)); then
-        PATH="$WORK/trip:$PATH" timeout 300 bash -c "$REGISTER_THEN_EXEC" "${args[@]}" >/dev/null 2>&1 || code=$?
+        # runner-ok: the test binary is the program this audit measures
+        PATH="$WORK/trip:$PATH" timeout 300 bash -c 'printf "%s" "$1" > "$2/pids/$$"; exec "${@:3}"' "${args[@]}" >/dev/null 2>&1 || code=$?
     else
-        PATH="$WORK/trip:$PATH" bash -c "$REGISTER_THEN_EXEC" "${args[@]}" >/dev/null 2>&1 || code=$?
+        # runner-ok: the test binary is the program this audit measures
+        PATH="$WORK/trip:$PATH" bash -c 'printf "%s" "$1" > "$2/pids/$$"; exec "${@:3}"' "${args[@]}" >/dev/null 2>&1 || code=$?
     fi
     case "$code" in
         124 | 125 | 126 | 127) printf '%s\n' "$code" > "$out/failed.$index" ;;
@@ -210,6 +210,7 @@ while read -r crate bin; do
     [[ -x "$bin" ]] || not_run "test binary $bin is not executable"
     # A test binary is started from its crate directory, the way cargo does it.
     crate_dir="$ROOT/crates/$crate"
+    # runner-ok: the test binary is the program this audit measures
     if ! bash -c 'cd "$1" && exec "$2" --list --format terse' _ "$crate_dir" "$bin" \
         > "$out/listing.txt" 2> "$out/listing.err"; then
         cat "$out/listing.err" >&2
@@ -242,7 +243,9 @@ while read -r crate bin; do
         done
         not_run "a test could not be run"
     fi
-    cat "$WORK"/pids/*.hits > "$out/hits.tsv" 2>/dev/null || :
+    hit_files=("$WORK"/pids/*.hits)
+    [[ -e "${hit_files[0]}" ]] || continue
+    cat "${hit_files[@]}" > "$out/hits.tsv" || not_run "cannot read the tripwire records in $WORK/pids"
     [[ -s "$out/hits.tsv" ]] || continue
 
     declare -A reader_tools=()

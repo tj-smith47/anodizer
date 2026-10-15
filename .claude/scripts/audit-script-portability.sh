@@ -10,6 +10,12 @@
 #   sed ':a;…;ba}' on one line      BSD sed reads `a}` as the label name
 #   \n in a sed replacement         BSD sed writes a literal `n`
 #   readlink -f, date -d, stat -c   GNU-only options
+#   a newline in an awk -v value    BSD awk stops with "newline in string"
+#
+# The -v check reads a value written across lines, a $'…\n…' value and a
+# variable the same script assigns from `printf '%s\n' …` with no `paste -s`
+# or `tr '\n'` joining it. A `\n` escape in a -v value is fine: both awks
+# turn it into a newline after reading the string.
 #
 # awk, `sed -e` with one command per expression, and `grep -E` read the same
 # on both. A line that runs only on a GNU host carries a trailing
@@ -39,8 +45,15 @@ if ((${#FILES[@]} == 0)); then
 fi
 
 run_scanner violations -f - "${FILES[@]}" <<'AWK'
-    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/) }
+    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/); split("", multiline) }
     own { next }
+    # A variable assigned a newline-separated list, or a $'…\n…' string.
+    match($0, /^[[:space:]]*((local|declare|readonly|export)[[:space:]]+(-[[:alpha:]]+[[:space:]]+)?)?[[:alpha:]_][[:alnum:]_]*=/) {
+        name = substr($0, RSTART, RLENGTH - 1)
+        sub(/^.*[[:space:]]/, "", name)
+        rhs = substr($0, RSTART + RLENGTH)
+        multiline[name] = (rhs ~ /printf[[:space:]]+['"]%s\\n['"]/ && rhs !~ /paste[[:space:]]+-[[:alpha:]]*s/ && rhs !~ /tr[[:space:]]+['"]\\n['"]/) || rhs ~ /^\$'[^']*\\n/
+    }
     /^[[:space:]]*#/ { next }
     /# portable-ok:/ { next }
     {
@@ -61,6 +74,30 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
         } else if (line ~ /(^|[^[:alnum:]_-])stat[[:space:]]([^|;&]*[[:space:]])?-c[[:space:]]/) {
             why = "stat -c (GNU-only)"
         }
+        rest = line
+        while (why == "" && match(rest, /(^|[[:space:]])-v[[:space:]]+[[:alpha:]_][[:alnum:]_]*=/)) {
+            rest = substr(rest, RSTART + RLENGTH)
+            quote = substr(rest, 1, 1)
+            value = rest
+            if (quote == "\"" || quote == "'") {
+                closing = index(substr(rest, 2), quote)
+                if (closing == 0) {
+                    why = "an awk -v value written across lines (BSD awk stops with \"newline in string\")"
+                    break
+                }
+                value = substr(rest, 2, closing - 1)
+            } else {
+                sub(/[[:space:]].*$/, "", value)
+            }
+            if (value ~ /^\$'[^']*\\n/) {
+                why = "an awk -v value holding a newline (BSD awk stops with \"newline in string\")"
+            } else if (value ~ /^\$\{?[[:alpha:]_][[:alnum:]_]*\}?$/) {
+                var = value
+                gsub(/[${}]/, "", var)
+                if (multiline[var])
+                    why = "an awk -v value holding a newline-separated list (BSD awk stops with \"newline in string\"; join it with paste -sd)"
+            }
+        }
         if (why != "") {
             sub(/^[[:space:]]+/, "", line)
             printf "%s:%d: %s: %s\n", file, FNR, why, line
@@ -70,12 +107,12 @@ AWK
 
 if [[ -n "$violations" ]]; then
     count=$(printf '%s\n' "$violations" | wc -l | tr -d ' ')
-    echo "audit-script-portability: $(plural "$count" line lines) use a GNU-only tool option:"
+    echo "audit-script-portability: $(plural "$count" line lines) use a GNU-only tool option or a form BSD awk refuses:"
     printf '%s\n' "$violations"
     echo
-    echo "The macOS runner has BSD grep, sed, readlink, date and stat. Use awk or a"
-    echo "form both read, or mark a GNU-only line with '# portable-ok: <why>'."
+    echo "The macOS runner has BSD awk, grep, sed, readlink, date and stat. Use awk or"
+    echo "a form both read, or mark a GNU-only line with '# portable-ok: <why>'."
     exit 1
 fi
 
-echo "audit-script-portability: OK — $(plural "${#FILES[@]}" script scripts) read; no GNU-only tool option."
+echo "audit-script-portability: OK — $(plural "${#FILES[@]}" script scripts) read; no GNU-only tool option, no newline in an awk -v value."
