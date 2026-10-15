@@ -80,6 +80,9 @@ pub(crate) fn is_duplicate_rejection(status: u16, body: &str) -> bool {
     false
 }
 
+/// The limit of every PyPI API call, and the least time an upload is given.
+pub(crate) const PYPI_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Upload one file. `normalized_name` is the PEP 503 form the index keys
 /// on; the METADATA-derived fields ride along per the legacy API contract.
 #[allow(clippy::too_many_arguments)]
@@ -108,7 +111,7 @@ pub(crate) fn upload_file(
             std::fs::read(path).with_context(|| format!("pypi: read '{}'", path.display()))?;
         (
             anodizer_core::hashing::hex_lower(&Sha256::digest(&bytes)),
-            anodizer_core::http::UPLOAD_POLICY.deadline_for(bytes.len() as u64),
+            anodizer_core::http::UPLOAD_POLICY.deadline_for(bytes.len() as u64, PYPI_REQUEST_LIMIT),
         )
     };
 

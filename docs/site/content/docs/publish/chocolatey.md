@@ -117,6 +117,10 @@ Anodizer needs a Chocolatey API key to push packages. You can provide it in two 
 
 Anodizer reads `api_key` first; when it is unset or renders blank (such as an unset `{{ Env.X }}`), anodizer reads `CHOCOLATEY_API_KEY`. To obtain an API key, sign in to [chocolatey.org/account](https://community.chocolatey.org/account) and generate one from your account page.
 
+## Time limits
+
+{{ transfer_limits(api="300 seconds", what="The package push") }}
+
 ## Common gotchas
 
 - **No Windows artifacts**: when no Windows artifact matches the crate (after `ids`, `amd64_variant` and `use:`), the chocolatey publisher fails with `chocolatey: no windows artifact found for '<crate>'`, because an install script with no download URL and no checksum is rejected by moderation. Include at least one `*-pc-windows-*` target in the build matrix, or remove the chocolatey config for that crate.

@@ -178,16 +178,79 @@ where
 /// Deadline-bounded sibling of [`retry_http_blocking_bytes`], mirroring
 /// [`retry_http_blocking_deadline`] for binary success bodies. `deadline: None`
 /// is the unbounded form.
+///
+/// A success whose body cannot be read in full is retried as a transport
+/// failure.
 pub fn retry_http_blocking_bytes_deadline<F, M>(
+    rlog: RetryLog<'_>,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    success_class: SuccessClass,
+    send: F,
+    error_msg: M,
+) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)>
+where
+    F: FnMut(u32) -> Result<reqwest::blocking::Response, reqwest::Error>,
+    M: Fn(reqwest::StatusCode, &str) -> String,
+{
+    retry_body_bytes(
+        rlog,
+        policy,
+        deadline,
+        success_class,
+        send,
+        error_msg,
+        |resp| (resp.status(), resp.headers().clone()),
+        |resp| {
+            resp.bytes()
+                .map(|b| b.to_vec())
+                .map_err(std::io::Error::other)
+        },
+    )
+}
+
+/// [`retry_http_blocking_bytes_deadline`] for a whole-file download: each
+/// attempt's `send` returns a [`Download`](crate::http::Download), and its
+/// body is read under the upload policy's rate floor.
+pub fn retry_http_blocking_download_deadline<F, M>(
+    rlog: RetryLog<'_>,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    success_class: SuccessClass,
+    send: F,
+    error_msg: M,
+) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)>
+where
+    F: FnMut(u32) -> Result<crate::http::Download, reqwest::Error>,
+    M: Fn(reqwest::StatusCode, &str) -> String,
+{
+    retry_body_bytes(
+        rlog,
+        policy,
+        deadline,
+        success_class,
+        send,
+        error_msg,
+        |download| (download.status(), download.headers().clone()),
+        crate::http::Download::bytes,
+    )
+}
+
+/// The retry loop of the two binary-body helpers above, over any answer
+/// whose status and headers `head` reads and whose body `read` reads.
+#[allow(clippy::too_many_arguments)]
+fn retry_body_bytes<R, F, M>(
     rlog: RetryLog<'_>,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
     success_class: SuccessClass,
     mut send: F,
     error_msg: M,
+    head: impl Fn(&R) -> (reqwest::StatusCode, reqwest::header::HeaderMap),
+    read: impl Fn(R) -> std::io::Result<Vec<u8>>,
 ) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)>
 where
-    F: FnMut(u32) -> Result<reqwest::blocking::Response, reqwest::Error>,
+    F: FnMut(u32) -> Result<R, reqwest::Error>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
     let desc = rlog.desc().to_owned();
@@ -197,41 +260,41 @@ where
             attempt,
             match send(attempt) {
                 Ok(resp) => {
-                    let status = resp.status();
+                    let (status, headers) = head(&resp);
                     let succeeded = match success_class {
                         SuccessClass::Strict => status.is_success(),
                         SuccessClass::AllowRedirects => {
                             status.is_success() || status.is_redirection()
                         }
                     };
-                    let retry_after = rate_limit_retry_after(status.as_u16(), resp.headers());
-                    let bytes = resp
-                        .bytes()
-                        .map(|b| b.to_vec())
-                        .unwrap_or_else(|e| format!("<failed to read body: {e}>").into_bytes());
-                    if succeeded {
-                        Ok((status, bytes))
-                    } else {
-                        let body_text = String::from_utf8_lossy(&bytes).into_owned();
-                        let msg = error_msg(status, &body_text);
-                        let inner = anyhow::anyhow!("{msg}");
-                        let wrapped = anyhow::Error::new(
-                            HttpError::new(
-                                std::io::Error::other(inner.to_string()),
-                                status.as_u16(),
-                            )
-                            .with_retry_after(retry_after),
-                        );
-                        if is_retriable(wrapped.as_ref()) {
-                            Err(ControlFlow::Continue(wrapped))
-                        } else {
-                            Err(ControlFlow::Break(wrapped))
+                    let retry_after = rate_limit_retry_after(status.as_u16(), &headers);
+                    match (succeeded, read(resp)) {
+                        (true, Ok(bytes)) => Ok((status, bytes)),
+                        (true, Err(e)) => Err(ControlFlow::Continue(
+                            anyhow::Error::new(Retriable::new(e))
+                                .context(format!("{desc}: read the response body")),
+                        )),
+                        (false, body) => {
+                            let bytes = body.unwrap_or_else(|e| {
+                                format!("<failed to read body: {e}>").into_bytes()
+                            });
+                            let body_text = String::from_utf8_lossy(&bytes).into_owned();
+                            let msg = error_msg(status, &body_text);
+                            let wrapped = anyhow::Error::new(
+                                HttpError::new(std::io::Error::other(msg), status.as_u16())
+                                    .with_retry_after(retry_after),
+                            );
+                            if is_retriable(wrapped.as_ref()) {
+                                Err(ControlFlow::Continue(wrapped))
+                            } else {
+                                Err(ControlFlow::Break(wrapped))
+                            }
                         }
                     }
                 }
                 Err(e) => {
                     let err = anyhow::Error::new(HttpError::from_response(e, None))
-                        .context(format!("{}: HTTP transport error", rlog.desc()));
+                        .context(format!("{desc}: HTTP transport error"));
                     if is_retriable(err.as_ref()) {
                         Err(ControlFlow::Continue(err))
                     } else {

@@ -195,7 +195,9 @@ The token needs these permissions:
 
 The token is sent only to the API URL. The Custom App listing is read page by page through the `next` link Iru returns; a link to another scheme, host or port, or one carrying a user name or password, stops the listing before the token is sent there. A relative link is read against the listing page that holds it. A link back to a page already read, or a listing longer than 1000 pages, stops it too. The already-published check then answers "unknown" and warns with the reason.
 
-The file upload goes to the location Iru returns, without the token. Its time limit grows with the file, so a large disk image on a slow link is not cut off: 30 seconds to connect, the file at 32 KiB per second, then 2 minutes for the upload host to answer. A 200 MB disk image is given about 1 hour 50 minutes. The upload also fails when the upload host stops answering keepalive probes for 2 minutes, and on Linux when sent data stays unacknowledged for 2 minutes. The API calls are each limited to 60 seconds.
+The file upload goes to the location Iru returns, without the token.
+
+{{ transfer_limits(api="60 seconds", what="The file upload") }}
 
 ## Re-runs, rollback and failures
 

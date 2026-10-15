@@ -119,16 +119,8 @@ pub(crate) fn build_octocrab_client(
             .build()
     };
 
-    // octocrab takes a hyper service, so the reqwest builders of
-    // `UPLOAD_POLICY` cannot build this client. hyper-timeout bounds each
-    // read and write on its own, which is the policy's idle limit applied
-    // per operation: a release asset of any size uploads while bytes keep
-    // moving, and a stalled connection to uploads.github.com ends.
-    let policy = &anodizer_core::http::UPLOAD_POLICY;
     let mut timeout = hyper_timeout::TimeoutConnector::new(connector);
-    timeout.set_connect_timeout(Some(policy.connect));
-    timeout.set_read_timeout(Some(policy.answer));
-    timeout.set_write_timeout(Some(policy.idle));
+    apply_upload_policy(&mut timeout, &anodizer_core::http::UPLOAD_POLICY);
 
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .build(timeout);
@@ -144,6 +136,25 @@ pub(crate) fn build_octocrab_client(
         .map_err(|e| match e {})?;
 
     Ok((octo, capture))
+}
+
+/// Bound each connection of the GitHub client by `policy`.
+///
+/// octocrab takes a hyper service, so the reqwest builders of the upload
+/// policy cannot build this client; hyper-timeout bounds each read and
+/// write on its own instead. A write that makes no progress for `idle`
+/// fails. hyper keeps a read for the answer pending while it writes the
+/// request body, and the read limit (`answer`) restarts on every write, so
+/// a release asset of any size uploads while its bytes keep moving, and
+/// the server is given `answer` to reply once the last byte is written.
+fn apply_upload_policy<T>(
+    timeout: &mut hyper_timeout::TimeoutConnector<T>,
+    policy: &anodizer_core::http::UploadPolicy,
+) {
+    timeout.set_connect_timeout(Some(policy.connect));
+    timeout.set_read_timeout(Some(policy.answer));
+    timeout.set_write_timeout(Some(policy.idle));
+    timeout.set_reset_reader_on_write(true);
 }
 
 /// A [`rustls::client::danger::ServerCertVerifier`] that accepts all certificates
@@ -231,6 +242,80 @@ mod tests {
     use anodizer_core::config::GitHubUrlsConfig;
     use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
     use std::time::Duration;
+
+    /// A policy with a 2 s read and write limit.
+    const TWO_SECONDS: anodizer_core::http::UploadPolicy = anodizer_core::http::UploadPolicy {
+        connect: Duration::from_secs(1),
+        idle: Duration::from_secs(2),
+        answer: Duration::from_secs(2),
+        min_rate: 1,
+    };
+
+    /// Post `body_len` bytes through a connector bounded by [`TWO_SECONDS`]
+    /// to a server that reads the body 64 KiB every `read_gap` (never, when
+    /// `None`) and answers 201 once it has read it all.
+    async fn post_to_a_slow_reader(
+        body_len: usize,
+        read_gap: Option<Duration>,
+    ) -> (Duration, Result<http::StatusCode, String>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let Some(gap) = read_gap else {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                return;
+            };
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut total = 0usize;
+            while total < body_len {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => total += n,
+                }
+                tokio::time::sleep(gap).await;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let mut timeout = hyper_timeout::TimeoutConnector::new(
+            hyper_util::client::legacy::connect::HttpConnector::new(),
+        );
+        apply_upload_policy(&mut timeout, &TWO_SECONDS);
+        let client =
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                .build::<_, String>(timeout);
+        let request = http::Request::post(format!("http://{addr}/upload"))
+            .body("a".repeat(body_len))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let result = client.request(request).await;
+        (
+            started.elapsed(),
+            result.map(|r| r.status()).map_err(|e| format!("{e:?}")),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_asset_upload_longer_than_the_read_limit_succeeds_while_its_bytes_move() {
+        // 64 KiB every 10 ms is about 6.4 MB/s, so 32 MiB takes about 5 s,
+        // more than twice the 2 s read limit.
+        let (elapsed, result) =
+            post_to_a_slow_reader(32 * 1024 * 1024, Some(Duration::from_millis(10))).await;
+        assert_eq!(result, Ok(http::StatusCode::CREATED), "after {elapsed:?}");
+        assert!(elapsed > Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_asset_upload_the_server_stops_reading_ends_at_the_limit() {
+        let (elapsed, result) = post_to_a_slow_reader(32 * 1024 * 1024, None).await;
+        let err = result.expect_err("a server that reads nothing ends the upload");
+        assert!(err.contains("TimedOut"), "{err}");
+        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+    }
 
     #[tokio::test]
     async fn retry_after_header_is_captured_through_the_layer_stack() {

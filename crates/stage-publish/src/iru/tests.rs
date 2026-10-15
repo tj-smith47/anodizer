@@ -2306,15 +2306,17 @@ fn a_file_upload_outlasts_the_api_request_limit() {
                 std::time::Duration::from_millis(450),
             )],
         );
-    let api = super::api::IruApi::with_request_limit(
-        &format!("http://{addr}"),
-        "tok",
-        anodizer_core::retry::RetryPolicy::PREFLIGHT,
-        None,
-        anodizer_core::test_helpers::test_logger(),
-        std::time::Duration::from_millis(200),
-    )
-    .unwrap();
+    let api = super::api::IruApi {
+        client: anodizer_core::http::UPLOAD_POLICY
+            .blocking_builder(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap(),
+        base: format!("http://{addr}"),
+        token: "tok".to_string(),
+        policy: anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        deadline: None,
+        log: anodizer_core::test_helpers::test_logger(),
+    };
     let ticket = super::api::UploadTicket {
         post_url: format!("http://{addr}/s3"),
         post_data: serde_json::Map::new(),

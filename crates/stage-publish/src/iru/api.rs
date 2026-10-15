@@ -79,12 +79,12 @@ struct Page {
 
 /// An authenticated client for one Iru tenant.
 pub(crate) struct IruApi<'a> {
-    client: reqwest::blocking::Client,
-    base: String,
-    token: String,
-    policy: RetryPolicy,
-    deadline: Option<Instant>,
-    log: &'a StageLogger,
+    pub(super) client: reqwest::blocking::Client,
+    pub(super) base: String,
+    pub(super) token: String,
+    pub(super) policy: RetryPolicy,
+    pub(super) deadline: Option<Instant>,
+    pub(super) log: &'a StageLogger,
 }
 
 /// The most body text an error carries; a proxy's HTML error page would
@@ -143,22 +143,9 @@ impl<'a> IruApi<'a> {
         deadline: Option<Instant>,
         log: &'a StageLogger,
     ) -> Result<Self> {
-        Self::with_request_limit(base, token, policy, deadline, log, API_TIMEOUT)
-    }
-
-    /// [`Self::new`], with `request_limit` on every call but the file
-    /// upload, which keeps its own deadline.
-    pub(crate) fn with_request_limit(
-        base: &str,
-        token: &str,
-        policy: RetryPolicy,
-        deadline: Option<Instant>,
-        log: &'a StageLogger,
-        request_limit: Duration,
-    ) -> Result<Self> {
         Ok(Self {
             client: UPLOAD_POLICY
-                .blocking_builder(request_limit)
+                .blocking_builder(API_TIMEOUT)
                 .build()
                 .context("build the Iru HTTP client")?,
             base: base.to_string(),
@@ -237,7 +224,7 @@ impl<'a> IruApi<'a> {
                 let resp = self
                     .client
                     .post(&ticket.post_url)
-                    .timeout(UPLOAD_POLICY.deadline_for(len))
+                    .timeout(UPLOAD_POLICY.deadline_for(len, API_TIMEOUT))
                     .multipart(form)
                     .send()
                     .map_err(|e| {

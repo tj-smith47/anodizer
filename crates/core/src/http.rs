@@ -6,7 +6,8 @@
 //! files is built by [`UPLOAD_POLICY`], and each upload request sets the
 //! deadline [`UploadPolicy::deadline_for`] gives its file.
 
-use std::time::Duration;
+use std::io::{Read as _, Write};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 
@@ -45,8 +46,11 @@ pub fn blocking_client_no_redirect(timeout: Duration) -> Result<reqwest::blockin
 /// A fixed limit on the whole request cuts a large file on a slow link part
 /// way, so an upload is given a deadline that grows with the file:
 /// [`deadline_for`](Self::deadline_for) allows `connect`, then the file sent
-/// at `min_rate`, then `answer` for the server's reply. A server that takes
-/// the file and never answers ends the upload at that deadline.
+/// at `min_rate`, then `answer` for the server's reply, and never less than
+/// the request limit of the client it goes through. A server that takes the
+/// file and never answers ends the upload at that deadline. A whole-file
+/// download goes through [`download`](Self::download), whose body is held
+/// to the same rate.
 ///
 /// The client an upload goes through is built by
 /// [`blocking_builder`](Self::blocking_builder) or
@@ -59,13 +63,12 @@ pub fn blocking_client_no_redirect(timeout: Duration) -> Result<reqwest::blockin
 /// ```no_run
 /// use anodizer_core::http::UPLOAD_POLICY;
 /// # fn f(path: &std::path::Path) -> anyhow::Result<()> {
-/// let client = UPLOAD_POLICY
-///     .blocking_builder(std::time::Duration::from_secs(60))
-///     .build()?;
+/// const REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// let client = UPLOAD_POLICY.blocking_builder(REQUEST_LIMIT).build()?;
 /// let body = std::fs::read(path)?;
 /// client
 ///     .put("https://example.com/upload")
-///     .timeout(UPLOAD_POLICY.deadline_for(body.len() as u64))
+///     .timeout(UPLOAD_POLICY.deadline_for(body.len() as u64, REQUEST_LIMIT))
 ///     .body(body)
 ///     .send()?;
 /// # Ok(()) }
@@ -95,14 +98,45 @@ pub const UPLOAD_POLICY: UploadPolicy = UploadPolicy {
 };
 
 impl UploadPolicy {
-    /// The deadline of a request sending `len` bytes: `connect`, plus `len`
-    /// at `min_rate`, plus `answer`.
-    pub fn deadline_for(&self, len: u64) -> Duration {
+    /// The deadline of a request moving `len` bytes through a client whose
+    /// requests are otherwise limited to `request_limit`: `connect`, plus
+    /// `len` at `min_rate`, plus `answer`, or `request_limit` when that is
+    /// longer, so a small file never gets less time than the client's other
+    /// requests.
+    pub fn deadline_for(&self, len: u64, request_limit: Duration) -> Duration {
         let sending_ms = (u128::from(len) * 1000).div_ceil(u128::from(self.min_rate.max(1)));
         let sending = Duration::from_millis(u64::try_from(sending_ms).unwrap_or(u64::MAX));
         self.connect
             .saturating_add(sending)
             .saturating_add(self.answer)
+            .max(request_limit)
+    }
+
+    /// Send `request` as a whole-file download through a client built by
+    /// [`blocking_builder`](Self::blocking_builder) with `request_limit`.
+    ///
+    /// With the body's length known beforehand (`expected_len`), the
+    /// request takes `deadline_for(expected_len, request_limit)` as a
+    /// whole. Without it, the answer's headers and each read of the body
+    /// wait up to `request_limit`, and [`Download::read_to`] ends a body
+    /// that moves slower than `min_rate`.
+    pub fn download(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+        request_limit: Duration,
+        expected_len: Option<u64>,
+    ) -> reqwest::Result<Download> {
+        let started = Instant::now();
+        let request = match expected_len {
+            Some(len) => request.timeout(self.deadline_for(len, request_limit)),
+            None => request,
+        };
+        Ok(Download {
+            response: request.send()?,
+            started,
+            request_limit,
+            policy: *self,
+        })
     }
 
     /// A blocking client builder with this policy's connection settings and
@@ -130,6 +164,82 @@ impl UploadPolicy {
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
         let builder = builder.tcp_user_timeout(self.idle);
         builder
+    }
+}
+
+/// A whole-file download sent by [`UploadPolicy::download`].
+#[derive(Debug)]
+pub struct Download {
+    response: reqwest::blocking::Response,
+    started: Instant,
+    request_limit: Duration,
+    policy: UploadPolicy,
+}
+
+impl Download {
+    /// The answer's status.
+    pub fn status(&self) -> reqwest::StatusCode {
+        self.response.status()
+    }
+
+    /// The answer's headers.
+    pub fn headers(&self) -> &reqwest::header::HeaderMap {
+        self.response.headers()
+    }
+
+    /// The answer itself, for reading an error body.
+    pub fn into_response(self) -> reqwest::blocking::Response {
+        self.response
+    }
+
+    /// Copy the body into `sink`, reading at most `cap + 1` bytes, and
+    /// return the count read: a count above `cap` means the body is longer
+    /// than `cap`.
+    ///
+    /// The download fails with [`std::io::ErrorKind::TimedOut`] once it has
+    /// run, from the request's start, longer than
+    /// [`deadline_for(n, request_limit)`](UploadPolicy::deadline_for), where
+    /// `n` is the larger of the bytes received and the `Content-Length`
+    /// (when the answer gives one, counted up to `cap + 1`). The deadline
+    /// grows as bytes arrive, so a body of any size is read while it moves
+    /// at the policy's `min_rate`, and a slower one ends. The check runs
+    /// after each read, and one read waits at most `deadline_for(0,
+    /// request_limit)`.
+    pub fn read_to(mut self, sink: &mut dyn Write, cap: u64) -> std::io::Result<u64> {
+        let limit = cap.saturating_add(1);
+        let announced = self.response.content_length().unwrap_or(0).min(limit);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut received = 0u64;
+        while received < limit {
+            let want = usize::try_from(limit - received).map_or(buf.len(), |n| n.min(buf.len()));
+            let n = self.response.read(&mut buf[..want])?;
+            if n == 0 {
+                break;
+            }
+            received += n as u64;
+            sink.write_all(&buf[..n])?;
+            let deadline = self
+                .policy
+                .deadline_for(received.max(announced), self.request_limit);
+            if self.started.elapsed() > deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "download slower than {} bytes per second: {received} bytes in {:?}",
+                        self.policy.min_rate,
+                        self.started.elapsed()
+                    ),
+                ));
+            }
+        }
+        Ok(received)
+    }
+
+    /// The whole body, read as [`read_to`](Self::read_to) reads it.
+    pub fn bytes(self) -> std::io::Result<Vec<u8>> {
+        let mut body = Vec::new();
+        self.read_to(&mut body, u64::MAX)?;
+        Ok(body)
     }
 }
 
@@ -226,36 +336,62 @@ pub fn body_of_blocking(resp: reqwest::blocking::Response) -> String {
     }
 }
 
-/// Download `url` (blocking, 5-minute timeout) and return the lowercase-hex
-/// SHA-256 of its body — the canonical "fetch a release artifact, hash it"
-/// helper for publishers that must fill a digest they were not handed (e.g.
-/// the homebrew-core formula bump when no `sha256:` override is configured).
+/// The limit of the API calls on the client [`sha256_url`] downloads
+/// through, and the least time its download is given.
+const SHA256_URL_REQUEST_LIMIT: Duration = Duration::from_secs(300);
+
+/// Download `url` (blocking) and return the lowercase-hex SHA-256 of its
+/// body — the canonical "fetch a release artifact, hash it" helper for
+/// publishers that must fill a digest they were not handed (e.g. the
+/// homebrew-core formula bump when no `sha256:` override is configured).
 ///
-/// The 5-minute timeout accommodates multi-MB release tarballs; a non-2xx
+/// The download goes through [`UPLOAD_POLICY`]'s
+/// [`download`](UploadPolicy::download), so a large release tarball on a
+/// slow link is read while it moves at 32 KiB/s or faster. A non-2xx
 /// response is a hard error carrying the status and body so the caller need
 /// not re-classify.
 pub fn sha256_url(url: &str) -> Result<String> {
+    let client = UPLOAD_POLICY
+        .blocking_builder(SHA256_URL_REQUEST_LIMIT)
+        .build()
+        .context("build download client")?;
+    sha256_url_with(&client, url)
+}
+
+/// [`sha256_url`] through `client`.
+fn sha256_url_with(client: &reqwest::blocking::Client, url: &str) -> Result<String> {
     use sha2::Digest as _;
-    let client = blocking_client(Duration::from_secs(300)).context("build download client")?;
-    let resp = client
-        .get(url)
-        .send()
+    let download = UPLOAD_POLICY
+        .download(client.get(url), SHA256_URL_REQUEST_LIMIT, None)
         .with_context(|| format!("download {url}"))?;
-    let status = resp.status();
+    let status = download.status();
     if !status.is_success() {
         anyhow::bail!(
             "download {} returned HTTP {}: {}",
             url,
             status,
-            body_of_blocking(resp)
+            body_of_blocking(download.into_response())
         );
     }
-    let bytes = resp
-        .bytes()
+    let mut hasher = HashWriter(sha2::Sha256::new());
+    download
+        .read_to(&mut hasher, u64::MAX)
         .with_context(|| format!("read download body from {url}"))?;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(&bytes);
-    Ok(crate::hashing::hex_lower(&hasher.finalize()))
+    Ok(crate::hashing::hex_lower(&hasher.0.finalize()))
+}
+
+/// A [`Write`] that feeds a SHA-256 hasher.
+struct HashWriter(sha2::Sha256);
+
+impl Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        sha2::Digest::update(&mut self.0, buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -299,13 +435,16 @@ mod tests {
                 min_rate: 32 * 1024,
             }
         );
-        assert_eq!(UPLOAD_POLICY.deadline_for(0), Duration::from_secs(150));
         assert_eq!(
-            UPLOAD_POLICY.deadline_for(32 * 1024 * 1024),
+            UPLOAD_POLICY.deadline_for(0, Duration::ZERO),
+            Duration::from_secs(150)
+        );
+        assert_eq!(
+            UPLOAD_POLICY.deadline_for(32 * 1024 * 1024, Duration::from_secs(300)),
             Duration::from_secs(150 + 1024)
         );
         assert_eq!(
-            UPLOAD_POLICY.deadline_for(1),
+            UPLOAD_POLICY.deadline_for(1, Duration::ZERO),
             Duration::from_millis(150_001),
             "a part of a millisecond is rounded up"
         );
@@ -314,9 +453,26 @@ mod tests {
                 min_rate: 1,
                 ..UPLOAD_POLICY
             }
-            .deadline_for(u64::MAX),
+            .deadline_for(u64::MAX, Duration::ZERO),
             Duration::from_millis(u64::MAX) + Duration::from_secs(150),
             "a sending time past u64 milliseconds stops there instead of overflowing"
+        );
+    }
+
+    #[test]
+    fn a_small_upload_keeps_the_clients_request_limit() {
+        assert_eq!(
+            UPLOAD_POLICY.deadline_for(1024 * 1024, Duration::from_secs(300)),
+            Duration::from_secs(300),
+            "1 MiB needs 32 s at the rate floor, so the 300 s limit is longer"
+        );
+        assert_eq!(
+            UPLOAD_POLICY.deadline_for(1024 * 1024, Duration::from_secs(60)),
+            Duration::from_secs(150 + 32)
+        );
+        assert_eq!(
+            UPLOAD_POLICY.deadline_for(1, Duration::from_secs(300)),
+            Duration::from_secs(300)
         );
     }
 
@@ -338,7 +494,7 @@ mod tests {
             answer: Duration::from_secs(2),
             ..SHORT
         }
-        .deadline_for(body.len() as u64);
+        .deadline_for(body.len() as u64, Duration::ZERO);
         let resp = client
             .post(format!("http://{addr}/upload"))
             .timeout(deadline)
@@ -358,7 +514,7 @@ mod tests {
         let started = std::time::Instant::now();
         let err = client
             .post(format!("http://{addr}/upload"))
-            .timeout(SHORT.deadline_for(64 * 1024))
+            .timeout(SHORT.deadline_for(64 * 1024, Duration::ZERO))
             .body(vec![0u8; 64 * 1024])
             .send()
             .expect_err("a server that never answers ends the upload");
@@ -392,6 +548,113 @@ mod tests {
             .await
             .expect("a request deadline replaces the request limit");
         assert_eq!(resp.status().as_u16(), 204);
+    }
+
+    /// The URL of a file whose body trickles, as
+    /// [`spawn_trickling_http_responder`](crate::test_helpers::responder::spawn_trickling_http_responder)
+    /// sends it.
+    fn trickling(head: &'static str, chunk: usize, chunks: usize, gap: Duration) -> String {
+        let addr = crate::test_helpers::responder::spawn_trickling_http_responder(
+            head, chunk, chunks, gap,
+        );
+        format!("http://{addr}/file")
+    }
+
+    /// A policy whose rate floor a test can fall below.
+    const SLOW_FLOOR: UploadPolicy = UploadPolicy {
+        connect: Duration::from_millis(100),
+        idle: Duration::from_secs(1),
+        answer: Duration::from_millis(300),
+        min_rate: 10 * 1024,
+    };
+
+    #[test]
+    fn a_download_outlasts_the_clients_request_limit() {
+        let url = trickling(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+            1,
+            5,
+            Duration::from_millis(90),
+        );
+        let client = UPLOAD_POLICY
+            .blocking_builder(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let digest = sha256_url_with(&client, &url)
+            .expect("the body is read while it moves, past the request limit");
+        assert_eq!(
+            digest,
+            "dcaee57a8101f9b948dd74b43f69c82b8c4d2382abee8e60b997a362e888c576"
+        );
+    }
+
+    #[test]
+    fn a_download_longer_than_its_request_limit_is_read_while_it_moves() {
+        let url = trickling(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            1024,
+            50,
+            Duration::from_millis(20),
+        );
+        let client = SLOW_FLOOR
+            .blocking_builder(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let body = SLOW_FLOOR
+            .download(client.get(&url), Duration::from_millis(200), None)
+            .unwrap()
+            .bytes()
+            .expect("50 KiB/s is above the 10 KiB/s floor");
+        assert_eq!(body.len(), 50 * 1024);
+        assert!(started.elapsed() > Duration::from_millis(400));
+    }
+
+    #[test]
+    fn a_download_slower_than_the_rate_floor_ends() {
+        let url = trickling(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            256,
+            200,
+            Duration::from_millis(50),
+        );
+        let client = SLOW_FLOOR
+            .blocking_builder(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let started = Instant::now();
+        let err = SLOW_FLOOR
+            .download(client.get(&url), Duration::from_millis(200), None)
+            .unwrap()
+            .bytes()
+            .expect_err("5 KiB/s is below the 10 KiB/s floor");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_download_is_read_up_to_one_byte_past_its_cap() {
+        let url = trickling(
+            "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n",
+            4096,
+            1,
+            Duration::ZERO,
+        );
+        let client = SLOW_FLOOR
+            .blocking_builder(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let mut sink = Vec::new();
+        let read = SLOW_FLOOR
+            .download(client.get(&url), Duration::from_secs(5), None)
+            .unwrap()
+            .read_to(&mut sink, 100)
+            .unwrap();
+        assert_eq!((read, sink.len()), (101, 101));
     }
 
     #[test]
@@ -462,16 +725,244 @@ mod tests {
         );
     }
 
-    /// Every function that sends a whole file in one request sets the
-    /// deadline [`UploadPolicy::deadline_for`] gives that file, and its
-    /// publisher builds the client through the policy, so a client-wide
-    /// request limit never cuts a large upload on a slow link.
+    /// A production source's path from `crates/`, written with `/`.
+    fn relative(path: &std::path::Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        text[text.find("crates/").unwrap_or(0)..].to_string()
+    }
+
+    /// The name of the function a body opens with.
+    fn fn_name(body: &str) -> String {
+        let head = &body[body.find("fn ").map_or(0, |at| at + 3)..];
+        head.chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect()
+    }
+
+    /// What a structural scan makes of one function body.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Transfer {
+        /// Moves no request or response body.
+        Unrelated,
+        /// A whole-file transfer bounded by the upload policy.
+        Bounded,
+        /// Listed with the reason it needs no policy.
+        Listed,
+        /// Moves a body with no bound from the policy.
+        Unbounded,
+    }
+
+    /// Request bodies that are API payloads a server answers at once:
+    /// small JSON, form or text documents built in memory.
+    const API_SENDERS: &[(&str, &str, &str)] = &[
+        (
+            "crates/stage-announce/src/bluesky.rs",
+            "send_bluesky",
+            "a login and a post JSON document",
+        ),
+        (
+            "crates/stage-announce/src/discourse.rs",
+            "send_discourse",
+            "a topic JSON document",
+        ),
+        (
+            "crates/stage-announce/src/email.rs",
+            "send_smtp",
+            "an e-mail message built in memory, not an HTTP request",
+        ),
+        (
+            "crates/stage-announce/src/http.rs",
+            "post_json",
+            "an announcement JSON document",
+        ),
+        (
+            "crates/stage-announce/src/linkedin.rs",
+            "send_linkedin_to",
+            "a share JSON document",
+        ),
+        (
+            "crates/stage-announce/src/opencollective.rs",
+            "do_mutation",
+            "a GraphQL JSON document",
+        ),
+        (
+            "crates/stage-announce/src/telegram.rs",
+            "send_telegram",
+            "a message JSON document",
+        ),
+        (
+            "crates/stage-announce/src/twitter.rs",
+            "send_twitter",
+            "a tweet JSON document",
+        ),
+        (
+            "crates/stage-announce/src/webhook.rs",
+            "send_webhook",
+            "a webhook message",
+        ),
+        (
+            "crates/stage-publish/src/actions_oidc.rs",
+            "post_mint_token",
+            "a token-exchange JSON document",
+        ),
+        (
+            "crates/stage-publish/src/krew/flow.rs",
+            "submit_krew_release_webhook",
+            "a release-request JSON document",
+        ),
+        (
+            "crates/stage-publish/src/mcp/auth.rs",
+            "get_token",
+            "a login JSON document, one per provider",
+        ),
+        (
+            "crates/stage-publish/src/mcp/mod.rs",
+            "publish_payload",
+            "a server.json document",
+        ),
+        (
+            "crates/stage-publish/src/mcp/publisher.rs",
+            "rollback_one_target",
+            "a status JSON document",
+        ),
+    ];
+
+    /// object_store sends a file in parts through its own client, whose
+    /// request limit is the policy's deadline for the parts in flight.
+    const UPLOAD_PER_PART: &[(&str, &str)] = &[(
+        "crates/stage-blob/src/store.rs",
+        "object_store_request_limit",
+    )];
+
+    /// object_store reads an object a part at a time under that same limit.
+    const DOWNLOAD_PER_PART: &[(&str, &str)] =
+        &[("crates/stage-blob/src/upload.rs", "object_matches_reader")];
+
+    /// Answers read as raw bytes that are API documents.
+    const API_READERS: &[(&str, &str, &str)] = &[(
+        "crates/stage-verify-release/src/registry.rs",
+        "manifest_digest_with",
+        "an OCI manifest, a JSON document",
+    )];
+
+    fn listed(entries: &[(&str, &str, &str)], path: &str, name: &str) -> bool {
+        entries
+            .iter()
+            .any(|(file, fn_name, _)| *file == path && *fn_name == name)
+    }
+
+    /// A function that sends a request body (`.body(`, `.multipart(`,
+    /// `wrap_stream(`, `Body::from(`, `Body::wrap(`) sets the deadline
+    /// [`UploadPolicy::deadline_for`] gives it, or is listed as sending an
+    /// API payload. Where the body came from does not matter, so a sender
+    /// handed its bytes or stream by a caller is held too.
+    fn upload_transfer(path: &str, body: &str) -> Transfer {
+        let name = fn_name(body);
+        if UPLOAD_PER_PART.contains(&(path, name.as_str()))
+            && body.contains("deadline_for(")
+            && body.contains("UPLOAD_PART_BYTES")
+        {
+            return Transfer::Bounded;
+        }
+        let sends = [
+            ".body(",
+            ".multipart(",
+            "wrap_stream(",
+            "Body::from(",
+            "Body::wrap(",
+        ]
+        .iter()
+        .any(|needle| body.contains(needle));
+        if !sends {
+            Transfer::Unrelated
+        } else if listed(API_SENDERS, path, &name) {
+            Transfer::Listed
+        } else if body.contains("deadline_for(") {
+            Transfer::Bounded
+        } else {
+            Transfer::Unbounded
+        }
+    }
+
+    /// A function that reads an HTTP answer's body as raw bytes
+    /// (`.bytes()`, `io::copy(`, `.read(&mut`, `copy_to(`, `read_to_end(`
+    /// beside a send or a ranged object read, or a call of the byte-reading
+    /// retry helper, which sends and reads in one call) reads it through
+    /// [`UploadPolicy::download`], or is listed as reading an API document.
+    fn download_transfer(path: &str, body: &str) -> Transfer {
+        const HELPER: &str = "retry_http_blocking_bytes";
+        let name = fn_name(body);
+        if DOWNLOAD_PER_PART.contains(&(path, name.as_str()))
+            || (body.contains("UPLOAD_POLICY") && body.contains(".download("))
+        {
+            return Transfer::Bounded;
+        }
+        let reads = [
+            ".bytes()",
+            "io::copy(",
+            ".read(&mut",
+            "copy_to(",
+            "read_to_end(",
+        ]
+        .iter()
+        .any(|needle| body.contains(needle));
+        let answers = [".send()", "send(attempt)", "get_opts("]
+            .iter()
+            .any(|needle| body.contains(needle));
+        let helper = body.contains(HELPER)
+            && !(path == "crates/core/src/retry/http.rs" && name.starts_with(HELPER));
+        if !((reads && answers) || helper) {
+            Transfer::Unrelated
+        } else if listed(API_READERS, path, &name) {
+            Transfer::Listed
+        } else {
+            Transfer::Unbounded
+        }
+    }
+
+    /// Run `classify` over every production function body: no body is
+    /// unbounded, every listed entry still names a body, and the bounded
+    /// population is `population`.
+    fn hold_transfers(
+        classify: fn(&str, &str) -> Transfer,
+        listed_entries: &[(&str, &str, &str)],
+        population: usize,
+        fix: &str,
+    ) -> Vec<String> {
+        use crate::test_helpers::test_sources::production_corpus;
+        let mut bounded = Vec::new();
+        let mut unbounded = Vec::new();
+        let mut listed_found = Vec::new();
+        for source in production_corpus() {
+            let path = relative(&source.path);
+            for body in &source.bodies {
+                let found = format!("{path}: {}", fn_name(body));
+                match classify(&path, body) {
+                    Transfer::Unrelated => {}
+                    Transfer::Bounded => bounded.push(found),
+                    Transfer::Listed => listed_found.push((path.clone(), fn_name(body))),
+                    Transfer::Unbounded => unbounded.push(found),
+                }
+            }
+        }
+        assert!(unbounded.is_empty(), "{fix}: {unbounded:#?}");
+        for (file, name, _) in listed_entries {
+            assert!(
+                listed_found.iter().any(|(p, n)| p == file && n == name),
+                "{file}: {name} names a function body that still matches"
+            );
+        }
+        assert_eq!(bounded.len(), population, "{bounded:#?}");
+        bounded
+    }
+
     #[test]
     fn every_whole_file_upload_takes_its_deadline_from_the_upload_policy() {
         use crate::test_helpers::test_sources::production_corpus;
 
         // octocrab takes a hyper service, which the policy's reqwest
-        // builders cannot build; the connector reads the policy's fields.
+        // builders cannot build; the connector reads the policy's fields
+        // and restarts its read limit on every write.
         const OWN_CLIENT: &[(&str, &[&str])] = &[(
             "crates/stage-release/src/github/client.rs",
             &[
@@ -479,55 +970,43 @@ mod tests {
                 "set_connect_timeout(Some(policy.connect))",
                 "set_read_timeout(Some(policy.answer))",
                 "set_write_timeout(Some(policy.idle))",
+                "set_reset_reader_on_write(true)",
             ],
         )];
-        const UPLOADS: usize = 9;
+
+        let uploads = hold_transfers(
+            upload_transfer,
+            API_SENDERS,
+            10,
+            "a request that sends a body sets `.timeout(UPLOAD_POLICY.deadline_for(len, request_limit))`, \
+             or is listed in API_SENDERS with its reason",
+        );
 
         let corpus = production_corpus();
-        let relative = |path: &std::path::Path| {
-            let text = path.to_string_lossy().replace('\\', "/");
-            text[text.find("crates/").unwrap_or(0)..].to_string()
-        };
-        let mut uploads = Vec::new();
-        let mut missing_deadline = Vec::new();
-        let mut publisher_dirs = std::collections::BTreeSet::new();
-        for source in corpus {
-            for body in &source.bodies {
-                let reads_a_file = ["fs::read(", "File::open(", "Part::file("]
+        // A per-part sender's client is object_store's, set up from the
+        // policy where its limit is computed.
+        let publisher_dirs: std::collections::BTreeSet<&str> = uploads
+            .iter()
+            .filter(|found| {
+                !UPLOAD_PER_PART
                     .iter()
-                    .any(|needle| body.contains(needle));
-                if !(body.contains(".multipart(") || (body.contains(".body(") && reads_a_file)) {
-                    continue;
-                }
-                let path = relative(&source.path);
-                let name = body.lines().next().unwrap_or_default().trim().to_string();
-                if !body.contains("deadline_for(") {
-                    missing_deadline.push(format!("{path}: {name}"));
-                }
-                publisher_dirs.insert(path[..path.rfind('/').unwrap_or(0)].to_string());
-                uploads.push(format!("{path}: {name}"));
-            }
-        }
-        assert!(
-            missing_deadline.is_empty(),
-            "a whole-file upload sets `.timeout(UPLOAD_POLICY.deadline_for(len))`: {missing_deadline:#?}"
-        );
-        assert_eq!(uploads.len(), UPLOADS, "whole-file uploads: {uploads:#?}");
-
-        let builds_through_policy: Vec<&String> = publisher_dirs
+                    .any(|(file, name)| **found == format!("{file}: {name}"))
+            })
+            .map(|found| &found[..found.rfind('/').unwrap_or(0)])
+            .collect();
+        let without_policy_builder: Vec<&&str> = publisher_dirs
             .iter()
             .filter(|dir| {
                 !corpus.iter().any(|source| {
-                    let path = relative(&source.path);
-                    path.starts_with(dir.as_str())
+                    relative(&source.path).starts_with(**dir)
                         && (source.text.contains("blocking_builder(")
                             || source.text.contains("async_builder("))
                 })
             })
             .collect();
         assert!(
-            builds_through_policy.is_empty(),
-            "an upload's client is built by `UPLOAD_POLICY.blocking_builder` or `async_builder`: {builds_through_policy:#?}"
+            without_policy_builder.is_empty(),
+            "an upload's client is built by `UPLOAD_POLICY.blocking_builder` or `async_builder`: {without_policy_builder:#?}"
         );
 
         for (file, needles) in OWN_CLIENT {
@@ -539,5 +1018,154 @@ mod tests {
                 assert!(source.text.contains(needle), "{file} names `{needle}`");
             }
         }
+    }
+
+    #[test]
+    fn every_whole_file_download_takes_its_deadline_from_the_upload_policy() {
+        hold_transfers(
+            download_transfer,
+            API_READERS,
+            4,
+            "a whole-file download goes through `UPLOAD_POLICY.download`, or is listed in \
+             API_READERS with its reason",
+        );
+    }
+
+    #[test]
+    fn the_transfer_scans_report_an_unbounded_body_in_every_spelling() {
+        let path = "crates/x/src/lib.rs";
+        for body in [
+            "fn send(client: &Client, url: &str, data: Vec<u8>) {\n    client.put(url).body(data).send();\n}",
+            "fn send(client: &Client, url: &str, stream: S) {\n    client.put(url).body(reqwest::Body::wrap_stream(stream)).send();\n}",
+            "fn send(client: &Client, url: &str, file: File) {\n    client.put(url).body(Body::from(file)).send();\n}",
+            "fn send(client: &Client, url: &str, form: Form) {\n    client.post(url).multipart(form).send();\n}",
+        ] {
+            assert_eq!(upload_transfer(path, body), Transfer::Unbounded, "{body}");
+            let bounded = body.replace(
+                ".send()",
+                ".timeout(UPLOAD_POLICY.deadline_for(len, LIMIT)).send()",
+            );
+            assert_eq!(
+                upload_transfer(path, &bounded),
+                Transfer::Bounded,
+                "{bounded}"
+            );
+        }
+        assert_eq!(
+            upload_transfer(
+                "crates/stage-announce/src/webhook.rs",
+                "fn send_webhook() {\n    client.post(u).body(m).send();\n}"
+            ),
+            Transfer::Listed
+        );
+        assert_eq!(
+            upload_transfer(path, "fn get() {\n    client.get(u).send();\n}"),
+            Transfer::Unrelated
+        );
+
+        for body in [
+            "fn fetch() {\n    let resp = client.get(u).send()?;\n    resp.bytes()\n}",
+            "fn fetch() {\n    let mut resp = client.get(u).send()?;\n    std::io::copy(&mut resp, &mut out)\n}",
+            "fn fetch() {\n    let mut resp = client.get(u).send()?;\n    resp.read(&mut buf)\n}",
+            "fn fetch() {\n    retry_http_blocking_bytes_deadline(log, p, d, c, |_| client.get(u).send(), m)\n}",
+            "fn fetch() {\n    store.get_opts(&p, o).await?.bytes().await\n}",
+        ] {
+            assert_eq!(download_transfer(path, body), Transfer::Unbounded, "{body}");
+        }
+        assert_eq!(
+            download_transfer(
+                path,
+                "fn fetch() {\n    UPLOAD_POLICY.download(client.get(u), LIMIT, None)?.bytes()\n}"
+            ),
+            Transfer::Bounded
+        );
+        assert_eq!(
+            download_transfer(
+                "crates/stage-verify-release/src/registry.rs",
+                "fn manifest_digest_with() {\n    retry_http_blocking_bytes_deadline(l, p, d, c, s, m)\n}"
+            ),
+            Transfer::Listed
+        );
+        assert_eq!(
+            download_transfer(
+                path,
+                "fn count() {\n    name.bytes().all(|b| b.is_ascii_digit())\n}"
+            ),
+            Transfer::Unrelated
+        );
+    }
+
+    /// Every page of a publisher that uploads whole files states the
+    /// policy's limits through the shared `transfer_limits` shortcode, and
+    /// the shortcode carries the policy's numbers.
+    #[test]
+    fn every_upload_page_states_the_policys_time_limits() {
+        use crate::test_helpers::docs_pages::{read_docs_page, repo_root};
+
+        let shortcode = std::fs::read_to_string(
+            repo_root().join("docs/site/templates/shortcodes/transfer_limits.md"),
+        )
+        .expect("the transfer_limits shortcode");
+        let policy = UPLOAD_POLICY;
+        let mib200 = policy
+            .deadline_for(200 * 1024 * 1024, Duration::ZERO)
+            .as_secs();
+        let rounded = (mib200 + 300) / 600 * 10;
+        for needle in [
+            format!("{} seconds to connect", policy.connect.as_secs()),
+            format!("{} KiB per second", policy.min_rate / 1024),
+            format!(
+                "{} minutes for the server to answer",
+                policy.answer.as_secs() / 60
+            ),
+            format!("unacknowledged for {} minutes", policy.idle.as_secs() / 60),
+            format!(
+                "200 MiB file is given about {} hour {} minutes",
+                rounded / 60,
+                rounded % 60
+            ),
+        ] {
+            assert!(
+                shortcode.contains(&needle),
+                "transfer_limits.md says `{needle}`"
+            );
+        }
+
+        // Each page with the API call limit of its publisher's client.
+        const PAGES: &[(&str, u64)] = &[
+            ("publish/artifactory.md", 300),
+            ("publish/chocolatey.md", 300),
+            ("publish/cloudsmith.md", 60),
+            ("publish/gemfury.md", 60),
+            ("publish/iru.md", 60),
+            ("publish/pypi.md", 60),
+            ("publish/scm/gitea.md", 300),
+            ("publish/scm/gitlab.md", 300),
+            ("publish/upload.md", 300),
+        ];
+        for (page, api) in PAGES {
+            let text = read_docs_page(page);
+            let call = format!("{{{{ transfer_limits(api=\"{api} seconds\"");
+            assert_eq!(text.matches(&call).count(), 1, "{page} calls `{call}` once");
+        }
+
+        let github = read_docs_page("publish/github.md");
+        for needle in [
+            format!("{} seconds to connect", policy.connect.as_secs()),
+            format!("no progress for {} minutes", policy.idle.as_secs() / 60),
+            format!("{} minutes to answer", policy.answer.as_secs() / 60),
+            "starts again with every write".to_string(),
+        ] {
+            assert!(github.contains(&needle), "github.md says `{needle}`");
+        }
+
+        // object_store's request limit covers the 4 parts of 10 MiB a file
+        // keeps in flight.
+        let per_part = policy
+            .deadline_for(4 * 10 * 1024 * 1024, Duration::from_secs(300))
+            .as_secs();
+        let blob = read_docs_page("publish/blob-storage.md");
+        let needle = format!("{} minutes {} seconds", per_part / 60, per_part % 60);
+        assert!(blob.contains(&needle), "blob-storage.md says `{needle}`");
     }
 }

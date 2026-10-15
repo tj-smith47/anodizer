@@ -4315,3 +4315,31 @@ fn run_cargo_publish_with_retry_returns_spawn_failure() {
         "error should carry spawn context: {err:#}"
     );
 }
+
+#[test]
+fn a_published_crate_download_outlasts_the_api_request_limit() {
+    let addr = anodizer_core::test_helpers::responder::spawn_trickling_http_responder(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+        1,
+        5,
+        std::time::Duration::from_millis(90),
+    );
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let bytes = super::already_published::fetch_crate_from(
+        &client,
+        &format!("http://{addr}/crates/x/x-1.0.0.crate"),
+        "x",
+        "1.0.0",
+        &anodizer_core::retry::RetryPolicy {
+            max_attempts: 1,
+            ..anodizer_core::retry::RetryPolicy::PREFLIGHT
+        },
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect("the body is read while it moves, past the request limit");
+    assert_eq!(bytes, vec![7u8; 5]);
+}

@@ -2,16 +2,21 @@ use super::*;
 
 // build_reqwest_client
 
+/// The limit of every Artifactory request but an upload, and the least time
+/// an upload is given.
+pub(crate) const ARTIFACTORY_REQUEST_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(300);
+
 /// Build a reqwest blocking client with optional mTLS and trusted CA certs.
 pub fn build_reqwest_client(
     client_cert_path: Option<&str>,
     client_key_path: Option<&str>,
     trusted_certs_pem: Option<&str>,
 ) -> Result<reqwest::blocking::Client> {
-    // The 300 s limit bounds the probes; an upload sets a deadline that grows
-    // with the file, so a large artifact on a slow link is not cut off.
+    // The limit bounds the probes; an upload sets a deadline that grows with
+    // the file, so a large artifact on a slow link is not cut off.
     let mut builder =
-        anodizer_core::http::UPLOAD_POLICY.blocking_builder(std::time::Duration::from_secs(300));
+        anodizer_core::http::UPLOAD_POLICY.blocking_builder(ARTIFACTORY_REQUEST_LIMIT);
 
     // mTLS client certificate
     if let (Some(cert_path), Some(key_path)) = (client_cert_path, client_key_path) {

@@ -89,6 +89,10 @@ warning so a typo'd glob is never a silent empty upload.
 |----------|-------------|
 | `CLOUDSMITH_TOKEN` | Cloudsmith API key (or custom name via `secret_name`) |
 
+## Time limits
+
+{{ transfer_limits(api="60 seconds", what="A file upload") }}
+
 ## Common gotchas
 
 - If `distributions` is omitted, packages are uploaded without a distribution tag; some Cloudsmith repo configurations require a valid distribution to index the package.

@@ -9,6 +9,7 @@ use object_store::RetryConfig as ObjectStoreRetryConfig;
 
 use crate::kms::{KmsProvider, parse_kms_provider};
 use crate::provider::Provider;
+use crate::upload::{UPLOAD_PART_BYTES, UPLOAD_PART_CONCURRENCY};
 
 // Store construction — one function per provider
 
@@ -66,17 +67,21 @@ pub(crate) fn to_object_store_retry(cfg: &RetryConfig) -> ObjectStoreRetryConfig
     }
 }
 
-/// Per-request wall-clock bound applied to every bucket client. Without it an
-/// upload whose connection stalls (unreachable endpoint, hung TLS, a black-holed
-/// route mid-PUT) hangs the entire release forever — the bucket analogue of the
-/// 300 s timeout the gitea/gitlab release backends already carry. `object_store`
-/// applies this per HTTP request, so a large multipart upload is bounded
-/// per-part, not as a whole.
-const OBJECT_STORE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// Connect-phase bound applied to every bucket client, so a dead endpoint fails
-/// in seconds instead of riding the full request timeout.
-const OBJECT_STORE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Per-request wall-clock bound applied to every bucket client, so a
+/// stalled connection (unreachable endpoint, hung TLS, a black-holed route
+/// mid-PUT) cannot hang the release forever.
+///
+/// `object_store` applies it to each HTTP request, so a multipart upload is
+/// bounded per part. A file sends up to [`UPLOAD_PART_CONCURRENCY`] parts of
+/// [`UPLOAD_PART_BYTES`] at once over one link, so the limit is the upload
+/// policy's deadline for all of them: each part is given the time the
+/// parts in flight together need at the policy's rate floor (32 KiB/s),
+/// and never less than 300 s. The same limit covers each range read of
+/// the existing-object check, which is one part's size.
+pub(crate) fn object_store_request_limit() -> std::time::Duration {
+    let in_flight = (UPLOAD_PART_BYTES * UPLOAD_PART_CONCURRENCY) as u64;
+    anodizer_core::http::UPLOAD_POLICY.deadline_for(in_flight, std::time::Duration::from_secs(300))
+}
 
 /// `ClientOptions` carrying anodizer's standard bucket timeout policy, the
 /// plaintext-HTTP allowance, plus any provider-specific default headers (e.g. a
@@ -96,8 +101,8 @@ fn timed_client_options(
     headers: Option<reqwest::header::HeaderMap>,
 ) -> object_store::ClientOptions {
     let mut opts = object_store::ClientOptions::new()
-        .with_timeout(OBJECT_STORE_REQUEST_TIMEOUT)
-        .with_connect_timeout(OBJECT_STORE_CONNECT_TIMEOUT)
+        .with_timeout(object_store_request_limit())
+        .with_connect_timeout(anodizer_core::http::UPLOAD_POLICY.connect)
         .with_allow_http(allow_http);
     if let Some(headers) = headers {
         opts = opts.with_default_headers(headers);
@@ -307,6 +312,28 @@ pub(crate) fn build_azure_store(
 #[cfg(test)]
 mod retry_bridge_tests {
     use super::*;
+
+    #[test]
+    fn a_bucket_request_is_given_the_upload_policys_time_for_the_parts_in_flight() {
+        let limit = object_store_request_limit();
+        let in_flight = (UPLOAD_PART_BYTES * UPLOAD_PART_CONCURRENCY) as u64;
+        assert!(
+            limit.as_secs() >= in_flight / anodizer_core::http::UPLOAD_POLICY.min_rate,
+            "{limit:?} carries the parts in flight at the rate floor"
+        );
+        assert_eq!(limit, std::time::Duration::from_secs(150 + 1280));
+        let opts = timed_client_options(false, None);
+        assert_eq!(
+            opts.get_config_value(&object_store::ClientConfigKey::Timeout)
+                .as_deref(),
+            Some("23m 50s")
+        );
+        assert_eq!(
+            opts.get_config_value(&object_store::ClientConfigKey::ConnectTimeout)
+                .as_deref(),
+            Some("30s")
+        );
+    }
 
     #[test]
     fn default_retry_timeout_is_capped_at_five_minutes() {

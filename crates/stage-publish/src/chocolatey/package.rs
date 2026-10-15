@@ -355,22 +355,21 @@ pub(super) fn push_nupkg(
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
 ) -> Result<()> {
-    push_nupkg_within(
-        std::time::Duration::from_secs(300),
-        nupkg_path,
-        source,
-        api_key,
-        log,
-        policy,
-        deadline,
-    )
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(CHOCOLATEY_REQUEST_LIMIT)
+        .user_agent("NuGet Command Line/6.10.0 (anodizer)")
+        .build()
+        .context("chocolatey: build http client")?;
+    push_nupkg_with(&client, nupkg_path, source, api_key, log, policy, deadline)
 }
 
-/// [`push_nupkg`] with `request_limit` as the client's limit for a request
-/// that sets no deadline of its own. The push sets one that grows with the
-/// package.
-fn push_nupkg_within(
-    request_limit: std::time::Duration,
+/// The limit of every request to the gallery but the push, and the least
+/// time the push is given.
+const CHOCOLATEY_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// [`push_nupkg`] through `client`.
+fn push_nupkg_with(
+    client: &reqwest::blocking::Client,
     nupkg_path: &std::path::Path,
     source: &str,
     api_key: &str,
@@ -401,12 +400,8 @@ fn push_nupkg_within(
 
     log.status(&format!("pushing nupkg to {}", push_url));
 
-    let client = anodizer_core::http::UPLOAD_POLICY
-        .blocking_builder(request_limit)
-        .user_agent("NuGet Command Line/6.10.0 (anodizer)")
-        .build()
-        .context("chocolatey: build http client")?;
-    let push_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(nupkg_data.len() as u64);
+    let push_deadline = anodizer_core::http::UPLOAD_POLICY
+        .deadline_for(nupkg_data.len() as u64, CHOCOLATEY_REQUEST_LIMIT);
 
     // push.chocolatey.org is fronted by Cloudflare/IIS, which intermittently
     // returns 403 (and occasionally 503) with an HTML challenge body even for
@@ -899,8 +894,12 @@ mod tests {
             max_attempts: 1,
             ..fast_policy()
         };
-        push_nupkg_within(
-            std::time::Duration::from_millis(200),
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .blocking_builder(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        push_nupkg_with(
+            &client,
             &path,
             &format!("http://{addr}"),
             "apikey",

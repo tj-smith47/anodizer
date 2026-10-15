@@ -302,9 +302,12 @@ pub(crate) fn upload_single_artifact_prepared(
                 req = req.header(k.as_str(), v);
             }
             req = req.header("Content-Length", body.len().to_string());
-            req.timeout(anodizer_core::http::UPLOAD_POLICY.deadline_for(body.len() as u64))
-                .body(body.clone())
-                .send()
+            req.timeout(
+                anodizer_core::http::UPLOAD_POLICY
+                    .deadline_for(body.len() as u64, ARTIFACTORY_REQUEST_LIMIT),
+            )
+            .body(body.clone())
+            .send()
         },
         |status, resp_body| {
             // Decode Artifactory's `{"errors":[{...}]}` envelope so the

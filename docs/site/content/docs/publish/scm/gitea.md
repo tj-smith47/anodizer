@@ -66,7 +66,7 @@ Control how release notes are handled when a release already exists:
 - `replace_existing_artifacts`: lists attachments, finds by name, deletes, then re-uploads
 - Asset upload via multipart POST with the file as the `attachment` form field
 - URL segments are percent-encoded for special characters
-- Time limits: each API call is limited to 300 seconds. An asset upload's limit grows with the file: 30 seconds to connect, the file at 32 KiB per second, then 2 minutes for the server to answer, so a 200 MB file is given about 1 hour 50 minutes. An upload also ends when the server stops answering keepalive probes for 2 minutes, and on Linux when sent data stays unacknowledged for 2 minutes
+- Time limits: {{ transfer_limits(api="300 seconds", what="An asset upload") }}
 - Release preflight: before the build, `GET /api/v1/repos/{owner}/{repo}` checks that the token can push (a response with no `permissions` passes). A 404, 401 or 403 fails the check whatever headers it carries, because Gitea signals load with a 429 or a 503; a 429, a 5xx or an unreachable server is a warning, or a failure under [`preflight.strict`](@/docs/general/preflight.md). Retries print under the label `gitea repo probe`. A failed check stops the run unless `release.preflight.fail_on_error` is `false`; see [Release preflight](@/docs/publish/github.md#release-preflight)
 
 ## Self-hosted Gitea

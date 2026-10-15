@@ -228,6 +228,10 @@ pub(crate) fn local_crate_cksum(
     Ok(Some(LocalCrate { cksum, bytes }))
 }
 
+/// The limit of the request for the published `.crate`'s answer, and of
+/// each read of its body.
+const PUBLISHED_CRATE_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Fetch the published `.crate` tarball bytes for `{name}-{version}` from
 /// crates.io's static CDN — the canonical immutable per-version artifact
 /// path (mirrors how `cargo` itself downloads dependencies). Used by the
@@ -235,13 +239,13 @@ pub(crate) fn local_crate_cksum(
 /// byte-match the index cksum, to prove (or disprove) that the mismatch is
 /// only the `.cargo_vcs_info.json` commit stamp.
 ///
-/// Routes through
-/// [`retry_http_blocking_bytes_deadline`](anodizer_core::retry::retry_http_blocking_bytes_deadline)
-/// (not the text-bodied
-/// `retry_http_blocking`): a `.crate` is a gzip tarball, and `resp.text()`'s
-/// lossy UTF-8 pass would corrupt it silently. `deadline` is the invocation's
-/// wall-clock retry budget, shared with the index probe that sent the guard
-/// down this slow path.
+/// The tarball is read as bytes (a lossy UTF-8 pass would corrupt it)
+/// through
+/// [`retry_http_blocking_download_deadline`](anodizer_core::retry::retry_http_blocking_download_deadline),
+/// so the download is held to the upload policy's rate floor and not to a
+/// fixed total time. `deadline` is the invocation's wall-clock retry
+/// budget, shared with the index probe that sent the guard down this slow
+/// path.
 pub(crate) fn fetch_published_crate(
     name: &str,
     version: &str,
@@ -249,19 +253,39 @@ pub(crate) fn fetch_published_crate(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<Vec<u8>> {
-    use anodizer_core::retry::{SuccessClass, retry_http_blocking_bytes_deadline};
-    use std::time::Duration;
-
-    let client = anodizer_core::http::blocking_client(Duration::from_secs(30))
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(PUBLISHED_CRATE_REQUEST_LIMIT)
+        .build()
         .context("publish: build HTTP client for published .crate fetch")?;
     let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
+    fetch_crate_from(&client, &url, name, version, policy, deadline, log)
+}
+
+/// [`fetch_published_crate`] from `url` through `client`.
+pub(super) fn fetch_crate_from(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    name: &str,
+    version: &str,
+    policy: &anodizer_core::retry::RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> Result<Vec<u8>> {
+    use anodizer_core::retry::{SuccessClass, retry_http_blocking_download_deadline};
+
     let label = format!("publish: fetch published .crate for '{name}-{version}'");
-    let (_status, bytes) = retry_http_blocking_bytes_deadline(
+    let (_status, bytes) = retry_http_blocking_download_deadline(
         anodizer_core::retry::RetryLog::new(&label, log),
         policy,
         deadline,
         SuccessClass::Strict,
-        |_| client.get(&url).send(),
+        |_| {
+            anodizer_core::http::UPLOAD_POLICY.download(
+                client.get(url),
+                PUBLISHED_CRATE_REQUEST_LIMIT,
+                None,
+            )
+        },
         |status, body| {
             format!(
                 "publish: crates.io static CDN returned {} for '{name}-{version}': {}",

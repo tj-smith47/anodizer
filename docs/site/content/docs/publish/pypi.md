@@ -236,6 +236,10 @@ pypis:
     token: "{{ .Env.TEST_PYPI_TOKEN }}"
 ```
 
+## Time limits
+
+{{ transfer_limits(api="60 seconds", what="A distribution upload") }}
+
 ## Re-runs and the one-way door
 
 The upload API rejects any filename the index has ever seen. anodizer's semantics around that:

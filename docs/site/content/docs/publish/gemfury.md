@@ -120,6 +120,10 @@ and only require the wider API token in the rollback flow.
   Non-transient failures break out immediately.
 - Rollback: per uploaded artifact, issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`. When the API token is unavailable, rollback emits a manual-cleanup warning and does not fail.
 
+## Time limits
+
+{{ transfer_limits(api="60 seconds", what="A package push") }}
+
 ## Common gotchas
 
 - Push tokens cannot delete — set `FURY_API_TOKEN` (or `gemfury[].api_token`) if you want rollback to fire programmatically.

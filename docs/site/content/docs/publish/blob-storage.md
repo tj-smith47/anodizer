@@ -333,6 +333,10 @@ Each component of the URL is handed to the provider's CLI as a command-line argu
 
 `aws` and `gcloud` read the plaintext from stdin. `az keyvault key encrypt` has no file or stdin form for its input: the plaintext is passed base64-encoded on the command line as `--value`, where it is visible to anyone on the runner who can list processes (`ps`) for as long as the `az` call runs. Use Azure client-side encryption only on a runner whose processes nobody else can list.
 
+### Time limits
+
+Each request to the bucket is limited to the time the parts in flight need at 32 KiB per second, plus 30 seconds to connect and 2 minutes for the answer, and never less than 300 seconds. A file sends up to 4 parts of 10 MiB at once over one link, so each request is given 23 minutes 50 seconds, and the connection itself must open within 30 seconds. The same limit covers each 10 MiB range read of the check for an object already in the bucket.
+
 ## Config fields
 
 | Field | Type | Default | Description |

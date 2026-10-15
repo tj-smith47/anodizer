@@ -281,6 +281,44 @@ pub fn spawn_request_capturing_responder(
 /// raced the client's send buffer and produced `BrokenPipe` on the
 /// client side, which was then mis-classified as a transport-layer
 /// failure and triggered a spurious retry.
+/// Answer one request with `head` (a status line and headers, ending in a
+/// blank line), then send the body as `chunks` pieces of `chunk` bytes of
+/// `7`, `gap` apart, and close: a download whose body keeps moving for
+/// `chunks * gap`.
+pub fn spawn_trickling_http_responder(
+    head: &'static str,
+    chunk: usize,
+    chunks: usize,
+    gap: Duration,
+) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local_addr");
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        consume_request_capturing(&mut stream);
+        let head = force_connection_close(head.as_bytes()).into_owned();
+        if stream.write_all(&head).is_err() {
+            return;
+        }
+        let piece = vec![7u8; chunk];
+        for _ in 0..chunks {
+            if stream
+                .write_all(&piece)
+                .and_then(|()| stream.flush())
+                .is_err()
+            {
+                return;
+            }
+            std::thread::sleep(gap);
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    });
+    addr
+}
+
 fn serve_one(stream: TcpStream, resp: &[u8]) {
     serve_one_capturing(stream, resp, None);
 }

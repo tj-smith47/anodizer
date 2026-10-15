@@ -41,6 +41,10 @@ where
     )
 }
 
+/// The limit of every Cloudsmith API call, and the least time a file
+/// upload is given.
+pub(crate) const CLOUDSMITH_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Stage a file for upload: request a `files/create` slot (step 1) and push
 /// the bytes to the returned S3 presigned URL (step 2). Returns the
 /// single-use `identifier` the caller passes to `packages/upload` (step 3).
@@ -151,7 +155,7 @@ pub(crate) fn stage_cloudsmith_file(
         form = form.part("file", file_part);
         client
             .post(&presigned_url)
-            .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64))
+            .timeout(UPLOAD_POLICY.deadline_for(file_bytes.len() as u64, CLOUDSMITH_REQUEST_LIMIT))
             .multipart(form)
             .send()
     })?;

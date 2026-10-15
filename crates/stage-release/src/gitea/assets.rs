@@ -40,7 +40,8 @@ pub(crate) async fn gitea_upload_asset(
         .await
         .with_context(|| format!("gitea: read file {}", file_path.display()))?;
 
-    let send_deadline = anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64);
+    let send_deadline =
+        anodizer_core::http::UPLOAD_POLICY.deadline_for(data.len() as u64, GITEA_REQUEST_LIMIT);
 
     // Multipart Form is move-only — rebuild per attempt from the cloned
     // body bytes. `mime_str("application/octet-stream")` is structurally

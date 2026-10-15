@@ -1,5 +1,9 @@
 use super::*;
 
+/// The limit of every GitLab API call, and the least time an asset upload
+/// is given.
+pub(crate) const GITLAB_REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Build a [`reqwest::Client`] configured for GitLab API access.
 ///
 /// - `token`: the GITLAB_TOKEN or CI_JOB_TOKEN value.
@@ -54,10 +58,10 @@ fn gitlab_client_builder(
             .context("gitlab: invalid token value for header")?,
     );
 
-    // The 300 s limit bounds the API calls; an asset upload sets a deadline
-    // that grows with the file.
+    // The limit bounds the API calls; an asset upload sets a deadline that
+    // grows with the file.
     Ok(anodizer_core::http::UPLOAD_POLICY
-        .async_builder(std::time::Duration::from_secs(300))
+        .async_builder(GITLAB_REQUEST_LIMIT)
         .default_headers(headers)
         .danger_accept_invalid_certs(skip_tls_verify))
 }

@@ -1495,6 +1495,67 @@ fn retry_http_blocking_bytes_retries_5xx_then_succeeds() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "one retry then success");
 }
 
+/// A success whose body ends before its `Content-Length` is a failed read,
+/// retried, never handed back as the payload.
+#[test]
+fn retry_http_blocking_bytes_retries_a_success_whose_body_breaks_off() {
+    let (addr, calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(2),
+    };
+    let (status, bytes) = retry_http_blocking_bytes(
+        RetryLog::new("test", test_logger()),
+        &policy,
+        SuccessClass::Strict,
+        |_| client.get(format!("http://{addr}/")).send(),
+        |status, body| format!("{status}: {body}"),
+    )
+    .expect("the second answer is read whole");
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(bytes, b"ok");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// The download variant reads each attempt's body under the upload policy
+/// and retries a body that breaks off.
+#[test]
+fn retry_http_blocking_download_retries_a_body_that_breaks_off() {
+    let (addr, calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let limit = Duration::from_secs(2);
+    let client = crate::http::UPLOAD_POLICY
+        .blocking_builder(limit)
+        .build()
+        .expect("client");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(2),
+    };
+    let (_, bytes) = retry_http_blocking_download_deadline(
+        RetryLog::new("test", test_logger()),
+        &policy,
+        None,
+        SuccessClass::Strict,
+        |_| crate::http::UPLOAD_POLICY.download(client.get(format!("http://{addr}/")), limit, None),
+        |status, body| format!("{status}: {body}"),
+    )
+    .expect("the second answer is read whole");
+    assert_eq!(bytes, b"ok");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// Under `AllowRedirects` the bytes variant treats a returned 3xx as success
 /// (never invoking the error formatter), mirroring the text variant. Tests the
 /// `success_class` predicate's redirect arm for the bytes path.

@@ -123,6 +123,10 @@ Credentials are resolved in this order:
 
 Where `{NAME}` is the `name` field uppercased, with each `-` turned into `_` (`prod-eu` reads `ARTIFACTORY_PROD_EU_SECRET`). Each value is trimmed, and a config value that renders blank falls through to the env var. A `username` or `password` template that does not render is an error, so its text is never sent as a credential.
 
+## Time limits
+
+{{ transfer_limits(api="300 seconds", what="An artifact upload") }}
+
 ## Common gotchas
 
 - **`PUT` vs `POST`**: the default method is `PUT`. Some Artifactory configurations require `POST` for initial upload and reject `PUT` with a 405. Set `method: POST` if uploads fail with a 405.
