@@ -34,7 +34,7 @@ use anodizer_core::http::blocking_client;
 use anodizer_core::redact::redact_bearer_tokens;
 
 use anodizer_core::retry::{
-    RetryLog, RetryPolicy, SuccessClass, http_status, retry_http_blocking_deadline,
+    RetryLog, RetryPolicy, SuccessClass, http_status, retry_http_blocking_best_effort_deadline,
 };
 
 /// Per-probe HTTP timeout. Generous enough to tolerate a cold TLS handshake to
@@ -99,7 +99,7 @@ pub(crate) fn probe_token_auth(
         Err(e) => return TokenAuth::Indeterminate(format!("could not build HTTP client: {e}")),
     };
     let auth = authorization.to_string();
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         RetryLog::new(label, log),
         policy,
         deadline,
@@ -150,7 +150,7 @@ pub(crate) fn probe_version_published(
         Ok(c) => c,
         Err(_) => return false,
     };
-    retry_http_blocking_deadline(
+    retry_http_blocking_best_effort_deadline(
         RetryLog::new(label, log),
         policy,
         deadline,
@@ -183,7 +183,7 @@ pub(crate) fn probe_version_landing(
 ) -> anyhow::Result<bool> {
     use anyhow::Context as _;
     let client = blocking_client(PROBE_TIMEOUT).context("build HTTP client for landing probe")?;
-    match retry_http_blocking_deadline(
+    match retry_http_blocking_best_effort_deadline(
         RetryLog::new(label, log),
         policy,
         deadline,
@@ -308,7 +308,7 @@ pub(crate) fn classify_http_endpoint(
     deadline: Option<std::time::Instant>,
     log: &anodizer_core::log::StageLogger,
 ) -> EndpointStatus {
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         RetryLog::new(label, log),
         policy,
         deadline,

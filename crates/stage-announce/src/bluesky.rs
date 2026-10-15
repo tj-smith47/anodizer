@@ -2,7 +2,7 @@ use anodizer_core::retry::RetryPolicy;
 use anyhow::{Context as _, Result};
 use serde_json::json;
 
-use crate::helpers::retry_http;
+use crate::helpers::{retry_http, retry_http_sent};
 
 /// Default Bluesky PDS (Personal Data Server). Override via
 /// `bluesky.pds_url` in config to target a self-hosted PDS.
@@ -70,7 +70,7 @@ pub fn send_bluesky(
     })
     .to_string();
 
-    let _ = retry_http("bluesky", "createRecord", policy, log, || {
+    retry_http_sent("bluesky", "createRecord", policy, log, || {
         client
             .post(format!("{pds_url}/xrpc/com.atproto.repo.createRecord"))
             .bearer_auth(access_jwt)

@@ -301,13 +301,20 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
             );
             log.verbose(&format!("DELETE {}", url));
             let label = "packages/delete";
-            match retry_request(label, &target.filename, &policy, deadline, &log, || {
-                client
-                    .delete(&url)
-                    .header("Authorization", format!("token {}", tok))
-                    .header("Accept", "application/json")
-                    .send()
-            }) {
+            match retry_request_best_effort(
+                label,
+                &target.filename,
+                &policy,
+                deadline,
+                &log,
+                || {
+                    client
+                        .delete(&url)
+                        .header("Authorization", format!("token {}", tok))
+                        .header("Accept", "application/json")
+                        .send()
+                },
+            ) {
                 Ok((status, _body)) => {
                     if status.is_success() {
                         deleted += 1;

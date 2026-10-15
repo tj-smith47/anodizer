@@ -1556,6 +1556,66 @@ fn retry_http_blocking_retries_a_success_whose_body_breaks_off() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+/// A request the server already accepted is not sent again when only the
+/// success body breaks off; the body is the read-error text.
+#[test]
+fn retry_http_blocking_best_effort_sends_a_success_whose_body_breaks_off_once() {
+    let (addr, calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":",
+        "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{\"id\":2}",
+    ]);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(2),
+    };
+    let (status, body) = retry_http_blocking_best_effort_deadline(
+        RetryLog::new("test", test_logger()),
+        &policy,
+        None,
+        SuccessClass::Strict,
+        |_| client.post(format!("http://{addr}/")).body("post").send(),
+        |status, body| format!("{status}: {body}"),
+    )
+    .expect("the first answer is a success");
+    assert_eq!(status.as_u16(), 200);
+    assert!(body.starts_with("could not read response body"), "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// A failure status still retries through the best-effort helper.
+#[test]
+fn retry_http_blocking_best_effort_retries_a_failure_status() {
+    let (addr, calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy",
+        "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok",
+    ]);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(2),
+    };
+    let (status, body) = retry_http_blocking_best_effort_deadline(
+        RetryLog::new("test", test_logger()),
+        &policy,
+        None,
+        SuccessClass::Strict,
+        |_| client.post(format!("http://{addr}/")).body("post").send(),
+        |status, body| format!("{status}: {body}"),
+    )
+    .expect("the second answer is a success");
+    assert_eq!((status.as_u16(), body.as_str()), (201, "ok"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// The download variant reads each attempt's body under the upload policy
 /// and retries a body that breaks off.
 #[test]
@@ -1579,7 +1639,7 @@ fn retry_http_blocking_download_retries_a_body_that_breaks_off() {
         &policy,
         None,
         SuccessClass::Strict,
-        |_| client.download(client.get(format!("http://{addr}/")), None),
+        |_| client.download(client.get(format!("http://{addr}/"))),
         |status, body| format!("{status}: {body}"),
     )
     .expect("the second answer is read whole");

@@ -103,14 +103,10 @@ pub(crate) fn upload_file(
     // Read once to digest; the upload body itself streams from the file
     // (a file-backed `Part` per attempt), so a retried upload never clones
     // the whole distribution into memory again.
-    let (sha256, send_deadline) = {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("pypi: read '{}'", path.display()))?;
-        (
-            anodizer_core::hashing::hex_lower(&Sha256::digest(&bytes)),
-            client.deadline_for(bytes.len() as u64),
-        )
-    };
+    let bytes = std::fs::read(path).with_context(|| format!("pypi: read '{}'", path.display()))?;
+    let sha256 = anodizer_core::hashing::hex_lower(&Sha256::digest(&bytes));
+    let send_deadline = client.deadline_for(bytes.len() as u64);
+    drop(bytes);
 
     log.verbose(&format!(
         "POST {} ({} {}, sha256 {})",

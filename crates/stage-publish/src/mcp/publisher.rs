@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
-use anodizer_core::retry::{RetryLog, SuccessClass, http_status, retry_http_blocking_deadline};
+use anodizer_core::retry::{
+    RetryLog, SuccessClass, http_status, retry_http_blocking_best_effort_deadline,
+};
 use anodizer_core::url::percent_encode_unreserved;
 use anyhow::Context as _;
 
@@ -117,7 +119,7 @@ fn rollback_one_target(
     let client =
         build_client(Duration::from_secs(60)).context("mcp: build rollback HTTP client")?;
 
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         RetryLog::new("mcp: PATCH status", log),
         &policy,
         deadline,

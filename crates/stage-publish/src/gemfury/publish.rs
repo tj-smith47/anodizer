@@ -19,7 +19,7 @@ use anodizer_core::http::UPLOAD_POLICY;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
-    RetryLog, RetryPolicy, SuccessClass, http_status, retry_http_blocking_deadline,
+    RetryLog, RetryPolicy, SuccessClass, http_status, retry_http_blocking_best_effort_deadline,
     retry_sync_deadline,
 };
 use anyhow::{Context as _, Result, bail};
@@ -292,7 +292,7 @@ pub(crate) fn version_already_published<E: anodizer_core::EnvSource + ?Sized>(
     );
     log.verbose(&format!("probing GET {}", url));
     let scope = format!("gemfury probe for {}@{}", package, version);
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         RetryLog::new(&scope, log),
         policy,
         deadline,
@@ -799,7 +799,7 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     );
     log.verbose(&format!("DELETE {}", url));
     let scope = format!("gemfury delete for {}@{}", package, version);
-    retry_http_blocking_deadline(
+    retry_http_blocking_best_effort_deadline(
         RetryLog::new(&scope, log),
         policy,
         deadline,

@@ -98,59 +98,56 @@ pub const UPLOAD_POLICY: UploadPolicy = UploadPolicy {
     min_rate: 32 * 1024,
 };
 
-/// The API call limit of each client that moves whole files, named by the
-/// publisher or stage that builds it. A client built from one of these by
-/// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`]
-/// keeps the limit for its API calls and gives its transfers deadlines that
-/// never fall below it.
-pub mod request_limit {
-    use std::time::Duration;
+/// Declares each named request limit once: the const in [`request_limit`]
+/// and its entry in [`REQUEST_LIMITS`] come from the same line.
+macro_rules! request_limits {
+    ($($(#[doc = $doc:literal])* $name:ident = $secs:literal;)*) => {
+        /// The API call limit of each client that moves whole files, named by
+        /// the publisher or stage that builds it. A client built from one of
+        /// these by [`UploadPolicy::blocking_builder`] or
+        /// [`UploadPolicy::async_builder`] keeps the limit for its API calls
+        /// and gives its transfers deadlines that never fall below it.
+        pub mod request_limit {
+            use std::time::Duration;
+            $(
+                $(#[doc = $doc])*
+                pub const $name: Duration = Duration::from_secs($secs);
+            )*
+        }
 
-    /// Artifactory and the generic HTTP `uploads` publisher.
-    pub const ARTIFACTORY: Duration = Duration::from_secs(300);
-    /// The bucket requests of blob storage, held by object_store's client.
-    pub const BLOB: Duration = Duration::from_secs(300);
-    /// The published `.crate` read when a crate version already exists.
-    pub const CARGO_PUBLISHED_CRATE: Duration = Duration::from_secs(30);
-    /// Chocolatey.
-    pub const CHOCOLATEY: Duration = Duration::from_secs(300);
-    /// Cloudsmith.
-    pub const CLOUDSMITH: Duration = Duration::from_secs(60);
-    /// Gemfury.
-    pub const GEMFURY: Duration = Duration::from_secs(60);
-    /// Gitea.
-    pub const GITEA: Duration = Duration::from_secs(300);
-    /// GitLab.
-    pub const GITLAB: Duration = Duration::from_secs(300);
-    /// Iru.
-    pub const IRU: Duration = Duration::from_secs(60);
-    /// PyPI.
-    pub const PYPI: Duration = Duration::from_secs(60);
-    /// The download behind [`sha256_url`](super::sha256_url).
-    pub const SHA256_URL: Duration = Duration::from_secs(300);
-    /// The release assets `verify-release` reads back.
-    pub const VERIFY_RELEASE_ASSET: Duration = Duration::from_secs(120);
+        /// Every [`request_limit`] by its name, so a check can compare the
+        /// limits with the documentation that states them.
+        pub const REQUEST_LIMITS: &[(&str, Duration)] =
+            &[$((stringify!($name), request_limit::$name)),*];
+    };
 }
 
-/// Every [`request_limit`] by its name, so a check can compare the limits
-/// with the documentation that states them.
-pub const REQUEST_LIMITS: &[(&str, Duration)] = &[
-    ("ARTIFACTORY", request_limit::ARTIFACTORY),
-    ("BLOB", request_limit::BLOB),
-    (
-        "CARGO_PUBLISHED_CRATE",
-        request_limit::CARGO_PUBLISHED_CRATE,
-    ),
-    ("CHOCOLATEY", request_limit::CHOCOLATEY),
-    ("CLOUDSMITH", request_limit::CLOUDSMITH),
-    ("GEMFURY", request_limit::GEMFURY),
-    ("GITEA", request_limit::GITEA),
-    ("GITLAB", request_limit::GITLAB),
-    ("IRU", request_limit::IRU),
-    ("PYPI", request_limit::PYPI),
-    ("SHA256_URL", request_limit::SHA256_URL),
-    ("VERIFY_RELEASE_ASSET", request_limit::VERIFY_RELEASE_ASSET),
-];
+request_limits! {
+    /// Artifactory and the generic HTTP `uploads` publisher.
+    ARTIFACTORY = 300;
+    /// The bucket requests of blob storage, held by object_store's client.
+    BLOB = 300;
+    /// The published `.crate` read when a crate version already exists.
+    CARGO_PUBLISHED_CRATE = 30;
+    /// Chocolatey.
+    CHOCOLATEY = 300;
+    /// Cloudsmith.
+    CLOUDSMITH = 60;
+    /// Gemfury.
+    GEMFURY = 60;
+    /// Gitea.
+    GITEA = 300;
+    /// GitLab.
+    GITLAB = 300;
+    /// Iru.
+    IRU = 60;
+    /// PyPI.
+    PYPI = 60;
+    /// The download behind [`sha256_url`](super::sha256_url).
+    SHA256_URL = 300;
+    /// The release assets `verify-release` reads back.
+    VERIFY_RELEASE_ASSET = 120;
+}
 
 /// How long a dead peer goes unnoticed on a connection built by
 /// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`],
@@ -266,7 +263,10 @@ pub struct TransferBuilder<B> {
 
 impl<B> TransferBuilder<B> {
     /// Apply further settings (headers, TLS, redirects) to the reqwest
-    /// builder.
+    /// builder. The client's request limit stays the one given to
+    /// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`]:
+    /// [`build`](TransferBuilder::build) sets it again after these settings,
+    /// so a `timeout` set here has no effect.
     ///
     /// ```no_run
     /// use anodizer_core::http::{UPLOAD_POLICY, request_limit};
@@ -289,7 +289,7 @@ impl TransferBuilder<reqwest::blocking::ClientBuilder> {
     /// Build the blocking client.
     pub fn build(self) -> reqwest::Result<TransferClient<reqwest::blocking::Client>> {
         Ok(TransferClient {
-            client: self.builder.build()?,
+            client: self.builder.timeout(self.request_limit).build()?,
             policy: self.policy,
             request_limit: self.request_limit,
         })
@@ -300,7 +300,7 @@ impl TransferBuilder<reqwest::ClientBuilder> {
     /// Build the async client.
     pub fn build(self) -> reqwest::Result<TransferClient<reqwest::Client>> {
         Ok(TransferClient {
-            client: self.builder.build()?,
+            client: self.builder.timeout(self.request_limit).build()?,
             policy: self.policy,
             request_limit: self.request_limit,
         })
@@ -346,19 +346,15 @@ impl TransferClient<reqwest::blocking::Client> {
     /// The answer's headers and each read of the body wait up to the
     /// client's request limit, so a body that stops moving ends there.
     /// [`Download::read_to`] ends a body that moves slower than the
-    /// policy's `min_rate`, and with the body's length known beforehand
-    /// (`expected_len`) it also ends a read still running past
-    /// `deadline_for(expected_len)`.
+    /// policy's `min_rate`.
     pub fn download(
         &self,
         request: reqwest::blocking::RequestBuilder,
-        expected_len: Option<u64>,
     ) -> reqwest::Result<Download> {
         let started = Instant::now();
         Ok(Download {
             response: request.send()?,
             started,
-            expected_len,
             request_limit: self.request_limit,
             policy: self.policy,
         })
@@ -370,7 +366,6 @@ impl TransferClient<reqwest::blocking::Client> {
 pub struct Download {
     response: reqwest::blocking::Response,
     started: Instant,
-    expected_len: Option<u64>,
     request_limit: Duration,
     policy: UploadPolicy,
 }
@@ -401,10 +396,8 @@ impl Download {
     /// for the bytes received so far. The deadline grows as bytes arrive, so
     /// a body of any size is read while it moves at the policy's
     /// `min_rate`, and a slower one ends; a `Content-Length` the answer
-    /// declares does not extend it. With an `expected_len`, the download
-    /// also fails once it runs past `deadline_for(expected_len,
-    /// request_limit)`. The checks run after each read, and one read waits
-    /// at most the client's request limit.
+    /// declares does not extend it. The check runs after each read, and one
+    /// read waits at most the client's request limit.
     pub fn read_to(mut self, sink: &mut dyn Write, cap: u64) -> std::io::Result<u64> {
         let limit = cap.saturating_add(1);
         let mut buf = vec![0u8; 64 * 1024];
@@ -420,18 +413,6 @@ impl Download {
             let elapsed = self.started.elapsed();
             if elapsed > self.policy.deadline_for(received, self.request_limit) {
                 return Err(too_slow_error(&self.policy, received, elapsed));
-            }
-            if let Some(len) = self.expected_len
-                && elapsed > self.policy.deadline_for(len, self.request_limit)
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "download of a {} file ran past its deadline: {} in {elapsed:?}",
-                        crate::text::count_noun(len, "byte", "bytes"),
-                        crate::text::count_noun(received, "byte", "bytes"),
-                    ),
-                ));
             }
         }
         Ok(received)
@@ -575,7 +556,7 @@ fn sha256_url_with(
 ) -> Result<String> {
     use sha2::Digest as _;
     let download = client
-        .download(client.get(url), None)
+        .download(client.get(url))
         .with_context(|| format!("download {url}"))?;
     let status = download.status();
     if !status.is_success() {
@@ -706,6 +687,24 @@ mod tests {
             }
             assert_eq!(blocking.request_limit(), limit);
         }
+    }
+
+    #[test]
+    fn a_timeout_set_in_configure_does_not_change_the_clients_limit() {
+        let addr = answering_after(Duration::from_millis(450));
+        let client = SHORT
+            .blocking_builder(Duration::from_secs(5))
+            .configure(|b| b.timeout(Duration::from_millis(200)))
+            .build()
+            .unwrap();
+        assert_eq!(client.request_limit(), Duration::from_secs(5));
+        let status = client
+            .post(format!("http://{addr}/upload"))
+            .body("x")
+            .send()
+            .expect("the client waits its 5 s limit, not the 200 ms set in configure")
+            .status();
+        assert_eq!(status.as_u16(), 204);
     }
 
     #[test]
@@ -853,7 +852,7 @@ mod tests {
             .unwrap();
         let started = Instant::now();
         let body = client
-            .download(client.get(&url), None)
+            .download(client.get(&url))
             .unwrap()
             .bytes()
             .expect("50 KiB/s is above the 10 KiB/s minimum");
@@ -875,7 +874,7 @@ mod tests {
             .unwrap();
         let started = Instant::now();
         let err = client
-            .download(client.get(&url), None)
+            .download(client.get(&url))
             .unwrap()
             .bytes()
             .expect_err("5 KiB/s is below the 10 KiB/s minimum");
@@ -888,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn a_download_of_a_known_size_whose_body_stalls_ends_at_the_request_limit() {
+    fn a_download_whose_body_stalls_ends_at_the_request_limit() {
         let url = trickling(
             "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n",
             10,
@@ -901,7 +900,7 @@ mod tests {
             .unwrap();
         let started = Instant::now();
         client
-            .download(client.get(&url), Some(1_000_000))
+            .download(client.get(&url))
             .unwrap()
             .bytes()
             .expect_err("a body that stops moving ends");
@@ -910,28 +909,6 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-    }
-
-    #[test]
-    fn a_download_of_a_known_size_is_read_past_its_request_limit_while_it_moves() {
-        let url = trickling(
-            "HTTP/1.1 200 OK\r\nContent-Length: 51200\r\n\r\n",
-            1024,
-            50,
-            Duration::from_millis(20),
-        );
-        let client = SLOW_MINIMUM
-            .blocking_builder(Duration::from_millis(200))
-            .build()
-            .unwrap();
-        let started = Instant::now();
-        let body = client
-            .download(client.get(&url), Some(50 * 1024))
-            .unwrap()
-            .bytes()
-            .expect("50 KiB/s is above the 10 KiB/s minimum");
-        assert_eq!(body.len(), 50 * 1024);
-        assert!(started.elapsed() > Duration::from_millis(400));
     }
 
     #[test]
@@ -948,7 +925,7 @@ mod tests {
             .unwrap();
         let started = Instant::now();
         let err = client
-            .download(client.get(&url), None)
+            .download(client.get(&url))
             .unwrap()
             .bytes()
             .expect_err("5 KiB/s is below the 10 KiB/s minimum whatever the length says");
@@ -974,7 +951,7 @@ mod tests {
             .unwrap();
         let mut sink = Vec::new();
         let read = client
-            .download(client.get(&url), None)
+            .download(client.get(&url))
             .unwrap()
             .read_to(&mut sink, 100)
             .unwrap();
@@ -1175,9 +1152,10 @@ mod tests {
             .any(|(file, fn_name, _)| *file == path && *fn_name == name)
     }
 
-    /// Every argument list of a `deadline_for(` call in `body`.
-    fn deadline_calls(body: &str) -> Vec<&str> {
-        body.match_indices("deadline_for(")
+    /// Every argument list of a `needle` call in `body`, `needle` ending in
+    /// its opening parenthesis.
+    fn call_args<'a>(body: &'a str, needle: &str) -> Vec<&'a str> {
+        body.match_indices(needle)
             .map(|(at, needle)| {
                 let args = &body[at + needle.len()..];
                 let mut depth = 0usize;
@@ -1199,6 +1177,41 @@ mod tests {
                 &args[..end]
             })
             .collect()
+    }
+
+    /// Whether `expr` is a client's one-argument deadline, the whole
+    /// expression: `client.deadline_for(len)`, `self.client.deadline_for(len)`.
+    fn is_client_deadline(expr: &str) -> bool {
+        let expr = expr.trim();
+        let Some(at) = expr.find("deadline_for(") else {
+            return false;
+        };
+        let receiver_is_a_path = expr[..at]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c.is_whitespace());
+        let args = call_args(expr, "deadline_for(");
+        receiver_is_a_path
+            && args.len() == 1
+            && !has_two_arguments(args[0])
+            && at + "deadline_for(".len() + args[0].len() + 1 == expr.len()
+    }
+
+    /// Whether `.timeout(` takes the client's deadline: the call itself, or
+    /// a name `body` binds to it with `let <name> = <client deadline>;`.
+    fn takes_client_deadline(body: &str, arg: &str) -> bool {
+        let arg = arg.trim();
+        if is_client_deadline(arg) {
+            return true;
+        }
+        if arg.is_empty() || !arg.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return false;
+        }
+        body.match_indices(&format!("let {arg} = "))
+            .any(|(at, binding)| {
+                let init = &body[at + binding.len()..];
+                init.find(';')
+                    .is_some_and(|end| is_client_deadline(&init[..end]))
+            })
     }
 
     /// Whether an argument list holds more than one argument.
@@ -1224,10 +1237,11 @@ mod tests {
     /// `wrap_stream(`, `Body::from(`, `Body::wrap(`) sets the deadline its
     /// client's [`TransferClient::deadline_for`] gives it, or is listed as
     /// sending an API payload. Where the body came from does not matter, so
-    /// a sender handed its bytes or stream by a caller is held too. A
-    /// deadline from [`UploadPolicy::deadline_for`], which names a request
-    /// limit of its own, can differ from the client's limit and does not
-    /// count.
+    /// a sender handed its bytes or stream by a caller is held too. Every
+    /// `.timeout(` in the function takes `<client>.deadline_for(len)` or a
+    /// name bound to one; a deadline from [`UploadPolicy::deadline_for`],
+    /// which names a request limit of its own, a fixed time, or a deadline
+    /// computed and never set on the request does not count.
     fn upload_transfer(path: &str, body: &str) -> Transfer {
         let name = fn_name(body);
         if UPLOAD_PER_PART.contains(&(path, name.as_str()))
@@ -1245,12 +1259,17 @@ mod tests {
         ]
         .iter()
         .any(|needle| body.contains(needle));
-        let calls = deadline_calls(body);
+        let timeouts = call_args(body, ".timeout(");
         if !sends {
             Transfer::Unrelated
         } else if listed(API_SENDERS, path, &name) {
             Transfer::Listed
-        } else if !calls.is_empty() && calls.iter().all(|args| !has_two_arguments(args)) {
+        } else if !timeouts.is_empty()
+            && timeouts.iter().all(|arg| takes_client_deadline(body, arg))
+            && call_args(body, "deadline_for(")
+                .iter()
+                .all(|args| !has_two_arguments(args))
+        {
             Transfer::Bounded
         } else {
             Transfer::Unbounded
@@ -1262,12 +1281,21 @@ mod tests {
     /// `copy_to(`, `read_to_end(` beside a send or a ranged object read, or a
     /// call of the byte-reading retry helper, which sends and reads in one
     /// call) reads it through [`TransferClient::download`], or is listed as
-    /// reading an API document.
+    /// reading an API document. A `.timeout(` beside a `.download(` is a
+    /// total on the blocking request and cuts the download, so it is
+    /// reported.
     fn download_transfer(path: &str, body: &str) -> Transfer {
         const HELPER: &str = "retry_http_blocking_bytes";
         let name = fn_name(body);
-        if DOWNLOAD_PER_PART.contains(&(path, name.as_str())) || body.contains(".download(") {
+        if DOWNLOAD_PER_PART.contains(&(path, name.as_str())) {
             return Transfer::Bounded;
+        }
+        if body.contains(".download(") {
+            return if body.contains(".timeout(") {
+                Transfer::Unbounded
+            } else {
+                Transfer::Bounded
+            };
         }
         let reads = [
             ".bytes()",
@@ -1473,6 +1501,33 @@ mod tests {
                 Transfer::Unbounded,
                 "a deadline that names its own request limit: {own_limit}"
             );
+            let bound = body
+                .replace(
+                    "{\n",
+                    "{\n    let send_deadline = client.deadline_for(len as u64);\n",
+                )
+                .replace(".send()", ".timeout(send_deadline).send()");
+            assert_eq!(upload_transfer(path, &bound), Transfer::Bounded, "{bound}");
+            for unbounded in [
+                body.replace("{\n", "{\n    let d = client.deadline_for(len);\n")
+                    .replace(".send()", ".timeout(Duration::from_secs(5)).send()"),
+                body.replace("{\n", "{\n    log(client.deadline_for(len));\n"),
+                body.replace(
+                    ".send()",
+                    ".timeout(client.deadline_for(len).min(Duration::from_secs(5))).send()",
+                ),
+                body.replace("{\n", "{\n    let d = Duration::from_secs(5);\n")
+                    .replace(
+                        ".send()",
+                        ".timeout(d).timeout(client.deadline_for(len)).send()",
+                    ),
+            ] {
+                assert_eq!(
+                    upload_transfer(path, &unbounded),
+                    Transfer::Unbounded,
+                    "a timeout other than the client's deadline: {unbounded}"
+                );
+            }
         }
         assert_eq!(
             upload_transfer(
@@ -1502,7 +1557,7 @@ mod tests {
         assert_eq!(
             download_transfer(
                 path,
-                "fn fetch() {\n    client.download(client.get(u), None)?.bytes()\n}"
+                "fn fetch() {\n    client.download(client.get(u))?.bytes()\n}"
             ),
             Transfer::Bounded
         );
@@ -1513,9 +1568,19 @@ mod tests {
             ".read_to_end(&mut buf)",
         ] {
             let body = format!(
-                "fn fetch() {{\n    let mut d = client.download(client.get(u), None)?;\n    d{read}\n}}"
+                "fn fetch() {{\n    let mut d = client.download(client.get(u))?;\n    d{read}\n}}"
             );
             assert_eq!(download_transfer(path, &body), Transfer::Bounded, "{body}");
+        }
+        for body in [
+            "fn fetch() {\n    client.download(client.get(u).timeout(Duration::from_secs(5)))?.bytes()\n}",
+            "fn fetch() {\n    let req = client.get(u).timeout(d);\n    client.download(req)?.bytes()\n}",
+        ] {
+            assert_eq!(
+                download_transfer(path, body),
+                Transfer::Unbounded,
+                "a total on the download's request: {body}"
+            );
         }
         assert_eq!(
             download_transfer(
@@ -1538,7 +1603,9 @@ mod tests {
     /// the shortcode carries the policy's numbers.
     #[test]
     fn every_upload_page_states_the_policys_time_limits() {
-        use crate::test_helpers::docs_pages::{read_docs_page, repo_root};
+        use crate::test_helpers::docs_pages::{
+            docs_pages, other_site_pages, read_docs_page, repo_root,
+        };
 
         let shortcode = std::fs::read_to_string(
             repo_root().join("docs/site/templates/shortcodes/transfer_limits.md"),
@@ -1610,6 +1677,24 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is in REQUEST_LIMITS"))
                 .1
         };
+        let calling: Vec<String> = docs_pages()
+            .iter()
+            .map(|page| page.to_string_lossy().into_owned())
+            .filter(|page| read_docs_page(page).contains("transfer_limits("))
+            .collect();
+        let listed: Vec<String> = PAGES.iter().map(|(page, _)| page.to_string()).collect();
+        assert_eq!(
+            calling, listed,
+            "every page that calls transfer_limits is in PAGES, with its publisher's limit"
+        );
+        for page in other_site_pages() {
+            let text = std::fs::read_to_string(repo_root().join(&page)).expect("site page");
+            assert!(
+                !text.contains("transfer_limits("),
+                "{} calls transfer_limits outside the docs pages PAGES reads",
+                page.display()
+            );
+        }
         for (page, name) in PAGES {
             let text = read_docs_page(page);
             let call = format!(

@@ -68,7 +68,7 @@ pub(crate) fn prune_cloudsmith_versions(
             api_base, organization, repository, slug
         );
         log.verbose(&format!("DELETE {} (keep_versions prune)", url));
-        match retry_request(
+        match retry_request_best_effort(
             "packages/prune-delete",
             package_name,
             policy,

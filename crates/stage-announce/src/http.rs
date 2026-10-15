@@ -3,7 +3,7 @@ use std::time::Duration;
 use anodizer_core::retry::RetryPolicy;
 use anyhow::{Context as _, Result};
 
-use crate::helpers::retry_http;
+use crate::helpers::retry_http_sent;
 
 /// Bounded per-request timeout applied to every announce HTTP client and the
 /// SMTP transport, so an unresponsive endpoint cannot hang the announce stage
@@ -54,7 +54,7 @@ pub(crate) fn blocking_client_accept_invalid_certs(
 /// `ctx.config.retry.unwrap_or_default().to_policy()`) for canonical
 /// defaults (10 attempts × 10s base × 5m cap).
 ///
-/// Routed through the shared `retry_http` helper so all chat-webhook
+/// Routed through the shared `retry_http_sent` helper so all chat-webhook
 /// announcers (`discord`, `slack`, `mattermost`, `teams`) share one
 /// retry classification.
 pub(crate) fn post_json(
@@ -65,7 +65,7 @@ pub(crate) fn post_json(
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     let client = blocking_client()?;
-    let _ = retry_http(provider, "POST", policy, log, || {
+    retry_http_sent(provider, "POST", policy, log, || {
         client
             .post(url)
             .header("Content-Type", "application/json")

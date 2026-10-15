@@ -3,11 +3,44 @@ use crate::publisher_helpers::count_noun;
 use anodizer_core::http::TransferClient;
 
 /// Retry an HTTP request builder, threading classification through the
-/// shared [`retry_http_blocking`](anodizer_core::retry::retry_http_blocking) helper.
-/// `build_send` is called per attempt
-/// so multipart bodies can be rebuilt. 5xx/429 + transport errors retry;
-/// 4xx fast-fails. Returns `(status, body)` on success.
+/// shared [`retry_http_blocking_deadline`] helper. `build_send` is called per
+/// attempt so multipart bodies can be rebuilt. 5xx/429 + transport errors
+/// retry; 4xx fast-fails. Returns `(status, body)` on success, and sends
+/// again a success whose body breaks off.
 pub(crate) fn retry_request<F>(
+    label: &str,
+    art_name: &str,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+    build_send: F,
+) -> Result<(reqwest::StatusCode, String)>
+where
+    F: FnMut() -> Result<reqwest::blocking::Response, reqwest::Error>,
+{
+    retry_with(false, label, art_name, policy, deadline, log, build_send)
+}
+
+/// [`retry_request`] for a request whose success body is not needed (an
+/// upload, a package create, a delete): a success whose body breaks off is
+/// returned with the read-error text in place of the body and is not sent
+/// again.
+pub(crate) fn retry_request_best_effort<F>(
+    label: &str,
+    art_name: &str,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+    build_send: F,
+) -> Result<(reqwest::StatusCode, String)>
+where
+    F: FnMut() -> Result<reqwest::blocking::Response, reqwest::Error>,
+{
+    retry_with(true, label, art_name, policy, deadline, log, build_send)
+}
+
+fn retry_with<F>(
+    best_effort: bool,
     label: &str,
     art_name: &str,
     policy: &RetryPolicy,
@@ -19,26 +52,40 @@ where
     F: FnMut() -> Result<reqwest::blocking::Response, reqwest::Error>,
 {
     let scope = format!("cloudsmith {label} for '{art_name}'");
-    retry_http_blocking_deadline(
-        RetryLog::new(&scope, log),
-        policy,
-        deadline,
-        SuccessClass::Strict,
-        |attempt| {
-            if attempt > 1 {
-                log.verbose(&format!(
-                    "retrying cloudsmith {label} for '{art_name}' (attempt {attempt})"
-                ));
-            }
-            build_send()
-        },
-        |status, body| {
-            format!(
-                "cloudsmith {label} for '{art_name}' returned HTTP {status}: {}",
-                redact_bearer_tokens(body.trim())
-            )
-        },
-    )
+    let rlog = RetryLog::new(&scope, log);
+    let send = |attempt: u32| {
+        if attempt > 1 {
+            log.verbose(&format!(
+                "retrying cloudsmith {label} for '{art_name}' (attempt {attempt})"
+            ));
+        }
+        build_send()
+    };
+    let error_msg = |status: reqwest::StatusCode, body: &str| {
+        format!(
+            "cloudsmith {label} for '{art_name}' returned HTTP {status}: {}",
+            redact_bearer_tokens(body.trim())
+        )
+    };
+    if best_effort {
+        retry_http_blocking_best_effort_deadline(
+            rlog,
+            policy,
+            deadline,
+            SuccessClass::Strict,
+            send,
+            error_msg,
+        )
+    } else {
+        retry_http_blocking_deadline(
+            rlog,
+            policy,
+            deadline,
+            SuccessClass::Strict,
+            send,
+            error_msg,
+        )
+    }
 }
 
 /// Stage a file for upload: request a `files/create` slot (step 1) and push
@@ -129,7 +176,7 @@ pub(crate) fn stage_cloudsmith_file(
     // Multipart Form is move-only, so it is rebuilt on every retry attempt.
     // Cloning `file_bytes` and `upload_fields` per-attempt is the price of
     // retriability; the bytes are already in memory.
-    let _ = retry_request("presigned upload", art_name, policy, deadline, log, || {
+    let _ = retry_request_best_effort("presigned upload", art_name, policy, deadline, log, || {
         let mut form = reqwest::blocking::multipart::Form::new();
         for (k, v) in &upload_fields {
             let val = v

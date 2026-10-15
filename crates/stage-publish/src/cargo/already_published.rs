@@ -238,7 +238,7 @@ pub(crate) fn local_crate_cksum(
 /// The tarball is read as bytes (a lossy UTF-8 pass would corrupt it)
 /// through
 /// [`retry_http_blocking_download_deadline`](anodizer_core::retry::retry_http_blocking_download_deadline),
-/// so the download is held to the upload policy's minimum rate in place of a
+/// so the download is held to the upload policy's minimum rate and has no
 /// fixed total time. `deadline` is the invocation's wall-clock retry
 /// budget, shared with the index probe that sent the guard down this slow
 /// path.
@@ -275,7 +275,7 @@ pub(super) fn fetch_crate_from(
         policy,
         deadline,
         SuccessClass::Strict,
-        |_| client.download(client.get(url), None),
+        |_| client.download(client.get(url)),
         |status, body| {
             format!(
                 "publish: crates.io static CDN returned {} for '{name}-{version}': {}",

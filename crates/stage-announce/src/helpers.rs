@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use anodizer_core::config::StringOrBool;
 use anodizer_core::context::Context;
-use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_blocking};
+use anodizer_core::retry::{
+    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking,
+    retry_http_blocking_best_effort_deadline,
+};
 use anodizer_core::{EnvSource, ProcessEnvSource};
 use anyhow::{Context as _, Result};
 
@@ -287,6 +290,30 @@ where
         |status, body| format!("{provider}: {stage} failed ({status}): {body}"),
     )?;
     Ok(body)
+}
+
+/// [`retry_http`] for a post whose answer is not read: a success whose
+/// body breaks off is not posted again, so one announcement is made once.
+pub(crate) fn retry_http_sent<F>(
+    provider: &str,
+    stage: &str,
+    policy: &RetryPolicy,
+    log: &anodizer_core::log::StageLogger,
+    mut send: F,
+) -> Result<()>
+where
+    F: FnMut() -> reqwest::Result<reqwest::blocking::Response>,
+{
+    let label = format!("{provider}: {stage}");
+    retry_http_blocking_best_effort_deadline(
+        RetryLog::new(&label, log),
+        policy,
+        None,
+        SuccessClass::Strict,
+        |_attempt| send(),
+        |status, body| format!("{provider}: {stage} failed ({status}): {body}"),
+    )?;
+    Ok(())
 }
 
 /// Resolve the effective webhook header set: start with user-supplied

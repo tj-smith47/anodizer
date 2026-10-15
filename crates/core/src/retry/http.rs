@@ -86,6 +86,39 @@ where
     )
 }
 
+/// [`retry_http_blocking_deadline`] for a request the server acts on once
+/// it answers, whose caller needs only the status or reads the success body
+/// when it can (an announcement post, an upload, a delete, a probe).
+///
+/// A success whose body breaks off is returned with the
+/// [`body_read_error_message`](crate::http::body_read_error_message) text in
+/// place of the body and is not sent again, so a post the server already
+/// accepted is not made twice. Failures and statuses retry as in
+/// [`retry_http_blocking_deadline`].
+pub fn retry_http_blocking_best_effort_deadline<F, M>(
+    rlog: RetryLog<'_>,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    success_class: SuccessClass,
+    send: F,
+    error_msg: M,
+) -> anyhow::Result<(reqwest::StatusCode, String)>
+where
+    F: FnMut(u32) -> Result<reqwest::blocking::Response, reqwest::Error>,
+    M: Fn(reqwest::StatusCode, &str) -> String,
+{
+    retry_body(
+        rlog,
+        policy,
+        deadline,
+        success_class,
+        send,
+        error_msg,
+        |resp| (resp.status(), resp.headers().clone()),
+        |resp| Ok(crate::http::body_of_blocking(resp)),
+    )
+}
+
 /// The exhausted-attempts context belongs on an error the ladder gave up on.
 /// A fast fail (a 4xx) ran one attempt and is returned as it came; an error
 /// still in the retriable class on the way out is one the attempts or the

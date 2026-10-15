@@ -18,7 +18,7 @@ use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
     HttpError, RetryLog, RetryPolicy, SuccessClass, http_status, rate_limit_retry_after,
-    retry_http_blocking_deadline, retry_sync_deadline,
+    retry_http_blocking_best_effort_deadline, retry_http_blocking_deadline, retry_sync_deadline,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use reqwest::Url;
@@ -349,7 +349,7 @@ impl<'a> IruApi<'a> {
     /// Delete the library item `id`. `Ok(false)` when it was already gone.
     pub(crate) fn delete(&self, id: &str) -> Result<bool> {
         let url = self.item_url(id);
-        let result = retry_http_blocking_deadline(
+        let result = retry_http_blocking_best_effort_deadline(
             RetryLog::new("iru delete", self.log),
             &self.policy.with_idempotent_minimum(),
             self.deadline,

@@ -1,12 +1,12 @@
 use anodizer_core::retry::RetryPolicy;
 use anyhow::Result;
 
-use crate::helpers::retry_http;
+use crate::helpers::retry_http_sent;
 
 /// Post a status (toot) to a Mastodon instance via the v1 statuses API.
 ///
-/// `policy` enables retry on 5xx / 429 / network failures (P1.3). Routed
-/// through the shared `retry_http` helper so the retry-classification logic
+/// `policy` enables retry on 5xx / 429 / network failures. Routed through
+/// the shared `retry_http_sent` helper so the retry-classification logic
 /// lives in exactly one place across the announce stage.
 pub fn send_mastodon(
     server: &str,
@@ -18,7 +18,7 @@ pub fn send_mastodon(
     let url = format!("{}/api/v1/statuses", server.trim_end_matches('/'));
     let client = crate::http::blocking_client()?;
 
-    let _ = retry_http("mastodon", "POST /api/v1/statuses", policy, log, || {
+    retry_http_sent("mastodon", "POST /api/v1/statuses", policy, log, || {
         client
             .post(&url)
             .bearer_auth(access_token)
@@ -118,6 +118,23 @@ mod tests {
         .unwrap();
         let attempts = counter.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(attempts, 2, "expected exactly 2 attempts, got {attempts}");
+    }
+
+    #[test]
+    fn a_status_whose_answer_breaks_off_is_posted_once() {
+        let (addr, counter) = spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+        ]);
+        send_mastodon(
+            &format!("http://{addr}"),
+            "tok",
+            "hi",
+            &fast_policy(),
+            anodizer_core::test_helpers::test_logger(),
+        )
+        .expect("the server accepted the status");
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

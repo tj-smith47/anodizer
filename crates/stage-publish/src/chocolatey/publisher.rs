@@ -606,13 +606,15 @@ fn probe_choco_key(
     deadline: Option<std::time::Instant>,
     log: &anodizer_core::log::StageLogger,
 ) -> ChocoKeyProbe {
-    use anodizer_core::retry::{SuccessClass, http_status, retry_http_blocking_deadline};
+    use anodizer_core::retry::{
+        SuccessClass, http_status, retry_http_blocking_best_effort_deadline,
+    };
     let client = match anodizer_core::http::blocking_client(CHOCO_PROBE_TIMEOUT) {
         Ok(c) => c,
         Err(e) => return ChocoKeyProbe::Unreachable(format!("could not build HTTP client: {e}")),
     };
     let key = api_key.to_string();
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         anodizer_core::retry::RetryLog::new("preflight: chocolatey api key", log),
         policy,
         deadline,

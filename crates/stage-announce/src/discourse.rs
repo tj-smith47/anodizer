@@ -2,7 +2,7 @@ use anodizer_core::retry::RetryPolicy;
 use anyhow::Result;
 use serde_json::json;
 
-use crate::helpers::retry_http;
+use crate::helpers::retry_http_sent;
 
 /// Create a new topic on a Discourse forum.
 ///
@@ -30,7 +30,7 @@ pub fn send_discourse(
     .to_string();
 
     let client = crate::http::blocking_client()?;
-    let _ = retry_http("discourse", "create topic", policy, log, || {
+    retry_http_sent("discourse", "create topic", policy, log, || {
         client
             .post(&url)
             .header("Api-Key", api_key)

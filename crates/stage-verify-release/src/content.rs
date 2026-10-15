@@ -267,7 +267,6 @@ pub(crate) fn verify_published_contents(
                         &client,
                         &asset.download_url,
                         ctx.options.token.as_deref(),
-                        asset.size,
                         DIGEST_DOWNLOAD_CAP,
                     )
                 }) {
@@ -354,7 +353,6 @@ fn published_signature_source(
             &client,
             &asset.download_url,
             token,
-            asset.size,
             SIGNATURE_DOWNLOAD_CAP,
             &dest,
         ) {
@@ -384,15 +382,14 @@ fn asset_client() -> Result<AssetClient> {
 /// downloaded through.
 type AssetClient = anodizer_core::http::TransferClient<reqwest::blocking::Client>;
 
-/// Open an authenticated download of a release asset of `size` bytes,
-/// failing on any non-success HTTP status. The answer and each read of the
-/// body wait up to the client's request limit, and the whole download is
-/// given the upload policy's time for `size` bytes.
+/// Open an authenticated download of a release asset, failing on any
+/// non-success HTTP status. The answer and each read of the body wait up to
+/// the client's request limit, and the body is read while it moves at the
+/// upload policy's minimum rate.
 fn asset_download(
     client: &AssetClient,
     url: &str,
     token: Option<&str>,
-    size: u64,
 ) -> Result<anodizer_core::http::Download> {
     let mut req = client.get(url).header("Accept", "application/octet-stream");
     if let Some(token) = token {
@@ -401,7 +398,7 @@ fn asset_download(
         // the presigned URL host.
         req = req.header("Authorization", format!("Bearer {token}"));
     }
-    let download = client.download(req, Some(size))?;
+    let download = client.download(req)?;
     let status = download.status();
     if !status.is_success() {
         anyhow::bail!("GET {url} returned HTTP {status}");
@@ -409,32 +406,30 @@ fn asset_download(
     Ok(download)
 }
 
-/// Download a release asset of `size` bytes into `dest`, refusing to write
+/// Download a release asset into `dest`, refusing to write
 /// more than `cap` bytes.
 fn download_to_file(
     client: &AssetClient,
     url: &str,
     token: Option<&str>,
-    size: u64,
     cap: u64,
     dest: &std::path::Path,
 ) -> Result<()> {
     let mut out = std::fs::File::create(dest)?;
-    let copied = asset_download(client, url, token, size)?.read_to(&mut out, cap)?;
+    let copied = asset_download(client, url, token)?.read_to(&mut out, cap)?;
     if copied > cap {
         anyhow::bail!("asset exceeds the {cap}-byte signature-download cap");
     }
     Ok(())
 }
 
-/// Download a release asset of `size` bytes and return its sha256 hex,
+/// Download a release asset and return its sha256 hex,
 /// refusing to read more than `cap` bytes — the digest fallback must never
 /// turn into an unbounded re-download.
 fn download_sha256(
     client: &AssetClient,
     url: &str,
     token: Option<&str>,
-    size: u64,
     cap: u64,
 ) -> Result<String> {
     use sha2::{Digest as _, Sha256};
@@ -449,7 +444,7 @@ fn download_sha256(
         }
     }
     let mut hasher = Hashing(Sha256::new());
-    let total = asset_download(client, url, token, size)?.read_to(&mut hasher, cap)?;
+    let total = asset_download(client, url, token)?.read_to(&mut hasher, cap)?;
     if total > cap {
         anyhow::bail!("asset exceeds the {cap}-byte digest-download cap");
     }
@@ -481,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_digest_download_outlasts_the_api_request_limit() {
-        let sha = download_sha256(&short_client(), &slow_asset(), None, 5, 64)
+        let sha = download_sha256(&short_client(), &slow_asset(), None, 64)
             .expect("the body is read while it moves, past the request limit");
         assert_eq!(
             sha,
@@ -493,7 +488,7 @@ mod tests {
     fn a_signature_download_outlasts_the_api_request_limit() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("sig");
-        download_to_file(&short_client(), &slow_asset(), None, 5, 64, &dest)
+        download_to_file(&short_client(), &slow_asset(), None, 64, &dest)
             .expect("the body is read while it moves, past the request limit");
         assert_eq!(std::fs::read(&dest).unwrap(), [7u8; 5]);
     }
@@ -511,7 +506,6 @@ mod tests {
             &short_client(),
             &format!("http://{addr}/asset"),
             None,
-            1_000_000,
             u64::MAX,
         )
         .expect_err("a body that stops moving ends");
@@ -524,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_download_past_its_cap_is_refused() {
-        let err = download_sha256(&short_client(), &slow_asset(), None, 5, 3)
+        let err = download_sha256(&short_client(), &slow_asset(), None, 3)
             .expect_err("5 bytes exceed a 3-byte cap");
         assert!(
             err.to_string().contains("3-byte digest-download cap"),

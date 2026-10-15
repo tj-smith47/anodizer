@@ -2,7 +2,10 @@ use crate::publisher_helpers::count_noun;
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
-use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_deadline};
+use anodizer_core::retry::{
+    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
+    retry_http_blocking_deadline,
+};
 use anyhow::{Context as _, Result, anyhow, bail};
 
 mod description;
@@ -437,7 +440,7 @@ fn publish_to_dockerhub_into(
             }
 
             let label = format!("dockerhub: PATCH {}", image);
-            retry_http_blocking_deadline(
+            retry_http_blocking_best_effort_deadline(
                 RetryLog::new(&label, log),
                 &policy,
                 deadline,
@@ -551,7 +554,7 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
         .ok_or_else(|| anyhow!("dockerhub: no token in rollback login response"))?;
 
     let label = format!("dockerhub: rollback PATCH {}", target.target);
-    retry_http_blocking_deadline(
+    retry_http_blocking_best_effort_deadline(
         RetryLog::new(&label, log),
         policy,
         deadline,

@@ -276,7 +276,7 @@ pub(crate) fn upload_single_artifact_prepared(
 
     let label = format!("{publisher}: upload of '{}'", artifact.name());
     let art_name = artifact.name().to_string();
-    let (status, _body) = retry_http_blocking_deadline(
+    let (status, _body) = retry_http_blocking_best_effort_deadline(
         RetryLog::new(&label, log),
         policy,
         deadline,

@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
-use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_deadline};
+use anodizer_core::retry::{
+    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
+};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
@@ -165,7 +167,7 @@ fn delete_minted_token(
     log: &StageLogger,
 ) -> Result<(reqwest::StatusCode, String)> {
     let bearer = format!("Bearer {token}");
-    retry_http_blocking_deadline(
+    retry_http_blocking_best_effort_deadline(
         RetryLog::new("cargo: Trusted Publishing revoke-token", log),
         policy,
         deadline,

@@ -2,7 +2,10 @@ use anodizer_core::artifact::ArtifactKind;
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
-use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_deadline};
+use anodizer_core::retry::{
+    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
+    retry_http_blocking_deadline,
+};
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::collections::HashMap;
 

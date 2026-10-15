@@ -460,14 +460,15 @@ pub(crate) fn publish_to_cloudsmith_into(
                     package_upload_url, identifier, distro
                 ));
                 let label = format!("packages/upload/{}", fmt);
-                let step3_result = retry_request(&label, art_name, &policy, deadline, log, || {
-                    client
-                        .post(&package_upload_url)
-                        .header("Authorization", format!("token {}", token))
-                        .header("Accept", "application/json")
-                        .json(&package_body)
-                        .send()
-                });
+                let step3_result =
+                    retry_request_best_effort(&label, art_name, &policy, deadline, log, || {
+                        client
+                            .post(&package_upload_url)
+                            .header("Authorization", format!("token {}", token))
+                            .header("Accept", "application/json")
+                            .json(&package_body)
+                            .send()
+                    });
 
                 let (pkg_status, pkg_body) = match step3_result {
                     Ok(pair) => pair,

@@ -28,7 +28,9 @@ use std::time::Duration;
 
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
-use anodizer_core::retry::{RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_deadline};
+use anodizer_core::retry::{
+    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
+};
 use anyhow::{Context as _, Result};
 
 use anodizer_core::config::{McpAuthMethod, McpConfig};
@@ -822,7 +824,7 @@ fn publish_payload(
     let last_error: RefCell<Option<(u16, String)>> = RefCell::new(None);
 
     // reqwest validates header values; CRLF in `token` fails the send, so no header can be injected.
-    let result = retry_http_blocking_deadline(
+    let result = retry_http_blocking_best_effort_deadline(
         RetryLog::new("mcp: POST /v0/publish", log),
         policy,
         deadline,
