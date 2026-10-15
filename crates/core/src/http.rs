@@ -236,18 +236,37 @@ impl UploadPolicy {
     }
 }
 
-/// The client settings the upload policy owns, on either reqwest builder.
-trait PolicySettings: Sized {
+/// A client builder [`TransferBuilder::build`] can finish: the settings the
+/// upload policy owns, and the build itself. Implemented for the blocking
+/// and the async reqwest builder.
+pub trait PolicySettings: Sized {
+    /// The client the builder builds.
+    type Client;
+    /// The error a failed build returns.
+    type Error;
+    /// Set the limit on each request.
     fn timeout(self, limit: Duration) -> Self;
+    /// Set the limit on opening a connection.
     fn connect_timeout(self, limit: Duration) -> Self;
+    /// Set the idle time before the first keepalive probe.
     fn tcp_keepalive(self, idle: Duration) -> Self;
+    /// Set the time between keepalive probes.
     fn tcp_keepalive_interval(self, idle: Duration) -> Self;
+    /// Set the time sent data may stay unacknowledged, where the system has
+    /// that socket option.
     fn tcp_user_timeout(self, idle: Duration) -> Self;
+    /// Build the client.
+    fn build(self) -> Result<Self::Client, Self::Error>;
 }
 
 macro_rules! policy_settings {
-    ($builder:ty) => {
+    ($builder:ty, $client:ty) => {
         impl PolicySettings for $builder {
+            type Client = $client;
+            type Error = reqwest::Error;
+            fn build(self) -> reqwest::Result<$client> {
+                <$builder>::build(self)
+            }
             fn timeout(self, limit: Duration) -> Self {
                 <$builder>::timeout(self, limit)
             }
@@ -274,8 +293,8 @@ macro_rules! policy_settings {
     };
 }
 
-policy_settings!(reqwest::blocking::ClientBuilder);
-policy_settings!(reqwest::ClientBuilder);
+policy_settings!(reqwest::blocking::ClientBuilder, reqwest::blocking::Client);
+policy_settings!(reqwest::ClientBuilder, reqwest::Client);
 
 /// A reqwest client builder that remembers the policy and request limit it
 /// was set up with, so the client it builds hands out deadlines for that
@@ -290,12 +309,11 @@ pub struct TransferBuilder<B> {
 impl<B> TransferBuilder<B> {
     /// Apply further settings (headers, TLS, redirects) to the reqwest
     /// builder. [`build`](TransferBuilder::build) applies the policy after
-    /// these settings, so the request limit given to
+    /// these settings, so a `timeout`, `connect_timeout`, `tcp_keepalive`,
+    /// `tcp_keepalive_interval` or (on Linux) `tcp_user_timeout` set here
+    /// has no effect: the client takes the request limit given to
     /// [`UploadPolicy::blocking_builder`] or [`UploadPolicy::async_builder`]
-    /// and the policy's `connect_timeout`, `tcp_keepalive`,
-    /// `tcp_keepalive_interval` and (on Linux) `tcp_user_timeout` are the
-    /// client's whatever is set here: a `timeout` or any of those set here
-    /// has no effect.
+    /// and the policy's own settings.
     ///
     /// ```no_run
     /// use anodizer_core::http::{UPLOAD_POLICY, request_limit};
@@ -335,21 +353,10 @@ impl<B> TransferBuilder<B> {
     }
 }
 
-impl TransferBuilder<reqwest::blocking::ClientBuilder> {
-    /// Build the blocking client.
-    pub fn build(self) -> reqwest::Result<TransferClient<reqwest::blocking::Client>> {
-        let (policy, request_limit) = (self.policy, self.request_limit);
-        Ok(TransferClient {
-            client: self.with_policy().build()?,
-            policy,
-            request_limit,
-        })
-    }
-}
-
-impl TransferBuilder<reqwest::ClientBuilder> {
-    /// Build the async client.
-    pub fn build(self) -> reqwest::Result<TransferClient<reqwest::Client>> {
+impl<B: PolicySettings> TransferBuilder<B> {
+    /// Build the client, with the policy's settings applied over whatever
+    /// [`configure`](Self::configure) set.
+    pub fn build(self) -> Result<TransferClient<B::Client>, B::Error> {
         let (policy, request_limit) = (self.policy, self.request_limit);
         Ok(TransferClient {
             client: self.with_policy().build()?,
@@ -754,7 +761,7 @@ mod tests {
             .post(format!("http://{addr}/upload"))
             .body("x")
             .send()
-            .expect("the client waits its 5 s limit, not the 200 ms set in configure")
+            .expect("the client waits the 5 s request limit; configure's 200 ms has no effect")
             .status();
         assert_eq!(status.as_u16(), 204);
     }
@@ -773,7 +780,7 @@ mod tests {
             .body("x")
             .send()
             .await
-            .expect("the client waits its 5 s limit, not the 200 ms set in configure")
+            .expect("the client waits the 5 s request limit; configure's 200 ms has no effect")
             .status();
         assert_eq!(status.as_u16(), 204);
     }
@@ -789,6 +796,11 @@ mod tests {
     }
 
     impl PolicySettings for Recorded {
+        type Client = Recorded;
+        type Error = std::convert::Infallible;
+        fn build(self) -> Result<Recorded, std::convert::Infallible> {
+            Ok(self)
+        }
         fn timeout(self, limit: Duration) -> Self {
             Self {
                 timeout: Some(limit),
@@ -839,6 +851,36 @@ mod tests {
         .with_policy();
         assert_eq!(
             built,
+            Recorded {
+                timeout: Some(Duration::from_secs(5)),
+                connect_timeout: Some(SHORT.connect),
+                tcp_keepalive: Some(SHORT.idle),
+                tcp_keepalive_interval: Some(SHORT.idle),
+                tcp_user_timeout: Some(SHORT.idle),
+            }
+        );
+    }
+
+    #[test]
+    fn the_built_client_has_every_policy_setting_over_what_configure_set() {
+        let other = Duration::from_secs(600);
+        let client = TransferBuilder {
+            builder: Recorded::default(),
+            policy: SHORT,
+            request_limit: Duration::from_secs(5),
+        }
+        .configure(|_| Recorded {
+            timeout: Some(other),
+            connect_timeout: Some(other),
+            tcp_keepalive: Some(other),
+            tcp_keepalive_interval: Some(other),
+            tcp_user_timeout: Some(other),
+        })
+        .build()
+        .unwrap();
+        assert_eq!(client.request_limit(), Duration::from_secs(5));
+        assert_eq!(
+            *client,
             Recorded {
                 timeout: Some(Duration::from_secs(5)),
                 connect_timeout: Some(SHORT.connect),
@@ -1448,9 +1490,10 @@ mod tests {
     }
 
     /// Whether the `.timeout(` at `at` in `body` takes the client's
-    /// deadline: the call itself, or a name whose last `let` before `at` is
-    /// `let <name> = <client deadline>;`. A later `let` of the same name
-    /// shadows an earlier one, so only the last counts.
+    /// deadline: the call itself, or a name whose last binding before `at`
+    /// is `let <name> = <client deadline>;`. Any later binding of the name
+    /// shadows it: another `let`, an `if let` or `while let` pattern, a
+    /// `for` pattern, a closure parameter or a `match` arm.
     fn takes_client_deadline(body: &str, at: usize, arg: &str) -> bool {
         use crate::test_helpers::test_sources::cached_regex;
         let arg = arg.trim();
@@ -1460,38 +1503,106 @@ mod tests {
         if arg.is_empty() || !arg.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return false;
         }
-        let Some(binding) = cached_regex(format!(r"\blet\s+(?:mut\s+)?{arg}\b"))
-            .find_iter(&body[..at])
-            .last()
+        let name = cached_regex(format!(r"\b{arg}\b"));
+        let patterns = [
+            r"\blet\s+([^=;]*)=",
+            r"\bfor\s+([^;{]*?)\s+in\b",
+            r"\|([^|]*)\|",
+            r"([^;{}\n=]*)=>",
+        ];
+        let Some(last) = patterns
+            .iter()
+            .flat_map(|pattern| cached_regex(pattern.to_string()).captures_iter(&body[..at]))
+            .filter(|binding| {
+                binding
+                    .get(1)
+                    .is_some_and(|bound| name.is_match(bound.as_str()))
+            })
+            .map(|binding| binding.get(0).map_or(0, |whole| whole.start()))
+            .max()
         else {
             return false;
         };
-        let Some(init) = body[binding.end()..].strip_prefix(" = ") else {
-            return false;
-        };
-        binding.as_str() == format!("let {arg}")
-            && init
-                .find(';')
-                .is_some_and(|end| is_client_deadline(&init[..end]))
+        body[last..]
+            .strip_prefix(&format!("let {arg} = "))
+            .and_then(|init| init.find(';').map(|end| &init[..end]))
+            .is_some_and(is_client_deadline)
     }
 
-    /// `body` cut after the closing parenthesis of each `.send(`, so each
-    /// piece holds one request's chain up to its send, with its offset in
-    /// `body`. The text after the last send is a piece too.
-    fn requests(body: &str) -> Vec<(usize, &str)> {
-        let mut pieces = Vec::new();
-        let mut start = 0;
-        for (at, needle) in body.match_indices(".send(") {
-            if at < start {
-                continue;
+    /// The span of the request chain that holds the call at `at`: back to
+    /// the start of its statement and on to its end, stopping at a `;`, a
+    /// `,` or a block's brace outside any bracket, and at a bracket the
+    /// chain sits inside. A body constructor inside the argument of
+    /// `.body(` or `.multipart(` belongs to that call's chain.
+    fn request_chain(code: &str, at: usize) -> (usize, usize) {
+        let bytes = code.as_bytes();
+        let mut start = at;
+        let mut depth = 0usize;
+        while start > 0 {
+            let c = bytes[start - 1];
+            match c {
+                b'}' if depth == 0 => break,
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => {
+                    let before = &code[..start - 1];
+                    if c == b'(' && (before.ends_with(".body") || before.ends_with(".multipart")) {
+                        start -= 1;
+                        continue;
+                    }
+                    break;
+                }
+                b'(' | b'[' | b'{' => depth -= 1,
+                b';' | b',' if depth == 0 => break,
+                _ => {}
             }
-            let args = call_args(&body[at..], needle)[0];
-            let end = (at + needle.len() + args.len() + 1).min(body.len());
-            pieces.push((start, &body[start..end]));
-            start = end;
+            start -= 1;
         }
-        pieces.push((start, &body[start..]));
-        pieces
+        let mut end = start;
+        let mut depth = 0usize;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => break,
+                b')' | b']' | b'}' => depth -= 1,
+                b';' | b',' if depth == 0 => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        (start, end)
+    }
+
+    /// The `.timeout(` calls of the request whose chain holds the call at
+    /// `at`, with their offsets in `code`. A chain that starts from a name
+    /// last bound by `let <name> = <chain>;` takes that chain's timeouts
+    /// too, so a request built in one statement and sent in another is one
+    /// request.
+    fn request_timeouts(code: &str, at: usize) -> Vec<usize> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let (start, end) = request_chain(code, at);
+        let mut timeouts: Vec<usize> = code[start..end]
+            .match_indices(".timeout(")
+            .map(|(found, _)| start + found)
+            .collect();
+        let chain = code[start..end].trim_start();
+        let chain = chain
+            .strip_prefix("let ")
+            .and_then(|rest| rest.split_once('=').map(|(_, init)| init.trim_start()))
+            .unwrap_or(chain);
+        let receiver: String = chain
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if receiver.is_empty() || !chain[receiver.len()..].trim_start().starts_with('.') {
+            return timeouts;
+        }
+        if let Some(binding) = cached_regex(format!(r"\blet\s+(?:mut\s+)?{receiver}\s*=\s*"))
+            .find_iter(&code[..start])
+            .last()
+        {
+            timeouts.extend(request_timeouts(code, binding.end()));
+        }
+        timeouts
     }
 
     /// Whether an argument list holds more than one argument.
@@ -1513,12 +1624,23 @@ mod tests {
         })
     }
 
+    /// The calls that put a body on a request.
+    const BODY_NEEDLES: &[&str] = &[
+        ".body(",
+        ".multipart(",
+        "wrap_stream(",
+        "Body::from(",
+        "Body::wrap(",
+    ];
+
     /// A function that sends a request body (`.body(`, `.multipart(`,
     /// `wrap_stream(`, `Body::from(`, `Body::wrap(`) sets the deadline its
     /// client's [`TransferClient::deadline_for`] gives it, or is listed as
     /// sending an API payload. Where the body came from does not matter, so
     /// a sender handed its bytes or stream by a caller is held too. Each
-    /// request that sends a body (the chain up to its `.send(`) carries a
+    /// request that sends a body (the chain of the statement that puts the
+    /// body on it, with the `let` that built the request it starts from)
+    /// carries a
     /// `.timeout(` of its own, and every `.timeout(` on it takes
     /// `<client>.deadline_for(len)` or a name last bound to one; a deadline
     /// from [`UploadPolicy::deadline_for`], which names a request limit of
@@ -1534,32 +1656,21 @@ mod tests {
         {
             return Transfer::Bounded;
         }
-        let sends_a_body = |text: &str| {
-            [
-                ".body(",
-                ".multipart(",
-                "wrap_stream(",
-                "Body::from(",
-                "Body::wrap(",
-            ]
-            .iter()
-            .any(|needle| text.contains(needle))
-        };
-        if !sends_a_body(&code) {
+        if !BODY_NEEDLES.iter().any(|needle| code.contains(needle)) {
             return Transfer::Unrelated;
         }
         if listed(API_SENDERS, path, &name) {
             return Transfer::Listed;
         }
-        let each_request_bounded = requests(&code)
-            .into_iter()
-            .filter(|(_, request)| sends_a_body(request))
-            .all(|(offset, request)| {
-                let timeouts: Vec<_> = request.match_indices(".timeout(").collect();
+        let each_request_bounded = BODY_NEEDLES
+            .iter()
+            .flat_map(|needle| code.match_indices(needle))
+            .all(|(at, _)| {
+                let timeouts = request_timeouts(&code, at);
                 !timeouts.is_empty()
-                    && timeouts.iter().all(|(at, needle)| {
-                        let arg = call_args(&request[*at..], needle)[0];
-                        takes_client_deadline(&code, offset + at, arg)
+                    && timeouts.iter().all(|&at| {
+                        let arg = call_args(&code[at..], ".timeout(")[0];
+                        takes_client_deadline(&code, at, arg)
                     })
             });
         if each_request_bounded
@@ -1857,6 +1968,13 @@ mod tests {
             "fn send() {\n    /* let d = client.deadline_for(len); */\n    client.put(url).timeout(d).body(data).send();\n}",
             "fn send() {\n    client.put(url).timeout(deadline_for(len)).body(data).send();\n}",
             "fn send() {\n    client.put(url).body(data).send(); // .timeout(client.deadline_for(len))\n}",
+            "fn send() {\n    let probe = client.head(u).timeout(client.deadline_for(0));\n    client.put(url).body(data).send();\n}",
+            "fn send() {\n    let req = client.put(url).body(data);\n    client.get(p).timeout(client.deadline_for(0)).send();\n    req.send();\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    if let Some(d) = other {\n        client.put(url).timeout(d).body(data).send();\n    }\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    for d in ds {\n        client.put(url).timeout(d).body(data).send();\n    }\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    retry(|d| client.put(url).timeout(d).body(data).send());\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    match other {\n        Some(d) => client.put(url).timeout(d).body(data).send(),\n        None => None,\n    }\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    while let Some(d) = next() {\n        client.put(url).timeout(d).body(data).send();\n    }\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, unbounded),
@@ -1869,6 +1987,8 @@ mod tests {
             "fn stage() {\n    let slot = client.post(create).json(&meta).send()?;\n    client.post(slot.url).timeout(client.deadline_for(len)).multipart(form).send()?;\n}",
             "fn send() {\n    let d = Duration::from_secs(5);\n    let d = client.deadline_for(len);\n    client.put(\"http://h/x\").timeout(d).body(data).send();\n}",
             "fn send() {\n    let req = client.put(url).timeout(self.client.deadline_for(len));\n    req.body(data).send()\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    retry(|| client.put(url).timeout(d).body(reqwest::Body::from(data.clone())).send());\n}",
+            "fn send() {\n    let d = client.deadline_for(len);\n    let resp = match client.put(url).timeout(d).body(data).send() {\n        Ok(r) => r,\n        Err(e) => return Err(e),\n    };\n}",
         ] {
             assert_eq!(
                 upload_transfer(path, bounded),

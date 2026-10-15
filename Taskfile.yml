@@ -185,6 +185,7 @@ tasks:
     # here must be added there too. audit-workflow-lockstep fails CI on drift.
     deps: [_check:tmp-headroom]
     cmds:
+      - bash .claude/scripts/check-suite-left-no-files.sh --before
       - cargo nextest run --workspace --no-fail-fast
       # nextest never runs doctests; without this second pass a broken rustdoc
       # example would ship through every gate that runs the workspace suite.
@@ -195,6 +196,7 @@ tasks:
     desc: Run unit tests only (no integration/doc tests)
     deps: [_check:tmp-headroom]
     cmds:
+      - bash .claude/scripts/check-suite-left-no-files.sh --before
       - cargo nextest run --workspace --no-fail-fast --lib
       - bash .claude/scripts/check-suite-left-no-files.sh
 

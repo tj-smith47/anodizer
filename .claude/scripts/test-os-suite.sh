@@ -7,7 +7,7 @@
 # nextest skips). This script runs THAT target when `task` is on PATH so a
 # remote OS leg can never prove a different suite than `task test`/`task ci`/CI.
 # Remote validation hosts ship this script inside the git bundle and may lack
-# `go-task`, so a fallback reproduces the same two passes directly.
+# `go-task`, so a fallback reproduces the same passes directly.
 #
 # Why nextest (here and in the Taskfile): `cargo test` runs every test as a
 # thread inside ONE process, so a test that writes an executable stub and then
@@ -22,10 +22,11 @@ if command -v task >/dev/null 2>&1; then
   echo "[suite] task test (nextest run --workspace + cargo test --doc)"
   task test || exit 1
 elif cargo nextest --version >/dev/null 2>&1; then
-  # No go-task on this host: reproduce `task test`'s two passes directly. These
-  # two lines must stay verbatim-equal to the Taskfile `test` target's cmds;
+  # No go-task on this host: reproduce `task test`'s passes directly. These
+  # lines must stay verbatim-equal to the Taskfile `test` target's cmds;
   # audit-workflow-lockstep fails CI if a Taskfile pass is missing here.
   echo "[suite] cargo nextest run --workspace + cargo test --doc"
+  bash .claude/scripts/check-suite-left-no-files.sh --before || exit 1
   cargo nextest run --workspace --no-fail-fast || exit 1
   cargo test --workspace --doc || exit 1
   bash .claude/scripts/check-suite-left-no-files.sh || exit 1
@@ -35,6 +36,7 @@ else
   # gate stays correct — it can produce a false RED under extreme load, never a
   # false pass.
   echo "[suite] cargo nextest not found — falling back to cargo test --workspace"
+  bash .claude/scripts/check-suite-left-no-files.sh --before || exit 1
   cargo test --workspace --no-fail-fast || exit 1
   bash .claude/scripts/check-suite-left-no-files.sh || exit 1
 fi

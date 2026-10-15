@@ -2704,7 +2704,16 @@ fn success_body_use(body: &str, at: usize, needle: &str) -> SuccessBody {
         .rfind([';', '{', '}'])
         .map_or(0, |start| start + 1);
     let prefix = body[statement_start..at].trim();
-    let rest = body[call_end.min(body.len())..].trim_start();
+    let mut rest = body[call_end.min(body.len())..].trim_start();
+    // An error adapter passes the success through untouched.
+    while let Some(adapter) = [".map_err(", ".context(", ".with_context("]
+        .iter()
+        .find(|adapter| rest.starts_with(**adapter))
+    {
+        let args_at = body.len() - rest.len() + adapter.len();
+        let close = args_at + up_to_close(body, args_at).len() + 1;
+        rest = body[close.min(body.len())..].trim_start();
+    }
     let read = |keeps: bool| {
         if keeps {
             SuccessBody::Read
@@ -2733,12 +2742,20 @@ fn success_body_use(body: &str, at: usize, needle: &str) -> SuccessBody {
         let arms_at = body.len() - rest.len();
         return read(rest.starts_with('{') && ok_arm_keeps_body(body, arms_at));
     }
-    if let Some(binding) = prefix
-        .strip_prefix("let ")
+    if prefix == "drop(" || prefix.ends_with("::drop(") {
+        return SuccessBody::Discarded;
+    }
+    if let Some(binding) = ["let ", "if let ", "while let "]
+        .iter()
+        .find_map(|keyword| prefix.strip_prefix(keyword))
         .and_then(|binding| binding.strip_suffix('='))
     {
         let binding = binding.trim();
         let binding = binding.split(':').next().unwrap_or(binding).trim();
+        let binding = binding
+            .strip_prefix("Ok(")
+            .and_then(|inner| inner.strip_suffix(')'))
+            .map_or(binding, str::trim);
         if binding.starts_with('(') {
             return read(pattern_keeps_body(body, call_end, binding));
         }
@@ -2842,6 +2859,13 @@ fn a_dropped_success_body_is_found_in_every_spelling() {
         "fn f() {\n    let result = retry_http_blocking_deadline(l, p, d, c, s, m);\n    match result {\n        Ok((_status, _)) => Ok(true),\n        Err(e) => Err(e),\n    }\n}",
         "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).map(|_| ())\n}",
         "fn f() {\n    let resp = retry_request(a, b, p, d, l, s)?;\n    Ok(())\n}",
+        "fn f() {\n    retry_request(a, b, p, d, l, s).map_err(|e| wrap(e))?;\n    Ok(())\n}",
+        "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).context(\"x\")?;\n    Ok(())\n}",
+        "fn f() {\n    retry_http(a, b, p, l, s).with_context(|| format!(\"x\")).map_err(wrap)?;\n    Ok(())\n}",
+        "fn f() {\n    if let Ok(_) = retry_http(a, b, p, l, s) {\n        done();\n    }\n}",
+        "fn f() {\n    while let Ok((_, _)) = retry_http_blocking(l, p, c, s, m) {\n        done();\n    }\n}",
+        "fn f() {\n    drop(retry_http(a, b, p, l, s)?);\n    Ok(())\n}",
+        "fn f() {\n    std::mem::drop(retry_request(a, b, p, d, l, s));\n}",
     ] {
         assert_eq!(discarded_success_bodies(body).len(), 1, "{body}");
     }
@@ -2852,6 +2876,9 @@ fn a_dropped_success_body_is_found_in_every_spelling() {
         "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).map(|(_, text)| text)\n}",
         "fn f() -> Result<(StatusCode, String)> {\n    retry_http_blocking_deadline(l, p, d, c, s, m)\n}",
         "fn f() {\n    let text = retry_http(a, b, p, l, s)?;\n    parse(&text)\n}",
+        "fn f() {\n    let text = retry_http(a, b, p, l, s).context(\"x\")?;\n    parse(&text)\n}",
+        "fn f() {\n    retry_http(a, b, p, l, s).map_err(wrap)\n}",
+        "fn f() {\n    if let Ok((_, body)) = retry_http_blocking(l, p, c, s, m) {\n        parse(&body);\n    }\n}",
         "fn f() {\n    retry_http_blocking_best_effort_deadline(l, p, d, c, s, m)?;\n    Ok(())\n}",
         "fn f() {\n    retry_request_best_effort(a, b, p, d, l, s)?;\n    Ok(())\n}",
         "fn f() {\n    retry_http_sent(a, b, p, l, s)\n}",
