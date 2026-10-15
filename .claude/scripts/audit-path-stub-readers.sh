@@ -47,7 +47,7 @@
 # swap in an integration test (a binary this script does not build), an
 # undeclared hand-built stub, a build failure, a test binary that is not
 # executable or cannot list its tests, a test that timed out or could not be
-# started, or no test measured.
+# started, a tripwire record that cannot be read, or no test measured.
 #
 # Slow (it builds and runs the test binaries), so it runs in `task gate`, not
 # `task lint`.

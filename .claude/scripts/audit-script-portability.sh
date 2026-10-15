@@ -14,7 +14,8 @@
 #
 # The -v check reads a value written across lines, a $'…\n…' value and a
 # variable the same script assigns from `printf '%s\n' …` with no `paste -s`
-# or `tr '\n'` joining it. A `\n` escape in a -v value is fine: both awks
+# or `tr '\n'` joining it, on the line or a `\`- or `|`-continued one; the
+# name may be attached (`-vname=…`). A `\n` escape in a -v value is fine: both awks
 # turn it into a newline after reading the string.
 #
 # awk, `sed -e` with one command per expression, and `grep -E` read the same
@@ -45,8 +46,24 @@ if ((${#FILES[@]} == 0)); then
 fi
 
 run_scanner violations -f - "${FILES[@]}" <<'AWK'
-    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/); split("", multiline) }
+    FNR == 1 { file = FILENAME; own = (file ~ /audit-script-portability\.sh$/); split("", multiline); held = "" }
     own { next }
+    # A line ending in `\` or a pipe is read joined with the lines that finish
+    # it, so a `paste -s` on a continuation line joins the list it follows. A
+    # line with a single quote left open is not joined: its newline is in the
+    # string. A double quote may stay open, as `"$(… |` does, since bash
+    # removes a `\`-newline inside double quotes too.
+    {
+        if (held == "") start = FNR
+        else $0 = held " " $0
+        singles = $0
+        if ($0 !~ /^[[:space:]]*#/ && $0 ~ /(\\|[|])[[:space:]]*$/ && gsub(/'/, "", singles) % 2 == 0) {
+            held = $0
+            sub(/\\[[:space:]]*$/, "", held)
+            next
+        }
+        held = ""
+    }
     # A variable assigned a newline-separated list, or a $'…\n…' string.
     match($0, /^[[:space:]]*((local|declare|readonly|export)[[:space:]]+(-[[:alpha:]]+[[:space:]]+)?)?[[:alpha:]_][[:alnum:]_]*=/) {
         name = substr($0, RSTART, RLENGTH - 1)
@@ -75,7 +92,7 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
             why = "stat -c (GNU-only)"
         }
         rest = line
-        while (why == "" && match(rest, /(^|[[:space:]])-v[[:space:]]+[[:alpha:]_][[:alnum:]_]*=/)) {
+        while (why == "" && match(rest, /(^|[[:space:]])-v[[:space:]]*[[:alpha:]_][[:alnum:]_]*=/)) {
             rest = substr(rest, RSTART + RLENGTH)
             quote = substr(rest, 1, 1)
             value = rest
@@ -100,7 +117,7 @@ run_scanner violations -f - "${FILES[@]}" <<'AWK'
         }
         if (why != "") {
             sub(/^[[:space:]]+/, "", line)
-            printf "%s:%d: %s: %s\n", file, FNR, why, line
+            printf "%s:%d: %s: %s\n", file, start, why, line
         }
     }
 AWK
