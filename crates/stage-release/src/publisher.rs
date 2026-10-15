@@ -370,14 +370,16 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
 
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         // Release creation + asset upload authenticate with the token the
-        // stage resolves for each crate: the `release.<forge>.token` its
-        // release block sets, else the run token (`--token`, else the forge's
-        // environment variable: the GitHub ladder, GITLAB_TOKEN or
-        // GITEA_TOKEN). This requirement is also the release stage's, so it
-        // names the forge the stage releases on. Only a selected crate with a
-        // `release:` block and no release token of its own needs the run
-        // token, so a config that creates no release, or one whose every
-        // release names its token, demands nothing. A release token that
+        // stage resolves for each crate (`crate::repository_token`): the
+        // `release.<forge>.token` its release block sets, else the token
+        // another crate sets for the same repository, else the run token
+        // (`--token`, else the forge's environment variable: the GitHub
+        // ladder, GITLAB_TOKEN or GITEA_TOKEN). This requirement is also the
+        // release stage's, so it names the forge the stage releases on. Only
+        // a selected crate with a `release:` block whose repository has no
+        // release token needs the run token, so a config that creates no
+        // release, or one whose every repository names its token, demands
+        // nothing. A release token that
         // does not render is reported by the release preflight with its
         // cause, so it does not also ask for the run token here.
         let needs_run_token = ctx
@@ -866,8 +868,12 @@ mod publisher_tests {
             "the release stage sends the release token the requirement relied on"
         );
 
+        let mut elsewhere = github_release_crate("other");
+        if let Some(repo) = elsewhere.release.as_mut().and_then(|r| r.github.as_mut()) {
+            repo.name = "elsewhere".into();
+        }
         let mut ctx = TestContextBuilder::new()
-            .crates(vec![tokened, github_release_crate("other")])
+            .crates(vec![tokened, elsewhere])
             .sealed_env()
             .build();
         ctx.template_vars_mut()
@@ -880,7 +886,97 @@ mod publisher_tests {
                     .map(|v| v.to_string())
                     .collect(),
             }],
-            "a crate with no release token of its own needs the run token"
+            "a crate whose repository has no release token needs the run token"
+        );
+    }
+
+    /// The release reads the repository token order promote reads: the
+    /// crate's own `release.github.token`, then another crate's token for
+    /// the same repository, then the run token from the environment. A
+    /// `--crate` run of the untokened family needs no run token when a
+    /// sibling family names one.
+    #[test]
+    fn the_release_reads_the_repository_token_order_in_every_config_mode() {
+        use anodizer_core::config::WorkspaceConfig;
+        let family = |name: &str, template: &str, token: Option<&str>| {
+            let mut krate = github_release_crate(name);
+            krate.tag_template = Some(template.to_string());
+            if let Some(repo) = krate.release.as_mut().and_then(|r| r.github.as_mut()) {
+                repo.token = token.map(String::from);
+            }
+            krate
+        };
+        let p = GithubReleasePublisher::new();
+
+        let ctx = TestContextBuilder::new()
+            .crates(vec![family("demo", "v{{ Version }}", None)])
+            .env("GITHUB_TOKEN", "ghp_run")
+            .build();
+        let own = ctx.config.crates[0].release.clone().unwrap();
+        assert_eq!(
+            crate::repository_token(&ctx, &own, ctx.token_type)
+                .unwrap()
+                .as_deref(),
+            Some("ghp_run"),
+            "single crate: the run token is the last fallback"
+        );
+        assert_eq!(
+            p.requirements(&ctx).len(),
+            1,
+            "single crate: the run token is required"
+        );
+
+        let ctx = TestContextBuilder::new()
+            .crates(vec![
+                family("demo", "v{{ Version }}", None),
+                family("demo-cli", "v{{ Version }}", Some("ghp_sibling")),
+            ])
+            .env("GITHUB_TOKEN", "ghp_run")
+            .build();
+        let own = ctx.config.crates[0].release.clone().unwrap();
+        assert_eq!(
+            crate::repository_token(&ctx, &own, ctx.token_type)
+                .unwrap()
+                .as_deref(),
+            Some("ghp_sibling"),
+            "lockstep: the sibling's token comes before the run token"
+        );
+        assert_eq!(p.requirements(&ctx), Vec::new(), "lockstep");
+
+        let ctx = TestContextBuilder::new()
+            .workspaces(vec![
+                WorkspaceConfig {
+                    name: "cli".to_string(),
+                    crates: vec![family("cfgd", "v{{ Version }}", Some("ghp_sibling"))],
+                    ..Default::default()
+                },
+                WorkspaceConfig {
+                    name: "operator".to_string(),
+                    crates: vec![family("cfgd-operator", "operator-v{{ Version }}", None)],
+                    ..Default::default()
+                },
+            ])
+            .selected_crates(vec!["cfgd-operator".to_string()])
+            .env("GITHUB_TOKEN", "ghp_run")
+            .build();
+        let operator = ctx
+            .config
+            .crate_universe()
+            .into_iter()
+            .find(|c| c.name == "cfgd-operator")
+            .and_then(|c| c.release.clone())
+            .unwrap();
+        assert_eq!(
+            crate::repository_token(&ctx, &operator, ctx.token_type)
+                .unwrap()
+                .as_deref(),
+            Some("ghp_sibling"),
+            "per-crate: another family's token comes before the run token"
+        );
+        assert_eq!(
+            p.requirements(&ctx),
+            Vec::new(),
+            "per-crate: a --crate run of the untokened family needs no run token"
         );
     }
 

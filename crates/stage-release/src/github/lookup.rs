@@ -196,16 +196,14 @@ pub async fn fetch_published_assets(
         release_cfg.tag.as_deref(),
     )?;
 
-    let token = crate::resolve_release_token(ctx, release_cfg)?
-        .or_else(|| ctx.options.token.clone())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "verify-release: no GitHub token available to fetch the published \
+    let token = crate::repository_token(ctx, release_cfg, ctx.token_type)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "verify-release: no GitHub token available to fetch the published \
              release's assets ({})",
-                ctx.config
-                    .missing_token_hint(anodizer_core::scm::ScmTokenType::GitHub)
-            )
-        })?;
+            ctx.config
+                .missing_token_hint(anodizer_core::scm::ScmTokenType::GitHub)
+        )
+    })?;
 
     let github_urls = ctx.config.github_urls.clone();
     let policy = ctx.retry_policy();

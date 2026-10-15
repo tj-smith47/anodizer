@@ -175,33 +175,110 @@ pub(crate) use anodizer_core::download_url::{
     populate_artifact_download_urls, resolve_release_repo,
 };
 
-/// Resolve a per-release token override from the release repo config.
-///
-/// A `token` set on the SCM repo block selected by [`resolve_release_repo`]
+/// The token of a crate's release repository, before the run token: the
+/// `token` of its own repository block selected by [`resolve_release_repo`]
 /// (`release.github` / `release.gitlab` / `release.gitea`, honoring the
-/// `provider` override) wins over the pipeline token for that repo's API
-/// calls. The value may be templated (`{{ .Env.RELEASE_TOKEN }}`) and is
-/// rendered through [`release_repo_token`]. `Ok(None)` (unset, or a value that
-/// renders empty or only whitespace) lets callers fall back to the pipeline
-/// token.
+/// `provider` override), else the `token` of another crate whose release
+/// block names the same repository on the same forge, the first in
+/// [`Config::repository_universe`] order. `Ok(None)` lets the caller fall
+/// back to the run token ([`release_run_token`]); [`repository_token`] is
+/// the whole order.
+///
+/// The value may be templated (`{{ .Env.RELEASE_TOKEN }}`) and is rendered
+/// through [`release_repo_token`]: the crate's own token that does not render
+/// is an error. Another crate's token that does not render is passed over,
+/// since that crate's own release reports it.
+///
+/// [`Config::repository_universe`]: anodizer_core::config::Config::repository_universe
 pub(crate) fn resolve_release_token(
     ctx: &Context,
     release_cfg: &anodizer_core::config::ReleaseConfig,
 ) -> Result<Option<String>> {
-    let Some(repo) = resolve_release_repo(release_cfg, ctx.token_type, ctx)
-        .ok()
-        .flatten()
-    else {
+    repository_block_token(ctx, release_cfg, ctx.token_type)
+}
+
+/// [`repository_token`]'s order for GitHub, as the GitHub Releases and
+/// Promote pages list it.
+#[cfg(test)]
+pub(crate) const REPOSITORY_TOKEN_ORDER: [&str; 3] = [
+    "the crate's own `release.github.token`",
+    "the `release.github.token` of another crate whose `release.github` names the same repository",
+    "the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file",
+];
+
+/// The token for `release_cfg`'s repository on the forge `token_type`
+/// names: its own block's token, else a sibling crate's token for the same
+/// repository ([`resolve_release_token`]), else the run token
+/// ([`release_run_token`]). The release stage, its preflight, the
+/// verify-release lookup and `anodizer promote` all read it.
+pub(crate) fn repository_token(
+    ctx: &Context,
+    release_cfg: &anodizer_core::config::ReleaseConfig,
+    token_type: ScmTokenType,
+) -> Result<Option<String>> {
+    Ok(repository_block_token(ctx, release_cfg, token_type)?
+        .or_else(|| release_run_token(ctx, token_type)))
+}
+
+/// The run token for a release on the forge `token_type` names: `--token`
+/// (or the token the run resolved) when the run's forge is that forge, then,
+/// for GitHub, `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`. A GitLab
+/// or Gitea run token is never sent to GitHub.
+pub(crate) fn release_run_token(ctx: &Context, token_type: ScmTokenType) -> Option<String> {
+    let run = (ctx.token_type == token_type)
+        .then_some(ctx.options.token.as_deref())
+        .flatten();
+    match token_type {
+        ScmTokenType::GitHub => git::resolve_github_token_with_env(run, &|k| ctx.env_var(k)),
+        _ => run.and_then(git::non_blank_token),
+    }
+}
+
+fn repository_block_token(
+    ctx: &Context,
+    release_cfg: &anodizer_core::config::ReleaseConfig,
+    token_type: ScmTokenType,
+) -> Result<Option<String>> {
+    let Some((repo, forge)) = release_repo_and_forge(ctx, release_cfg, token_type) else {
         return Ok(None);
     };
-    let forge = match (&release_cfg.provider, ctx.token_type) {
+    if let Some(token) = release_repo_token(ctx, forge, repo.token.as_deref())? {
+        return Ok(Some(token));
+    }
+    Ok(ctx
+        .config
+        .repository_universe()
+        .into_iter()
+        .filter_map(|c| c.release.as_ref())
+        .filter_map(|other| release_repo_and_forge(ctx, other, token_type))
+        .filter(|(other, other_forge)| {
+            *other_forge == forge && other.owner == repo.owner && other.name == repo.name
+        })
+        .find_map(|(other, other_forge)| {
+            release_repo_token(ctx, other_forge, other.token.as_deref())
+                .ok()
+                .flatten()
+        }))
+}
+
+/// The repository block `release_cfg` releases to on `token_type`'s forge,
+/// and that forge's name as the block's key spells it.
+fn release_repo_and_forge(
+    ctx: &Context,
+    release_cfg: &anodizer_core::config::ReleaseConfig,
+    token_type: ScmTokenType,
+) -> Option<(anodizer_core::config::ScmRepoConfig, &'static str)> {
+    let repo = resolve_release_repo(release_cfg, token_type, ctx)
+        .ok()
+        .flatten()?;
+    let forge = match (&release_cfg.provider, token_type) {
         (Some(ForceTokenKind::GitLab), _) => "gitlab",
         (Some(ForceTokenKind::Gitea), _) => "gitea",
         (None, ScmTokenType::GitLab) if release_cfg.gitlab.is_some() => "gitlab",
         (None, ScmTokenType::Gitea) if release_cfg.gitea.is_some() => "gitea",
         _ => "github",
     };
-    release_repo_token(ctx, forge, repo.token.as_deref())
+    Some((repo, forge))
 }
 
 /// Render the `token` of the `release.<forge>` block, trimmed.

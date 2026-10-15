@@ -184,7 +184,10 @@ the release prints (shown under
 A flip to stable sends the `make_latest` of the crate's `release:` block,
 resolved as the release resolves it: `false` keeps the release off latest,
 `true` and an unset field send `true`, and `auto` sends `legacy` on a
-repository holding one tag family. On a repository several tag families share
+repository holding one tag family. A tag below the highest stable tag of its
+own family is sent with `false` whatever the block says: with `v2.3.0` tagged,
+`--version v1.0.0-rc.1` makes that release stable and leaves latest on
+`v2.3.0`. On a repository several tag families share
 ([Several tag families in one repository](@/docs/publish/github.md#several-tag-families-in-one-repository)),
 each family is promoted on its own: the newest selector picks the newest
 prerelease of that family, a version or a recorded run flips only a tag of
@@ -212,10 +215,23 @@ $ anodizer promote --to stable --dry-run
    • github: 2 releases prerelease→stable (dry-run)
 ```
 
-A token set on one crate's `release.github` block is used for every tag family
-releasing into that repository. The newest selector reads the repository's
-releases newest-first, 100 per page, until it finds the family's newest
-candidate, and stops after 5000 releases.
+The newest selector reads the repository's releases newest-first, 100 per
+page, until it finds the family's newest candidate. A prerelease whose version
+is not above the newest stable release of its family among the pages read is
+not promoted; the run prints
+`nothing to promote: v1.0.0-rc.1 is below the newest stable v2.99.0`, and on
+a repository several families share the line names the crate
+(`nothing to promote (crate 'cfgd'): …`).
+The selector stops after 5000 releases with a warning that older releases were
+not read; name such a release with `--version`.
+
+Each release repository takes the first token set in this order, the same
+order `anodizer release` reads:
+
+1. the crate's own `release.github.token`
+2. the `release.github.token` of another crate whose `release.github` names the same repository
+3. the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file
+
 
 ## Credentials
 
@@ -224,7 +240,7 @@ Promotion needs the same credentials as the original publish:
 - **snapcraft** — a logged-in `snapcraft` (Snap Store credentials).
 - **npm** — `NPM_TOKEN` (OIDC publish credentials cannot move a dist-tag).
 - **docker** — `docker buildx` authenticated to the registry.
-- **github** — `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`, the GitHub token file ([token order](@/docs/publish/github.md#authentication)), or `--token`.
+- **github** — the repository's `release.github.token`, another crate's token for the same repository, then `--token`, `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` or the GitHub token file ([token order](@/docs/publish/github.md#authentication)).
 
 A live promotion preflights every selected publisher's tool and credentials and
 **fails fast** before mutating anything — so a missing token stops the run

@@ -6962,7 +6962,11 @@ fn a_dry_run_or_snapshot_on_a_shared_repository_reads_no_tags() {
                     Err(e) => format!("{e:#}"),
                 };
                 assert!(
-                    err.contains("read the tags of crate 'cfgd'"),
+                    err.contains("read the tags of crate 'cfgd'")
+                        && err.contains(
+                            "run from a git checkout with its tags fetched (git fetch --tags), \
+                             or use --dry-run"
+                        ),
                     "{case}: {err}"
                 );
             }

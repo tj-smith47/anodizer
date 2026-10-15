@@ -269,6 +269,7 @@ pub(crate) fn shared_repository_make_latest(
 /// Whether `tag` is at or above the highest stable version among the local
 /// tags of `crate_name`'s own tag family, with the repository's other
 /// families left out. A tag with no version is never the family's newest.
+/// Reading the tags needs a git checkout; the error says how to get one.
 pub(crate) fn tops_its_tag_family(ctx: &Context, crate_name: &str, tag: &str) -> Result<bool> {
     let Ok(version) = anodizer_core::git::parse_semver_tag(tag) else {
         return Ok(false);
@@ -293,8 +294,9 @@ pub(crate) fn tops_its_tag_family(ctx: &Context, crate_name: &str, tag: &str) ->
     )
     .with_context(|| {
         format!(
-            "release: read the tags of crate '{crate_name}' ({family}) to decide whether \
-             {tag} takes latest on a repository several tag families share"
+            "read the tags of crate '{crate_name}' ({family}) to decide whether {tag} takes \
+             latest: run from a git checkout with its tags fetched (git fetch --tags), or use \
+             --dry-run"
         )
     })?;
     Ok(highest.is_none_or(|h| version >= h))

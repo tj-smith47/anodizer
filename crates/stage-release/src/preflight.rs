@@ -61,22 +61,12 @@ pub fn release_preflight(ctx: &Context) -> PreflightCheck {
 
 /// One target per selected, non-skipped crate whose release block names a
 /// repository on the run's forge, with the token the release stage would
-/// use for it: the repository block's own `token`, else the run's token.
+/// use for it ([`crate::repository_token`]): the repository block's own
+/// `token`, else another crate's token for the same repository, else the
+/// run's token.
 /// A repository `token` that does not render leaves its crate out of the
 /// targets and is returned as an error line instead.
 fn targets(ctx: &Context) -> (Vec<Target<'_>>, Vec<String>) {
-    let run_token = match ctx.token_type {
-        ScmTokenType::GitHub => {
-            anodizer_core::git::resolve_github_token_with_env(ctx.options.token.as_deref(), &|k| {
-                ctx.env_var(k)
-            })
-        }
-        _ => ctx
-            .options
-            .token
-            .as_deref()
-            .and_then(anodizer_core::git::non_blank_token),
-    };
     let mut out = Vec::new();
     let mut errors = Vec::new();
     for crate_cfg in active_release_configs(ctx) {
@@ -89,8 +79,8 @@ fn targets(ctx: &Context) -> (Vec<Target<'_>>, Vec<String>) {
         if let Ok(Some(ScmRepoConfig { owner, name, .. })) =
             crate::resolve_release_repo(release_cfg, ctx.token_type, ctx)
         {
-            let token = match crate::resolve_release_token(ctx, release_cfg) {
-                Ok(token) => token.or_else(|| run_token.clone()),
+            let token = match crate::repository_token(ctx, release_cfg, ctx.token_type) {
+                Ok(token) => token,
                 Err(e) => {
                     errors.push(format!(
                         "{e:#}; cannot create the release in {owner}/{name}"

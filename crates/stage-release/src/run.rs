@@ -48,10 +48,6 @@ impl Stage for super::ReleaseStage {
             return Ok(());
         }
 
-        // The SCM token is already resolved into ctx.options.token by the CLI
-        // pipeline init (resolve_scm_token_type). Trust it directly.
-        let token = ctx.options.token.clone();
-
         let selected = ctx.options.selected_crates.clone();
         // `--snapshot` means "build without publishing", so it must take the same
         // no-live-API path as `--dry-run`: emit the "would create …" telemetry and
@@ -103,11 +99,7 @@ impl Stage for super::ReleaseStage {
                 continue;
             }
             validate_release_flags(release_cfg, &crate_cfg.name)?;
-            // A `token` set on the release repo config overrides the pipeline
-            // token for this crate's release API calls (cross-releasing, e.g.
-            // code private / release public).
-            let crate_token =
-                crate::resolve_release_token(ctx, release_cfg)?.or_else(|| token.clone());
+            let crate_token = crate::repository_token(ctx, release_cfg, ctx.token_type)?;
             release_one_crate(
                 ctx,
                 &log,

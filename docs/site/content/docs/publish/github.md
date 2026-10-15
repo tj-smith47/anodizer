@@ -125,7 +125,7 @@ $ anodizer check config
 | `provider` | string | detected | Forge the release goes to: `github`, `gitlab` or `gitea`. See [Choosing the forge](#choosing-the-forge). |
 | `github.owner` | string | auto-detected | GitHub owner/org |
 | `github.name` | string | auto-detected | Repository name |
-| `github.token` | string | pipeline token | Token override for this release repository (templates allowed). Useful when the release repo needs a different token than the build repo — e.g. releasing to another organization. |
+| `github.token` | string | another crate's token for the repository, else the run token | Token override for this release repository (templates allowed). Useful when the release repo needs a different token than the build repo — e.g. releasing to another organization. See [Authentication](#authentication) for the order. |
 | `draft` | bool | `false` | Create as draft release |
 | `prerelease` | string/bool | `auto` | Mark as prerelease: `auto` (detect from version), `true` or `1`, `false` or `0` (unquoted or quoted); any other string is a load error |
 | `make_latest` | string/bool | `auto` | Mark as latest: `auto`, `true` or `1`, `false` or `0`; a template is rendered and read the same way, in any letter case, and any other non-empty render marks it latest (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)) |
@@ -244,6 +244,19 @@ On GitHub the token is read from `--token`, then `ANODIZER_GITHUB_TOKEN`,
 GitHub token file. On GitLab it is `GITLAB_TOKEN`, then the GitLab token file,
 and on Gitea `GITEA_TOKEN`, then the Gitea token file.
 
+That is the run token. Each release repository takes the first token set in
+this order, for `anodizer release` (also a `--crate` or `--workspace` run) and
+for [`anodizer promote`](@/docs/publish/promote.md) alike:
+
+1. the crate's own `release.github.token`
+2. the `release.github.token` of another crate whose `release.github` names the same repository
+3. the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file
+
+With the token on `cfgd`'s `release.github` only, a `--crate cfgd-operator`
+release into the same repository uses that token and needs no run token. A
+token on another crate that does not render is passed over; the crate's own
+token that does not render fails the run.
+
 With `env_files` unset or written as a mapping, the token file is the path
 `env_files.github_token` (or `gitlab_token`, `gitea_token`) names, else
 `~/.config/anodizer/github_token`, else `~/.config/goreleaser/github_token`.
@@ -331,7 +344,7 @@ A repository with one tag family, a single crate or a lockstep workspace, keeps 
 
 A track whose `release.github` leaves the repository to the `origin` remote shares the repository with a track that names it, also in a `--crate` or `--workspace` run.
 
-[`anodizer promote --to stable`](@/docs/publish/promote.md) sends the same `make_latest` when it flips a release of such a repository.
+[`anodizer promote --to stable`](@/docs/publish/promote.md) sends the same `make_latest` when it flips a release of such a repository, and sends `false` for a tag below the highest stable tag of its family on any repository.
 
 ```yaml
 workspaces:

@@ -14,11 +14,14 @@
 //! * [`PromoteSelector::FromRun`] → the tag the prior run recorded in its
 //!   github-release [`PublishEvidence`].
 //! * [`PromoteSelector::Newest`] → the newest release still flagged
-//!   `prerelease` (and not a draft).
+//!   `prerelease` (and not a draft), when its version is above the family's
+//!   newest stable release.
 //!
 //! A repository several tag families release into is promoted once per
 //! family: each selector looks only at that family's tags, and the stable
-//! flip sends that family's `make_latest`, resolved as the release does.
+//! flip sends that family's `make_latest`, resolved as the release does. A
+//! flip never sends `make_latest: true` for a tag below the family's highest
+//! stable tag.
 //!
 //! [`PublishEvidence`]: anodizer_core::PublishEvidence
 
@@ -186,7 +189,7 @@ fn flip_one(
         let (octo_raw, retry_after) = build_octocrab_client(token, &req.ctx.config.github_urls)?;
         let octo = Arc::new(octo_raw);
         let Some(release) =
-            locate_release(&octo, repo, req, policy, to_stable, Some(&retry_after)).await?
+            locate_release(&octo, repo, req, policy, to_stable, Some(&retry_after), log).await?
         else {
             return Ok::<Option<String>, anyhow::Error>(None);
         };
@@ -281,19 +284,28 @@ impl GithubTarget {
 /// The `make_latest` a stable flip sends: the target's own value resolved as
 /// the release resolves it, `auto` on a repository several tag families share
 /// following [`crate::flags::shared_repository_make_latest`]. Unset sends
-/// `true`, GitHub's default for a release published as stable.
+/// `true`, GitHub's default for a release published as stable. A tag below
+/// the highest stable tag of its family ([`crate::flags::tops_its_tag_family`])
+/// sends `false` whatever the track says, on a repository with one family or
+/// several: the flip stabilizes an older release (an explicit `--version`
+/// may name one) without moving latest back to it.
 fn promoted_make_latest(
     ctx: &Context,
     target: &GithubTarget,
     tag: &str,
 ) -> Result<Option<octocrab::repos::releases::MakeLatest>> {
+    use octocrab::repos::releases::MakeLatest;
     let resolved =
         crate::release_body::resolve_make_latest(&target.make_latest, |s| ctx.render_template(s))?;
     let resolved =
-        crate::flags::shared_repository_make_latest(ctx, &target.crate_name, tag, false, resolved)?;
-    Ok(Some(
-        resolved.unwrap_or(octocrab::repos::releases::MakeLatest::True),
-    ))
+        crate::flags::shared_repository_make_latest(ctx, &target.crate_name, tag, false, resolved)?
+            .unwrap_or(MakeLatest::True);
+    if matches!(resolved, MakeLatest::False)
+        || crate::flags::tops_its_tag_family(ctx, &target.crate_name, tag)?
+    {
+        return Ok(Some(resolved));
+    }
+    Ok(Some(MakeLatest::False))
 }
 
 /// Resolve every distinct GitHub release repo across the repository's crates
@@ -303,9 +315,9 @@ fn promoted_make_latest(
 /// `token: None` (the plan is still valid for a dry-run). Deduplicated by
 /// `owner/name` so a lockstep workspace sharing one repo/tag flips it once,
 /// and by tag family on a repository several families share, so each family
-/// is promoted on its own. The token belongs to the repository: one resolved
-/// from any crate naming it is used by every target of that repository,
-/// whichever family the crate releases.
+/// is promoted on its own. The token is the one the release stage uses for
+/// the crate ([`crate::repository_token`]): its own `release.github.token`,
+/// else another crate's token for the same repository, else the run token.
 fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
     let mut out: Vec<GithubTarget> = Vec::new();
     for krate in ctx.config.repository_universe() {
@@ -320,21 +332,15 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
         else {
             continue;
         };
-        let token = resolve_token(ctx, &repo)?;
+        let token = crate::repository_token(ctx, release_cfg, ScmTokenType::GitHub)?;
         let family = ctx
             .config
             .shares_release_repository(&krate.name)
             .then(|| krate.tag_family_template());
-        if let Some(existing) = out
-            .iter_mut()
-            .find(|t| t.owner == repo.owner && t.name == repo.name && t.family == family)
+        if out
+            .iter()
+            .any(|t| t.owner == repo.owner && t.name == repo.name && t.family == family)
         {
-            // Prefer a tokened entry: if an earlier crate contributed this repo
-            // untokened and a later crate carries a token for it, adopt the
-            // token so preflight (which requires every target be tokened) passes.
-            if existing.token.is_none() && token.is_some() {
-                existing.token = token;
-            }
             continue;
         }
         out.push(GithubTarget {
@@ -346,36 +352,7 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
             family,
         });
     }
-    for i in 0..out.len() {
-        if out[i].token.is_some() {
-            continue;
-        }
-        out[i].token = out
-            .iter()
-            .find(|t| t.owner == out[i].owner && t.name == out[i].name && t.token.is_some())
-            .and_then(|t| t.token.clone());
-    }
     Ok(out)
-}
-
-/// Resolve the GitHub token for a promotion: the repo's own
-/// `release.github.token` ([`crate::release_repo_token`], an error when it
-/// does not render), else the run token when the run is a GitHub run, else
-/// `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`. In a GitLab or Gitea
-/// run the run token is a GitLab or Gitea credential and is never sent to
-/// GitHub.
-fn resolve_token(
-    ctx: &Context,
-    repo: &anodizer_core::config::ScmRepoConfig,
-) -> Result<Option<String>> {
-    let run_token = (ctx.token_type == ScmTokenType::GitHub)
-        .then_some(ctx.options.token.as_deref())
-        .flatten();
-    Ok(
-        crate::release_repo_token(ctx, "github", repo.token.as_deref())?.or_else(|| {
-            anodizer_core::git::resolve_github_token_with_env(run_token, &|k| ctx.env_var(k))
-        }),
-    )
 }
 
 /// Locate the release to promote for one repo from the selector.
@@ -393,6 +370,7 @@ async fn locate_release(
     policy: &anodizer_core::retry::RetryPolicy,
     to_stable: bool,
     retry_after: Option<&crate::github::RetryAfterCapture>,
+    log: &anodizer_core::log::StageLogger,
 ) -> Result<Option<Release>> {
     let owns = |tag: &str| repo.owns_tag(req.ctx, tag);
     match req.selector {
@@ -406,7 +384,7 @@ async fn locate_release(
             }
         }
         PromoteSelector::Newest => {
-            newest_release(octo, repo, policy, to_stable, retry_after, owns).await
+            newest_release(octo, repo, policy, to_stable, retry_after, owns, log).await
         }
     }
 }
@@ -455,6 +433,11 @@ const MAX_RELEASE_PAGES: usize = 50;
 /// the newest current prerelease (the release to stabilize); promoting to a
 /// pre-track finds the newest current non-prerelease (a reverse promotion /
 /// demotion).
+///
+/// A prerelease whose version is not above the family's newest stable
+/// release among the pages read is stale, not the release to stabilize: it
+/// is reported and nothing is promoted, so a paged-back old candidate is
+/// never flipped past a newer stable line.
 async fn newest_release(
     octo: &Arc<octocrab::Octocrab>,
     repo: &GithubTarget,
@@ -462,7 +445,9 @@ async fn newest_release(
     to_stable: bool,
     retry_after: Option<&crate::github::RetryAfterCapture>,
     owns: impl Fn(&str) -> bool,
+    log: &anodizer_core::log::StageLogger,
 ) -> Result<Option<Release>> {
+    let mut newest_stable: Option<(anodizer_core::git::SemVer, String)> = None;
     for page in 1..=MAX_RELEASE_PAGES {
         let route = format!(
             "/repos/{}/{}/releases?per_page={RELEASES_PER_PAGE}&page={page}",
@@ -482,15 +467,54 @@ async fn newest_release(
                 )
             })?;
         let last_page = releases.len() < RELEASES_PER_PAGE;
+        for stable in releases
+            .iter()
+            .filter(|r| !r.draft && !r.prerelease && owns(&r.tag_name))
+        {
+            if let Ok(version) = anodizer_core::git::parse_semver_tag(&stable.tag_name)
+                && newest_stable.as_ref().is_none_or(|(v, _)| version > *v)
+            {
+                newest_stable = Some((version, stable.tag_name.clone()));
+            }
+        }
         if let Some(found) = releases.into_iter().find(|r| {
             newest_direction_matches(r.prerelease, r.draft, to_stable) && owns(&r.tag_name)
         }) {
+            if to_stable
+                && let Some((stable_version, stable_tag)) = &newest_stable
+                && anodizer_core::git::parse_semver_tag(&found.tag_name)
+                    .is_ok_and(|v| v <= *stable_version)
+            {
+                log.status(&format!(
+                    "nothing to promote{}: {} is below the newest stable {stable_tag}",
+                    repo.family_label(),
+                    found.tag_name
+                ));
+                return Ok(None);
+            }
             return Ok(Some(found));
         }
         if last_page {
-            break;
+            return Ok(None);
         }
     }
+    log.warn(&format!(
+        "read the newest {} of {}/{}{} and found no {}; older releases were not read, \
+         so name the release with --version",
+        anodizer_core::text::count_noun(
+            MAX_RELEASE_PAGES * RELEASES_PER_PAGE,
+            "release",
+            "releases"
+        ),
+        repo.owner,
+        repo.name,
+        repo.family_label(),
+        if to_stable {
+            "prerelease to promote"
+        } else {
+            "stable release to demote"
+        }
+    ));
     Ok(None)
 }
 
@@ -1011,7 +1035,7 @@ mod tests {
     #[test]
     fn resolve_github_repos_adopts_cli_token_when_config_is_untokened() {
         // No per-repo token, but a pipeline `--token` is set on a GitHub run:
-        // resolve_token falls back to the run token.
+        // the run token is the last fallback.
         let ctx = ctx_from_crates(
             vec![github_crate_cfg("a", "acme", "app", None)],
             Some("ghp_cli"),
@@ -1187,7 +1211,7 @@ mod tests {
     #[test]
     fn preflight_ok_when_cli_token_backfills_untokened_config() {
         // No per-repo token, but a pipeline `--token` on a GitHub run:
-        // resolve_token falls back to the run token, so the target is
+        // the run token is the last fallback. so the target is
         // effectively tokened and preflight passes.
         let ctx = ctx_from_crates(
             vec![github_crate_cfg("a", "acme", "app", None)],
@@ -1394,8 +1418,9 @@ mod tests {
     }
 
     /// Context with ONE tokened `release.github` repo whose API base points at
-    /// the loopback `addr`, so `build_octocrab_client` talks to the responder.
-    fn loopback_ctx(addr: std::net::SocketAddr) -> Context {
+    /// the loopback `addr`, so `build_octocrab_client` talks to the responder,
+    /// and `project_root` holding the repository's tags.
+    fn loopback_ctx(addr: std::net::SocketAddr, project_root: &std::path::Path) -> Context {
         use anodizer_core::config::{Config, GitHubUrlsConfig, WorkspaceConfig};
         use anodizer_core::context::ContextOptions;
         let config = Config {
@@ -1413,7 +1438,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        Context::new(config, ContextOptions::default())
+        let options = ContextOptions {
+            project_root: Some(project_root.to_path_buf()),
+            ..Default::default()
+        };
+        Context::new(config, options)
     }
 
     #[test]
@@ -1424,7 +1453,8 @@ mod tests {
             ok_release(release_json(42, "v1.2.3", true, false)),
             ok_release(release_json(42, "v1.2.3", false, false)),
         ]);
-        let ctx = loopback_ctx(addr);
+        let repo = tagged_repo(&[]);
+        let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Version("v1.2.3".to_string());
         let outcome = GithubReleasePromoter
             .promote(&PromoteRequest {
@@ -1456,7 +1486,8 @@ mod tests {
         // not a failure. The only repo matched nothing => the run is skipped.
         let (addr, _calls) =
             spawn_oneshot_http_responder(vec![err_status_response("404 Not Found")]);
-        let ctx = loopback_ctx(addr);
+        let repo = tagged_repo(&[]);
+        let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Version("v9.9.9".to_string());
         let outcome = GithubReleasePromoter
             .promote(&PromoteRequest {
@@ -1483,7 +1514,8 @@ mod tests {
             ok_release(release_json(42, "v1.2.3", true, false)),
             err_status_response("422 Unprocessable Entity"),
         ]);
-        let ctx = loopback_ctx(addr);
+        let repo = tagged_repo(&[]);
+        let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Version("v1.2.3".to_string());
         let err = GithubReleasePromoter
             .promote(&PromoteRequest {
@@ -1508,17 +1540,19 @@ mod tests {
     #[test]
     fn promote_newest_selector_flips_the_newest_current_prerelease() {
         use anodizer_core::promote::PromoteStatus;
-        // Newest → GET the release list (a stable release, then a prerelease).
-        // The direction filter (to_stable => wants a current prerelease) picks
-        // the prerelease, then PATCHes it. A stable release is not a candidate.
+        // Newest → GET the release list (a stable release, then a prerelease
+        // of the next line). The direction filter (to_stable => wants a
+        // current prerelease) picks the prerelease, then PATCHes it. A stable
+        // release is not a candidate.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             ok_release_list(vec![
                 release_json(50, "v2.0.0", false, false),
-                release_json(49, "v2.0.0-rc.1", true, false),
+                release_json(49, "v2.1.0-rc.1", true, false),
             ]),
-            ok_release(release_json(49, "v2.0.0-rc.1", false, false)),
+            ok_release(release_json(49, "v2.1.0-rc.1", false, false)),
         ]);
-        let ctx = loopback_ctx(addr);
+        let repo = tagged_repo(&[]);
+        let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Newest;
         let outcome = GithubReleasePromoter
             .promote(&PromoteRequest {
@@ -1572,7 +1606,8 @@ mod tests {
             ok_release(release_json(77, "v3.0.0-rc.1", true, false)),
             ok_release(release_json(77, "v3.0.0-rc.1", false, false)),
         ]);
-        let ctx = loopback_ctx(addr);
+        let repo = tagged_repo(&[]);
+        let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::FromRun {
             run_id: "run-123".to_string(),
             report,
@@ -1887,5 +1922,338 @@ mod tests {
                 "PATCH /repos/acme/app/releases/1000 HTTP/1.1",
             ]
         );
+    }
+
+    /// A one-family repository in each config mode: a single crate, a
+    /// lockstep pair sharing `v{{ Version }}`, and a crate inside a
+    /// workspace.
+    fn one_family_modes(
+        make_latest: Option<anodizer_core::config::MakeLatestConfig>,
+    ) -> [(&'static str, Vec<anodizer_core::config::CrateConfig>, bool); 3] {
+        [
+            (
+                "single crate",
+                vec![crate_with_make_latest(
+                    "a",
+                    "v{{ Version }}",
+                    make_latest.clone(),
+                )],
+                false,
+            ),
+            (
+                "lockstep",
+                vec![
+                    crate_with_make_latest("a", "v{{ Version }}", make_latest.clone()),
+                    crate_with_make_latest("b", "v{{ Version }}", make_latest.clone()),
+                ],
+                false,
+            ),
+            (
+                "workspace",
+                vec![crate_with_make_latest("a", "v{{ Version }}", make_latest)],
+                true,
+            ),
+        ]
+    }
+
+    /// A full page of stable releases, newest first: `v2.99.0` down to
+    /// `v2.0.0`.
+    fn full_stable_page() -> String {
+        ok_release_list(
+            (0..super::RELEASES_PER_PAGE as u64)
+                .map(|i| release_json(1000 - i, &format!("v2.{}.0", 99 - i), false, false))
+                .collect(),
+        )
+        .to_string()
+    }
+
+    fn request_lines(captured: &[String]) -> Vec<String> {
+        captured
+            .iter()
+            .map(|r| r.lines().next().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn promote_newest_to_stable(ctx: &Context) -> PromoteOutcome {
+        GithubReleasePromoter
+            .promote(&PromoteRequest {
+                from: "prerelease".to_string(),
+                to: "stable".to_string(),
+                selector: &PromoteSelector::Newest,
+                dry_run: false,
+                ctx,
+            })
+            .expect("promote to stable")
+    }
+
+    const PAGE_1: &str = "GET /repos/acme/app/releases?per_page=100&page=1 HTTP/1.1";
+    const PAGE_2: &str = "GET /repos/acme/app/releases?per_page=100&page=2 HTTP/1.1";
+
+    /// An old prerelease found past a page of newer stable releases is not
+    /// the release to stabilize: nothing is flipped, and the run says why.
+    #[test]
+    fn the_newest_selector_leaves_a_prerelease_below_the_newest_stable_alone() {
+        use anodizer_core::log::{LogCapture, LogLevel};
+        use anodizer_core::promote::{PromoteSkipReason, PromoteStatus};
+        let repo = tagged_repo(&["v2.99.0"]);
+        for (mode, crates, workspace) in one_family_modes(None) {
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                    vec![
+                        full_stable_page(),
+                        ok_release_list(vec![release_json(5, "v1.0.0-rc.1", true, false)])
+                            .to_string(),
+                    ]
+                });
+            let mut ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+            let capture = LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let outcome = promote_newest_to_stable(&ctx);
+            assert_eq!(
+                outcome.status,
+                PromoteStatus::Skipped(PromoteSkipReason::NothingToPromote),
+                "{mode}"
+            );
+            assert_eq!(
+                request_lines(&captured.lock().unwrap()),
+                vec![PAGE_1, PAGE_2],
+                "{mode}: no PATCH"
+            );
+            let status: Vec<String> = capture
+                .all_messages()
+                .into_iter()
+                .filter(|(level, _)| *level == LogLevel::Status)
+                .map(|(_, m)| m)
+                .collect();
+            let line = "nothing to promote: v1.0.0-rc.1 is below the newest stable v2.99.0";
+            assert!(status.iter().any(|m| m == line), "{mode}: {status:?}");
+            assert!(
+                anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md")
+                    .contains(&format!("`{line}`")),
+                "promote.md quotes the line the selector prints"
+            );
+        }
+    }
+
+    /// A prerelease above the newest stable release is promoted and takes
+    /// latest, wherever in the list it sits.
+    #[test]
+    fn the_newest_selector_promotes_a_prerelease_above_the_newest_stable() {
+        let repo = tagged_repo(&["v2.99.0"]);
+        for (mode, crates, workspace) in one_family_modes(None) {
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                    vec![
+                        full_stable_page(),
+                        ok_release_list(vec![release_json(5, "v3.0.0-rc.1", true, false)])
+                            .to_string(),
+                        ok_release(release_json(5, "v3.0.0-rc.1", false, false)).to_string(),
+                    ]
+                });
+            let ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+            promote_newest_to_stable(&ctx);
+            let captured = captured.lock().unwrap();
+            assert_eq!(
+                request_lines(&captured),
+                vec![PAGE_1, PAGE_2, "PATCH /repos/acme/app/releases/5 HTTP/1.1"],
+                "{mode}"
+            );
+            assert_eq!(
+                patched_make_latest(&captured),
+                vec![Some("true".to_string())],
+                "{mode}"
+            );
+        }
+    }
+
+    /// An explicit `--version` of a prerelease below the family's highest
+    /// stable tag is flipped to stable, and sends `make_latest: false`
+    /// whatever the track sets, so latest stays on the newer line.
+    #[test]
+    fn an_explicit_version_below_the_newest_stable_is_flipped_off_latest() {
+        use anodizer_core::config::MakeLatestConfig;
+        let repo = tagged_repo(&["v2.3.0"]);
+        for make_latest in [
+            None,
+            Some(MakeLatestConfig::Bool(true)),
+            Some(MakeLatestConfig::Auto),
+        ] {
+            for (mode, crates, workspace) in one_family_modes(make_latest.clone()) {
+                let (addr, captured) =
+                    anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                        |_| {
+                            vec![
+                                ok_release(release_json(7, "v1.0.0-rc.1", true, false)).to_string(),
+                                ok_release(release_json(7, "v1.0.0-rc.1", false, false))
+                                    .to_string(),
+                            ]
+                        },
+                    );
+                let ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+                promote_to_stable(&ctx, &PromoteSelector::Version("v1.0.0-rc.1".to_string()));
+                assert_eq!(
+                    patched_make_latest(&captured.lock().unwrap()),
+                    vec![Some("false".to_string())],
+                    "{mode}, make_latest {make_latest:?}"
+                );
+            }
+        }
+    }
+
+    /// Reading every page up to the cap without a candidate warns that older
+    /// releases were not read.
+    #[test]
+    fn the_newest_selector_warns_when_it_stops_at_the_page_cap() {
+        use anodizer_core::log::LogCapture;
+        let repo = tagged_repo(&[]);
+        let page = |n: usize| {
+            ok_release_list(
+                (0..super::RELEASES_PER_PAGE)
+                    .map(|i| {
+                        let id = (n * super::RELEASES_PER_PAGE + i) as u64;
+                        release_json(id, &format!("v1.{n}.{i}"), false, false)
+                    })
+                    .collect(),
+            )
+            .to_string()
+        };
+        for (mode, crates, workspace) in one_family_modes(None) {
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                    (0..super::MAX_RELEASE_PAGES).map(page).collect()
+                });
+            let mut ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+            let capture = LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            promote_newest_to_stable(&ctx);
+            assert_eq!(
+                captured.lock().unwrap().len(),
+                super::MAX_RELEASE_PAGES,
+                "{mode}: every page up to the cap, then no PATCH"
+            );
+            assert_eq!(
+                capture.warn_messages(),
+                vec![
+                    "read the newest 5000 releases of acme/app and found no prerelease to \
+                     promote; older releases were not read, so name the release with --version"
+                        .to_string()
+                ],
+                "{mode}"
+            );
+        }
+    }
+
+    /// A context in one config mode with `env` as its whole environment.
+    fn ctx_in_mode(
+        crates: Vec<anodizer_core::config::CrateConfig>,
+        workspace: bool,
+        env: &[(&str, &str)],
+    ) -> Context {
+        use anodizer_core::config::{Config, WorkspaceConfig};
+        use anodizer_core::context::ContextOptions;
+        let (top, workspaces) = if workspace {
+            (
+                Vec::new(),
+                Some(vec![WorkspaceConfig {
+                    name: "ws".to_string(),
+                    crates,
+                    ..Default::default()
+                }]),
+            )
+        } else {
+            (crates, None)
+        };
+        let config = Config {
+            project_name: "ws".to_string(),
+            crates: top,
+            workspaces,
+            ..Default::default()
+        };
+        let mut ctx = Context::new(config, ContextOptions::default());
+        let mut source = anodizer_core::MapEnvSource::new();
+        for (k, v) in env {
+            source.set(*k, *v);
+        }
+        ctx.set_env_source(source);
+        ctx
+    }
+
+    /// The token order promote reads for a repository: the crate's own
+    /// `release.github.token`, then another crate's token for the same
+    /// repository, then the run token from the environment.
+    #[test]
+    fn promote_reads_the_repository_token_order_in_every_config_mode() {
+        let run = [("GITHUB_TOKEN", "ghp_run")];
+        let family = |name: &str, template: &str, token: Option<&str>| {
+            let mut krate = github_crate_cfg(name, "acme", "app", token);
+            krate.tag_template = Some(template.to_string());
+            krate
+        };
+        let cases: [(&str, Vec<_>, bool, Vec<Option<&str>>); 4] = [
+            (
+                "single crate, no token of its own: the run token",
+                vec![family("a", "v{{ Version }}", None)],
+                false,
+                vec![Some("ghp_run")],
+            ),
+            (
+                "lockstep, the token on the second crate",
+                vec![
+                    family("a", "v{{ Version }}", None),
+                    family("b", "v{{ Version }}", Some("ghp_sibling")),
+                ],
+                false,
+                vec![Some("ghp_sibling")],
+            ),
+            (
+                "workspace, the token on another family's crate",
+                vec![
+                    family("cfgd", "v{{ Version }}", Some("ghp_sibling")),
+                    family("cfgd-operator", "operator-v{{ Version }}", None),
+                ],
+                true,
+                vec![Some("ghp_sibling"), Some("ghp_sibling")],
+            ),
+            (
+                "workspace, a token on each family",
+                vec![
+                    family("cfgd", "v{{ Version }}", Some("ghp_cfgd")),
+                    family("cfgd-operator", "operator-v{{ Version }}", Some("ghp_op")),
+                ],
+                true,
+                vec![Some("ghp_cfgd"), Some("ghp_op")],
+            ),
+        ];
+        for (case, crates, workspace, want) in cases {
+            let ctx = ctx_in_mode(crates, workspace, &run);
+            let tokens: Vec<Option<String>> = resolve_github_repos(&ctx)
+                .expect("resolve")
+                .into_iter()
+                .map(|t| t.token)
+                .collect();
+            let want: Vec<Option<String>> = want.into_iter().map(|t| t.map(String::from)).collect();
+            assert_eq!(tokens, want, "{case}");
+        }
+    }
+
+    /// The GitHub Releases and Promote pages list the token order
+    /// [`crate::repository_token`] reads, item for item.
+    #[test]
+    fn the_github_and_promote_pages_state_the_repository_token_order() {
+        use anodizer_core::test_helpers::docs_pages::read_docs_page;
+        let want: Vec<String> = crate::REPOSITORY_TOKEN_ORDER
+            .iter()
+            .enumerate()
+            .map(|(i, item)| format!("{}. {item}", i + 1))
+            .collect();
+        for page in ["publish/github.md", "publish/promote.md"] {
+            let text = read_docs_page(page);
+            let lines: Vec<&str> = text.lines().collect();
+            let found = lines
+                .windows(want.len())
+                .filter(|w| w.iter().zip(&want).all(|(l, w)| l == w))
+                .count();
+            assert_eq!(found, 1, "{page} lists the token order once: {want:#?}");
+        }
     }
 }
