@@ -35,7 +35,7 @@ use super::spec::{AlreadyExistsAction, classify_already_exists, upload_retry_loc
 use super::upload_outcome::{UploadAttemptOutcome, classify_upload_attempt};
 use super::{
     check_github_rate_limit_with_env, delete_release_asset_by_name, find_release_asset_probe,
-    octocrab_retry_cause, rate_limit_client,
+    octocrab_retry_cause,
 };
 use crate::forge::AssetPresence;
 use crate::release_log;
@@ -61,6 +61,10 @@ pub(crate) struct GithubAssetClient {
     pub retry_after: RetryAfterCapture,
     /// Token forwarded to the primary-rate-limit `/rate_limit` probe.
     pub token: String,
+    /// The run's one `/rate_limit` client
+    /// ([`rate_limit_client`](super::rate_limit_client)), shared by every
+    /// asset.
+    pub rate_limit_client: reqwest::Client,
     pub env_source: Arc<dyn anodizer_core::EnvSource>,
     pub log: anodizer_core::log::StageLogger,
 }
@@ -125,6 +129,7 @@ impl crate::forge::ForgeAssetClient for GithubAssetClient {
             deadline: self.deadline,
             retry_after: Some(&self.retry_after),
             token: &self.token,
+            rate_limit_client: &self.rate_limit_client,
             env_source: self.env_source.as_ref(),
         })
         .await
@@ -172,6 +177,8 @@ pub(crate) struct UploadAssetRequest<'a> {
     pub retry_after: Option<&'a RetryAfterCapture>,
     /// Token forwarded to the primary-rate-limit `/rate_limit` probe.
     pub token: &'a str,
+    /// The client the `/rate_limit` probe goes through.
+    pub rate_limit_client: &'a reqwest::Client,
     pub env_source: &'a dyn anodizer_core::EnvSource,
 }
 
@@ -225,6 +232,7 @@ pub(crate) async fn upload_release_asset(
         deadline,
         retry_after,
         token,
+        rate_limit_client: rate_limit_probe,
         env_source,
     } = req;
 
@@ -252,8 +260,6 @@ pub(crate) async fn upload_release_asset(
         Transient(anyhow::Error),
     }
 
-    let rate_limit_probe = rate_limit_client()?;
-    let rate_limit_probe = &rate_limit_probe;
     let desc = format!("upload of '{file_name}'");
     let log = release_log();
     let result = anodizer_core::retry::retry_steps_async(
@@ -761,6 +767,7 @@ mod tests {
             deadline: None,
             retry_after: None,
             token: "test-token",
+            rate_limit_client: &crate::github::rate_limit_client().expect("rate-limit client"),
             env_source,
         })
         .await

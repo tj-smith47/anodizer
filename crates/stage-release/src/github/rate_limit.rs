@@ -361,6 +361,38 @@ mod http_tests {
     };
     use std::sync::atomic::Ordering;
 
+    /// A GitHub that takes the connection and never answers ends the check
+    /// at the client's request limit, and the check returns so the release
+    /// goes on. The production client carries
+    /// [`request_limit::GITHUB_RATE_LIMIT`](anodizer_core::http::request_limit::GITHUB_RATE_LIMIT);
+    /// the test injects a client built the same way with 200 ms.
+    #[tokio::test]
+    async fn a_rate_limit_check_the_server_never_answers_ends_at_the_limit() {
+        use anodizer_core::http::{UPLOAD_POLICY, request_limit};
+        assert_eq!(
+            rate_limit_client().expect("client").request_limit(),
+            request_limit::GITHUB_RATE_LIMIT
+        );
+        let addr = anodizer_core::test_helpers::responder::spawn_silent_listener();
+        let env = env_with_base(&format!("http://{addr}"));
+        let client = UPLOAD_POLICY
+            .async_builder(std::time::Duration::from_millis(200))
+            .build()
+            .expect("client");
+        let started = std::time::Instant::now();
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            check_github_rate_limit_with_env(&client, "fake-token", 100, &env),
+        )
+        .await;
+        assert!(res.is_ok(), "the check must end at the request limit");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(200),
+            "the check ended before the limit: {:?}",
+            started.elapsed()
+        );
+    }
+
     /// `remaining > threshold` means quota is available, so the
     /// function returns without sleeping after exactly one HTTP
     /// round-trip. A regression that flipped the comparison operator

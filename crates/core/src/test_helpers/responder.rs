@@ -121,6 +121,21 @@ pub fn spawn_oneshot_http_responder(responses: Vec<&'static str>) -> (SocketAddr
     (addr, counter)
 }
 
+/// Bind an ephemeral-port listener that accepts every connection and never
+/// answers, holding each socket open, so a test can show that a request's
+/// time limit ends the wait. The thread lives to the end of the test binary.
+pub fn spawn_silent_listener() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().expect("local_addr");
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            held.push(stream);
+        }
+    });
+    addr
+}
+
 /// Like [`spawn_oneshot_http_responder`], but the response queue is built
 /// AFTER the listener binds, via `make_responses(addr)`. Use this when a
 /// canned response must embed the responder's own URL — e.g. a Cloudsmith

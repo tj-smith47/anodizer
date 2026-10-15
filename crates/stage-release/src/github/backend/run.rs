@@ -491,6 +491,7 @@ pub(crate) fn run_github_backend(
                 deadline,
                 retry_after: retry_after_capture.clone(),
                 token: token_str.clone(),
+                rate_limit_client: (*rate_limit_client).clone(),
                 env_source: Arc::clone(&env_source_arc),
                 log: log.clone(),
             });

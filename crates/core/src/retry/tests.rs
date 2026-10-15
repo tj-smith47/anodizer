@@ -2670,13 +2670,22 @@ fn used_after(body: &str, from: usize, name: &str) -> bool {
     })
 }
 
+/// The second of a `(status, body)` pair pattern's two parts, the text
+/// between its parentheses: what follows the last comma, a trailing comma
+/// (rustfmt's form over several lines) left out.
+fn second_of_pair(pair: &str) -> &str {
+    let pair = pair.trim_end();
+    let pair = pair.strip_suffix(',').unwrap_or(pair);
+    pair.rsplit(',').next().unwrap_or("").trim()
+}
+
 /// Whether a pattern binding a `(status, body)` pair keeps the body: `_`
 /// keeps nothing, `(a, _b)` keeps no body, a name or `(a, b)` keeps it
 /// when the name is read after `from`.
 fn pattern_keeps_body(body: &str, from: usize, pattern: &str) -> bool {
     let pattern = pattern.trim();
     let kept = match pattern.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
-        Some(pair) => pair.rsplit(',').next().unwrap_or("").trim(),
+        Some(pair) => second_of_pair(pair),
         None => pattern,
     };
     let kept = kept.strip_prefix("mut ").unwrap_or(kept).trim();
@@ -2738,14 +2747,17 @@ fn success_body_use(body: &str, at: usize, needle: &str) -> SuccessBody {
         return SuccessBody::Discarded;
     }
     // A statement of its own that calls a method on the success, such as
-    // `?.status();`, drops what the method returns along with the body.
+    // `?.status();`, or takes a field of it, such as `?.1;`, drops what
+    // that gives along with the body.
     if prefix.is_empty()
-        && let Some(method) = projected.strip_prefix('.')
+        && let Some(member) = projected.strip_prefix('.')
     {
-        let name_len = method
+        let name_len = member
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .unwrap_or(method.len());
-        if name_len > 0 && method[name_len..].trim_start().starts_with("();") {
+            .unwrap_or(member.len());
+        let after = member[name_len..].trim_start();
+        let field = member.starts_with(|c: char| c.is_ascii_digit());
+        if name_len > 0 && (after.starts_with("();") || (field && after.starts_with(';'))) {
             return SuccessBody::Discarded;
         }
     }
@@ -2755,7 +2767,7 @@ fn success_body_use(body: &str, at: usize, needle: &str) -> SuccessBody {
         let kept = pattern
             .strip_prefix('(')
             .and_then(|p| p.strip_suffix(')'))
-            .map_or(pattern, |pair| pair.rsplit(',').next().unwrap_or(""))
+            .map_or(pattern, second_of_pair)
             .trim();
         return read(!kept.starts_with('_') && used_after(body, close, kept));
     }
@@ -2890,6 +2902,7 @@ fn a_dropped_success_body_is_found_in_every_spelling() {
         "fn f() {\n    let status = retry_http_blocking_deadline(l, p, d, c, s, m).with_context(|| \"x\")?.0;\n    Ok(status)\n}",
         "fn f() {\n    retry_request(a, b, p, d, l, s).with_context(|| \"x\")?.status();\n    Ok(())\n}",
         "fn f() {\n    if a {\n    } else if let Ok(_) = retry_http(a, b, p, l, s) {\n        done();\n    }\n}",
+        "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m)?.1;\n    Ok(())\n}",
     ] {
         assert_eq!(discarded_success_bodies(body).len(), 1, "{body}");
     }
@@ -2909,6 +2922,9 @@ fn a_dropped_success_body_is_found_in_every_spelling() {
         "fn f() {\n    let body = retry_http_blocking_deadline(l, p, d, c, s, m).with_context(|| \"x\")?.1;\n    parse(&body)\n}",
         "fn f() {\n    if a {\n    } else if let Ok((_, body)) = retry_http(a, b, p, l, s) {\n        parse(&body);\n    }\n}",
         "pub fn retry_http_blocking(rlog: RetryLog) -> Result<()> {\n    inner()\n}",
+        "fn f() {\n    match retry_http_blocking(l, p, c, s, m) {\n        Ok((\n            _status,\n            body,\n        )) => parse(&body),\n        Err(e) => return Err(e),\n    }\n}",
+        "fn f() {\n    let (\n        _status,\n        body,\n    ) = retry_http_blocking(l, p, c, s, m)?;\n    parse(&body)\n}",
+        "fn f() {\n    retry_http_blocking_deadline(l, p, d, c, s, m).map(|(_status, text,)| text)\n}",
     ] {
         assert!(discarded_success_bodies(body).is_empty(), "{body}");
     }

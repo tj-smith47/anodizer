@@ -34,12 +34,15 @@ milestones:
 
 Re-uses the release publisher's credentials. The same token used to create the GitHub/GitLab/Gitea release closes the milestone — no separate config field is needed.
 
+## Time limits
+
+Each milestone request (the listing and the close) waits at most 60 seconds for the forge to answer. A request that gets no answer is retried like any other network failure, under the top-level `retry:` policy, and when the retries run out the error follows `fail_on_error`: a warning by default, a failed release when it is `true`.
+
 ## Common gotchas
 
 - The milestone name template is rendered and matched against open milestones. A name mismatch silently no-ops.
 - Repository is auto-detected from the first crate's release config (GitHub/GitLab/Gitea).
 - Errors are logged as warnings by default; set `fail_on_error: true` to make them fatal.
-- Each milestone request (the listing and the close) waits at most 60 seconds for the forge to answer.
 
 ### Provider-specific behavior
 

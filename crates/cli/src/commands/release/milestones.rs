@@ -93,6 +93,21 @@ pub(super) fn close_milestones(
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<()> {
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .async_builder(anodizer_core::http::request_limit::MILESTONES)
+        .build()?;
+    close_milestones_with(milestones, ctx, dry_run, log, &client)
+}
+
+/// [`close_milestones`] with the client every list and close call goes
+/// through, so a test can give it a short request limit.
+fn close_milestones_with(
+    milestones: &[anodizer_core::config::MilestoneConfig],
+    ctx: &mut Context,
+    dry_run: bool,
+    log: &StageLogger,
+    client: &reqwest::Client,
+) -> Result<()> {
     let token = ctx.options.token.clone().unwrap_or_default();
 
     // Build the tokio runtime once and reuse it across every close call.
@@ -158,6 +173,7 @@ pub(super) fn close_milestones(
                 );
                 close_milestone_github(
                     &rt,
+                    client,
                     &token,
                     &owner,
                     &repo_name,
@@ -170,6 +186,7 @@ pub(super) fn close_milestones(
             }
             ScmTokenType::GitLab => close_milestone_gitlab(
                 &rt,
+                client,
                 &token,
                 &owner,
                 &repo_name,
@@ -181,6 +198,7 @@ pub(super) fn close_milestones(
             ),
             ScmTokenType::Gitea => close_milestone_gitea(
                 &rt,
+                client,
                 &token,
                 &owner,
                 &repo_name,
@@ -288,6 +306,7 @@ fn resolve_milestone_repo(
 #[allow(clippy::too_many_arguments)]
 fn close_milestone_github(
     rt: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
     token: &str,
     owner: &str,
     repo: &str,
@@ -302,10 +321,6 @@ fn close_milestone_github(
     }
 
     rt.block_on(async {
-        let client = anodizer_core::http::UPLOAD_POLICY
-            .async_builder(anodizer_core::http::request_limit::MILESTONES)
-            .build()?;
-
         // List milestones with pagination to find the one with the matching title.
         // GitHub returns at most 100 per page. Each page request routes through
         // retry_http_async_deadline so transient 5xx / 429 / network failures
@@ -420,6 +435,7 @@ fn resolve_milestone_api_url(
 #[allow(clippy::too_many_arguments)]
 fn close_milestone_gitlab(
     rt: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
     token: &str,
     owner: &str,
     repo: &str,
@@ -437,9 +453,6 @@ fn close_milestone_gitlab(
     let base = api_url.unwrap_or("https://gitlab.com/api/v4");
 
     rt.block_on(async {
-        let client = anodizer_core::http::UPLOAD_POLICY
-            .async_builder(anodizer_core::http::request_limit::MILESTONES)
-            .build()?;
         let project_path = format!("{}/{}", owner, repo);
         let encoded_path = url_encode(&project_path);
 
@@ -514,6 +527,7 @@ fn close_milestone_gitlab(
 #[allow(clippy::too_many_arguments)]
 fn close_milestone_gitea(
     rt: &tokio::runtime::Runtime,
+    client: &reqwest::Client,
     token: &str,
     owner: &str,
     repo: &str,
@@ -531,10 +545,6 @@ fn close_milestone_gitea(
     let base = api_url.unwrap_or("https://gitea.com/api/v1");
 
     rt.block_on(async {
-        let client = anodizer_core::http::UPLOAD_POLICY
-            .async_builder(anodizer_core::http::request_limit::MILESTONES)
-            .build()?;
-
         let url = format!(
             "{}/repos/{}/{}/milestones?state=open&name={}",
             base,
@@ -1002,6 +1012,7 @@ mod tests {
 
         let outcome = close_milestone_gitlab(
             &rt,
+            &milestone_client(),
             "test-token",
             "myorg",
             "myrepo",
@@ -1322,6 +1333,14 @@ mod tests {
         tokio::runtime::Runtime::new().expect("runtime")
     }
 
+    fn milestone_client() -> reqwest::Client {
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(anodizer_core::http::request_limit::MILESTONES)
+            .build()
+            .expect("client");
+        (*client).clone()
+    }
+
     fn default_policy() -> RetryPolicy {
         use std::time::Duration;
         RetryPolicy {
@@ -1350,6 +1369,7 @@ mod tests {
         let rt = dummy_rt();
         let err = close_milestone_github(
             &rt,
+            &milestone_client(),
             "",
             "o",
             "r",
@@ -1392,6 +1412,7 @@ mod tests {
         let rt = dummy_rt();
         let outcome = close_milestone_github(
             &rt,
+            &milestone_client(),
             "tok",
             "o",
             "r",
@@ -1415,6 +1436,7 @@ mod tests {
         let rt = dummy_rt();
         let err = close_milestone_gitlab(
             &rt,
+            &milestone_client(),
             "",
             "o",
             "r",
@@ -1437,6 +1459,7 @@ mod tests {
         let rt = dummy_rt();
         let err = close_milestone_gitea(
             &rt,
+            &milestone_client(),
             "",
             "o",
             "r",
@@ -1468,6 +1491,7 @@ mod tests {
         let api_url = format!("http://{addr}");
         let outcome = close_milestone_gitlab(
             &rt,
+            &milestone_client(),
             "tok",
             "org",
             "repo",
@@ -1499,6 +1523,7 @@ mod tests {
         let api_url = format!("http://{addr}");
         let outcome = close_milestone_gitea(
             &rt,
+            &milestone_client(),
             "tok",
             "org",
             "repo",
@@ -1530,6 +1555,7 @@ mod tests {
         let api_url = format!("http://{addr}");
         let outcome = close_milestone_gitea(
             &rt,
+            &milestone_client(),
             "tok",
             "org",
             "repo",
@@ -1561,6 +1587,7 @@ mod tests {
         let api_url = format!("http://{addr}");
         let err = close_milestone_gitea(
             &rt,
+            &milestone_client(),
             "tok",
             "org",
             "repo",
@@ -1745,6 +1772,73 @@ mod tests {
             err.to_string().contains("failed to close 'v1.0.0'"),
             "unexpected error: {err}"
         );
+    }
+
+    /// A forge that takes the connection and never answers ends each
+    /// milestone request at the client's request limit (200 ms here,
+    /// `request_limit::MILESTONES` in production). The failure then follows
+    /// `fail_on_error`: a warning and `Ok` when it is off, the close error
+    /// when it is on.
+    #[test]
+    fn a_milestone_request_the_forge_never_answers_ends_at_the_limit() {
+        let addr = anodizer_core::test_helpers::responder::spawn_silent_listener();
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .async_builder(std::time::Duration::from_millis(200))
+            .build()
+            .expect("client");
+        for fail_on_error in [false, true] {
+            let config = Config {
+                crates: vec![CrateConfig {
+                    release: Some(ReleaseConfig {
+                        gitlab: Some(ScmRepoConfig {
+                            owner: "org".into(),
+                            name: "repo".into(),
+                            token: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                gitlab_urls: Some(anodizer_core::config::GitLabUrlsConfig {
+                    api: Some(format!("http://{addr}")),
+                    ..Default::default()
+                }),
+                retry: Some(fast_retry()),
+                ..Default::default()
+            };
+            let mut ctx = Context::new(
+                config,
+                ContextOptions {
+                    token: Some("glpat-test".into()),
+                    ..Default::default()
+                },
+            );
+            ctx.token_type = ScmTokenType::GitLab;
+            ctx.template_vars_mut().set("Tag", "v1.0.0");
+            let log = ctx.logger("milestone");
+            let milestones = vec![MilestoneConfig {
+                close: Some(true),
+                fail_on_error: Some(fail_on_error),
+                name_template: Some("{{ Tag }}".into()),
+                ..Default::default()
+            }];
+            let started = std::time::Instant::now();
+            let result = close_milestones_with(&milestones, &mut ctx, false, &log, &client);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "the request must end at its limit, took {:?}",
+                started.elapsed()
+            );
+            if fail_on_error {
+                let err = result.expect_err("fail_on_error=true must propagate the timeout");
+                assert!(
+                    err.to_string().contains("failed to close 'v1.0.0'"),
+                    "unexpected error: {err}"
+                );
+            } else {
+                result.expect("fail_on_error=false must swallow the timeout as a warning");
+            }
+        }
     }
 
     #[test]
