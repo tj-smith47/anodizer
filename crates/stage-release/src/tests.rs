@@ -6905,6 +6905,71 @@ fn auto_on_a_repository_shared_by_two_tag_families_names_latest_itself() {
     ));
 }
 
+/// A dry run or a snapshot sends no release, so on a shared repository it
+/// reads no tags to resolve `auto`: run outside any git checkout it resolves
+/// the flags, while a live run there fails on the tag listing. Held for the
+/// two families as top-level crates and as two workspaces (the per-crate
+/// shape); a single crate or a lockstep list holds one tag family and never
+/// reads the tags.
+#[test]
+fn a_dry_run_or_snapshot_on_a_shared_repository_reads_no_tags() {
+    use anodizer_core::config::WorkspaceConfig;
+    use octocrab::repos::releases::MakeLatest;
+    let no_repo = tempfile::tempdir().expect("tempdir");
+    let crate_of = |(name, tag_template): &(&str, &str)| CrateConfig {
+        name: (*name).to_string(),
+        tag_template: Some((*tag_template).to_string()),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
+    let release_cfg = ReleaseConfig {
+        make_latest: Some(MakeLatestConfig::Auto),
+        ..Default::default()
+    };
+    for workspaces in [false, true] {
+        for (dry_run, snapshot) in [(true, false), (false, true), (false, false)] {
+            let mut builder = TestContextBuilder::new()
+                .project_root(no_repo.path().to_path_buf())
+                .dry_run(dry_run)
+                .snapshot(snapshot);
+            builder = if workspaces {
+                builder.workspaces(
+                    SHARED_FAMILIES
+                        .iter()
+                        .map(|family| WorkspaceConfig {
+                            name: family.0.to_string(),
+                            crates: vec![crate_of(family)],
+                            ..Default::default()
+                        })
+                        .collect(),
+                )
+            } else {
+                builder.crates(SHARED_FAMILIES.iter().map(crate_of).collect())
+            };
+            let ctx = builder.build();
+            let resolved =
+                super::flags::resolve_release_flags(&ctx, &release_cfg, "cfgd", "v0.12.0");
+            let case = format!("workspaces {workspaces}, dry_run {dry_run}, snapshot {snapshot}");
+            if dry_run || snapshot {
+                let flags = resolved.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                assert!(
+                    matches!(flags.make_latest, Some(MakeLatest::Legacy)),
+                    "{case}"
+                );
+            } else {
+                let err = match resolved {
+                    Ok(_) => panic!("{case}: a live run must read the tags"),
+                    Err(e) => format!("{e:#}"),
+                };
+                assert!(
+                    err.contains("read the tags of crate 'cfgd'"),
+                    "{case}: {err}"
+                );
+            }
+        }
+    }
+}
+
 /// A hotfix cut below the family's highest stable tag, and a re-publish of an
 /// older tag, stay off latest on a shared repository: GitHub would otherwise
 /// move latest back to the older line. A sibling family's higher tag

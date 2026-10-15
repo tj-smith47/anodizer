@@ -250,6 +250,83 @@ fn the_abort_quoted_in_the_promote_docs_is_what_a_failed_run_produces() {
     assert_eq!(quoted[0], promote_failure_message(&report));
 }
 
+/// The promote page quotes the whole output of a dry run on a repository two
+/// tag families share. The page's own config, with the `release.github`
+/// block the `origin` remote would fill, is run through the verb under
+/// `--dry-run`, and every status line it prints (the promoter's lines and the
+/// folded summary) is compared with the page's.
+#[test]
+fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prints() {
+    use anodizer_core::config::ScmRepoConfig;
+    use anodizer_core::log::{LogCapture, LogLevel};
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
+    let section = &page[page.find("A flip to stable sends").expect("the section")..];
+    let block = |fence: &str| -> String {
+        let start = section.find(fence).expect("the fenced block") + fence.len();
+        let len = section[start..].find("```").expect("the closing fence");
+        section[start..start + len].to_string()
+    };
+    let mut config: Config = serde_yaml_ng::from_str(&block("```yaml\n")).expect("the page's yaml");
+    config.project_name = "cfgd".to_string();
+    for krate in config
+        .workspaces
+        .iter_mut()
+        .flatten()
+        .flat_map(|w| w.crates.iter_mut())
+    {
+        if let Some(release) = krate.release.as_mut() {
+            release.github = Some(ScmRepoConfig {
+                owner: "acme".to_string(),
+                name: "app".to_string(),
+                token: None,
+            });
+        }
+    }
+    let output = block("```console\n");
+    assert_eq!(
+        output.lines().next(),
+        Some("$ anodizer promote --to stable --dry-run"),
+        "the command the page runs"
+    );
+    let mut ctx = Context::new(
+        config,
+        ContextOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    );
+    let capture = LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let opts = PromoteOpts {
+        to: "stable".to_string(),
+        from: None,
+        publishers: Vec::new(),
+        version: None,
+        from_run: None,
+        dry_run: true,
+        config_override: None,
+        verbose: false,
+        debug: false,
+        quiet: false,
+    };
+    promote_in(&ctx, &opts).expect("dry-run plan");
+    let quoted: Vec<String> = output
+        .lines()
+        .skip(1)
+        .map(|l| {
+            l.trim_start()
+                .strip_prefix("\u{2022} ")
+                .unwrap_or_else(|| panic!("an output line the page quotes: {l:?}"))
+                .to_string()
+        })
+        .collect();
+    assert_eq!(quoted.len(), 3, "the dry-run lines the page quotes");
+    assert_eq!(capture.printed_messages(LogLevel::Status), quoted);
+    for level in [LogLevel::Warn, LogLevel::Error] {
+        assert!(capture.printed_messages(level).is_empty(), "{level:?}");
+    }
+}
+
 /// `anodizer promote` runs the same inference the release pipeline runs: a
 /// `release.github` block naming only a token takes its owner and name from
 /// the `origin` remote, so the flip targets the real repository and not

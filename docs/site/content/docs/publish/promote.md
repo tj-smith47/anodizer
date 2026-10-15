@@ -205,10 +205,17 @@ workspaces:
         release: { make_latest: false }
 ```
 
-```text
+```console
+$ anodizer promote --to stable --dry-run
    • (dry-run) would flip github release newest on acme/app (crate 'cfgd') (prerelease→stable)
    • (dry-run) would flip github release newest on acme/app (crate 'cfgd-operator') (prerelease→stable)
+   • github: 2 releases prerelease→stable (dry-run)
 ```
+
+A token set on one crate's `release.github` block is used for every tag family
+releasing into that repository. The newest selector reads the repository's
+releases newest-first, 100 per page, until it finds the family's newest
+candidate, and stops after 5000 releases.
 
 ## Credentials
 

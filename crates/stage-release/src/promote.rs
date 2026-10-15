@@ -167,9 +167,10 @@ fn flip_one(
     // target is untokened, so this is defensive.
     let Some(token) = repo.token.as_deref() else {
         bail!(
-            "github-promote: no GitHub token resolved for {}/{}: {}",
+            "github-promote: no GitHub token resolved for {}/{}{}: {}",
             repo.owner,
             repo.name,
+            repo.family_label(),
             req.ctx
                 .config
                 .missing_token_hint(anodizer_core::scm::ScmTokenType::GitHub)
@@ -222,8 +223,12 @@ fn flip_one(
 
     if let Some(tag) = &flipped {
         log.status(&format!(
-            "promoted github release {tag} on {}/{} {}→{}",
-            repo.owner, repo.name, req.from, req.to
+            "promoted github release {tag} on {}/{}{} {}→{}",
+            repo.owner,
+            repo.name,
+            repo.family_label(),
+            req.from,
+            req.to
         ));
     }
     Ok(flipped)
@@ -298,7 +303,9 @@ fn promoted_make_latest(
 /// `token: None` (the plan is still valid for a dry-run). Deduplicated by
 /// `owner/name` so a lockstep workspace sharing one repo/tag flips it once,
 /// and by tag family on a repository several families share, so each family
-/// is promoted on its own.
+/// is promoted on its own. The token belongs to the repository: one resolved
+/// from any crate naming it is used by every target of that repository,
+/// whichever family the crate releases.
 fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
     let mut out: Vec<GithubTarget> = Vec::new();
     for krate in ctx.config.repository_universe() {
@@ -338,6 +345,15 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
             make_latest: release_cfg.make_latest.clone(),
             family,
         });
+    }
+    for i in 0..out.len() {
+        if out[i].token.is_some() {
+            continue;
+        }
+        out[i].token = out
+            .iter()
+            .find(|t| t.owner == out[i].owner && t.name == out[i].name && t.token.is_some())
+            .and_then(|t| t.token.clone());
     }
     Ok(out)
 }
@@ -421,12 +437,24 @@ async fn get_release_by_tag(
     }
 }
 
+/// Releases asked for per page of the releases list (GitHub's maximum).
+const RELEASES_PER_PAGE: usize = 100;
+
+/// Pages of the releases list the `newest` selector reads at most: 5000
+/// releases, so a family whose newest candidate sits below that many newer
+/// releases of the repository's other families is reported as having nothing
+/// to promote.
+const MAX_RELEASE_PAGES: usize = 50;
+
 /// The newest release of the target's tag family (`owns`) whose CURRENT
 /// state is the opposite of the promotion target (never a draft). GitHub
-/// returns the first page newest-first, so the first match is the newest. Promoting TO stable finds the newest current
-/// prerelease (the release to stabilize); promoting to a pre-track finds the
-/// newest current non-prerelease (a reverse promotion / demotion), which the
-/// old prerelease-only filter could never locate.
+/// lists releases newest-first, so the first match is the newest; the list
+/// is read a page at a time until a match, a short page (the last one) or
+/// [`MAX_RELEASE_PAGES`], since on a repository several tag families share
+/// the family's newest can sit past the first page. Promoting TO stable finds
+/// the newest current prerelease (the release to stabilize); promoting to a
+/// pre-track finds the newest current non-prerelease (a reverse promotion /
+/// demotion).
 async fn newest_release(
     octo: &Arc<octocrab::Octocrab>,
     repo: &GithubTarget,
@@ -435,26 +463,35 @@ async fn newest_release(
     retry_after: Option<&crate::github::RetryAfterCapture>,
     owns: impl Fn(&str) -> bool,
 ) -> Result<Option<Release>> {
-    let route = format!(
-        "/repos/{}/{}/releases?per_page=100&page=1",
-        repo.owner, repo.name
-    );
-    let releases: Vec<Release> =
-        retry_octocrab_call(policy, None, "promote list releases", retry_after, || {
-            let octo = octo.clone();
-            let route = route.clone();
-            async move { octo.get(route, None::<&()>).await }
-        })
-        .await
-        .with_context(|| {
-            format!(
-                "github-promote: list releases on {}/{}",
-                repo.owner, repo.name
-            )
-        })?;
-    Ok(releases
-        .into_iter()
-        .find(|r| newest_direction_matches(r.prerelease, r.draft, to_stable) && owns(&r.tag_name)))
+    for page in 1..=MAX_RELEASE_PAGES {
+        let route = format!(
+            "/repos/{}/{}/releases?per_page={RELEASES_PER_PAGE}&page={page}",
+            repo.owner, repo.name
+        );
+        let releases: Vec<Release> =
+            retry_octocrab_call(policy, None, "promote list releases", retry_after, || {
+                let octo = octo.clone();
+                let route = route.clone();
+                async move { octo.get(route, None::<&()>).await }
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "github-promote: list releases on {}/{} (page {page})",
+                    repo.owner, repo.name
+                )
+            })?;
+        let last_page = releases.len() < RELEASES_PER_PAGE;
+        if let Some(found) = releases.into_iter().find(|r| {
+            newest_direction_matches(r.prerelease, r.draft, to_stable) && owns(&r.tag_name)
+        }) {
+            return Ok(Some(found));
+        }
+        if last_page {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a release is a candidate for the direction-aware `Newest` selector:
@@ -523,7 +560,7 @@ pub fn preflight(ctx: &Context) -> Result<()> {
     let untokened: Vec<String> = repos
         .iter()
         .filter(|t| t.token.is_none())
-        .map(|t| format!("{}/{}", t.owner, t.name))
+        .map(|t| format!("{}/{}{}", t.owner, t.name, t.family_label()))
         .collect();
     if !untokened.is_empty() {
         bail!(
@@ -664,40 +701,45 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                // One tag family: the two crates release together under one tag.
-                tag_template: Some("v{{ Version }}".to_string()),
                 ..Default::default()
             }
         }
 
-        let config = Config {
-            project_name: "ws".to_string(),
-            workspaces: Some(vec![WorkspaceConfig {
-                name: "ws".to_string(),
-                crates: vec![
-                    // First occurrence of acme/app is UNTOKENED …
-                    github_crate("a", "acme", "app", None),
-                    // … a later crate names the SAME repo WITH a token — dedup must
-                    // adopt it rather than discard it (else preflight fails).
-                    github_crate("b", "acme", "app", Some("ghp_late")),
-                ],
+        // Each crate is its own tag family (`a-v…`, `b-v…`): two targets on
+        // acme/app. A lockstep pair (`v{{ Version }}` on both) is one target.
+        for (tag_template, targets) in [(None, 2), (Some("v{{ Version }}"), 1)] {
+            let mut crates = vec![
+                // First occurrence of acme/app is UNTOKENED …
+                github_crate("a", "acme", "app", None),
+                // … a later crate names the SAME repo WITH a token, which every
+                // target of the repository adopts (else preflight fails).
+                github_crate("b", "acme", "app", Some("ghp_late")),
+            ];
+            for krate in &mut crates {
+                krate.tag_template = tag_template.map(String::from);
+            }
+            let config = Config {
+                project_name: "ws".to_string(),
+                workspaces: Some(vec![WorkspaceConfig {
+                    name: "ws".to_string(),
+                    crates,
+                    ..Default::default()
+                }]),
                 ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let ctx = Context::new(config, ContextOptions::default());
+            };
+            let ctx = Context::new(config, ContextOptions::default());
 
-        let repos = resolve_github_repos(&ctx).expect("resolve");
-        let app = repos
-            .iter()
-            .find(|t| t.owner == "acme" && t.name == "app")
-            .expect("shared repo resolved");
-        assert_eq!(
-            app.token.as_deref(),
-            Some("ghp_late"),
-            "the later crate's token must be adopted for the shared repo"
-        );
-        assert_eq!(repos.len(), 1, "the shared repo must be deduplicated");
+            let repos = resolve_github_repos(&ctx).expect("resolve");
+            assert_eq!(repos.len(), targets, "{tag_template:?}");
+            for app in &repos {
+                assert_eq!((app.owner.as_str(), app.name.as_str()), ("acme", "app"));
+                assert_eq!(
+                    app.token.as_deref(),
+                    Some("ghp_late"),
+                    "the later crate's token covers every target of acme/app ({tag_template:?})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -854,22 +896,116 @@ mod tests {
     #[test]
     fn resolve_github_repos_keeps_first_token_when_later_crate_is_untokened() {
         // The FIRST occurrence carries the token; a later crate names the same
-        // repo untokened. Dedup must NOT clobber the existing token with None.
-        let mut crates = vec![
-            github_crate_cfg("a", "acme", "app", Some("ghp_first")),
-            github_crate_cfg("b", "acme", "app", None),
-        ];
-        for krate in &mut crates {
-            krate.tag_template = Some("v{{ Version }}".to_string());
+        // repo untokened. The token must not be clobbered with None, and on a
+        // repository two tag families share (no `tag_template`: `a-v…` and
+        // `b-v…`) the untokened family's target takes it too. A lockstep pair
+        // is deduplicated to one target.
+        for (tag_template, targets) in [(None, 2), (Some("v{{ Version }}"), 1)] {
+            let mut crates = vec![
+                github_crate_cfg("a", "acme", "app", Some("ghp_first")),
+                github_crate_cfg("b", "acme", "app", None),
+            ];
+            for krate in &mut crates {
+                krate.tag_template = tag_template.map(String::from);
+            }
+            let ctx = ctx_from_crates(crates, None);
+            let repos = resolve_github_repos(&ctx).expect("resolve");
+            let tokens: Vec<Option<&str>> = repos.iter().map(|t| t.token.as_deref()).collect();
+            assert_eq!(
+                tokens,
+                vec![Some("ghp_first"); targets],
+                "the first crate's token covers every target of acme/app ({tag_template:?})"
+            );
+            preflight(&ctx).expect("one token on the repository passes preflight");
         }
-        let ctx = ctx_from_crates(crates, None);
-        let repos = resolve_github_repos(&ctx).expect("resolve");
-        assert_eq!(repos.len(), 1, "shared repo is deduplicated");
-        assert_eq!(
-            repos[0].token.as_deref(),
-            Some("ghp_first"),
-            "the first crate's token survives a later untokened duplicate"
+    }
+
+    /// Two crates each releasing its own tag family into acme/app, the token
+    /// on one crate's `release.github`: both targets carry that token and
+    /// preflight passes, whichever crate holds it.
+    #[test]
+    fn a_token_on_one_family_of_a_shared_repository_covers_every_family() {
+        for tokened in ["a", "b"] {
+            let crates = ["a", "b"]
+                .map(|name| {
+                    github_crate_cfg(name, "acme", "app", (name == tokened).then_some("ghp_one"))
+                })
+                .to_vec();
+            let ctx = ctx_from_crates(crates, None);
+            let repos = resolve_github_repos(&ctx).expect("resolve");
+            let scoped: Vec<(&str, bool, Option<&str>)> = repos
+                .iter()
+                .map(|t| {
+                    (
+                        t.crate_name.as_str(),
+                        t.family.is_some(),
+                        t.token.as_deref(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                scoped,
+                vec![("a", true, Some("ghp_one")), ("b", true, Some("ghp_one"))],
+                "token on crate '{tokened}'"
+            );
+            preflight(&ctx).expect("the repository's one token passes preflight");
+        }
+    }
+
+    /// With no token on a repository two tag families share, the preflight
+    /// error names each family's target by its crate, so the repository is
+    /// not printed twice as the same bare slug.
+    #[test]
+    fn an_untokened_shared_repository_names_each_family_in_the_preflight_error() {
+        let ctx = ctx_from_crates(
+            vec![
+                github_crate_cfg("a", "acme", "app", None),
+                github_crate_cfg("b", "acme", "app", None),
+            ],
+            None,
         );
+        let msg = format!("{:#}", preflight(&ctx).expect_err("untokened"));
+        assert!(
+            msg.starts_with(
+                "no GitHub token resolved for acme/app (crate 'a'), acme/app (crate 'b'): "
+            ),
+            "{msg}"
+        );
+    }
+
+    /// The live flip's own no-token error names the family's crate on a
+    /// shared repository too.
+    #[test]
+    fn the_flip_without_a_token_names_the_family_on_a_shared_repository() {
+        let ctx = ctx_from_crates(
+            vec![
+                github_crate_cfg("a", "acme", "app", None),
+                github_crate_cfg("b", "acme", "app", None),
+            ],
+            None,
+        );
+        let repos = resolve_github_repos(&ctx).expect("resolve");
+        let selector = PromoteSelector::Newest;
+        let req = PromoteRequest {
+            from: "prerelease".to_string(),
+            to: "stable".to_string(),
+            selector: &selector,
+            dry_run: false,
+            ctx: &ctx,
+        };
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let log = ctx.logger("github-promote");
+        for (target, name) in repos.iter().zip(["a", "b"]) {
+            let err = flip_one(target, &req, &rt, &ctx.retry_policy(), None, true, &log)
+                .expect_err("no token");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.starts_with(&format!(
+                    "github-promote: no GitHub token resolved for acme/app (crate '{name}'): "
+                )),
+                "{msg}"
+            );
+        }
     }
 
     #[test]
@@ -1698,63 +1834,58 @@ mod tests {
         );
     }
 
-    /// The promote page quotes the dry-run lines of a repository two tag
-    /// families share. The page's own config, with the `release.github`
-    /// block the `origin` remote would fill, is planned under `--dry-run`
-    /// and the status lines compared with the page's.
+    /// The `newest` selector reads past the first page of the releases list:
+    /// with a full first page of the other family's prereleases, the
+    /// family's newest prerelease is found on the second page and flipped.
     #[test]
-    fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prints() {
-        use anodizer_core::config::{Config, ScmRepoConfig};
-        use anodizer_core::context::ContextOptions;
-        use anodizer_core::log::{LogCapture, LogLevel};
-        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
-        let section = &page[page.find("A flip to stable sends").expect("the section")..];
-        let block = |fence: &str| -> String {
-            let start = section.find(fence).expect("the fenced block") + fence.len();
-            let len = section[start..].find("```").expect("the closing fence");
-            section[start..start + len].to_string()
+    fn the_newest_selector_reads_the_next_page_until_the_family_matches() {
+        let repo = tagged_repo(&[]);
+        let crates = vec![
+            crate_with_make_latest("cfgd", "v{{ Version }}", None),
+            crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
+        ];
+        let first_page = || {
+            ok_release_list(
+                (0..super::RELEASES_PER_PAGE as u64)
+                    .map(|i| {
+                        release_json(
+                            1000 - i,
+                            &format!("operator-v0.{}.0-rc.1", 200 - i),
+                            true,
+                            false,
+                        )
+                    })
+                    .collect(),
+            )
+            .to_string()
         };
-        let mut config: Config =
-            serde_yaml_ng::from_str(&block("```yaml\n")).expect("the page's yaml");
-        config.project_name = "cfgd".to_string();
-        for krate in config
-            .workspaces
-            .iter_mut()
-            .flatten()
-            .flat_map(|w| w.crates.iter_mut())
-        {
-            if let Some(release) = krate.release.as_mut() {
-                release.github = Some(ScmRepoConfig {
-                    owner: "acme".to_string(),
-                    name: "app".to_string(),
-                    token: None,
-                });
-            }
-        }
-        let mut ctx = Context::new(
-            config,
-            ContextOptions {
-                dry_run: true,
-                ..Default::default()
-            },
-        );
-        let capture = LogCapture::new();
-        ctx.with_log_capture(capture.clone());
-        GithubReleasePromoter
-            .promote(&PromoteRequest {
-                from: "prerelease".to_string(),
-                to: "stable".to_string(),
-                selector: &PromoteSelector::Newest,
-                dry_run: true,
-                ctx: &ctx,
-            })
-            .expect("dry-run plan");
-        let quoted: Vec<String> = block("```text\n")
-            .lines()
-            .filter_map(|l| l.trim_start().strip_prefix("\u{2022} "))
-            .map(str::to_string)
+        let (addr, captured) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec![
+                    first_page(),
+                    ok_release_list(vec![release_json(5, "v0.12.1-rc.1", true, false)]).to_string(),
+                    ok_release(release_json(5, "v0.12.1-rc.1", false, false)).to_string(),
+                    first_page(),
+                    ok_release(release_json(1000, "operator-v0.200.0-rc.1", false, false))
+                        .to_string(),
+                ]
+            });
+        let ctx = loopback_ctx_with(addr, crates, true, repo.path());
+        promote_to_stable(&ctx, &PromoteSelector::Newest);
+        let captured = captured.lock().unwrap();
+        let requests: Vec<&str> = captured
+            .iter()
+            .map(|r| r.lines().next().unwrap_or_default())
             .collect();
-        assert_eq!(quoted.len(), 2, "the dry-run lines the page quotes");
-        assert_eq!(capture.printed_messages(LogLevel::Status), quoted);
+        assert_eq!(
+            requests,
+            vec![
+                "GET /repos/acme/app/releases?per_page=100&page=1 HTTP/1.1",
+                "GET /repos/acme/app/releases?per_page=100&page=2 HTTP/1.1",
+                "PATCH /repos/acme/app/releases/5 HTTP/1.1",
+                "GET /repos/acme/app/releases?per_page=100&page=1 HTTP/1.1",
+                "PATCH /repos/acme/app/releases/1000 HTTP/1.1",
+            ]
+        );
     }
 }

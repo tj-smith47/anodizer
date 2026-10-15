@@ -240,7 +240,9 @@ pub(crate) fn resolve_release_flags(
 /// highest stable version of its own tag family ([`tops_its_tag_family`]),
 /// and leaves it alone for a prerelease, an older stable tag (a hotfix on an
 /// earlier line) or a re-publish of a tag the family has since passed; every
-/// other value passes through.
+/// other value passes through. A dry run or a snapshot sends no release, so
+/// there `auto` stays `legacy` and the family's tags are not read: the run
+/// does not need a checkout holding them.
 pub(crate) fn shared_repository_make_latest(
     ctx: &Context,
     crate_name: &str,
@@ -250,6 +252,9 @@ pub(crate) fn shared_repository_make_latest(
 ) -> Result<Option<octocrab::repos::releases::MakeLatest>> {
     use octocrab::repos::releases::MakeLatest;
     Ok(match make_latest {
+        Some(MakeLatest::Legacy) if ctx.is_dry_run() || ctx.is_snapshot() => {
+            Some(MakeLatest::Legacy)
+        }
         Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => Some(
             if !prerelease && tops_its_tag_family(ctx, crate_name, tag)? {
                 MakeLatest::True

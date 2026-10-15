@@ -50,13 +50,21 @@ pub fn run(opts: PromoteOpts) -> Result<()> {
     );
 
     let ctx = load_context(&opts, &log)?;
+    promote_in(&ctx, &opts)
+}
+
+/// Run the promotion on a loaded context: pick the selector and the
+/// publishers, preflight them for a live run, dispatch, and print one folded
+/// summary line per publisher after the publishers' own lines.
+fn promote_in(ctx: &Context, opts: &PromoteOpts) -> Result<()> {
+    let log = ctx.logger("promote");
 
     // Resolve the selector. `--version` and `--from-run` are mutually exclusive
     // (enforced by clap); default is the newest artifact in the from-track.
     let selector = match (&opts.version, &opts.from_run) {
         (Some(v), _) => PromoteSelector::Version(v.clone()),
         (_, Some(run_id)) => {
-            let report = anodizer_stage_publish::load_prior_report(&ctx, run_id)?;
+            let report = anodizer_stage_publish::load_prior_report(ctx, run_id)?;
             PromoteSelector::FromRun {
                 run_id: run_id.clone(),
                 report,
@@ -68,7 +76,7 @@ pub fn run(opts: PromoteOpts) -> Result<()> {
     let canonical_from = opts.from.as_deref().unwrap_or(DEFAULT_FROM_TRACK);
     let canonical_to = opts.to.as_str();
 
-    let selected = select_publishers(&ctx, &opts.publishers)?;
+    let selected = select_publishers(ctx, &opts.publishers)?;
     if selected.is_empty() {
         log.status("no promotion-capable publishers configured; nothing to promote");
         return Ok(());
@@ -80,15 +88,15 @@ pub fn run(opts: PromoteOpts) -> Result<()> {
         for p in &selected {
             match p.name() {
                 "snapcraft" => anodizer_stage_snapcraft::snapcraft_promote_preflight()?,
-                "npm" => anodizer_stage_publish::npm_promote_preflight(&ctx)?,
+                "npm" => anodizer_stage_publish::npm_promote_preflight(ctx)?,
                 "docker" => anodizer_stage_docker::docker_promote_preflight()?,
-                "github" => anodizer_stage_release::github_promote_preflight(&ctx)?,
+                "github" => anodizer_stage_release::github_promote_preflight(ctx)?,
                 _ => {}
             }
         }
     }
 
-    let report = dispatch_promotions(&selected, canonical_from, canonical_to, &selector, &ctx);
+    let report = dispatch_promotions(&selected, canonical_from, canonical_to, &selector, ctx);
 
     for result in &report.results {
         log.status(&result.summary_line());
