@@ -619,7 +619,6 @@ fn write_gh_stub(dir: &Path, body: &str) -> std::path::PathBuf {
 
 /// Fixture repo with a GitHub-shaped origin so
 /// `resolve_repo_slug_in` resolves owner/repo without a network.
-#[cfg(unix)]
 fn init_github_origin_repo(dir: &Path) {
     let _ = init_bump_repo(dir, 0);
     run_git(
@@ -627,6 +626,10 @@ fn init_github_origin_repo(dir: &Path) {
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
 }
+
+/// The cause the standard library gives for a program path that does not
+/// exist: `ENOENT` on Unix and `ERROR_FILE_NOT_FOUND` on Windows, both 2.
+const MISSING_PROGRAM_CAUSE: &str = "(os error 2)";
 
 fn quiet_log() -> StageLogger {
     StageLogger::new("test", Verbosity::Quiet)
@@ -894,7 +897,6 @@ fn guard_allows_when_no_release_exists() {
 }
 
 #[test]
-#[cfg(unix)]
 fn guard_fails_closed_on_indeterminate_probe() {
     // gh binary missing entirely — with a GitHub-shaped origin and
     // no summary, an unanswerable probe means zero evidence the
@@ -915,7 +917,7 @@ fn guard_fails_closed_on_indeterminate_probe() {
     let msg = err.to_string();
     assert!(msg.contains("could not determine"), "got: {msg}");
     assert!(
-        msg.contains("failed to spawn gh CLI") && msg.contains("(os error 2)"),
+        msg.contains("failed to spawn gh CLI (") && msg.contains(MISSING_PROGRAM_CAUSE),
         "the probe's reason must carry the spawn error's cause: {msg}"
     );
     assert!(msg.contains("v1.0.0"), "must name the tag: {msg}");
@@ -1185,7 +1187,6 @@ fn release_cleanup_retains_tag_when_release_delete_fails() {
 /// A lookup whose gh binary cannot be spawned warns with the cause of the
 /// spawn failure, not only the context the gh helper wraps it in.
 #[test]
-#[cfg(unix)]
 fn release_cleanup_warning_names_the_cause_of_a_failed_lookup() {
     let tmp = tempfile::tempdir().unwrap();
     init_github_origin_repo(tmp.path());
@@ -1201,7 +1202,7 @@ fn release_cleanup_warning_names_the_cause_of_a_failed_lookup() {
         .find(|m| m.contains("could not look up the GitHub release at v1.0.0 for cleanup"))
         .unwrap_or_else(|| panic!("the failed lookup must warn; got {lines:#?}"));
     assert!(
-        warning.contains("failed to spawn gh CLI") && warning.contains("(os error 2)"),
+        warning.contains("failed to spawn gh CLI (") && warning.contains(MISSING_PROGRAM_CAUSE),
         "the warning must carry the spawn error's cause: {warning}"
     );
 }

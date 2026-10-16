@@ -92,9 +92,9 @@ pub fn send_telegram(
 
             match send_result {
                 Err(e) => {
-                    let msg = redact_bot_token(&e.to_string(), bot_token);
+                    // `HttpError` drops the request URL, which carries the bot token.
                     let err = anyhow::Error::new(HttpError::from_response(e, None))
-                        .context(format!("telegram: failed to send POST request: {msg}"));
+                        .context("telegram: failed to send POST request");
                     if is_retriable(err.as_ref()) {
                         Err(ControlFlow::Continue(err))
                     } else {
@@ -410,6 +410,36 @@ mod tests {
         assert!(
             err.contains("chat not found"),
             "description must appear in the error: {err}"
+        );
+    }
+
+    /// The bot token sits in the request path. A send that cannot connect
+    /// names the cause in its error and leaves the URL, and with it the
+    /// token, out of every line.
+    #[test]
+    #[serial_test::serial(announce_env)]
+    fn a_refused_send_never_prints_the_bot_token() {
+        let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _base = set_base(anodizer_core::test_helpers::refusing_addr::refusing_addr());
+        let token = "987654:SECRETBOTTOKEN";
+        let err = format!(
+            "{:#}",
+            send_telegram(
+                token,
+                "-1",
+                "hi",
+                None,
+                None,
+                &ONE_SHOT,
+                anodizer_core::test_helpers::test_logger()
+            )
+            .unwrap_err()
+        );
+        assert!(!err.contains("SECRETBOTTOKEN"), "{err}");
+        assert!(!err.contains("987654"), "{err}");
+        assert!(
+            err.contains("telegram: failed to send POST request: error sending request"),
+            "{err}"
         );
     }
 }

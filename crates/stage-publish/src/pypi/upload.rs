@@ -204,7 +204,8 @@ pub(crate) fn upload_file(
                 Err(e) => {
                     // Transport-level failure — retry.
                     return Err(ControlFlow::Continue(
-                        anyhow::Error::new(e).context(format!("pypi: send POST {}", repository)),
+                        anodizer_core::http::redacted(e)
+                            .context(format!("pypi: send POST {}", repository)),
                     ));
                 }
             };

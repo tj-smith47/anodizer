@@ -126,6 +126,7 @@ pub(crate) async fn gitea_delete_asset_by_name(
     let assets: Vec<serde_json::Value> = resp
         .json()
         .await
+        .map_err(anodizer_core::http::redacted)
         .context("gitea: parse release assets JSON")?;
 
     for asset in &assets {
@@ -211,6 +212,7 @@ pub(crate) async fn gitea_find_asset_size(
     let assets: Vec<serde_json::Value> = resp
         .json()
         .await
+        .map_err(anodizer_core::http::redacted)
         .context("gitea: parse release assets JSON")?;
 
     for asset in &assets {

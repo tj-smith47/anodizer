@@ -227,6 +227,7 @@ pub(crate) async fn gitlab_find_asset_link(
         let page_text = resp
             .text()
             .await
+            .map_err(anodizer_core::http::redacted)
             .context("gitlab: read release links page")?;
         let links: Vec<serde_json::Value> =
             serde_json::from_str(&page_text).context("gitlab: parse release links JSON")?;
@@ -504,6 +505,7 @@ async fn upload_via_project_uploads(
     let body: serde_json::Value = resp
         .json()
         .await
+        .map_err(anodizer_core::http::redacted)
         .context("gitlab: parse upload response JSON")?;
 
     // GitLab returns `{ "full_path": "/uploads/...", "url": "/uploads/...", ... }`.

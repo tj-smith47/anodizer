@@ -622,6 +622,22 @@ mod gh_cli_client {
 
     pub(crate) struct GhCliGitHubClient;
 
+    /// The answer of a `gh api` release lookup that failed: `Ok(None)` when
+    /// gh ran and its stderr, which the error's outer text carries, names
+    /// `HTTP 404`; the error otherwise. A gh that could not be started has
+    /// an `io::Error` in the chain and stays an error, whatever its text
+    /// says: Windows words a missing program `program not found`.
+    pub(crate) fn absent_on_404<T>(e: anyhow::Error) -> anyhow::Result<Option<T>> {
+        let not_started = e
+            .chain()
+            .any(|cause| cause.downcast_ref::<std::io::Error>().is_some());
+        if !not_started && e.to_string().contains("HTTP 404") {
+            Ok(None)
+        } else {
+            Err(e)
+        }
+    }
+
     impl GitHubClient for GhCliGitHubClient {
         fn create_release(&self, _params: &CreateReleaseParams) -> anyhow::Result<ReleaseInfo> {
             anyhow::bail!("GhCliGitHubClient: create_release not implemented (use octocrab path)")
@@ -663,14 +679,7 @@ mod gh_cli_client {
                         draft,
                     }))
                 }
-                Err(e) => {
-                    let s = format!("{e:#}").to_ascii_lowercase();
-                    if s.contains("404") || s.contains("not found") {
-                        Ok(None)
-                    } else {
-                        Err(e)
-                    }
-                }
+                Err(e) => absent_on_404(e),
             }
         }
 
@@ -713,6 +722,39 @@ mod gh_cli_client {
 #[cfg(test)]
 mod publisher_tests {
     use super::*;
+
+    #[test]
+    fn a_release_lookup_is_absent_only_on_a_404_from_gh() {
+        let missing = tempfile::tempdir().unwrap();
+        let spawn = anodizer_core::git::gh_api_get_with_binary(
+            &missing.path().join("gh-not-installed"),
+            "/repos/acme/widget/releases/tags/v1.0.0",
+            None,
+        )
+        .unwrap_err();
+        let spawn_text = format!("{spawn:#}");
+        assert!(
+            gh_cli_client::absent_on_404::<u8>(spawn).is_err(),
+            "a gh that could not be started is an error: {spawn_text}"
+        );
+        let not_found = anyhow::anyhow!(
+            "gh api GET /repos/acme/widget/releases/tags/v1.0.0 failed: gh: Not Found (HTTP 404)"
+        );
+        assert!(matches!(
+            gh_cli_client::absent_on_404::<u8>(not_found),
+            Ok(None)
+        ));
+        let server = anyhow::anyhow!(
+            "gh api GET /repos/acme/widget/releases/tags/v1.0.0 failed: gh: Server Error (HTTP 500)"
+        );
+        assert!(gh_cli_client::absent_on_404::<u8>(server).is_err());
+        let program_not_found = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "program not found",
+        ))
+        .context("failed to spawn gh CLI (gh) HTTP 404");
+        assert!(gh_cli_client::absent_on_404::<u8>(program_not_found).is_err());
+    }
     use anodizer_core::config::{CrateConfig, ReleaseConfig, ScmRepoConfig, StringOrBool};
     use anodizer_core::github_client::MockGitHubClient;
     use anodizer_core::test_helpers::TestContextBuilder;

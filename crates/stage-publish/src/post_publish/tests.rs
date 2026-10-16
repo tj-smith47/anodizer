@@ -867,3 +867,105 @@ fn winget_poller_locates_manifest_pr_past_removal_item() {
         "the poller must fetch the manifest PR, not the removal PR"
     );
 }
+
+/// A failing round of the poll reuses the client the poll built; four rounds
+/// build it once.
+#[test]
+fn chocolatey_poller_builds_its_client_once_for_every_round() {
+    let failing: &'static str =
+        Box::leak(http_response("HTTP/1.1 500 Internal Server Error", "").into_boxed_str());
+    let approved: &'static str = Box::leak(
+        http_response(
+            "HTTP/1.1 200 OK",
+            r#"<div class="callout-header">Package Approved</div>"#,
+        )
+        .into_boxed_str(),
+    );
+    let (addr, calls) = spawn_oneshot_http_responder(vec![failing, failing, failing, approved]);
+    let builds = std::sync::atomic::AtomicUsize::new(0);
+
+    let status = super::chocolatey::poll_with(
+        &format!("http://{addr}"),
+        "anodizer",
+        "0.2.0",
+        tight_poll_cfg(),
+        &quiet_log(),
+        || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            anodizer_core::http::blocking_client(Duration::from_secs(5))
+        },
+    );
+
+    assert!(
+        matches!(status, PostPublishStatus::Approved { .. }),
+        "got {status:?}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "three failed rounds, then the approved one"
+    );
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        1,
+        "one client for the whole poll"
+    );
+}
+
+/// The winget poll's searches and pull request reads share the client the
+/// poll built.
+#[test]
+fn winget_poller_builds_its_client_once_for_every_round() {
+    let pr_body = r#"{"state":"closed","merged":true,"labels":[]}"#;
+    let failing: &'static str =
+        Box::leak(http_response("HTTP/1.1 500 Internal Server Error", "").into_boxed_str());
+    let pr_ok: &'static str = Box::leak(http_response("HTTP/1.1 200 OK", pr_body).into_boxed_str());
+    let (pr_addr, pr_calls) = spawn_oneshot_http_responder(vec![failing, pr_ok]);
+    let pr_url = format!("http://{pr_addr}/repos/microsoft/winget-pkgs/pulls/42");
+    let search: &'static str = Box::leak(
+        http_response(
+            "HTTP/1.1 200 OK",
+            &format!(r#"{{"total_count":1,"items":[{{"number":42,"pull_request":{{"url":"{pr_url}"}}}}]}}"#),
+        )
+        .into_boxed_str(),
+    );
+    let (search_addr, search_calls) = spawn_oneshot_http_responder(vec![failing, search, search]);
+    let builds = std::sync::atomic::AtomicUsize::new(0);
+
+    let status = super::winget::poll_with(
+        &format!("http://{search_addr}"),
+        &super::winget::PollTarget {
+            upstream_slug: "microsoft/winget-pkgs".to_string(),
+            package_identifier: "TJSmith.Anodizer".to_string(),
+            version: "0.2.0".to_string(),
+            search_in_title: true,
+        },
+        None,
+        tight_poll_cfg(),
+        &quiet_log(),
+        || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            anodizer_core::http::blocking_client(Duration::from_secs(5))
+        },
+    );
+
+    assert!(
+        matches!(status, PostPublishStatus::Approved { .. }),
+        "got {status:?}"
+    );
+    assert_eq!(
+        search_calls.load(Ordering::SeqCst),
+        3,
+        "a failed search, then one per located round"
+    );
+    assert_eq!(
+        pr_calls.load(Ordering::SeqCst),
+        2,
+        "a failed pull request read, then the merged one"
+    );
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        1,
+        "one client for the whole poll"
+    );
+}

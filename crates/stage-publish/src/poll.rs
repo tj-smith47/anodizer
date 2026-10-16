@@ -221,7 +221,7 @@ pub(crate) fn run_post_publish_pollers(ctx: &mut Context, selected: &[String], l
                         package: crate_name.clone(),
                         version: version.clone(),
                         status: post_publish::PostPublishStatus::Error {
-                            reason: e.to_string(),
+                            reason: format!("{e:#}"),
                         },
                     },
                 ));

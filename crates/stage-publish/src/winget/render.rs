@@ -391,7 +391,7 @@ pub(crate) fn resolve_winget_identity(
     let package_id = super::identifier::package_identifier_of(winget_cfg);
 
     validate_package_identifier(&package_id)
-        .map_err(|e| anodizer_core::pipe_skip::entry_skip(e.to_string()))?;
+        .map_err(|e| anodizer_core::pipe_skip::entry_skip(format!("{e:#}")))?;
 
     // Manifest locale: templated, defaults to en-US.
     let default_locale_raw = winget_cfg

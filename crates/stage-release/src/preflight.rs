@@ -470,7 +470,7 @@ fn forge_probe(
         Err(e) => {
             return indeterminate_check(
                 strict,
-                format!("could not probe {subject} ({e}); verify the token manually"),
+                format!("could not probe {subject} ({e:#}); verify the token manually"),
             );
         }
     };

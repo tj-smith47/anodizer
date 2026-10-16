@@ -42,7 +42,7 @@ impl HttpError {
         E: StdError + Send + Sync + 'static,
     {
         Self {
-            source: Box::new(source),
+            source: without_request_url(Box::new(source)),
             status,
             retry_after: None,
         }
@@ -175,7 +175,21 @@ impl Retriable {
     where
         E: StdError + Send + Sync + 'static,
     {
-        Self(Box::new(source))
+        Self(without_request_url(Box::new(source)))
+    }
+}
+
+/// `source` with the request URL left out when it is a `reqwest::Error`.
+///
+/// reqwest prints the URL with the error ("error sending request for url
+/// (…)"), and a webhook URL or a bot token held in the path would reach every
+/// message that prints the chain. The cause below it is kept.
+fn without_request_url(
+    source: Box<dyn StdError + Send + Sync + 'static>,
+) -> Box<dyn StdError + Send + Sync + 'static> {
+    match source.downcast::<reqwest::Error>() {
+        Ok(e) => Box::new(e.without_url()),
+        Err(other) => other,
     }
 }
 

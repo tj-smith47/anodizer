@@ -83,6 +83,7 @@ impl GithubApi {
     ) -> Result<reqwest::blocking::Response> {
         let resp = req
             .send()
+            .map_err(anodizer_core::http::redacted)
             .with_context(|| format!("homebrew-core: {label}"))?;
         let status = resp.status();
         if !status.is_success() {
@@ -99,7 +100,10 @@ impl GithubApi {
     pub(crate) fn repo_info(&self, owner: &str, repo: &str) -> Result<RepoInfo> {
         let path = format!("/repos/{}/{}", owner, repo);
         let resp = self.send_ok(self.get(&path), &format!("GET {path}"))?;
-        let body: serde_json::Value = resp.json().context("homebrew-core: parse repo JSON")?;
+        let body: serde_json::Value = resp
+            .json()
+            .map_err(anodizer_core::http::redacted)
+            .context("homebrew-core: parse repo JSON")?;
         Ok(RepoInfo {
             default_branch: body
                 .get("default_branch")
@@ -129,6 +133,7 @@ impl GithubApi {
         let resp = self
             .get(&path)
             .send()
+            .map_err(anodizer_core::http::redacted)
             .with_context(|| format!("homebrew-core: GET {}", path))?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -142,7 +147,10 @@ impl GithubApi {
                 anodizer_core::http::body_of_blocking(resp)
             );
         }
-        let body: serde_json::Value = resp.json().context("homebrew-core: parse contents JSON")?;
+        let body: serde_json::Value = resp
+            .json()
+            .map_err(anodizer_core::http::redacted)
+            .context("homebrew-core: parse contents JSON")?;
         let sha = body
             .get("sha")
             .and_then(|v| v.as_str())
@@ -173,7 +181,10 @@ impl GithubApi {
     pub(crate) fn branch_sha(&self, owner: &str, repo: &str, branch: &str) -> Result<String> {
         let path = format!("/repos/{}/{}/git/ref/heads/{}", owner, repo, branch);
         let resp = self.send_ok(self.get(&path), &format!("GET {path}"))?;
-        let body: serde_json::Value = resp.json().context("homebrew-core: parse ref JSON")?;
+        let body: serde_json::Value = resp
+            .json()
+            .map_err(anodizer_core::http::redacted)
+            .context("homebrew-core: parse ref JSON")?;
         body.pointer("/object/sha")
             .and_then(|v| v.as_str())
             .map(str::to_string)
@@ -198,6 +209,7 @@ impl GithubApi {
                 "sha": sha,
             }))
             .send()
+            .map_err(anodizer_core::http::redacted)
             .with_context(|| format!("homebrew-core: POST {}", path))?;
         let status = resp.status();
         if status.is_success() {
@@ -210,6 +222,7 @@ impl GithubApi {
                 .request(reqwest::Method::PATCH, &patch_path)
                 .json(&serde_json::json!({ "sha": sha, "force": true }))
                 .send()
+                .map_err(anodizer_core::http::redacted)
                 .with_context(|| format!("homebrew-core: PATCH {}", patch_path))?;
             let status = resp.status();
             if !status.is_success() {
@@ -281,7 +294,10 @@ impl GithubApi {
             .request(reqwest::Method::POST, &path)
             .json(&serde_json::json!({}));
         let resp = self.send_ok(req, &format!("POST {path}"))?;
-        let body: serde_json::Value = resp.json().context("homebrew-core: parse fork JSON")?;
+        let body: serde_json::Value = resp
+            .json()
+            .map_err(anodizer_core::http::redacted)
+            .context("homebrew-core: parse fork JSON")?;
         body.pointer("/owner/login")
             .and_then(|v| v.as_str())
             .map(str::to_string)
@@ -313,10 +329,14 @@ impl GithubApi {
                 "draft": draft,
             }))
             .send()
+            .map_err(anodizer_core::http::redacted)
             .with_context(|| format!("homebrew-core: POST {}", path))?;
         let status = resp.status();
         if status.is_success() {
-            let body: serde_json::Value = resp.json().context("homebrew-core: parse PR JSON")?;
+            let body: serde_json::Value = resp
+                .json()
+                .map_err(anodizer_core::http::redacted)
+                .context("homebrew-core: parse PR JSON")?;
             let number = body.get("number").and_then(|v| v.as_u64()).unwrap_or(0);
             let url = body
                 .get("html_url")

@@ -174,6 +174,7 @@ pub(super) fn fetch_raw_required(
     let resp = client
         .get(url)
         .send()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("schemastore: probe GET {url}"))?;
     let status = resp.status();
     if !status.is_success() {
@@ -193,6 +194,7 @@ pub(super) fn fetch_raw_optional(
     let resp = client
         .get(url)
         .send()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("schemastore: probe GET {url}"))?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {

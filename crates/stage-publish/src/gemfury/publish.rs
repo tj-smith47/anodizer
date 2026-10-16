@@ -440,7 +440,8 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
                 Err(e) => {
                     // Transport-level failure — retry.
                     return Err(ControlFlow::Continue(
-                        anyhow::Error::new(e).context(format!("gemfury: send POST {}", push_url)),
+                        anodizer_core::http::redacted(e)
+                            .context(format!("gemfury: send POST {}", push_url)),
                     ));
                 }
             };

@@ -153,7 +153,7 @@ pub fn host_is_windows_msvc() -> bool {
             // host, but on windows-msvc it silently drops the reproducibility
             // flags — report it so the skipped-determinism decision is traceable.
             tracing::warn!(
-                error = %e,
+                error = %format_args!("{e:#}"),
                 "host-target detection failed; treating host as non-windows-msvc and skipping MSVC determinism flags"
             );
             false
@@ -183,7 +183,7 @@ pub fn host_is_macos() -> bool {
             // unproven pkgbuild `.pkg` and risk a false drift finding —
             // report it so the decision is auditable.
             tracing::warn!(
-                error = %e,
+                error = %format_args!("{e:#}"),
                 "host-target detection failed; treating host as non-macOS (Linux xar .pkg path is gated, not allow-listed)"
             );
             false

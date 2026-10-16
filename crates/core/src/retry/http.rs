@@ -82,7 +82,10 @@ where
         send,
         error_msg,
         |resp: &reqwest::blocking::Response| (resp.status(), resp.headers().clone()),
-        |resp| resp.text().map_err(std::io::Error::other),
+        |resp| {
+            resp.text()
+                .map_err(|e| std::io::Error::other(e.without_url()))
+        },
     )
 }
 
@@ -192,7 +195,7 @@ where
         |resp| {
             resp.bytes()
                 .map(|b| b.to_vec())
-                .map_err(std::io::Error::other)
+                .map_err(|e| std::io::Error::other(e.without_url()))
         },
     )
 }
@@ -265,9 +268,11 @@ where
                                 .context(format!("{desc}: read the response body")),
                         )),
                         (false, body) => {
-                            let body_text = match &body {
+                            let body_text = match body {
                                 Ok(bytes) => String::from_utf8_lossy(bytes.as_ref()).into_owned(),
-                                Err(e) => format!("<failed to read body: {e}>"),
+                                Err(e) => {
+                                    format!("<failed to read body: {:#}>", anyhow::Error::new(e))
+                                }
                             };
                             let msg = error_msg(status, &body_text);
                             let wrapped = anyhow::Error::new(
@@ -371,10 +376,9 @@ where
                         } else {
                             let retry_after =
                                 rate_limit_retry_after(status.as_u16(), resp.headers());
-                            let body = resp
-                                .text()
-                                .await
-                                .unwrap_or_else(|e| format!("<failed to read body: {e}>"));
+                            let body = resp.text().await.unwrap_or_else(|e| {
+                                format!("<failed to read body: {:#}>", crate::http::redacted(e))
+                            });
                             let msg = error_msg(status, &body);
                             let inner = anyhow::anyhow!("{msg}");
                             let wrapped = anyhow::Error::new(

@@ -94,10 +94,6 @@ fn approved_message(package: &str, version: &str, detail: &str) -> String {
 ///
 /// `page_base_url` is normally `https://community.chocolatey.org` —
 /// exposed as a parameter so tests can point at a local TCP listener.
-#[allow(unused_assignments)]
-// initial `None` is overwritten by every match arm before the
-// timeout exit reads `last_pending_detail`; the compiler cannot prove the
-// loop body runs at least once, so the initial assignment triggers the lint.
 pub fn poll(
     page_base_url: &str,
     package: &str,
@@ -105,6 +101,26 @@ pub fn poll(
     cfg: PostPublishPollConfig,
     log: &StageLogger,
 ) -> PostPublishStatus {
+    poll_with(page_base_url, package, version, cfg, log, || {
+        blocking_client(REQUEST_TIMEOUT)
+    })
+}
+
+/// [`poll`] with the client built once by `build_client` and shared by every
+/// round of the poll.
+#[allow(unused_assignments)]
+// initial `None` is overwritten by every match arm before the
+// timeout exit reads `last_pending_detail`; the compiler cannot prove the
+// loop body runs at least once, so the initial assignment triggers the lint.
+pub(super) fn poll_with(
+    page_base_url: &str,
+    package: &str,
+    version: &str,
+    cfg: PostPublishPollConfig,
+    log: &StageLogger,
+    build_client: impl FnOnce() -> anyhow::Result<reqwest::blocking::Client>,
+) -> PostPublishStatus {
+    let client = build_client();
     let url = format!(
         "{}/packages/{}/{}",
         page_base_url.trim_end_matches('/'),
@@ -131,7 +147,7 @@ pub fn poll(
 
     loop {
         let elapsed = started.elapsed();
-        let verdict = scrape_once(&url);
+        let verdict = scrape_with(&url, &client);
         match verdict {
             PageVerdict::Approved(detail) => {
                 log.status(&approved_message(package, version, &detail));
@@ -218,21 +234,17 @@ pub fn poll(
     }
 }
 
-/// Single HTTP+parse round. Public-in-module so tests can drive the
-/// HTML classifier directly.
-fn scrape_once(url: &str) -> PageVerdict {
-    scrape_with(url, blocking_client(REQUEST_TIMEOUT))
-}
-
-/// [`scrape_once`] with the client already built, or the error building it.
-fn scrape_with(url: &str, client: anyhow::Result<reqwest::blocking::Client>) -> PageVerdict {
+/// One HTTP+parse round with the poll's client, or the error building it.
+fn scrape_with(url: &str, client: &anyhow::Result<reqwest::blocking::Client>) -> PageVerdict {
     let client = match client {
         Ok(c) => c,
         Err(e) => return PageVerdict::NetworkError(format!("{e:#}")),
     };
     let resp = match client.get(url).send() {
         Ok(r) => r,
-        Err(e) => return PageVerdict::NetworkError(format!("{:#}", anyhow::Error::from(e))),
+        Err(e) => {
+            return PageVerdict::NetworkError(format!("{:#}", anodizer_core::http::redacted(e)));
+        }
     };
     if resp.status().as_u16() == 404 {
         return PageVerdict::NotFound;
@@ -401,7 +413,7 @@ mod tests {
     #[test]
     fn a_client_that_fails_to_build_reports_the_cause() {
         let built = Err(anyhow::anyhow!("no TLS backend").context("build blocking HTTP client"));
-        match scrape_with("https://community.chocolatey.org/", built) {
+        match scrape_with("https://community.chocolatey.org/", &built) {
             PageVerdict::NetworkError(msg) => assert_eq!(
                 msg, "build blocking HTTP client: no TLS backend",
                 "the network error must carry the build failure's cause"
@@ -413,7 +425,10 @@ mod tests {
     #[test]
     fn a_refused_connection_reports_the_cause() {
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
-        match scrape_once(&format!("http://{addr}/")) {
+        match scrape_with(
+            &format!("http://{addr}/"),
+            &blocking_client(REQUEST_TIMEOUT),
+        ) {
             PageVerdict::NetworkError(msg) => assert!(
                 msg.contains("error sending request") && msg.to_lowercase().contains("refused"),
                 "the network error must carry reqwest's causes: {msg}"

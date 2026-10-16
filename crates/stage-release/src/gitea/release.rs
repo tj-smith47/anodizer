@@ -137,6 +137,7 @@ pub(crate) async fn gitea_create_release(
         let json: serde_json::Value = resp
             .json()
             .await
+            .map_err(anodizer_core::http::redacted)
             .context("gitea: parse create release response JSON")?;
 
         let release_id = json["id"]
@@ -204,6 +205,7 @@ pub(crate) async fn find_release_by_tag(
             let release: serde_json::Value = resp
                 .json()
                 .await
+                .map_err(anodizer_core::http::redacted)
                 .context("gitea: parse release by tag JSON")?;
             return Ok(Some(release_id_and_body(&release)?));
         }
@@ -249,6 +251,7 @@ pub(crate) async fn find_release_by_tag(
         let page_text = resp
             .text()
             .await
+            .map_err(anodizer_core::http::redacted)
             .context("gitea: read releases list page")?;
         let releases: Vec<serde_json::Value> =
             serde_json::from_str(&page_text).context("gitea: parse releases list JSON")?;

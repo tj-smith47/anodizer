@@ -498,7 +498,8 @@ fn create_pr_via_api_with_env<E: EnvSource + ?Sized>(
         }
         Err(e) => {
             let msg = format!(
-                "GitHub API PR creation for {label} failed: {e} -- you may need to create the PR manually"
+                "GitHub API PR creation for {label} failed: {:#} -- you may need to create the PR manually",
+                anodizer_core::http::redacted(e)
             );
             log.warn(&msg);
             PrSubmission::failed(msg)

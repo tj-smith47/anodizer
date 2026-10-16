@@ -295,7 +295,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                     acc = merge(
                         acc,
                         PreflightCheck::Warning(format!(
-                            "artifactory: entry '{name}' HTTP client build failed in preflight ({e})"
+                            "artifactory: entry '{name}' HTTP client build failed in preflight ({e:#})"
                         )),
                     );
                     continue;

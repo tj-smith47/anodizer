@@ -79,8 +79,6 @@ pub struct PollTarget {
 ///
 /// `api_base_url` is normally `https://api.github.com` — exposed so
 /// tests can point at a local TCP listener.
-#[allow(unused_assignments)] // `last_pending_detail = None` initializer is
-// dead code once the loop's first iteration overwrites it.
 pub fn poll(
     api_base_url: &str,
     target: &PollTarget,
@@ -88,6 +86,24 @@ pub fn poll(
     cfg: PostPublishPollConfig,
     log: &StageLogger,
 ) -> PostPublishStatus {
+    poll_with(api_base_url, target, token, cfg, log, || {
+        blocking_client(REQUEST_TIMEOUT)
+    })
+}
+
+/// [`poll`] with the client built once by `build_client` and shared by every
+/// search and pull request read of the poll.
+#[allow(unused_assignments)] // `last_pending_detail = None` initializer is
+// dead code once the loop's first iteration overwrites it.
+pub(super) fn poll_with(
+    api_base_url: &str,
+    target: &PollTarget,
+    token: Option<&str>,
+    cfg: PostPublishPollConfig,
+    log: &StageLogger,
+    build_client: impl FnOnce() -> anyhow::Result<reqwest::blocking::Client>,
+) -> PostPublishStatus {
+    let client = build_client();
     let PollTarget {
         upstream_slug,
         package_identifier,
@@ -117,7 +133,7 @@ pub fn poll(
         // endpoint directly. The first iteration (and any iteration
         // where the PR was lost track of) falls back to the search.
         let verdict = match pr_url.as_deref() {
-            Some(url) => check_pr_at(url, token),
+            Some(url) => check_pr_at(url, token, &client),
             None => match locate_pr(
                 api_base_url,
                 upstream_slug,
@@ -125,10 +141,11 @@ pub fn poll(
                 version,
                 *search_in_title,
                 token,
+                &client,
             ) {
                 Some(url) => {
                     pr_url = Some(url.clone());
-                    check_pr_at(&url, token)
+                    check_pr_at(&url, token, &client)
                 }
                 None => PrVerdict::SearchEmpty,
             },
@@ -224,6 +241,7 @@ fn locate_pr(
     version: &str,
     search_in_title: bool,
     token: Option<&str>,
+    client: &anyhow::Result<reqwest::blocking::Client>,
 ) -> Option<String> {
     // is:pr (state-agnostic, since a freshly-merged PR is closed but
     // still the same PR) — preflight uses `is:open` because it's a pre-check;
@@ -236,7 +254,7 @@ fn locate_pr(
         encoded
     );
 
-    let body = match http_get_json(&url, token) {
+    let body = match http_get_json(&url, token, client) {
         Ok(b) => b,
         Err(_) => return None,
     };
@@ -286,8 +304,12 @@ fn is_removal_title(title: &str) -> bool {
         .starts_with("remove")
 }
 
-fn check_pr_at(pr_api_url: &str, token: Option<&str>) -> PrVerdict {
-    let body = match http_get_json(pr_api_url, token) {
+fn check_pr_at(
+    pr_api_url: &str,
+    token: Option<&str>,
+    client: &anyhow::Result<reqwest::blocking::Client>,
+) -> PrVerdict {
+    let body = match http_get_json(pr_api_url, token, client) {
         Ok(b) => b,
         Err(e) => return PrVerdict::NetworkError(e),
     };
@@ -520,17 +542,13 @@ fn classify_search_for_burn(v: &Value) -> Option<String> {
     None
 }
 
-fn http_get_json(url: &str, token: Option<&str>) -> Result<String, String> {
-    http_get_json_with(url, token, blocking_client(REQUEST_TIMEOUT))
-}
-
-/// [`http_get_json`] with the client already built, or the error building it.
-fn http_get_json_with(
+/// One GET with the poll's client, or the error building it.
+fn http_get_json(
     url: &str,
     token: Option<&str>,
-    client: anyhow::Result<reqwest::blocking::Client>,
+    client: &anyhow::Result<reqwest::blocking::Client>,
 ) -> Result<String, String> {
-    let client = client.map_err(|e| format!("{e:#}"))?;
+    let client = client.as_ref().map_err(|e| format!("{e:#}"))?;
     let mut req = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -542,7 +560,7 @@ fn http_get_json_with(
     }
     let resp = req
         .send()
-        .map_err(|e| format!("{:#}", anyhow::Error::from(e)))?;
+        .map_err(|e| format!("{:#}", anodizer_core::http::redacted(e)))?;
     let status = resp.status();
     let body = body_of_blocking(resp);
     if !status.is_success() {
@@ -560,7 +578,7 @@ mod tests {
     fn a_client_that_fails_to_build_reports_the_cause() {
         let built = Err(anyhow::anyhow!("no TLS backend").context("build blocking HTTP client"));
         assert_eq!(
-            http_get_json_with("https://api.github.com/", None, built),
+            http_get_json("https://api.github.com/", None, &built),
             Err("build blocking HTTP client: no TLS backend".to_string())
         );
     }
@@ -568,8 +586,12 @@ mod tests {
     #[test]
     fn a_refused_connection_reports_the_cause() {
         let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
-        let err = http_get_json(&format!("http://{addr}/"), None)
-            .expect_err("nothing listens on the port");
+        let err = http_get_json(
+            &format!("http://{addr}/"),
+            None,
+            &blocking_client(REQUEST_TIMEOUT),
+        )
+        .expect_err("nothing listens on the port");
         assert!(
             err.contains("error sending request") && err.to_lowercase().contains("refused"),
             "the error must carry reqwest's causes: {err}"

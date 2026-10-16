@@ -372,6 +372,7 @@ fn close_milestone_github(
             let milestones: Vec<serde_json::Value> = resp
                 .json()
                 .await
+                .map_err(anodizer_core::http::redacted)
                 .context("milestone: parse milestones response")?;
 
             if milestones.is_empty() {
@@ -502,6 +503,7 @@ fn close_milestone_gitlab(
         let milestones: Vec<serde_json::Value> = resp
             .json()
             .await
+            .map_err(anodizer_core::http::redacted)
             .context("milestone: parse GitLab milestones")?;
 
         let milestone_id = milestones
@@ -592,6 +594,7 @@ fn close_milestone_gitea(
         let milestones: Vec<serde_json::Value> = resp
             .json()
             .await
+            .map_err(anodizer_core::http::redacted)
             .context("milestone: parse Gitea milestones")?;
 
         let milestone_id = milestones

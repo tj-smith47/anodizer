@@ -107,9 +107,9 @@ pub fn send_reddit(post: &RedditPost<'_>, log: &StageLogger, policy: &RetryPolic
                 let status = resp.status();
                 let retry_after =
                     anodizer_core::retry::rate_limit_retry_after(status.as_u16(), resp.headers());
-                let body = resp
-                    .text()
-                    .unwrap_or_else(|e| format!("<body read failed: {e}>"));
+                let body = resp.text().unwrap_or_else(|e| {
+                    format!("<body read failed: {:#}>", anodizer_core::http::redacted(e))
+                });
                 if status.is_success() {
                     Ok(body)
                 } else {
@@ -169,9 +169,9 @@ pub fn send_reddit(post: &RedditPost<'_>, log: &StageLogger, policy: &RetryPolic
                         status.as_u16(),
                         resp.headers(),
                     );
-                    let body = resp
-                        .text()
-                        .unwrap_or_else(|e| format!("<body read failed: {e}>"));
+                    let body = resp.text().unwrap_or_else(|e| {
+                        format!("<body read failed: {:#}>", anodizer_core::http::redacted(e))
+                    });
                     if status.is_success() {
                         Ok(body)
                     } else {

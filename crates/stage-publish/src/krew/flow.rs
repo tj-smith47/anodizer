@@ -276,6 +276,7 @@ pub(super) fn submit_krew_release_webhook(
         .header("Content-Type", "application/json")
         .body(body)
         .send()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("krew: POST to krew-release-bot webhook {}", webhook_url))?;
 
     let status = resp.status();

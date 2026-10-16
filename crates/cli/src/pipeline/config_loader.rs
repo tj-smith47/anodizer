@@ -619,13 +619,16 @@ fn fetch_url_as_yaml(
         }
     }
 
-    let response = request.send().with_context(|| {
-        format!(
-            "failed to fetch include URL '{}' (referenced from {})",
-            url,
-            config_path.display()
-        )
-    })?;
+    let response = request
+        .send()
+        .map_err(anodizer_core::http::redacted)
+        .with_context(|| {
+            format!(
+                "failed to fetch include URL '{}' (referenced from {})",
+                url,
+                config_path.display()
+            )
+        })?;
 
     if !response.status().is_success() {
         bail!(
@@ -649,13 +652,16 @@ fn fetch_url_as_yaml(
         );
     }
 
-    let body = response.text().with_context(|| {
-        format!(
-            "failed to read response body from include URL '{}' (referenced from {})",
-            url,
-            config_path.display()
-        )
-    })?;
+    let body = response
+        .text()
+        .map_err(anodizer_core::http::redacted)
+        .with_context(|| {
+            format!(
+                "failed to read response body from include URL '{}' (referenced from {})",
+                url,
+                config_path.display()
+            )
+        })?;
 
     // Enforce body size limit after reading (Content-Length may be absent or inaccurate).
     if body.len() as u64 > MAX_INCLUDE_BODY_SIZE {

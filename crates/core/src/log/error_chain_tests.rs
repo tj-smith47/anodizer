@@ -43,45 +43,18 @@ struct Workspace {
     external: HashSet<String>,
 }
 
-/// The reqwest request-builder methods: a `.send(` whose receiver calls
-/// one of them (itself or through the `let` that bound it) is reqwest's
-/// `RequestBuilder::send`, not the announcers' `Announcer::send`, which
-/// returns anyhow. A `.send(` on a name a `let (…) = …channel(…)` tuple
-/// bound is a channel's `Sender::send`.
-const REQUEST_BUILDER_CALLS: &[&str] = &[
-    "get",
-    "post",
-    "put",
-    "patch",
-    "delete",
-    "head",
-    "request",
-    "header",
-    "headers",
-    "json",
-    "body",
-    "form",
-    "query",
-    "timeout",
-    "bearer_auth",
-    "basic_auth",
-    "multipart",
-    "try_clone",
-    "version",
-];
-
 /// Whether `call` reaches a workspace function that returns anyhow: its
 /// name is one, it is not a method named in `NOT_ANYHOW_METHODS`, nor a
-/// `.send(` on a reqwest request or a channel sender, and a path
-/// before it starts with no external crate and, when it ends in a type,
-/// names `Self` or a workspace type (`Regex::new(` is regex's).
+/// `.send(` that is reqwest's or a channel's ([`Call::not_anyhow_send`]),
+/// and a path before it starts with no external crate and, when it ends in
+/// a type, names `Self` or a workspace type (`Regex::new(` is regex's).
 fn reaches_anyhow(call: &Call, workspace: &Workspace) -> bool {
     if !workspace.anyhow.contains(&call.name)
         || (call.method
             && NOT_ANYHOW_METHODS
                 .iter()
                 .any(|(name, _)| *name == call.name))
-        || (call.method && call.name == "send" && call.dependency_send)
+        || call.not_anyhow_send
     {
         return false;
     }
@@ -242,47 +215,63 @@ struct Call {
     path: Option<String>,
     /// Whether it is a method call (`.name(`).
     method: bool,
-    /// Whether the receiver of a method call is a reqwest request or a
-    /// channel sender ([`is_dependency_sender`]).
-    dependency_send: bool,
+    /// Whether it is written with no arguments (`.send()`).
+    no_args: bool,
+    /// Whether it is a `.send(` that is not the announcers'
+    /// `Announcer::send`: reqwest's, which takes no argument, or one on a
+    /// channel sender or a field ([`send_receiver_is_not_anyhow`]).
+    not_anyhow_send: bool,
 }
 
-/// The initializer of the last `let <name> = …;` before `before` in
-/// `mask`, with whether its type is annotated as an anyhow one.
+/// The initializer of the last `let <name> = …;` that ends before `before`
+/// in `mask`, with whether its type is annotated as an anyhow one. A `let`
+/// still open at `before` (`let client = match client {`) is the shadowing
+/// binding being built, not the one read.
 fn let_initializer(mask: &str, name: &str, before: usize) -> Option<(usize, usize, bool)> {
     let pattern = format!(r"\blet\s+(?:mut\s+)?{name}\s*(:[^=;]*)?=");
-    let found = cached_regex(pattern)
+    cached_regex(pattern)
         .captures_iter(&mask[..before])
-        .last()?;
-    let annotated = found
-        .get(1)
-        .is_some_and(|ty| ty.as_str().contains("anyhow::"));
-    let start = found.get(0).map_or(0, |m| m.end());
-    let end = forward_until(mask, start, |rest| rest.starts_with(';'));
-    Some((start, end, annotated))
+        .filter_map(|found| {
+            let annotated = found
+                .get(1)
+                .is_some_and(|ty| ty.as_str().contains("anyhow::"));
+            let start = found.get(0).map_or(0, |m| m.end());
+            let end = forward_until(mask, start, |rest| rest.starts_with(';'));
+            (end <= before).then_some((start, end, annotated))
+        })
+        .last()
 }
 
-/// Whether the receiver text `receiver` calls a reqwest request-builder
-/// method, itself or through the `let` that bound a bare name, or is a
-/// bare name a `let (…)` tuple before `before` bound from a `channel(`.
-fn is_dependency_sender(mask: &str, receiver: &str, before: usize) -> bool {
-    let calls_builder = |text: &str| {
-        REQUEST_BUILDER_CALLS
-            .iter()
-            .any(|name| cached_regex(format!(r"\.\s*{name}\s*\(")).is_match(text))
-    };
+/// Whether the receiver of a `.send(…)` that takes arguments is a channel
+/// sender or a field, before `before` in `mask`: a name a `let (…)` tuple
+/// bound from a channel constructor (`channel(`, `sync_channel(`,
+/// `unbounded_channel(`, crossbeam's `unbounded(` / `bounded(`), with or
+/// without a type on the tuple; a name typed `Sender<…>`, `SyncSender<…>`
+/// or `UnboundedSender<…>` (a parameter or a `let`); a name a `let` bound
+/// from a builder's `.build()` (lettre's `SmtpTransport`); or a field path
+/// (`self.tx`), whose type the scan cannot read. Any other receiver, a
+/// name bound from `announcers.get(i)` included, reaches the announcers'
+/// `Announcer::send`, which returns anyhow.
+fn send_receiver_is_not_anyhow(mask: &str, receiver: &str, before: usize) -> bool {
     let receiver = receiver.trim();
-    if calls_builder(receiver) {
+    if cached_regex(r"^\w+(?:\s*\.\s*\w+)+$").is_match(receiver) {
         return true;
     }
     if !cached_regex(r"^\w+$").is_match(receiver) {
         return false;
     }
-    let channel =
-        format!(r"\blet\s*\([^)]*\b{receiver}\b[^)]*\)\s*=[^;]*\bchannel\s*(?:::\s*<[^;]*>\s*)?\(");
-    cached_regex(channel).is_match(&mask[..before])
-        || let_initializer(mask, receiver, before)
-            .is_some_and(|(start, end, _)| calls_builder(&mask[start..end]))
+    let head = &mask[..before];
+    let tuple = format!(
+        r"\blet\s*\([^)]*\b{receiver}\b[^)]*\)\s*(?::[^=;]*)?=[^;]*?\b(?:\w*channel|unbounded|bounded)\s*(?:::\s*<[^;]*?>\s*)?\("
+    );
+    let typed = format!(
+        r"\b{receiver}\s*:\s*&?\s*(?:mut\s+)?(?:\w+\s*::\s*)*(?:Sender|SyncSender|UnboundedSender)\s*<"
+    );
+    let built =
+        format!(r"\blet\s+(?:mut\s+)?{receiver}\s*(?::[^=;]*)?=[^;]*\.\s*build\s*\(\s*\)\s*;");
+    cached_regex(tuple).is_match(head)
+        || cached_regex(typed).is_match(head)
+        || cached_regex(built).is_match(head)
 }
 
 /// What an expression's error type is known to be from its text.
@@ -294,7 +283,10 @@ enum Source {
 }
 
 /// The source of the error the expression `expr` (masked text) yields,
-/// looking a bare name up in the `let` before `before` in `mask`.
+/// looking a bare name up in the `let` before `before` in `mask`. A
+/// trailing `.map(…)` keeps the error, so the call before it is the source;
+/// an immediately invoked closure (`(|| -> anyhow::Result<T> { … })()`) is
+/// anyhow when its return type says so.
 fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
     let before_offset = before;
     let mut expr = expr.trim();
@@ -313,6 +305,12 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
         .trim_start_matches('&')
         .trim_start_matches("mut ")
         .trim();
+    if let Some(closure) =
+        cached_regex(r"^\(\s*(?:move\s+)?\|[^|]*\|\s*->\s*([^{]*)\{").captures(expr)
+        && cached_regex(r"\)\s*\(\s*\)$").is_match(expr)
+    {
+        return closure[1].contains("anyhow::").then_some(Source::Anyhow);
+    }
     if cached_regex(r"^\w+$").is_match(expr) {
         let (start, end, annotated) = let_initializer(mask, expr, before)?;
         if annotated {
@@ -326,7 +324,7 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
         };
     }
     let mut depth = 0i32;
-    let mut last = None;
+    let mut calls: Vec<Call> = Vec::new();
     let call = cached_regex(r"^(\w+)\s*(?:::\s*<[^()]*>)?\s*\(");
     let bytes = expr.as_bytes();
     for at in 0..bytes.len() {
@@ -350,17 +348,30 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
                 head[start..].trim_start_matches("::").to_string()
             });
             let method = before.ends_with('.');
-            last = Some(Call {
+            let open = at + c.get(0).map_or(0, |m| m.end()) - 1;
+            let no_args = expr
+                .get(open + 1..closing(expr, open))
+                .is_some_and(|args| args.trim().is_empty());
+            let send = method && &c[1] == "send";
+            calls.push(Call {
                 name: c[1].to_string(),
                 path,
                 method,
-                dependency_send: method
-                    && &c[1] == "send"
-                    && is_dependency_sender(mask, &before[..before.len() - 1], before_offset),
+                no_args,
+                not_anyhow_send: send
+                    && (no_args
+                        || send_receiver_is_not_anyhow(
+                            mask,
+                            &before[..before.len() - 1],
+                            before_offset,
+                        )),
             });
         }
     }
-    match last {
+    while calls.len() > 1 && calls.last().is_some_and(|c| c.method && c.name == "map") {
+        calls.pop();
+    }
+    match calls.pop() {
         Some(call) if matches!(call.name.as_str(), "context" | "with_context") => {
             Some(Source::Anyhow)
         }
@@ -490,11 +501,108 @@ fn placeholders(literal: &str) -> Vec<(Option<String>, String)> {
     found
 }
 
+/// The tracing macros, whose fields print a value with `%` (Display) or
+/// `?` (Debug).
+const TRACING_MACROS: &[&str] = &[
+    "trace",
+    "debug",
+    "info",
+    "warn",
+    "error",
+    "event",
+    "span",
+    "trace_span",
+    "debug_span",
+    "info_span",
+    "warn_span",
+    "error_span",
+];
+
+/// How a macro prints a value.
+enum Print {
+    /// A format placeholder, with its spec (`""`, `"#"`, `">4"`, `"?"`).
+    Placeholder(String),
+    /// A tracing field, with its sigil: `%` (Display) or `?` (Debug).
+    Field(char),
+}
+
+/// Each print of `name` by a macro whose bracket opens inside `scope` of
+/// `mask` (`code` with its literals masked), with the offset of the
+/// macro's bracket: a format placeholder, or a tracing field (`error =
+/// %e`, `%e`, `?e`).
+fn macro_prints(
+    code: &str,
+    mask: &str,
+    scope: std::ops::Range<usize>,
+    name: &str,
+) -> Vec<(Print, usize)> {
+    let mut found = Vec::new();
+    for m in cached_regex(r"\b(\w+)!\s*[(\[{]").captures_iter(&mask[scope.clone()]) {
+        let whole = m.get(0).unwrap();
+        let open = scope.start + whole.end() - 1;
+        let args = macro_args(mask, open);
+        if TRACING_MACROS.contains(&&m[1]) {
+            let field = format!(r"^(?:[\w.]+\s*=\s*)?([%?])\s*{name}$");
+            for arg in &args {
+                if let Some(c) = cached_regex(field.clone()).captures(code[arg.clone()].trim()) {
+                    found.push((Print::Field(if &c[1] == "%" { '%' } else { '?' }), open));
+                }
+            }
+        }
+        let Some(literal_at) = args.iter().position(|a| {
+            let text = code[a.clone()].trim_start();
+            text.starts_with('"') || text.starts_with("r\"") || text.starts_with("r#")
+        }) else {
+            continue;
+        };
+        let text = code[args[literal_at].clone()].trim();
+        let contents = text
+            .trim_start_matches('r')
+            .trim_matches('#')
+            .trim_matches('"');
+        let values: Vec<&str> = args[literal_at + 1..]
+            .iter()
+            .map(|a| code[a.clone()].trim())
+            .collect();
+        let named = |key: &str| {
+            values.iter().find_map(|v| {
+                let (k, value) = v.split_once('=')?;
+                (k.trim() == key && !value.starts_with('=')).then(|| value.trim())
+            })
+        };
+        let mut next = 0;
+        for (arg, spec) in placeholders(contents) {
+            let value = match arg.as_deref() {
+                None => {
+                    next += 1;
+                    values.get(next - 1).copied()
+                }
+                Some(index) if index.bytes().all(|b| b.is_ascii_digit()) => values
+                    .get(index.parse::<usize>().unwrap_or(usize::MAX))
+                    .copied(),
+                Some(key) => named(key).or(Some(key)),
+            };
+            if value.map(|v| v.trim_start_matches('&').trim()) == Some(name) {
+                found.push((Print::Placeholder(spec), open));
+            }
+        }
+    }
+    found
+}
+
+/// The trimmed line of `code` holding offset `at`.
+fn line_of(code: &str, at: usize) -> String {
+    let line_start = code[..at].rfind('\n').map_or(0, |p| p + 1);
+    let line_end = code[at..].find('\n').map_or(code.len(), |p| at + p);
+    code[line_start..line_end].trim().to_string()
+}
+
 /// Each print of an anyhow error binding of `code` (its source anyhow by
 /// `is_anyhow`) that drops its causes or spreads them over several lines:
 /// a format macro placeholder without `#` or with `?` (`{e}`, `{e:?}`,
-/// `{e:#?}`), and a conversion to a `String` (`e.to_string()`,
-/// `ToString::to_string(&e)`).
+/// `{e:#?}`), a tracing field printed with `%` (`error = %e`; a `?e` field
+/// is structured Debug output and is left alone), and a conversion to a
+/// `String` (`e.to_string()`, `ToString::to_string(&e)`).
 fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
     let code = without_comments(code);
     let mask = masked(&code);
@@ -509,11 +617,6 @@ fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
             continue;
         }
         let window = &mask[scope.clone()];
-        let line_of = |at: usize| {
-            let line_start = code[..at].rfind('\n').map_or(0, |p| p + 1);
-            let line_end = code[at..].find('\n').map_or(code.len(), |p| at + p);
-            code[line_start..line_end].trim().to_string()
-        };
         let from = match &source {
             Some(Source::Call(call)) => call.name.as_str(),
             _ => "an anyhow chain",
@@ -524,49 +627,16 @@ fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
         for m in cached_regex(conversion).find_iter(window) {
             found.push(format!(
                 "`{name}` from `{from}` turned into a String: {}",
-                line_of(scope.start + m.end() - 1)
+                line_of(&code, scope.start + m.end() - 1)
             ));
         }
-        for m in cached_regex(r"\b\w+!\s*[(\[{]").find_iter(window) {
-            let open = scope.start + m.end() - 1;
-            let args = macro_args(&mask, open);
-            let Some(literal_at) = args.iter().position(|a| {
-                let text = code[a.clone()].trim_start();
-                text.starts_with('"') || text.starts_with("r\"") || text.starts_with("r#")
-            }) else {
-                continue;
+        for (print, open) in macro_prints(&code, &mask, scope.clone(), &name) {
+            let drops_causes = match print {
+                Print::Placeholder(spec) => !spec.contains('#') || spec.contains('?'),
+                Print::Field(sigil) => sigil == '%',
             };
-            let text = code[args[literal_at].clone()].trim();
-            let contents = text
-                .trim_start_matches('r')
-                .trim_matches('#')
-                .trim_matches('"');
-            let values: Vec<&str> = args[literal_at + 1..]
-                .iter()
-                .map(|a| code[a.clone()].trim())
-                .collect();
-            let named = |key: &str| {
-                values.iter().find_map(|v| {
-                    let (k, value) = v.split_once('=')?;
-                    (k.trim() == key && !value.starts_with('=')).then(|| value.trim())
-                })
-            };
-            let mut next = 0;
-            for (arg, spec) in placeholders(contents) {
-                let value = match arg.as_deref() {
-                    None => {
-                        next += 1;
-                        values.get(next - 1).copied()
-                    }
-                    Some(index) if index.bytes().all(|b| b.is_ascii_digit()) => values
-                        .get(index.parse::<usize>().unwrap_or(usize::MAX))
-                        .copied(),
-                    Some(key) => named(key).or(Some(key)),
-                };
-                let printed = value.map(|v| v.trim_start_matches('&').trim());
-                if printed == Some(name.as_str()) && (!spec.contains('#') || spec.contains('?')) {
-                    found.push(format!("`{name}` from `{from}`: {}", line_of(open)));
-                }
+            if drops_causes {
+                found.push(format!("`{name}` from `{from}`: {}", line_of(&code, open)));
             }
         }
     }
@@ -575,15 +645,52 @@ fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
     found
 }
 
-/// Every workspace function name a production signature shows returning
-/// anyhow: `-> anyhow::Result<…>`, `-> Result<…, anyhow::Error>`, or a
-/// one-argument `-> Result<…>` in a file that imports `anyhow::Result`.
-fn anyhow_returning_functions() -> HashSet<String> {
+/// The files that can hold the parent module of the source at `path`:
+/// `src/a/b.rs` and `src/a/b/mod.rs` have `src/a/mod.rs` or `src/a.rs`, and
+/// a module directly under `src/` has `src/lib.rs` or `src/main.rs`.
+fn parent_module_files(path: &str) -> Vec<String> {
+    let Some((root, inner)) = path.split_once("/src/") else {
+        return Vec::new();
+    };
+    let mut parts: Vec<&str> = inner.trim_end_matches(".rs").split('/').collect();
+    if matches!(parts.last(), Some(&("mod" | "lib" | "main"))) {
+        parts.pop();
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    parts.pop();
+    if parts.is_empty() {
+        return vec![format!("{root}/src/lib.rs"), format!("{root}/src/main.rs")];
+    }
+    let dir = parts.join("/");
+    vec![
+        format!("{root}/src/{dir}/mod.rs"),
+        format!("{root}/src/{dir}.rs"),
+    ]
+}
+
+/// Every workspace function name a signature in `sources` (path,
+/// production text, function bodies) shows returning anyhow:
+/// `-> anyhow::Result<…>`, `-> Result<…, anyhow::Error>`, or a one-argument
+/// `-> Result<…>` in a file that imports `anyhow::Result` itself or through
+/// a `use super::*;` of a parent module that imports it (one level).
+fn anyhow_returning_functions_in(sources: &[(String, &str, &[String])]) -> HashSet<String> {
+    let import = cached_regex(r"\buse\s+anyhow::(?:Result\b|\{[^}]*\bResult\b)");
+    let glob = cached_regex(r"\buse\s+super\s*::\s*\*\s*;");
+    let importing: HashSet<&str> = sources
+        .iter()
+        .filter(|(_, text, _)| import.is_match(text))
+        .map(|(path, _, _)| path.as_str())
+        .collect();
     let mut names = HashSet::new();
-    for source in production_corpus() {
-        let imports_result =
-            cached_regex(r"\buse\s+anyhow::(?:Result\b|\{[^}]*\bResult\b)").is_match(&source.text);
-        for body in &source.bodies {
+    for (path, text, bodies) in sources {
+        let imports_result = importing.contains(path.as_str())
+            || (glob.is_match(text)
+                && parent_module_files(path)
+                    .iter()
+                    .any(|parent| importing.contains(parent.as_str())));
+        for body in bodies.iter() {
             let Some(header_end) = body.find('{') else {
                 continue;
             };
@@ -613,6 +720,330 @@ fn anyhow_returning_functions() -> HashSet<String> {
         }
     }
     names
+}
+
+/// [`anyhow_returning_functions_in`] over the workspace's production sources.
+fn anyhow_returning_functions() -> HashSet<String> {
+    let sources: Vec<(String, &str, &[String])> = production_corpus()
+        .iter()
+        .map(|source| {
+            (
+                source.path.to_string_lossy().replace('\\', "/"),
+                source.text.as_str(),
+                source.bodies.as_slice(),
+            )
+        })
+        .collect();
+    anyhow_returning_functions_in(&sources)
+}
+
+/// Each print of an anyhow-typed field of `fields` inside a `Display`
+/// impl of `code` without `#` or with `?` (`{}` on `self.source`, or on
+/// `source` bound by a pattern), so every caller printing the type drops
+/// the field's causes.
+fn display_field_prints(code: &str, fields: &HashSet<String>) -> Vec<String> {
+    let code = without_comments(code);
+    let mask = masked(&code);
+    let mut found = Vec::new();
+    for imp in cached_regex(r"\bimpl\b[^{;]*?\bDisplay\s+for\b[^{;]*\{").find_iter(&mask) {
+        let open = imp.end() - 1;
+        let block = open..closing(&mask, open);
+        for field in fields {
+            for name in [field.clone(), format!("self.{field}")] {
+                for (print, at) in macro_prints(&code, &mask, block.clone(), &name) {
+                    if matches!(&print, Print::Placeholder(spec) if !spec.contains('#') || spec.contains('?'))
+                    {
+                        found.push(format!(
+                            "anyhow field `{field}` in a Display impl: {}",
+                            line_of(&code, at)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The names of the struct and enum fields `text` types as an anyhow error:
+/// `<name>: anyhow::Error`, or `<name>: Error` in a file importing
+/// `anyhow::Error`.
+fn anyhow_fields(text: &str) -> HashSet<String> {
+    let mut fields: HashSet<String> = cached_regex(r"\b(\w+)\s*:\s*anyhow::Error\b")
+        .captures_iter(text)
+        .map(|c| c[1].to_string())
+        .collect();
+    if cached_regex(r"\buse\s+anyhow::(?:Error\b|\{[^}]*\bError\b)").is_match(text) {
+        fields.extend(
+            cached_regex(r"(?:[{,(]|\bpub(?:\([^)]*\))?)\s*(\w+)\s*:\s*Error\b")
+                .captures_iter(text)
+                .map(|c| c[1].to_string()),
+        );
+    }
+    fields
+}
+
+/// The reqwest calls whose error names the request URL: a request's
+/// `.send()` (a channel's `send` and the announcers' `Announcer::send`
+/// take arguments, reqwest's none) and the response reads.
+const REQWEST_CALLS: &[&str] = &[
+    "send",
+    "text",
+    "bytes",
+    "json",
+    "error_for_status",
+    "error_for_status_ref",
+    "chunk",
+];
+
+/// The calls that leave a reqwest error's URL out before anything prints
+/// it: `anodizer_core::http::redacted`, and the two transparent wrappers
+/// of `retry`, whose constructors drop it.
+const URL_DROPPING_WRAPS: &[&str] = &[
+    "redacted",
+    "from_response",
+    "HttpError::new",
+    "Retriable::new",
+];
+
+/// Whether `call` yields a reqwest error: a [`REQWEST_CALLS`] method
+/// written with no arguments, or a workspace function of `reqwest_fns`.
+fn is_reqwest_error_call(call: &Call, reqwest_fns: &HashSet<String>) -> bool {
+    (call.method && call.no_args && REQWEST_CALLS.contains(&call.name.as_str()))
+        || reqwest_fns.contains(&call.name)
+}
+
+/// Each place in `code` where a reqwest error reaches a message or an
+/// anyhow error with its request URL still in it: a [`REQWEST_CALLS`] call
+/// followed (past `.await` and `.map(…)`) by `?`, `.context(`,
+/// `.with_context(`, `.expect(`, `.unwrap()`, or a `.map_err(` /
+/// `.unwrap_or_else(` / `.or_else(` / `.map_or_else(` / `.inspect_err(`
+/// handed a function other than `redacted`; and a binding of such an error
+/// (`Err(e)`, `.map_err(|e| …)`, the shapes [`error_bindings`] reads) that
+/// a macro prints, that is turned into a `String` or `.into()` another
+/// error, or that is handed to any call but a [`URL_DROPPING_WRAPS`] one.
+/// A method that reads it (`e.is_timeout()`, `e.without_url()`) and a
+/// borrow handed to a classifier (`is_retriable(&e)`) are no leak.
+/// A body whose signature returns `reqwest::Error` / `reqwest::Result`
+/// hands the error on as it is with `?` or `Err(e)`, and its callers are
+/// read through `reqwest_fns`.
+fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
+    let code = without_comments(code);
+    let mask = masked(&code);
+    let keeps_reqwest_type = signature(&mask)
+        .is_some_and(|(_, ret)| cached_regex(r"\breqwest::(?:Error|Result)\b").is_match(ret));
+    let mut found = Vec::new();
+    let calls = format!(
+        r"\.\s*(?:{})\s*(?:::\s*<[^()]*>)?\s*\(\s*\)",
+        REQWEST_CALLS.join("|")
+    );
+    for call in cached_regex(calls).find_iter(&mask) {
+        let mut at = call.end();
+        loop {
+            let rest = &mask[at..];
+            at += rest.len() - rest.trim_start().len();
+            let rest = &mask[at..];
+            if let Some(m) = cached_regex(r"^\.\s*await\b").find(rest) {
+                at += m.end();
+            } else if let Some(m) = cached_regex(r"^\.\s*map\s*\(").find(rest) {
+                at = closing(&mask, at + m.end() - 1) + 1;
+            } else {
+                break;
+            }
+        }
+        let tail = &mask[at..];
+        let leak = if tail.starts_with('?') {
+            !closure_return(&mask, at).map_or(keeps_reqwest_type, |ret| {
+                cached_regex(r"\breqwest::(?:Error|Result)\b").is_match(ret)
+            })
+        } else if cached_regex(r"^\.\s*(?:context|with_context|expect)\s*\(|^\.\s*unwrap\s*\(\s*\)")
+            .is_match(tail)
+        {
+            true
+        } else if let Some(m) =
+            cached_regex(r"^\.\s*(?:map_err|unwrap_or_else|or_else|map_or_else|inspect_err)\s*\(")
+                .find(tail)
+        {
+            let open = at + m.end() - 1;
+            let first = forward_until(&mask, open + 1, |rest| rest.starts_with(','));
+            let handler = mask[open + 1..first.min(closing(&mask, open))].trim();
+            !(handler.starts_with('|')
+                || handler.starts_with("move")
+                || handler.trim_start_matches('&').ends_with("redacted"))
+        } else {
+            false
+        };
+        if leak {
+            found.push(format!(
+                "a reqwest error keeps its URL: {}",
+                line_of(&code, call.start())
+            ));
+        }
+    }
+    for (name, source, scope) in error_bindings(&mask) {
+        let Some(Source::Call(call)) = &source else {
+            continue;
+        };
+        if name == "_" || !is_reqwest_error_call(call, reqwest_fns) {
+            continue;
+        }
+        for (_, open) in macro_prints(&code, &mask, scope.clone(), &name) {
+            found.push(format!(
+                "`{name}` from `{}` printed with its URL: {}",
+                call.name,
+                line_of(&code, open)
+            ));
+        }
+        for m in cached_regex(format!(r"\b{name}\b")).find_iter(&mask[scope.clone()]) {
+            let start = scope.start + m.start();
+            let before = mask[..start].trim_end();
+            if before.ends_with('.') || before.ends_with("::") || before.ends_with('\'') {
+                continue;
+            }
+            let after = mask[scope.start + m.end()..].trim_start();
+            if let Some(method) = cached_regex(r"^\.\s*(\w+)").captures(after) {
+                if !matches!(&method[1], "to_string" | "into") {
+                    continue;
+                }
+            } else if before.ends_with('&') {
+                continue;
+            } else if let Some(open) = before.trim_end_matches('&').trim_end().strip_suffix('(') {
+                let callee = cached_regex(r"[\w:]+$")
+                    .find(open.trim_end())
+                    .map_or("", |c| c.as_str());
+                if URL_DROPPING_WRAPS
+                    .iter()
+                    .any(|wrap| callee == *wrap || callee.ends_with(&format!("::{wrap}")))
+                    || (callee == "Err" && keeps_reqwest_type)
+                {
+                    continue;
+                }
+            }
+            found.push(format!(
+                "`{name}` from `{}` used with its URL: {}",
+                call.name,
+                line_of(&code, start)
+            ));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The name and return type of the function `mask` opens with: the text
+/// after `->` that follows the parameter list, up to `where` or the body.
+/// A bound in the generics or the `where` clause (`F: Fn() -> reqwest::Result<T>`)
+/// is no return type.
+fn signature(mask: &str) -> Option<(&str, &str)> {
+    let head = cached_regex(r"\bfn\s+(\w+)\s*").captures(mask)?;
+    let name = head.get(1)?.as_str();
+    let bytes = mask.as_bytes();
+    let mut at = head.get(0)?.end();
+    if bytes.get(at) == Some(&b'<') {
+        let mut depth = 0i32;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'-' if bytes.get(at + 1) == Some(&b'>') => at += 1,
+                b'<' => depth += 1,
+                b'>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    let open = at + mask.get(at..)?.find('(')?;
+    let after = mask.get(closing(mask, open) + 1..)?.trim_start();
+    let ret = after.strip_prefix("->")?;
+    let end = cached_regex(r"\bwhere\b|\{")
+        .find(ret)
+        .map_or(ret.len(), |m| m.start());
+    Some((name, ret[..end].trim()))
+}
+
+/// The return type written on the innermost closure around `at` whose
+/// block opens with `|…| -> T {`, or `None` when no closure around it
+/// names one: a `?` in such a closure hands the error to the closure's
+/// caller, and an unnamed one is read as the function's.
+fn closure_return(mask: &str, at: usize) -> Option<&str> {
+    let bytes = mask.as_bytes();
+    let mut depth = 0i32;
+    for open in (0..at).rev() {
+        match bytes[open] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' => depth -= 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                if let Some(c) = cached_regex(r"\|[^|]*\|\s*->\s*([^{|]+)$").captures(&mask[..open])
+                {
+                    return c.get(1).map(|m| m.as_str().trim());
+                }
+                if cached_regex(r"\bfn\s+\w+[^{]*$").is_match(&mask[..open]) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Every free workspace function (no `self`) a production signature shows returning a
+/// reqwest error (`reqwest::Error`, `reqwest::Result`).
+fn reqwest_returning_functions() -> HashSet<String> {
+    let mut names = HashSet::new();
+    for source in production_corpus() {
+        for body in &source.bodies {
+            let mask = masked(body);
+            if let Some((name, ret)) = signature(&mask) {
+                // A method's name says nothing at a call site: `build` is the
+                // policy builder's and every other builder's.
+                let method = cached_regex(r"^[^(]*\(\s*(?:&\s*)?(?:mut\s+)?self\b").is_match(&mask);
+                if !method && cached_regex(r"\breqwest::(?:Error|Result)\b").is_match(ret) {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Every reqwest error a production body prints or wraps leaves its URL
+/// out first, through `anodizer_core::http::redacted` or the `HttpError` /
+/// `Retriable` constructors: reqwest prints the URL with the error, and a
+/// webhook URL or a bot token sits in the path.
+#[test]
+fn every_reqwest_error_leaves_its_url_out() {
+    let reqwest_fns = reqwest_returning_functions();
+    let mut found = Vec::new();
+    let mut read = 0;
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        let path = path.split_once("crates/").map_or(path.as_str(), |(_, p)| p);
+        for body in &source.bodies {
+            if cached_regex(r"\.\s*send\s*\(\s*\)").is_match(body) {
+                read += 1;
+            }
+            for leak in reqwest_url_leaks(body, &reqwest_fns) {
+                found.push(format!("crates/{path}: {leak}"));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(
+        found.is_empty(),
+        "a reqwest error prints the request URL, and a webhook URL or a bot token sits in its \
+         path; wrap it with `anodizer_core::http::redacted(e)` (or `HttpError::from_response`) \
+         before it is printed or turned into an anyhow error: {found:#?}"
+    );
+    assert!(read > 50, "the scan read {read} bodies that send a request");
 }
 
 /// Every production message that prints an anyhow error prints it with
@@ -677,6 +1108,9 @@ fn every_anyhow_error_is_printed_with_its_chain() {
             for print in anyhow_prints(body, &is_anyhow) {
                 found.push(format!("crates/{path}: {print}"));
             }
+        }
+        for print in display_field_prints(&source.text, &anyhow_fields(&source.text)) {
+            found.push(format!("crates/{path}: {print}"));
         }
     }
     found.sort();
@@ -789,4 +1223,207 @@ fn the_callee_rule_tells_a_workspace_call_from_a_dependency_call() {
     ] {
         assert!(anyhow_prints(&print(call), &is_anyhow).is_empty(), "{call}");
     }
+}
+
+#[test]
+fn the_send_classifier_and_a_closure_read_every_receiver_shape() {
+    let workspace = Workspace {
+        anyhow: ["send"].iter().map(|n| n.to_string()).collect(),
+        types: HashSet::new(),
+        external: ["std", "tokio", "crossbeam_channel"]
+            .iter()
+            .map(|n| n.to_string())
+            .collect(),
+    };
+    let is_anyhow = |call: &Call| reaches_anyhow(call, &workspace);
+    let warn = "        log.warn(&format!(\"bad: {e}\"));";
+    for code in [
+        format!(
+            "fn f() {{\n    let a = announcers.get(i).unwrap();\n    if let Err(e) = a.send(ctx) {{\n{warn}\n    }}\n}}"
+        ),
+        "fn f() {\n    let r = (|| -> anyhow::Result<C> {\n        let h = x()?;\n        Ok(build(h)?)\n    })();\n    match r {\n        Err(e) => log.warn(&format!(\"({e})\")),\n        Ok(_) => {}\n    }\n}"
+            .to_string(),
+        format!(
+            "fn f() {{\n    let client = (move || -> anyhow::Result<C> {{\n        let h = x()?;\n        Ok(build(h)?)\n    }})();\n    let client = match client {{\n        Ok(c) => c,\n        Err(e) => {{\n{warn}\n            return;\n        }}\n    }};\n}}"
+        ),
+    ] {
+        assert_eq!(anyhow_prints(&code, &is_anyhow).len(), 1, "{code}");
+    }
+    for code in [
+        format!("fn f(tx: Sender<u8>) {{\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"),
+        format!(
+            "fn f(tx: &mpsc::Sender<u8>) {{\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx) = std::sync::mpsc::sync_channel(1);\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx): (Sender<u8>, Receiver<u8>) = mpsc::channel();\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx) = crossbeam_channel::unbounded();\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx) = crossbeam_channel::bounded::<u8>(4);\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let (tx, rx) = std::sync::mpsc::channel();\n    if let Err(e) = tx.send(1) {{\n{warn}\n    }}\n}}"
+        ),
+        format!("fn f(&self) {{\n    if let Err(e) = self.req.send(body) {{\n{warn}\n    }}\n}}"),
+        format!(
+            "fn f() {{\n    let mut req = client.get(url);\n    req = req.header(k, v);\n    if let Err(e) = req.send() {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let transport = builder.timeout(t).build();\n    if let Err(e) = transport.send(&email) {{\n{warn}\n    }}\n}}"
+        ),
+        format!(
+            "fn f() {{\n    let r = (|| -> std::io::Result<C> {{\n        Ok(build()?)\n    }})();\n    if let Err(e) = r {{\n{warn}\n    }}\n}}"
+        ),
+    ] {
+        assert!(anyhow_prints(&code, &is_anyhow).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_tracing_field_prints_an_anyhow_error_with_its_chain_only_through_alternate_display() {
+    let is_anyhow = |call: &Call| call.name == "resolve";
+    let event = |field: &str| {
+        format!(
+            "fn f() {{\n    if let Err(e) = resolve(x) {{\n        tracing::warn!({field}, \"lookup failed\");\n    }}\n}}"
+        )
+    };
+    for field in ["error = %e", "%e", "err.detail = % e"] {
+        assert_eq!(anyhow_prints(&event(field), &is_anyhow).len(), 1, "{field}");
+    }
+    for field in ["error = ?e", "?e", "error = %format_args!(\"{e:#}\")"] {
+        assert!(
+            anyhow_prints(&event(field), &is_anyhow).is_empty(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn an_anyhow_field_is_printed_with_its_chain_in_a_display_impl() {
+    let text = "pub enum FindPrError {\n    Network { url: String, source: anyhow::Error },\n}\n";
+    let fields = anyhow_fields(text);
+    assert_eq!(fields, HashSet::from(["source".to_string()]));
+    let imported = "use anyhow::{Context, Error};\nstruct W {\n    pub cause: Error,\n}\n";
+    assert_eq!(
+        anyhow_fields(imported),
+        HashSet::from(["cause".to_string()])
+    );
+    let display = |spec: &str| {
+        format!(
+            "impl fmt::Display for FindPrError {{\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{\n        match self {{\n            Self::Network {{ url, source }} => write!(f, \"querying {{}}: {spec}\", url, source),\n        }}\n    }}\n}}"
+        )
+    };
+    assert_eq!(display_field_prints(&display("{}"), &fields).len(), 1);
+    assert_eq!(display_field_prints(&display("{:?}"), &fields).len(), 1);
+    assert!(display_field_prints(&display("{:#}"), &fields).is_empty());
+    let own = "impl Display for W {\n    fn fmt(&self, f: &mut Formatter) -> fmt::Result {\n        write!(f, \"{}\", self.source)\n    }\n}";
+    assert_eq!(display_field_prints(own, &fields).len(), 1);
+    let elsewhere = "fn show(source: &str) {\n    println!(\"{}\", source);\n}";
+    assert!(display_field_prints(elsewhere, &fields).is_empty());
+}
+
+#[test]
+fn a_glob_import_of_the_parent_module_carries_its_anyhow_result() {
+    let body = |name: &str| vec![format!("fn {name}() -> Result<u8> {{\n    Ok(1)\n}}")];
+    let parent = "use anyhow::Result;\nmod child;\n";
+    let child_bodies = body("derive");
+    let plain_bodies = body("plain");
+    let nested_bodies = body("deep");
+    let no_bodies: Vec<String> = Vec::new();
+    let sources: Vec<(String, &str, &[String])> = vec![
+        (
+            "crates/x/src/poll/mod.rs".to_string(),
+            parent,
+            no_bodies.as_slice(),
+        ),
+        (
+            "crates/x/src/poll/child.rs".to_string(),
+            "use super::*;\nfn derive() -> Result<u8> { Ok(1) }\n",
+            child_bodies.as_slice(),
+        ),
+        (
+            "crates/x/src/poll/plain.rs".to_string(),
+            "use std::io::Result;\nfn plain() -> Result<u8> { Ok(1) }\n",
+            plain_bodies.as_slice(),
+        ),
+        (
+            "crates/x/src/poll/child/deep.rs".to_string(),
+            "use super::*;\nfn deep() -> Result<u8> { Ok(1) }\n",
+            nested_bodies.as_slice(),
+        ),
+    ];
+    let names = anyhow_returning_functions_in(&sources);
+    assert!(names.contains("derive"), "{names:?}");
+    assert!(!names.contains("plain"), "{names:?}");
+    assert!(!names.contains("deep"), "one level only: {names:?}");
+    assert_eq!(
+        parent_module_files("crates/x/src/poll/child.rs"),
+        ["crates/x/src/poll/mod.rs", "crates/x/src/poll.rs"]
+    );
+    assert_eq!(
+        parent_module_files("crates/x/src/poll.rs"),
+        ["crates/x/src/lib.rs", "crates/x/src/main.rs"]
+    );
+}
+
+#[test]
+fn a_reqwest_error_that_reaches_a_message_with_its_url_is_reported_in_every_spelling() {
+    let fns: HashSet<String> = HashSet::from(["fetch_raw".to_string()]);
+    for code in [
+        "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send()?;\n}",
+        "async fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().await?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().context(\"get\")?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().with_context(|| format!(\"get {u}\"))?;\n}",
+        "async fn f() -> anyhow::Result<()> {\n    let v: V = resp.json().await.context(\"parse\")?;\n}",
+        "fn f() {\n    let t = resp.text().expect(\"body\");\n}",
+        "fn f() -> anyhow::Result<()> {\n    let t = resp.text().map_err(anyhow::Error::new)?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let t = client.get(u).send().map(|_| ()).context(\"probe\")?;\n}",
+        "fn f() {\n    match client.get(u).send() {\n        Err(e) => log.warn(&format!(\"failed: {e:#}\")),\n        Ok(_) => {}\n    }\n}",
+        "fn f() {\n    let body = resp.text().unwrap_or_else(|e| format!(\"<read failed: {e}>\"));\n}",
+        "fn f() {\n    if let Err(e) = client.get(u).send() {\n        let m = e.to_string();\n    }\n}",
+        "fn f() -> anyhow::Result<()> {\n    client.get(u).send().map_err(|e| anyhow::Error::new(e))?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    client.get(u).send().map_err(|e| Wrapped { source: e.into() })?;\n}",
+        "fn f() {\n    match fetch_raw(u) {\n        Err(e) => log.warn(&format!(\"{e:#}\")),\n        Ok(_) => {}\n    }\n}",
+        "fn f() -> anyhow::Result<()> {\n    let send = |_a: u32| {\n        let r = client.get(u).send()?;\n        Ok(r)\n    };\n}",
+        "fn f() {\n    let r = client.get(u).send().unwrap();\n}",
+    ] {
+        assert_eq!(reqwest_url_leaks(code, &fns).len(), 1, "{code}");
+    }
+    for code in [
+        "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().map_err(anodizer_core::http::redacted)?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().map_err(crate::http::redacted).context(\"get\")?;\n}",
+        "fn f() -> reqwest::Result<R> {\n    let r = client.get(u).send()?;\n    Ok(r)\n}",
+        "fn f() -> Result<R, reqwest::Error> {\n    match client.get(u).send() {\n        Err(e) => Err(e),\n        Ok(r) => Ok(r),\n    }\n}",
+        "fn f() {\n    match client.get(u).send() {\n        Err(e) => log.warn(&format!(\"failed: {:#}\", redacted(e))),\n        Ok(_) => {}\n    }\n}",
+        "fn f() {\n    match client.get(u).send() {\n        Err(e) => Err(HttpError::from_response(e, None)),\n        Ok(_) => {}\n    }\n}",
+        "fn f() {\n    if let Err(e) = client.get(u).send() {\n        let again = e.is_timeout() || is_retriable(&e);\n    }\n}",
+        "fn f() {\n    let body = resp.text().unwrap_or_else(|e| format!(\"<read failed: {:#}>\", redacted(e)));\n}",
+        "fn f() -> anyhow::Result<()> {\n    let send = |_a: u32| -> Result<Response, reqwest::Error> {\n        let r = client.get(u).send()?;\n        Ok(r)\n    };\n}",
+        "fn f() -> anyhow::Result<()> {\n    tx.send(1)?;\n    let c = builder.build()?;\n}",
+        "fn f() {\n    if let Err(e) = tx.send(v) {\n        log.warn(&format!(\"{e}\"));\n    }\n}",
+    ] {
+        assert!(
+            reqwest_url_leaks(code, &fns).is_empty(),
+            "{code}: {:?}",
+            reqwest_url_leaks(code, &fns)
+        );
+    }
+    assert_eq!(
+        signature(&masked(
+            "pub fn run<F: Fn() -> reqwest::Result<u8>>(f: F) -> anyhow::Result<u8> where F: Send {"
+        )),
+        Some(("run", "anyhow::Result<u8>"))
+    );
+    assert_eq!(
+        signature(&masked("fn get(u: &str) -> Result<R, reqwest::Error> {")),
+        Some(("get", "Result<R, reqwest::Error>"))
+    );
 }

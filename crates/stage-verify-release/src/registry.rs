@@ -202,7 +202,7 @@ fn manifest_digest_with(
     // What the registry itself called the document it served, kept from the
     // attempt that answered.
     let named_digest: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
-    let send = |_attempt: u32| {
+    let send = |_attempt: u32| -> Result<reqwest::blocking::Response, reqwest::Error> {
         let ask = || {
             client
                 .get(&url)

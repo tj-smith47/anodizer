@@ -93,11 +93,13 @@ fn post_for_json(
     let resp = req
         .json(body)
         .send()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("{label}: POST {url}"))?;
 
     let status = resp.status();
     let text = resp
         .text()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("{label}: read response body ({status})"))?;
 
     if !status.is_success() {
@@ -179,11 +181,15 @@ fn resolve_raw_prompt(cfg: &ChangelogAiConfig, env: &dyn EnvSource) -> Result<St
 
                 let resp = req
                     .send()
+                    .map_err(anodizer_core::http::redacted)
                     .with_context(|| format!("changelog.ai: GET prompt from {url}"))?;
                 let status = resp.status();
-                let text = resp
-                    .text()
-                    .unwrap_or_else(|e| format!("<body decode error: {e}>"));
+                let text = resp.text().unwrap_or_else(|e| {
+                    format!(
+                        "<body decode error: {:#}>",
+                        anodizer_core::http::redacted(e)
+                    )
+                });
                 if !status.is_success() {
                     bail!("changelog.ai: prompt URL {url} returned {status}: {text}");
                 }

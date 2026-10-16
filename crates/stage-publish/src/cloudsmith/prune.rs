@@ -42,7 +42,7 @@ pub(crate) fn prune_cloudsmith_versions(
         Ok(e) => e,
         Err(err) => {
             log.warn(&format!(
-                "cloudsmith keep_versions: could not list versions of '{}' in {}/{} ({}); \
+                "cloudsmith keep_versions: could not list versions of '{}' in {}/{} ({:#}); \
                  NOTHING was pruned — older versions may still consume storage",
                 package_name, organization, repository, err
             ));
@@ -93,7 +93,7 @@ pub(crate) fn prune_cloudsmith_versions(
                     failed += 1;
                     failed_slugs.push(slug.clone());
                     log.warn(&format!(
-                        "cloudsmith keep_versions: failed to delete '{}' (slug {}): {}",
+                        "cloudsmith keep_versions: failed to delete '{}' (slug {}): {:#}",
                         package_name, slug, err
                     ));
                 }

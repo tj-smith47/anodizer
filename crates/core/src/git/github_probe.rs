@@ -346,8 +346,9 @@ pub fn repo_probe(
                 }
             }
             Err(e) => {
-                let msg = format!("network failure: {e:#}");
-                if is_retriable(&e) {
+                let retriable = is_retriable(&e);
+                let msg = format!("network failure: {:#}", crate::http::redacted(e));
+                if retriable {
                     Err(ControlFlow::Continue(RepoProbe::Inconclusive(msg)))
                 } else {
                     Err(ControlFlow::Break(RepoProbe::Inconclusive(msg)))

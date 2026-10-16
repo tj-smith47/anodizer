@@ -421,7 +421,7 @@ pub fn evaluate_against_environment(
             .get(&target)
             .send()
             .map(|_| ())
-            .map_err(|e| format!("{e:#}"))
+            .map_err(|e| format!("{:#}", anodizer_core::http::redacted(e)))
     };
     let docker = || anodizer_core::tool_detect::tool_runs_with_args("docker", &["info"]);
     env_preflight::evaluate(

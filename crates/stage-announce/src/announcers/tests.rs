@@ -2245,3 +2245,89 @@ fn webhook_endpoint_url_and_headers_are_rendered_as_credentials() {
     assert!(!errors[0].contains("hunter2"), "{errors:?}");
     assert!(requests.is_empty());
 }
+
+/// A webhook URL carries its secret in the path. A send that cannot connect
+/// fails with reqwest's error, whose text names the request URL, so the
+/// error each channel reports names the cause and leaves the URL out.
+#[test]
+fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
+    let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+    let secret = "S3CRETWEBHOOKTOKEN";
+    let url = format!("http://{addr}/api/webhooks/123/{secret}");
+    let on = || Some(StringOrBool::Bool(true));
+    let channels: Vec<(&str, &dyn Announcer, AnnounceConfig)> = vec![
+        (
+            "discord",
+            &DiscordAnnouncer,
+            AnnounceConfig {
+                discord: Some(DiscordAnnounce {
+                    enabled: on(),
+                    webhook_url: Some(url.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        (
+            "slack",
+            &SlackAnnouncer,
+            AnnounceConfig {
+                slack: Some(SlackAnnounce {
+                    enabled: on(),
+                    webhook_url: Some(url.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        (
+            "mattermost",
+            &MattermostAnnouncer,
+            AnnounceConfig {
+                mattermost: Some(MattermostAnnounce {
+                    enabled: on(),
+                    webhook_url: Some(url.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        (
+            "teams",
+            &TeamsAnnouncer,
+            AnnounceConfig {
+                teams: Some(TeamsAnnounce {
+                    enabled: on(),
+                    webhook_url: Some(url.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        (
+            "webhook",
+            &WebhookAnnouncer,
+            AnnounceConfig {
+                webhook: Some(WebhookConfig {
+                    enabled: on(),
+                    endpoint_url: Some(url.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (name, announcer, announce) in channels {
+        let mut ctx = live_ctx(announce.clone(), &[]);
+        let logger = ctx.logger("announce");
+        let err = send_drained(announcer, &mut ctx, &announce, &no_retry(), &logger)
+            .expect_err("nothing listens on the refusing address");
+        let printed = format!("{err:#}");
+        assert!(!printed.contains(secret), "{name}: {printed}");
+        assert!(!printed.contains("/api/webhooks/"), "{name}: {printed}");
+        assert!(
+            printed.contains("error sending request"),
+            "{name}: {printed}"
+        );
+    }
+}

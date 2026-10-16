@@ -286,8 +286,9 @@ pub(crate) fn probe_package_existence(
         }
         Err(e) => {
             log.warn(&format!(
-                "npm: existence probe for '{}' failed ({}); treating existence as unknown",
-                name, e
+                "npm: existence probe for '{}' failed ({:#}); treating existence as unknown",
+                name,
+                anodizer_core::http::redacted(e)
             ));
             PackageExistence::Unknown
         }
@@ -322,8 +323,9 @@ pub(crate) fn probe_dist_tag_latest(
         Ok(r) => r,
         Err(e) => {
             log.warn(&format!(
-                "npm: latest-tag probe for '{}' failed ({}); leaving the configured tag unguarded",
-                name, e
+                "npm: latest-tag probe for '{}' failed ({:#}); leaving the configured tag unguarded",
+                name,
+                anodizer_core::http::redacted(e)
             ));
             return None;
         }
@@ -337,8 +339,9 @@ pub(crate) fn probe_dist_tag_latest(
         Ok(v) => v,
         Err(e) => {
             log.warn(&format!(
-                "npm: could not decode metadata for '{}' ({}); leaving the configured tag unguarded",
-                name, e
+                "npm: could not decode metadata for '{}' ({:#}); leaving the configured tag unguarded",
+                name,
+                anodizer_core::http::redacted(e)
             ));
             return None;
         }

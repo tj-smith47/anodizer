@@ -680,8 +680,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
                 Err(e) => {
                     failed += 1;
                     log.warn(&format!(
-                        "DELETE {} transport error: {} (manual cleanup may be required)",
-                        url, e
+                        "DELETE {} transport error: {:#} (manual cleanup may be required)",
+                        url,
+                        anodizer_core::http::redacted(e)
                     ));
                 }
             }
@@ -765,7 +766,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
                     acc = merge(
                         acc,
                         PreflightCheck::Warning(format!(
-                            "uploads: entry '{name}' HTTP client build failed in preflight ({e})"
+                            "uploads: entry '{name}' HTTP client build failed in preflight ({e:#})"
                         )),
                     );
                     continue;

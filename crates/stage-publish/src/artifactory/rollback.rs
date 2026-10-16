@@ -172,8 +172,9 @@ pub(crate) fn parallel_delete(
                             let mut c = crate::util::lock_recover(counts, &log, "artifactory");
                             c.2 += 1;
                             log.warn(&format!(
-                                "DELETE {} transport error: {} (manual cleanup may be required)",
-                                url, e
+                                "DELETE {} transport error: {:#} (manual cleanup may be required)",
+                                url,
+                                anodizer_core::http::redacted(e)
                             ));
                         }
                     }

@@ -253,12 +253,12 @@ impl<'a> IruApi<'a> {
                     .bearer_auth(&self.token)
                     .form(form)
                     .send()
-                    .map_err(|e| ControlFlow::Break(anyhow::Error::new(e)))?;
+                    .map_err(|e| ControlFlow::Break(anodizer_core::http::redacted(e)))?;
                 let status = resp.status();
                 if saved(status) {
                     let text = resp
                         .text()
-                        .map_err(|e| ControlFlow::Break(anyhow::Error::new(e)))?;
+                        .map_err(|e| ControlFlow::Break(anodizer_core::http::redacted(e)))?;
                     return Ok(text);
                 }
                 Err(status_error(resp, |code| matches!(code, 503 | 429)))

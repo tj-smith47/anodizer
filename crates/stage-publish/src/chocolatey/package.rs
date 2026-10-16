@@ -434,8 +434,8 @@ fn push_nupkg_with(
                     // historical 3-attempt loop's behavior. The surrounding
                     // retry_sync helper doesn't invoke is_retriable, so the
                     // classification is owned here.
-                    let wrapped =
-                        anyhow::Error::new(e).context(format!("chocolatey: push to {}", push_url));
+                    let wrapped = anodizer_core::http::redacted(e)
+                        .context(format!("chocolatey: push to {}", push_url));
                     return Err(ControlFlow::Continue(wrapped));
                 }
             };

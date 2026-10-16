@@ -90,6 +90,7 @@ pub(crate) async fn gitlab_create_release(
             let existing: serde_json::Value = get_resp
                 .json()
                 .await
+                .map_err(anodizer_core::http::redacted)
                 .context("gitlab: parse existing release JSON")?;
             let existing_body = existing["description"].as_str();
             let final_body = compose_body_for_mode(release_mode, existing_body, body);

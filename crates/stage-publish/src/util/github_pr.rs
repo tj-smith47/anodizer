@@ -129,7 +129,7 @@ impl std::fmt::Display for FindPrError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Network { url, source } => {
-                write!(f, "github_pr: network error querying {}: {}", url, source)
+                write!(f, "github_pr: network error querying {}: {:#}", url, source)
             }
             Self::Auth401 { url, token_hint } => write!(
                 f,
@@ -322,7 +322,7 @@ pub(crate) fn find_open_prs_for_head_with_env<E: EnvSource + ?Sized>(
         }
         let resp = req.send().map_err(|e| FindPrError::Network {
             url: url.clone(),
-            source: anyhow::Error::new(e),
+            source: anodizer_core::http::redacted(e),
         })?;
         let status = resp.status();
         // Capture the Link header and the rate-limit header verdict BEFORE
@@ -347,7 +347,7 @@ pub(crate) fn find_open_prs_for_head_with_env<E: EnvSource + ?Sized>(
         }
         let body: serde_json::Value = resp.json().map_err(|e| FindPrError::Network {
             url: url.clone(),
-            source: anyhow::Error::new(e),
+            source: anodizer_core::http::redacted(e),
         })?;
         if let Some(arr) = body.as_array() {
             out.extend(arr.iter().filter_map(|pr| {
@@ -453,7 +453,9 @@ pub(crate) fn close_pr_via_api_with_env<E: EnvSource + ?Sized>(
             let body = anodizer_core::http::body_of_blocking(r);
             classify_close_status(status, &body)
         }
-        Err(e) => CloseOutcome::Failed(format!("transport: {}", e)),
+        Err(e) => {
+            CloseOutcome::Failed(format!("transport: {:#}", anodizer_core::http::redacted(e)))
+        }
     }
 }
 

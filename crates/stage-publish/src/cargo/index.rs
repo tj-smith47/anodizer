@@ -241,8 +241,9 @@ pub(crate) fn poll_crates_io_index_at(
             }
             Err(e) => {
                 log.debug(&format!(
-                    "HTTP error polling index for {}: {}",
-                    crate_name, e
+                    "HTTP error polling index for {}: {:#}",
+                    crate_name,
+                    anodizer_core::http::redacted(e)
                 ));
             }
         }
@@ -279,6 +280,7 @@ pub(crate) fn probe_dep_on_index(
     let resp = client
         .get(url)
         .send()
+        .map_err(anodizer_core::http::redacted)
         .with_context(|| format!("publish: wait_for_workspace_deps GET {url}"))?;
     if !resp.status().is_success() {
         return Ok(false);
