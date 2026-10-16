@@ -28,23 +28,24 @@ pub(super) fn validate_discord_color(rendered: &str) -> Result<Option<u32>> {
 }
 
 /// Validate a rendered webhook `endpoint_url`: parseable, http/https scheme,
-/// and a present host. The URL is printed through
-/// [`display_url`](anodizer_core::http::display_url), so a userinfo, a query
-/// value or a fragment holding a token never reaches the error chain.
+/// and a present host. The endpoint is a credential whose secret can sit in
+/// the path, so an error names only its origin
+/// ([`display_secret_url`](anodizer_core::http::display_secret_url)), and a
+/// value that does not parse is not printed at all.
 pub(super) fn validate_webhook_endpoint_url(url: &str) -> Result<()> {
-    let safe_url = anodizer_core::http::display_url(url);
     let parsed = reqwest::Url::parse(url).map_err(|e| {
-        anyhow::anyhow!("announce.webhook: endpoint_url {safe_url:?} is not a valid URL: {e}")
+        anyhow::anyhow!("announce.webhook: endpoint_url is not a valid URL (value redacted): {e}")
     })?;
+    let shown = anodizer_core::http::display_secret_url(url);
     if !matches!(parsed.scheme(), "http" | "https") {
         anyhow::bail!(
-            "announce.webhook: endpoint_url {safe_url:?} must use http or https \
+            "announce.webhook: endpoint_url {shown} must use http or https \
                  (got scheme {:?})",
             parsed.scheme()
         );
     }
     if parsed.host().is_none() {
-        anyhow::bail!("announce.webhook: endpoint_url {safe_url:?} must include a host");
+        anyhow::bail!("announce.webhook: endpoint_url {shown} must include a host");
     }
     Ok(())
 }

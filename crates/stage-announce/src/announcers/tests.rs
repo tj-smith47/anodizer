@@ -147,18 +147,33 @@ fn webhook_endpoint_url_redacts_credentials_in_error() {
     assert!(!err.contains("hunter2"), "password leaked: {err}");
 }
 
-/// A mistyped endpoint is printed with its query values and fragment
-/// masked, so a token passed as `?token=` stays out of the error.
+/// A webhook URL carries its secret in the path, so a mistyped endpoint is
+/// named by its origin, and one that does not parse is not printed at all.
 #[test]
-fn webhook_endpoint_url_masks_the_query_in_error() {
-    let err = validate_webhook_endpoint_url("ftp://hooks.example.com/in/abc?token=hunter2#hunter3")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("\"ftp://hooks.example.com/in/abc?token=<redacted>#<redacted>\""),
-        "{err}"
-    );
-    assert!(!err.contains("hunter"), "{err}");
+fn a_mistyped_webhook_endpoint_prints_no_part_but_its_origin() {
+    for (url, expected) in [
+        (
+            "hooks.slack.com/services/T0/B0/SECRET",
+            "announce.webhook: endpoint_url is not a valid URL (value redacted): relative URL without a base",
+        ),
+        (
+            "discord.com/api/webhooks/123/SECRET",
+            "announce.webhook: endpoint_url is not a valid URL (value redacted): relative URL without a base",
+        ),
+        (
+            "https://ci:SE/CRET@hooks.example/services/SECRET",
+            "announce.webhook: endpoint_url is not a valid URL (value redacted): invalid port number",
+        ),
+        (
+            "ftp://hooks.example/services/SECRET?token=SECRET#SECRET",
+            "announce.webhook: endpoint_url ftp://hooks.example must use http or https (got scheme \"ftp\")",
+        ),
+    ] {
+        let err = format!("{:#}", validate_webhook_endpoint_url(url).unwrap_err());
+        assert_eq!(err, expected, "{url}");
+        assert!(!err.contains("SECRET") && !err.contains("CRET"), "{err}");
+        assert!(!err.contains("/services") && !err.contains("/api"), "{err}");
+    }
 }
 
 #[test]
@@ -2260,24 +2275,18 @@ fn webhook_endpoint_url_and_headers_are_rendered_as_credentials() {
     assert!(requests.is_empty());
 }
 
-/// A webhook URL carries its secret in the path. A send that cannot connect
-/// fails with reqwest's error, whose text names the request URL, so the
-/// error each channel reports names the cause and the host and leaves the
-/// path out.
-#[test]
-fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
-    let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
-    let secret = "S3CRETWEBHOOKTOKEN";
-    let url = format!("http://{addr}/api/webhooks/123/{secret}");
+/// Every channel whose credential is a webhook URL, each configured with
+/// `url`.
+fn webhook_url_channels(url: &str) -> Vec<(&'static str, &'static dyn Announcer, AnnounceConfig)> {
     let on = || Some(StringOrBool::Bool(true));
-    let channels: Vec<(&str, &dyn Announcer, AnnounceConfig)> = vec![
+    vec![
         (
             "discord",
             &DiscordAnnouncer,
             AnnounceConfig {
                 discord: Some(DiscordAnnounce {
                     enabled: on(),
-                    webhook_url: Some(url.clone()),
+                    webhook_url: Some(url.to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -2289,7 +2298,7 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
             AnnounceConfig {
                 slack: Some(SlackAnnounce {
                     enabled: on(),
-                    webhook_url: Some(url.clone()),
+                    webhook_url: Some(url.to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -2301,7 +2310,7 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
             AnnounceConfig {
                 mattermost: Some(MattermostAnnounce {
                     enabled: on(),
-                    webhook_url: Some(url.clone()),
+                    webhook_url: Some(url.to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -2313,7 +2322,7 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
             AnnounceConfig {
                 teams: Some(TeamsAnnounce {
                     enabled: on(),
-                    webhook_url: Some(url.clone()),
+                    webhook_url: Some(url.to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -2325,13 +2334,25 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
             AnnounceConfig {
                 webhook: Some(WebhookConfig {
                     enabled: on(),
-                    endpoint_url: Some(url.clone()),
+                    endpoint_url: Some(url.to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
         ),
-    ];
+    ]
+}
+
+/// A webhook URL carries its secret in the path. A send that cannot connect
+/// fails with reqwest's error, whose text names the request URL, so the
+/// error each channel reports names the cause and the host and leaves the
+/// path out.
+#[test]
+fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
+    let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+    let secret = "S3CRETWEBHOOKTOKEN";
+    let url = format!("http://{addr}/api/webhooks/123/{secret}");
+    let channels = webhook_url_channels(&url);
     for (name, announcer, announce) in channels {
         let mut ctx = live_ctx(announce.clone(), &[]);
         let logger = ctx.logger("announce");
@@ -2344,5 +2365,30 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
             printed.contains(&format!("error sending request (http://{addr})")),
             "{name}: {printed}"
         );
+    }
+}
+
+/// A mistyped webhook URL, with no scheme, a scheme other than http or
+/// https, or a password the `url` crate cannot parse, fails on every
+/// channel with no part of its path in the error.
+#[test]
+fn a_mistyped_webhook_url_never_prints_its_secret_on_any_channel() {
+    for url in [
+        "hooks.example/services/T0/B0/SECRET",
+        "ftp://hooks.example/services/T0/B0/SECRET",
+        "https://ci:SE/CRET@hooks.example/services/T0/B0/SECRET",
+    ] {
+        for (name, announcer, announce) in webhook_url_channels(url) {
+            let mut ctx = live_ctx(announce.clone(), &[]);
+            let logger = ctx.logger("announce");
+            let err = send_drained(announcer, &mut ctx, &announce, &no_retry(), &logger)
+                .expect_err("a mistyped URL cannot be sent");
+            let printed = format!("{err:#}");
+            assert!(
+                !printed.contains("SECRET") && !printed.contains("CRET"),
+                "{name} {url}: {printed}"
+            );
+            assert!(!printed.contains("/services"), "{name} {url}: {printed}");
+        }
     }
 }

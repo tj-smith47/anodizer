@@ -75,10 +75,9 @@ pub fn resolve(
                         .with_context(|| format!("{kind}: render header value for '{k}'"))?;
                     if rendered_v.contains('\r') || rendered_v.contains('\n') {
                         anyhow::bail!(
-                            "{kind} from_url header '{}' rendered to a value containing \
-                             CR/LF (possible injection): {:?}",
-                            k,
-                            rendered_v
+                            "{kind} from_url header '{k}' rendered to a value containing \
+                             CR/LF (possible injection); the value is a credential and is \
+                             not printed"
                         );
                     }
                     rendered_headers.push((k.clone(), rendered_v));
@@ -292,6 +291,10 @@ mod tests {
         assert!(
             chain.contains("rendered to a value containing CR/LF"),
             "expected CR/LF value guard, got: {chain}"
+        );
+        assert!(
+            !chain.contains("X-Injected"),
+            "the value was printed: {chain}"
         );
     }
 

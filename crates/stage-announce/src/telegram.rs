@@ -413,6 +413,40 @@ mod tests {
         );
     }
 
+    /// A bot token holding a URL delimiter (`/`, `?`, `#`, a space) cuts
+    /// the request URL where the token was meant to continue; no part of
+    /// it reaches the error either way.
+    #[test]
+    #[serial_test::serial(announce_env)]
+    fn a_bot_token_holding_a_url_delimiter_never_reaches_the_error() {
+        let _g = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let _base = set_base(anodizer_core::test_helpers::refusing_addr::refusing_addr());
+        for token in [
+            "98765:SE/CRET",
+            "98765:SE?CRET",
+            "98765:SE#CRET",
+            "98765:SE CRET",
+        ] {
+            let err = format!(
+                "{:#}",
+                send_telegram(
+                    token,
+                    "-1",
+                    "hi",
+                    None,
+                    None,
+                    &ONE_SHOT,
+                    anodizer_core::test_helpers::test_logger()
+                )
+                .unwrap_err()
+            );
+            assert!(
+                !err.contains("CRET") && !err.contains("98765"),
+                "{token}: {err}"
+            );
+        }
+    }
+
     /// The bot token sits in the request path. A send that cannot connect
     /// names the cause in its error and leaves the URL, and with it the
     /// token, out of every line.

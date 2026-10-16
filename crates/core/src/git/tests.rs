@@ -4256,6 +4256,245 @@ mod secret_renders {
             .collect()
     }
 
+    /// The macros whose arguments reach a message: an error, a panic, a
+    /// line written to a stream or a tracing event. `format!` and
+    /// `format_args!` build a value, which is a print only once it reaches
+    /// one of these or a [`PRINT_METHODS`] call ([`secret_value`] reads
+    /// through it).
+    const PRINT_MACROS: &str = r"(?:^|[^\w!])(bail|anyhow|ensure|panic|println|eprintln|print|eprint|write|writeln|warn|info|debug|error|trace|unreachable|todo|unimplemented)!\s*\(";
+
+    /// The method calls whose argument reaches a message: the logger's
+    /// lines, an error's context and the error or panic text of an
+    /// adapter.
+    const PRINT_METHODS: &str = r"\.\s*(warn|status|verbose|error|info|debug|context|with_context|map_err|ok_or_else|ok_or|expect)\s*\(";
+
+    /// A value that is no text of the credential it is read from.
+    const NOT_TEXT: &str = r"\.(?:is_some|is_none|is_empty|is_ok|is_err|len)\(\)$";
+
+    /// Whether `value` (an expression's [`value_part`]) is the result of a
+    /// call that yields a credential: a secret renderer, or
+    /// `non_blank_token`, which hands back an env token trimmed.
+    fn yields_a_secret(value: &str) -> bool {
+        let names = SECRET_RENDERERS
+            .iter()
+            .map(|c| c.trim_end_matches('('))
+            .chain(["non_blank_token"])
+            .collect::<Vec<_>>()
+            .join("|");
+        cached_regex(format!(r"(?:^|[^\w])(?:{names})\s*\(")).is_match(value)
+    }
+
+    /// The expressions a format macro's argument list `args` prints: every
+    /// argument but the format string (and, for `write!` / `writeln!`, the
+    /// writer before it), with a `name =` and a tracing `%` / `?` taken
+    /// off, and each `{name}` the format string captures.
+    fn printed_expressions(args: &str) -> Vec<String> {
+        let items = top_level_items(args);
+        let literal = items.iter().position(|item| {
+            let t = item.trim();
+            t.starts_with('"') || t.starts_with("r\"") || t.starts_with("r#")
+        });
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if Some(i) == literal {
+                let captured = cached_regex(r"\{([a-z_][a-z0-9_]*)(?::[^}]*)?\}");
+                let text = item.replace("{{", "").replace("}}", "");
+                out.extend(captured.captures_iter(&text).map(|c| c[1].to_string()));
+                continue;
+            }
+            if literal.is_some_and(|at| i < at) && !item.contains('=') {
+                continue;
+            }
+            let expr = cached_regex(r"^\s*[a-z_][a-z0-9_.]*\s*=\s*([^=].*)$")
+                .captures(item)
+                .map_or(item.trim().to_string(), |c| c[1].trim().to_string());
+            out.push(expr.trim_start_matches(['%', '?']).trim().to_string());
+        }
+        out
+    }
+
+    /// Whether `expr`, read at offset `at` of the body `bindings` indexes,
+    /// is the text of a credential: a credential field read as a field
+    /// (`is_field`), the result of a call that [`yields_a_secret`], a
+    /// `format!` that prints one, a variable bound from any of those
+    /// (followed up to `hops` bindings back), or a parameter in `params`. A
+    /// value wrapped in `display_secret_url(…)` or any other call, and a
+    /// [`NOT_TEXT`] reading of one (`cfg.token.is_some()`), is not.
+    fn secret_value(
+        bindings: &Bindings<'_>,
+        at: usize,
+        expr: &str,
+        params: &BTreeSet<String>,
+        is_field: &dyn Fn(&str) -> bool,
+        hops: usize,
+    ) -> bool {
+        let mut root = expr.trim();
+        loop {
+            let before = root;
+            root = root
+                .trim_start_matches("&mut ")
+                .trim_start_matches(['&', '*'])
+                .trim_start();
+            if root == before {
+                break;
+            }
+        }
+        if let Some(rest) = cached_regex(r"^(?:std::|::std::)?(?:format|format_args)!\s*\(")
+            .find(root)
+            .map(|m| &root[m.end()..])
+        {
+            return printed_expressions(call_arguments(rest))
+                .iter()
+                .any(|e| secret_value(bindings, at, e, params, is_field, hops));
+        }
+        let value = value_part(root);
+        if yields_a_secret(&value) {
+            return true;
+        }
+        let value: String = value.split_whitespace().collect();
+        let path = cached_regex(
+            r"^([a-z_][a-z0-9_]*)(?:\.[a-z_][a-z0-9_]*(?:\(\))?|\.[0-9]+)*".to_string(),
+        );
+        let Some(found) = path.captures(&value) else {
+            return false;
+        };
+        let (whole, head) = (&found[0], &found[1]);
+        if value[whole.len()..].starts_with(['(', '!', ':'])
+            || cached_regex(NOT_TEXT).is_match(whole)
+        {
+            return false;
+        }
+        if is_field(whole) {
+            return true;
+        }
+        match bindings.bound(at, head) {
+            Some((start, bound)) => {
+                hops > 0 && secret_value(bindings, start, &bound, params, is_field, hops - 1)
+            }
+            None => params.contains(head),
+        }
+    }
+
+    /// Every function parameter some caller hands the text of a credential
+    /// ([`secret_value`]), keyed by the function's name, followed until
+    /// nothing new is found. A call is matched to its function by name, so
+    /// only a name one function in the workspace carries is followed; a
+    /// secret renderer, `non_blank_token` and `display_secret_url` take a
+    /// credential where it belongs and are not followed.
+    fn secret_parameters(
+        bodies: &[String],
+        names: &BTreeSet<&str>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let is_field = field_matcher(names);
+        let call = cached_regex(r"(?:^|[^\w!])([a-z_][a-z0-9_]*)\(");
+        let skipped: BTreeSet<&str> = SECRET_RENDERERS
+            .iter()
+            .map(|c| c.trim_end_matches('('))
+            .chain(["non_blank_token", "display_secret_url", "display_url"])
+            .collect();
+        let signatures: BTreeMap<&str, Vec<Vec<Option<String>>>> =
+            bodies.iter().fold(BTreeMap::new(), |mut map, body| {
+                if let Some(name) = function_name(body) {
+                    map.entry(name)
+                        .or_default()
+                        .push(signature_parameters(body));
+                }
+                map
+            });
+        let mut tainted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut indexes: Vec<Option<Bindings<'_>>> = bodies.iter().map(|_| None).collect();
+        loop {
+            let mut grew = false;
+            for (n, body) in bodies.iter().enumerate() {
+                let empty = BTreeSet::new();
+                let own = function_name(body)
+                    .and_then(|n| tainted.get(n))
+                    .unwrap_or(&empty)
+                    .clone();
+                if own.is_empty() && !is_field(body) && !yields_a_secret(body) {
+                    continue;
+                }
+                for cap in call.captures_iter(body) {
+                    let callee = cap.get(1).expect("callee");
+                    let name = callee.as_str();
+                    if skipped.contains(name) || body[..callee.start()].ends_with("fn ") {
+                        continue;
+                    }
+                    let Some(shapes) = signatures.get(name).filter(|s| s.len() == 1) else {
+                        continue;
+                    };
+                    let args = call_arguments(&body[callee.end() + 1..]);
+                    let bindings = indexes[n].get_or_insert_with(|| Bindings::new(body));
+                    for (i, arg) in top_level_items(args).into_iter().enumerate() {
+                        if !secret_value(bindings, callee.start(), arg, &own, &is_field, MAX_HOPS) {
+                            continue;
+                        }
+                        for shape in shapes {
+                            if let Some(Some(param)) = shape.get(i) {
+                                grew |= tainted
+                                    .entry(name.to_string())
+                                    .or_default()
+                                    .insert(param.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            if !grew {
+                return tainted;
+            }
+        }
+    }
+
+    /// Each place in `body` that prints the text of a credential
+    /// ([`secret_value`]): an argument of a [`PRINT_MACROS`] macro, of a
+    /// [`PRINT_METHODS`] call (a closure's body for a closure argument), or
+    /// of `display_url`, which keeps the path a webhook URL holds its
+    /// secret in. `params` are the parameters a caller hands one.
+    fn secret_prints(body: &str, names: &BTreeSet<&str>, params: &BTreeSet<String>) -> Vec<String> {
+        let is_field = field_matcher(names);
+        if params.is_empty() && !is_field(body) && !yields_a_secret(body) {
+            return Vec::new();
+        }
+        let bindings = Bindings::new(body);
+        let mut out = Vec::new();
+        let mut report = |at: usize, sink: &str, expr: &str| {
+            if secret_value(&bindings, at, expr, params, &is_field, MAX_HOPS) {
+                out.push(format!(
+                    "{sink}: {}",
+                    expr.split_whitespace().collect::<Vec<_>>().join(" ")
+                ));
+            }
+        };
+        for m in cached_regex(PRINT_MACROS).captures_iter(body) {
+            let open = m.get(0).expect("whole").end();
+            let name = &m[1];
+            for expr in printed_expressions(call_arguments(&body[open..])) {
+                report(open, &format!("{name}!"), &expr);
+            }
+        }
+        for m in cached_regex(PRINT_METHODS).captures_iter(body) {
+            let open = m.get(0).expect("whole").end();
+            let name = &m[1];
+            for item in top_level_items(call_arguments(&body[open..])) {
+                let expr = cached_regex(r"^\s*(?:move\s+)?\|[^|]*\|\s*")
+                    .find(item)
+                    .map_or(item, |c| &item[c.end()..]);
+                report(open, &format!(".{name}("), expr);
+            }
+        }
+        for (idx, _) in body.match_indices("display_url(") {
+            if !is_whole_call(body, idx, "display_url(") || body[..idx].ends_with("fn ") {
+                continue;
+            }
+            let args = call_arguments(&body[idx + "display_url(".len()..]);
+            report(idx, "display_url(", args);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The variables `args` reads, each with whether it is read as a
     /// projection (followed by a `.` or called: `raw.trim()`, `pair.0`,
     /// `pick()`). A macro (`m!`), the head of a path (`a::b`), a field name
@@ -5103,6 +5342,175 @@ mod secret_renders {
         assert!(
             offenders.is_empty(),
             "these render a credential field without `render_secret`:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_credential_printed_raw_or_through_display_url_is_reported() {
+        let names = BTreeSet::from(["endpoint_url", "token", "webhook_url"]);
+        let render = "let url = ctx.config_or_env_secret(\"announce.webhook.endpoint_url\", \
+                      cfg.endpoint_url.as_deref(), &[])?;";
+        let none = BTreeSet::new();
+        for (body, print) in [
+            (
+                format!("fn f() {{\n    {render}\n    bail!(\"bad {{url}}\");\n}}"),
+                "bail!: url",
+            ),
+            (
+                format!(
+                    "fn f() {{\n    {render}\n    let safe = display_url(&url);\n    \
+                     bail!(\"bad {{safe}}\");\n}}"
+                ),
+                "display_url(: &url",
+            ),
+            (
+                "fn f() {\n    log.warn(&format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\")));\n}"
+                    .to_string(),
+                ".warn(: &format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\"))",
+            ),
+            (
+                "fn f() {\n    let t = ctx.render_secret_opt(\"npm.token\", cfg.token.as_deref())?;\n    \
+                 let m = format!(\"token {}\", t);\n    log.status(&m);\n}"
+                    .to_string(),
+                ".status(: &m",
+            ),
+            (
+                format!(
+                    "fn f() {{\n    {render}\n    let r = client.post(&url).send().with_context(|| format!(\"POST {{url}}\"))?;\n}}"
+                ),
+                ".with_context(: format!(\"POST {url}\")",
+            ),
+            (
+                format!("fn f() {{\n    {render}\n    tracing::warn!(url = %url, \"bad\");\n}}"),
+                "warn!: url",
+            ),
+        ] {
+            assert_eq!(secret_prints(&body, &names, &none), vec![print.to_string()], "{body}");
+        }
+        for body in [
+            format!("fn f() {{\n    {render}\n    bail!(\"bad {{}}\", display_secret_url(&url));\n}}"),
+            format!(
+                "fn f() {{\n    {render}\n    let shown = display_secret_url(&url);\n    \
+                 bail!(\"bad {{shown}}\");\n}}"
+            ),
+            "fn f() {\n    log.status(&format!(\"set: {}\", cfg.token.is_some()));\n}".to_string(),
+            format!("fn f() {{\n    {render}\n    let r = client.post(&url).send()?;\n}}"),
+            "fn f() {\n    let t = ctx.render_secret_opt(\"npm.token\", cfg.token.as_deref())?;\n    \
+             let u = format!(\"{base}/bot{t}\");\n    let r = client.post(&u).send()?;\n}"
+                .to_string(),
+            "fn f() {\n    let name = cfg.name.clone();\n    bail!(\"bad {name}\");\n}".to_string(),
+        ] {
+            assert!(secret_prints(&body, &names, &none).is_empty(), "{body}");
+        }
+        let bodies = vec![
+            "fn send(ctx: &Context, cfg: &C) -> Result<()> {\n    check(cfg.webhook_url.as_deref().unwrap_or(\"\"))\n}".to_string(),
+            "fn check(url: &str) -> Result<()> {\n    anyhow::bail!(\"bad {url}\")\n}".to_string(),
+        ];
+        let tainted = secret_parameters(&bodies, &names);
+        assert_eq!(
+            tainted.get("check"),
+            Some(&BTreeSet::from(["url".to_string()]))
+        );
+        assert_eq!(
+            secret_prints(&bodies[1], &names, &tainted["check"]),
+            vec!["bail!: url".to_string()]
+        );
+    }
+
+    /// Prints [`secret_prints`] reads as a credential that are not one, each
+    /// as the file, a part of the reported print and the reason.
+    const NOT_A_CREDENTIAL_PRINT: &[(&str, &str, &str)] = &[
+        (
+            "cli/src/commands/vocabulary.rs",
+            "println!: t.token",
+            "a word of the `--skip` vocabulary, not a credential",
+        ),
+        (
+            "stage-verify-release/src/landing.rs",
+            "{url} present",
+            "`t.key` is the uploaded object's key in its bucket",
+        ),
+        (
+            "stage-publish/src/artifactory/upload.rs",
+            "would send custom header {k}",
+            "the header's name; the dry-run line leaves its value out",
+        ),
+        (
+            "stage-publish/src/uploads.rs",
+            "would send custom header {k}",
+            "the header's name; the dry-run line leaves its value out",
+        ),
+        (
+            "stage-publish/src/cloudsmith/publish.rs",
+            "secret_name_rendered",
+            "`secret_name` is the name of the variable holding the API key",
+        ),
+        (
+            "stage-publish/src/dockerhub/mod.rs",
+            "secret_name",
+            "`secret_name` is the name of the variable holding the password",
+        ),
+    ];
+
+    /// No production message prints a credential past its origin: a
+    /// credential field, a value a secret renderer returns and a parameter
+    /// a caller hands either are printed only through
+    /// `display_secret_url`, and never through `display_url`, which keeps
+    /// the path a webhook URL holds its secret in.
+    #[test]
+    fn no_production_message_prints_a_credential_past_its_origin() {
+        let names = unshared_credential_names();
+        let mut paths = Vec::new();
+        let mut bodies = Vec::new();
+        for source in production_corpus() {
+            for body in &source.bodies {
+                paths.push(&source.path);
+                bodies.push(body.clone());
+            }
+        }
+        let tainted = secret_parameters(&bodies, &names);
+        assert!(
+            tainted
+                .get("validate_webhook_endpoint_url")
+                .is_some_and(|p| p.contains("url")),
+            "the webhook validator's parameter is the rendered endpoint_url, and the scan \
+             must follow it there: {tainted:#?}"
+        );
+        let empty = BTreeSet::new();
+        let paths = &paths;
+        let mut unused: BTreeSet<_> = NOT_A_CREDENTIAL_PRINT.iter().collect();
+        let offenders: Vec<String> = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(i, body)| {
+                let params = function_name(body)
+                    .and_then(|n| tainted.get(n))
+                    .unwrap_or(&empty);
+                secret_prints(body, &names, params)
+                    .into_iter()
+                    .map(move |p| format!("{}: {p}", paths[i].display()))
+            })
+            .filter(|print| {
+                let listed = NOT_A_CREDENTIAL_PRINT.iter().find(|(file, text, _)| {
+                    let (path, printed) = print.split_once(".rs: ").unwrap_or_default();
+                    format!("{path}.rs").replace('\\', "/").ends_with(file)
+                        && printed.contains(text)
+                });
+                if let Some(entry) = listed {
+                    unused.remove(entry);
+                }
+                listed.is_none()
+            })
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "NOT_A_CREDENTIAL_PRINT lists prints the scan no longer finds: {unused:#?}"
+        );
+        assert!(
+            offenders.is_empty(),
+            "these print a credential; print a credential URL through \
+             `anodizer_core::http::display_secret_url` and any other credential not at all:\n{}",
             offenders.join("\n")
         );
     }

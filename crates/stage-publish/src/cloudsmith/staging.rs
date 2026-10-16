@@ -172,7 +172,10 @@ pub(crate) fn stage_cloudsmith_file(
     // added here. The fields returned in step 1 (policy, signature, key, ...)
     // MUST be included as multipart form text parts exactly as given, and the
     // actual file goes under the `file` key (not `package_file`).
-    log.verbose(&format!("POST {} (presigned, step 2 of 3)", presigned_url));
+    log.verbose(&format!(
+        "POST {} (presigned, step 2 of 3)",
+        anodizer_core::http::display_secret_url(&presigned_url)
+    ));
     // Multipart Form is move-only, so it is rebuilt on every retry attempt.
     // Cloning `file_bytes` and `upload_fields` per-attempt is the price of
     // retriability; the bytes are already in memory.

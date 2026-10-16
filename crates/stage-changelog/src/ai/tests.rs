@@ -737,3 +737,25 @@ fn ai_receives_flat_commit_list_not_grouped() {
         "AI request body should carry the flat commit text: {req_body}"
     );
 }
+
+/// An endpoint override can carry a proxy credential in its userinfo, path
+/// or query; a send that cannot connect names the endpoint by its origin.
+#[test]
+fn a_failed_post_names_the_endpoint_by_its_origin() {
+    let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+    let url = format!("http://proxy:SECRET@{addr}/SECRET/v1/messages?key=SECRET");
+    let err = super::post_for_json(
+        std::time::Duration::from_secs(5),
+        &url,
+        &[],
+        &serde_json::json!({}),
+        "changelog.ai(anthropic)",
+    )
+    .unwrap_err();
+    let printed = format!("{err:#}");
+    assert!(!printed.contains("SECRET"), "{printed}");
+    assert!(
+        printed.starts_with(&format!("changelog.ai(anthropic): POST http://{addr}: ")),
+        "{printed}"
+    );
+}

@@ -221,9 +221,10 @@ struct Call {
     /// `Announcer::send`: reqwest's, which takes no argument, or one on a
     /// channel sender ([`send_receiver_is_not_anyhow`]).
     not_anyhow_send: bool,
-    /// Whether it is a no-argument response read whose receiver is no
-    /// reqwest response ([`response_receiver_is_not_reqwest`]).
-    not_response: bool,
+    /// For a no-argument method other than `send`, the receiver as written
+    /// and the offset of the expression in the body, so a response read can
+    /// be told by its receiver's type ([`receiver_may_be_response`]).
+    receiver: Option<(String, usize)>,
 }
 
 /// The initializer of the last `let <name> = …;` that ends before `before`
@@ -304,38 +305,150 @@ fn sender_fields() -> &'static HashSet<String> {
     })
 }
 
+/// What the response rule reads from the workspace.
+struct Known {
+    /// Functions and methods a production signature shows returning a
+    /// reqwest error ([`reqwest_returning_functions`]).
+    reqwest_fns: HashSet<String>,
+    /// Functions and methods a production signature shows returning a
+    /// reqwest response, bare or in a `Result`/`Option`
+    /// ([`response_returning_functions`]).
+    response_fns: HashSet<String>,
+    /// Type aliases a production source declares for a reqwest response.
+    response_aliases: HashSet<String>,
+}
+
+impl Known {
+    fn production() -> Self {
+        Self {
+            reqwest_fns: reqwest_returning_functions(),
+            response_fns: response_returning_functions(),
+            response_aliases: production_corpus()
+                .iter()
+                .flat_map(|source| response_aliases_in(&source.text))
+                .collect(),
+        }
+    }
+}
+
+/// A return or written type that names a reqwest response: `Response`
+/// (with any path, `reqwest::blocking::Response` included) as a word not
+/// after `Self::` or a generic's `S::`, or an alias of one.
+fn names_response(ty: &str, aliases: &HashSet<String>) -> bool {
+    cached_regex(r"(?:^|[^\w:]|reqwest::(?:blocking::)?)Response\b").is_match(ty)
+        || cached_regex(r"\b\w+\b")
+            .find_iter(ty)
+            .any(|word| aliases.contains(word.as_str()))
+}
+
+/// The type aliases `text` declares for a reqwest response
+/// (`type Reply = reqwest::Response;`).
+fn response_aliases_in(text: &str) -> Vec<String> {
+    cached_regex(r"\btype\s+(\w+)\s*=\s*([^;]*);")
+        .captures_iter(text)
+        .filter(|c| names_response(&c[2], &HashSet::new()))
+        .map(|c| c[1].to_string())
+        .collect()
+}
+
+/// Whether `text` yields a reqwest response by a call the scan knows the
+/// type of: a request's `.send()`, a client's `.execute(…)`, or a
+/// workspace function or method of `known.response_fns`.
+fn yields_response(text: &str, known: &Known) -> bool {
+    if cached_regex(r"\.\s*send\s*\(\s*\)|\.\s*execute\s*\(").is_match(text) {
+        return true;
+    }
+    if known.response_fns.is_empty() {
+        return false;
+    }
+    let mut names: Vec<&str> = known.response_fns.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    cached_regex(format!(
+        r"(?:^|[^\w])(?:{})\s*(?:::\s*<[^()]*>)?\s*\(",
+        names.join("|")
+    ))
+    .is_match(text)
+}
+
+/// `expr` with the adapters that hand on the value they are called on taken
+/// off its end: `?`, `.await`, `.ok()`, `.unwrap()`, `.expect(…)`,
+/// `.context(…)`, `.with_context(…)` and `.map_err(…)`, so `probe.ok()?`
+/// is read as `probe`.
+fn value_of(expr: &str) -> &str {
+    let mut expr = expr.trim();
+    loop {
+        let before = expr;
+        expr = expr.trim_end_matches('?').trim_end();
+        if let Some(head) = expr.strip_suffix(".await") {
+            expr = head.trim_end();
+        }
+        if let Some(m) = cached_regex(r"\.\s*(?:ok|unwrap)\s*\(\s*\)$").find(expr) {
+            expr = expr[..m.start()].trim_end();
+        } else if expr.ends_with(')')
+            && let Some(m) = cached_regex(r"\.\s*(?:expect|context|with_context|map_err)\s*\(")
+                .find_iter(expr)
+                .last()
+            && closing(expr, m.end() - 1) == expr.len() - 1
+        {
+            expr = expr[..m.start()].trim_end();
+        }
+        if expr == before {
+            return expr;
+        }
+    }
+}
+
 /// Whether the receiver of a no-argument response read (`.text()`,
-/// `.json()`, `.bytes()`, …) before `before` in `mask` is a value the scan
-/// can tell is no reqwest response: a name whose last `let` initializer, or
-/// whose written type, holds no word that can name a request or a
-/// response (`send_ok`, `probe`, `resp`, `client`, `get`, …), as
-/// `let node = doc.root_element();` and `node: roxmltree::Node` do, or a
-/// chain that starts at such a name. Such a word anywhere in the receiver,
-/// a name bound by a pattern (`Ok(resp)`) or a closure, and a field are
+/// `.json()`, `.bytes()`, …) before `before` in `mask` can be a reqwest
+/// response, read by type: a receiver that holds a call yielding one
+/// ([`yields_response`]) is one; a name is one when its last `let` is
+/// written with a type that names a response ([`names_response`]), or
+/// binds a value that yields one, or another name that is one (through the
+/// adapters [`value_of`] takes off), and is not
+/// when that `let` binds anything else; a parameter is one when its type
+/// names a response. A receiver the scan cannot place (a field, a name
+/// bound by a pattern or a closure, a name with no binding in the body) is
 /// read as a response, so a doubtful receiver is reported.
-fn response_receiver_is_not_reqwest(mask: &str, receiver: &str, before: usize) -> bool {
-    let sends = cached_regex(
-        r"(?i)\b\w*(?:send|execute|download|request|resp|fetch|get|probe|http|client|retry)\w*\b",
-    );
-    let receiver = receiver.trim();
-    if sends.is_match(receiver) {
-        return false;
+fn receiver_may_be_response(mask: &str, receiver: &str, before: usize, known: &Known) -> bool {
+    let mut aliases = known.response_aliases.clone();
+    aliases.extend(response_aliases_in(mask));
+    let mut receiver = receiver.trim().to_string();
+    let mut before = before;
+    for _ in 0..8 {
+        if yields_response(&receiver, known) {
+            return true;
+        }
+        let Some(name) = cached_regex(r"^(\w+)\s*(?:$|\.|\?)").captures(&receiver) else {
+            return true;
+        };
+        let name = name[1].to_string();
+        if name == "self" {
+            return true;
+        }
+        let typed_let = format!(r"\blet\s+(?:mut\s+)?{name}\s*:\s*([^=;]*)=");
+        if let Some((start, end, _)) = let_initializer(mask, &name, before) {
+            if let Some(ty) = cached_regex(typed_let)
+                .captures_iter(&mask[..start])
+                .last()
+                .filter(|c| c.get(0).is_some_and(|m| m.end() == start))
+            {
+                return names_response(&ty[1], &aliases);
+            }
+            let init = mask[start..end].trim();
+            let bare = value_of(init);
+            if cached_regex(r"^\w+$").is_match(bare) {
+                receiver = bare.to_string();
+                before = start;
+                continue;
+            }
+            return yields_response(init, known);
+        }
+        return cached_regex(format!(r"[(,]\s*(?:mut\s+)?{name}\s*:\s*([^,)]+)"))
+            .captures_iter(&mask[..before])
+            .last()
+            .is_none_or(|ty| names_response(&ty[1], &aliases));
     }
-    let Some(name) = cached_regex(r"^(\w+)\s*(?:$|\.)").captures(receiver) else {
-        return false;
-    };
-    let name = &name[1];
-    if name == "self" {
-        return false;
-    }
-    if let Some((start, end, _)) = let_initializer(mask, name, before) {
-        let init = &mask[start..end];
-        return !sends.is_match(init) && !cached_regex(r"^\s*\w+\s*\??\s*$").is_match(init);
-    }
-    cached_regex(format!(r"[(,]\s*(?:mut\s+)?{name}\s*:\s*([^,)]+)"))
-        .captures_iter(&mask[..before])
-        .last()
-        .is_some_and(|ty| !sends.is_match(&ty[1]))
+    true
 }
 
 /// What an expression's error type is known to be from its text.
@@ -425,10 +538,8 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
                 no_args,
                 not_anyhow_send: send
                     && (no_args || send_receiver_is_not_anyhow(mask, receiver(), before_offset)),
-                not_response: method
-                    && !send
-                    && no_args
-                    && response_receiver_is_not_reqwest(mask, receiver(), before_offset),
+                receiver: (method && !send && no_args)
+                    .then(|| (receiver().to_string(), before_offset)),
             });
         }
     }
@@ -885,14 +996,17 @@ const NO_URL_METHODS: &[(&str, &str)] = &[(
 )];
 
 /// Whether `call` yields a reqwest error: a [`REQWEST_CALLS`] method
-/// written with no arguments on a receiver that can be a response, or a
-/// workspace function or method of `reqwest_fns`.
-fn is_reqwest_error_call(call: &Call, reqwest_fns: &HashSet<String>) -> bool {
+/// written with no arguments on a receiver that can be a response
+/// ([`receiver_may_be_response`]), or a workspace function or method of
+/// `known.reqwest_fns`.
+fn is_reqwest_error_call(mask: &str, call: &Call, known: &Known) -> bool {
     (call.method
         && call.no_args
-        && !call.not_response
-        && REQWEST_CALLS.contains(&call.name.as_str()))
-        || reqwest_fns.contains(&call.name)
+        && REQWEST_CALLS.contains(&call.name.as_str())
+        && call.receiver.as_ref().is_none_or(|(receiver, before)| {
+            receiver_may_be_response(mask, receiver, *before, known)
+        }))
+        || known.reqwest_fns.contains(&call.name)
 }
 
 /// Whether the value that ends at `at` in `mask` (past `.await` and
@@ -956,7 +1070,8 @@ fn tail_leaks(mask: &str, mut at: usize, keeps_reqwest_type: bool) -> bool {
 /// A body whose signature returns `reqwest::Error` / `reqwest::Result`
 /// hands the error on as it is with `?` or `Err(e)`, and its callers are
 /// read through `reqwest_fns`.
-fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
+fn reqwest_url_leaks(code: &str, known: &Known) -> Vec<String> {
+    let reqwest_fns = &known.reqwest_fns;
     let code = without_comments(code);
     let mask = masked(&code);
     let keeps_reqwest_type = signature(&mask)
@@ -970,7 +1085,7 @@ fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
         let whole = call.get(0).unwrap();
         if &call[1] != "send" {
             let receiver = &mask[expression_start(&mask, whole.start())..whole.start()];
-            if response_receiver_is_not_reqwest(&mask, receiver, whole.start()) {
+            if !receiver_may_be_response(&mask, receiver, whole.start(), known) {
                 continue;
             }
         }
@@ -1002,6 +1117,31 @@ fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
             }
         }
     }
+    let task_ends_in_a_read = cached_regex(format!(
+        r"\.\s*(?:{})\s*(?:::\s*<[^()]*>)?\s*\(\s*\)(?:\s*\.\s*await)?\s*\}}?\s*$",
+        REQWEST_CALLS.join("|")
+    ));
+    for c in cached_regex(
+        r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=\s*(?:[\w:]*::)?(?:spawn|spawn_blocking)\s*\(",
+    )
+    .captures_iter(&mask)
+    {
+        let open = c.get(0).unwrap().end() - 1;
+        let close = closing(&mask, open);
+        if !task_ends_in_a_read.is_match(&mask[open + 1..close]) {
+            continue;
+        }
+        let name = &c[1];
+        let join = format!(r"\b{name}\s*\.\s*(?:await|join\s*\(\s*\))\s*\?");
+        for m in cached_regex(join).find_iter(&mask[close..]) {
+            if tail_leaks(&mask, close + m.end(), keeps_reqwest_type) {
+                found.push(format!(
+                    "the task `{name}` joins a reqwest error that keeps its URL: {}",
+                    line_of(&code, close + m.start())
+                ));
+            }
+        }
+    }
     for c in cached_regex(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=").captures_iter(&mask) {
         let start = c.get(0).unwrap().end();
         let end = forward_until(&mask, start, |rest| rest.starts_with(';'));
@@ -1012,7 +1152,7 @@ fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
         let Some(Source::Call(call)) = error_source(&mask, init, start) else {
             continue;
         };
-        if !is_reqwest_error_call(&call, reqwest_fns) {
+        if !is_reqwest_error_call(&mask, &call, known) {
             continue;
         }
         let name = &c[1];
@@ -1034,7 +1174,7 @@ fn reqwest_url_leaks(code: &str, reqwest_fns: &HashSet<String>) -> Vec<String> {
         let Some(Source::Call(call)) = &source else {
             continue;
         };
-        if name == "_" || !is_reqwest_error_call(call, reqwest_fns) {
+        if name == "_" || !is_reqwest_error_call(&mask, call, known) {
             continue;
         }
         for (_, open) in macro_prints(&code, &mask, scope.clone(), &name) {
@@ -1177,6 +1317,29 @@ fn reqwest_returning_functions() -> HashSet<String> {
         .collect()
 }
 
+/// Every workspace function and method a production signature shows
+/// returning a reqwest response ([`names_response`]): `reqwest::Response`,
+/// `reqwest::blocking::Response`, either in a `Result` or an `Option`, or
+/// an alias of one.
+fn response_returning_functions() -> HashSet<String> {
+    let aliases: HashSet<String> = production_corpus()
+        .iter()
+        .flat_map(|source| response_aliases_in(&source.text))
+        .collect();
+    let mut found = HashSet::new();
+    for source in production_corpus() {
+        for body in &source.bodies {
+            let mask = masked(body);
+            if let Some((name, ret)) = signature(&mask)
+                && names_response(ret, &aliases)
+            {
+                found.insert(name.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// Every reqwest error a production body prints or wraps leaves its URL
 /// out first, through `anodizer_core::http::redacted` or the `HttpError` /
 /// `Retriable` constructors: reqwest prints the URL with the error, and a
@@ -1193,7 +1356,12 @@ fn every_reqwest_error_leaves_its_url_out() {
              reqwest error is named"
         );
     }
-    let reqwest_fns = reqwest_returning_functions();
+    let known = Known::production();
+    assert!(
+        known.response_fns.contains("retry_http_async"),
+        "retry_http_async returns a reqwest response and is not read as one: {:?}",
+        known.response_fns
+    );
     let mut found = Vec::new();
     let mut read = 0;
     for source in production_corpus() {
@@ -1203,7 +1371,7 @@ fn every_reqwest_error_leaves_its_url_out() {
             if cached_regex(r"\.\s*send\s*\(\s*\)").is_match(body) {
                 read += 1;
             }
-            for leak in reqwest_url_leaks(body, &reqwest_fns) {
+            for leak in reqwest_url_leaks(body, &known) {
                 found.push(format!("crates/{path}: {leak}"));
             }
         }
@@ -1559,6 +1727,12 @@ fn a_glob_import_of_the_parent_module_carries_its_anyhow_result() {
 #[test]
 fn a_reqwest_error_that_reaches_a_message_with_its_url_is_reported_in_every_spelling() {
     let fns: HashSet<String> = HashSet::from(["fetch_raw".to_string(), "download".to_string()]);
+    let known = Known {
+        reqwest_fns: fns.clone(),
+        response_fns: ["call", "list", "post_json"].map(String::from).into(),
+        response_aliases: HashSet::from(["Reply".to_string()]),
+    };
+    let fns = &known;
     for code in [
         "fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send()?;\n}",
         "async fn f() -> anyhow::Result<()> {\n    let r = client.get(u).send().await?;\n}",
@@ -1586,12 +1760,38 @@ fn a_reqwest_error_that_reaches_a_message_with_its_url_is_reported_in_every_spel
         "fn f() -> anyhow::Result<()> {\n    let b = fetch_raw(u)?;\n}",
         "fn f() -> anyhow::Result<()> {\n    let b = fetch_raw(u).context(\"fetch\")?;\n}",
         "fn f() -> reqwest::Result<()> {\n    let r = client.get(u).send()?;\n    let t = r.text().expect(\"body\");\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r = api.call(u)?;\n    let v = r.json::<T>()?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let page = gh.list(u)?;\n    let t = page.text()?;\n}",
+        "fn f(&self) -> anyhow::Result<()> {\n    let out = self.post_json(u)?;\n    let v = out.json::<T>()?;\n}",
+        "fn f(r: Reply) -> anyhow::Result<()> {\n    let v = r.json::<T>()?;\n}",
+        "async fn f() -> anyhow::Result<()> {\n    let probe = api.call(u).await;\n    let resp = probe.ok().unwrap();\n    let v = resp.json::<T>().await?;\n}",
+        "type Own = reqwest::blocking::Response;\nfn f(r: Own) -> anyhow::Result<()> {\n    let v = r.text()?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r: reqwest::Response = make();\n    let v = r.text().await?;\n}",
+        "async fn f() -> anyhow::Result<()> {\n    let h = tokio::spawn(async move { client.get(u).send().await });\n    let r = h.await??;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let h = std::thread::spawn(move || resp.text());\n    let t = h.join()??;\n}",
     ] {
         assert_eq!(
-            reqwest_url_leaks(code, &fns).len(),
+            reqwest_url_leaks(code, fns).len(),
             1,
             "{code}: {:?}",
-            reqwest_url_leaks(code, &fns)
+            reqwest_url_leaks(code, fns)
+        );
+    }
+    let unknown = Known {
+        reqwest_fns: known.reqwest_fns.clone(),
+        response_fns: HashSet::new(),
+        response_aliases: HashSet::new(),
+    };
+    for code in [
+        "fn f() -> anyhow::Result<()> {\n    let r = api.call(u)?;\n    let v = r.json::<T>()?;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let page = gh.list(u)?;\n    let t = page.text()?;\n}",
+        "fn f(&self) -> anyhow::Result<()> {\n    let out = self.post_json(u)?;\n    let v = out.json::<T>()?;\n}",
+        "fn f(r: Reply) -> anyhow::Result<()> {\n    let v = r.json::<T>()?;\n}",
+    ] {
+        assert!(
+            reqwest_url_leaks(code, &unknown).is_empty(),
+            "{code}: {:?}",
+            reqwest_url_leaks(code, &unknown)
         );
     }
     for code in [
@@ -1613,11 +1813,14 @@ fn a_reqwest_error_that_reaches_a_message_with_its_url_is_reported_in_every_spel
         "fn f() {\n    let node = doc.root_element();\n    let t = node.text().expect(\"a text node\");\n}",
         "fn f(node: roxmltree::Node<'_, '_>) {\n    let t = node.text().expect(\"a text node\");\n}",
         "fn f() {\n    let v = opt.take();\n    let t = v.text().unwrap();\n}",
+        "fn f() -> anyhow::Result<()> {\n    let r: String = make();\n    let v = r.text()?;\n}",
+        "async fn f() -> anyhow::Result<()> {\n    let h = tokio::spawn(async move { client.get(u).send().await.map_err(redacted) });\n    let r = h.await??;\n}",
+        "fn f() -> anyhow::Result<()> {\n    let h = std::thread::spawn(move || resp.text().map_err(redacted));\n    let t = h.join()??;\n}",
     ] {
         assert!(
-            reqwest_url_leaks(code, &fns).is_empty(),
+            reqwest_url_leaks(code, fns).is_empty(),
             "{code}: {:?}",
-            reqwest_url_leaks(code, &fns)
+            reqwest_url_leaks(code, fns)
         );
     }
     assert_eq!(

@@ -617,14 +617,25 @@ fn url_origin(url: &reqwest::Url) -> String {
     }
 }
 
-/// `url` as it may be printed: scheme, host, port and path as written, the
-/// userinfo replaced with `<redacted>`, each query value replaced with
-/// `<redacted>` (a parameter with no `=` is replaced whole) and a fragment
-/// replaced with `<redacted>`.
+/// What [`display_url`] prints for a value the `url` crate cannot parse,
+/// and [`display_secret_url`] for one with no origin to print.
+pub const UNPRINTABLE_URL: &str = "<unparseable URL>";
+
+/// `url` as it may be printed: scheme, host, port and path, the userinfo
+/// replaced with `<redacted>`, each query value replaced with `<redacted>`
+/// (a parameter with no `=` is replaced whole) and a fragment replaced with
+/// `<redacted>`.
 ///
-/// For a URL the caller wrote, possibly with `${VAR}` expanded into it,
+/// For a URL the caller wrote that is not a credential (an include's
+/// `from_url.url`, a git remote), possibly with `${VAR}` expanded into it,
 /// printed in an error or a log line: the path names the resource, while a
-/// query or the userinfo may hold a token.
+/// query or the userinfo may hold a token. The URL is read by the `url`
+/// crate, so a password holding `/`, `?`, `#` or a space is still masked as
+/// userinfo; a value the crate cannot parse prints as [`UNPRINTABLE_URL`],
+/// since a text cut where the parse would have cut it can hold half of a
+/// token. A URL that is itself a credential (a webhook URL, a bot-token
+/// URL) carries its secret in the path and is printed through
+/// [`display_secret_url`].
 ///
 /// ```
 /// use anodizer_core::http::display_url;
@@ -632,18 +643,25 @@ fn url_origin(url: &reqwest::Url) -> String {
 ///     display_url("https://u:p@gitlab.example.com/api/a.yaml?ref=main&private_token=glpat#x"),
 ///     "https://<redacted>@gitlab.example.com/api/a.yaml?ref=<redacted>&private_token=<redacted>#<redacted>"
 /// );
+/// assert_eq!(display_url("https://ci:ab/cd@host.example/a.yaml"), "<unparseable URL>");
 /// ```
 pub fn display_url(url: &str) -> String {
-    let (rest, fragment) = match url.split_once('#') {
-        Some((rest, fragment)) => (rest, Some(fragment)),
-        None => (url, None),
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return UNPRINTABLE_URL.to_string();
     };
-    let (base, query) = match rest.split_once('?') {
-        Some((base, query)) => (base, Some(query)),
-        None => (rest, None),
+    let Some(host) = parsed.host_str() else {
+        return UNPRINTABLE_URL.to_string();
     };
-    let mut shown = crate::redact::redact_url_credentials(base);
-    if let Some(query) = query {
+    let mut shown = format!("{}://", parsed.scheme());
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        shown.push_str("<redacted>@");
+    }
+    shown.push_str(host);
+    if let Some(port) = parsed.port() {
+        shown.push_str(&format!(":{port}"));
+    }
+    shown.push_str(parsed.path());
+    if let Some(query) = parsed.query() {
         shown.push('?');
         let pairs: Vec<String> = query
             .split('&')
@@ -655,10 +673,34 @@ pub fn display_url(url: &str) -> String {
             .collect();
         shown.push_str(&pairs.join("&"));
     }
-    if fragment.is_some_and(|f| !f.is_empty()) {
+    if parsed.fragment().is_some_and(|f| !f.is_empty()) {
         shown.push_str("#<redacted>");
     }
     shown
+}
+
+/// A URL that is itself a credential as it may be printed: its origin,
+/// `scheme://host[:port]`, and nothing else.
+///
+/// A Slack, Discord, Mattermost or Teams incoming-webhook URL, a generic
+/// webhook `endpoint_url` and a Telegram bot URL carry their secret in the
+/// path, so no part past the origin is printed, and a value that does not
+/// parse, or names no host, prints as [`UNPRINTABLE_URL`]. Every message
+/// that names a credential-classified URL field prints it through this.
+///
+/// ```
+/// use anodizer_core::http::display_secret_url;
+/// assert_eq!(
+///     display_secret_url("https://hooks.slack.com/services/T0/B0/SECRET"),
+///     "https://hooks.slack.com"
+/// );
+/// assert_eq!(display_secret_url("hooks.slack.com/services/T0/B0/SECRET"), "<unparseable URL>");
+/// ```
+pub fn display_secret_url(url: &str) -> String {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .filter(|parsed| parsed.host_str().is_some_and(|h| !h.is_empty()))
+        .map_or_else(|| UNPRINTABLE_URL.to_string(), |parsed| url_origin(&parsed))
 }
 
 /// Format an HTTP body-read failure as a descriptive placeholder string.
@@ -3372,6 +3414,53 @@ mod tests {
         assert_eq!(display_url("https://h/x#SECRET"), "https://h/x#<redacted>");
         assert_eq!(display_url("https://h/x?"), "https://h/x?");
         assert_eq!(display_url("https://h/x.yaml"), "https://h/x.yaml");
-        assert_eq!(display_url("not a url?k=SECRET"), "not a url?k=<redacted>");
+        assert_eq!(display_url("not a url?k=SECRET"), UNPRINTABLE_URL);
+    }
+
+    /// A password holding `/`, `?`, `#` or a space ends the authority where
+    /// a hand split would cut it; the `url` crate reads the first three as
+    /// a bad port, so the value prints as unparseable, and the space is
+    /// encoded inside the userinfo, which is masked.
+    #[test]
+    fn a_password_holding_a_url_delimiter_is_never_printed() {
+        for (url, shown) in [
+            ("https://ci:SE/CRET@host.example/a.yaml", UNPRINTABLE_URL),
+            ("https://ci:SE?CRET@host.example/a.yaml", UNPRINTABLE_URL),
+            ("https://ci:SE#CRET@host.example/a.yaml", UNPRINTABLE_URL),
+            (
+                "https://ci:SE CRET@host.example/a.yaml",
+                "https://<redacted>@host.example/a.yaml",
+            ),
+        ] {
+            let printed = display_url(url);
+            assert_eq!(printed, shown, "{url}");
+            assert!(
+                !printed.contains("SE") && !printed.contains("CRET"),
+                "{url}: {printed}"
+            );
+        }
+    }
+
+    /// A credential URL prints its origin only, and nothing of a value that
+    /// does not parse or has no host.
+    #[test]
+    fn a_secret_url_prints_its_origin_only() {
+        for (url, shown) in [
+            (
+                "https://hooks.slack.com/services/T0/B0/SECRET",
+                "https://hooks.slack.com",
+            ),
+            (
+                "https://u:SECRET@discord.com:8443/api/webhooks/1/SECRET?x=SECRET#SECRET",
+                "https://discord.com:8443",
+            ),
+            ("ftp://hooks.example/SECRET", "ftp://hooks.example"),
+            ("hooks.slack.com/services/T0/B0/SECRET", UNPRINTABLE_URL),
+            ("https://ci:SECRET/x@host.example/SECRET", UNPRINTABLE_URL),
+            ("mailto:SECRET@example.com", UNPRINTABLE_URL),
+            ("", UNPRINTABLE_URL),
+        ] {
+            assert_eq!(display_secret_url(url), shown, "{url}");
+        }
     }
 }
