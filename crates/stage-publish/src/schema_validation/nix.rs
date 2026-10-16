@@ -224,7 +224,7 @@ pub(crate) fn validate_derivation_structural(text: &str) -> Vec<SchemaFinding> {
     // `installPhase = ''…''` body or a `meta.description` string is not
     // miscounted.
     if let Err(e) = nix::nix_delimiters_balanced(text) {
-        findings.push(finding("(root)", &e.to_string()));
+        findings.push(finding("(root)", &format!("{e:#}")));
     }
 
     // `stdenvNoCC.mkDerivation { … }` / `stdenv.mkDerivation { … }` — the call

@@ -914,6 +914,10 @@ fn guard_fails_closed_on_indeterminate_probe() {
     .expect_err("indeterminate probe must fail closed");
     let msg = err.to_string();
     assert!(msg.contains("could not determine"), "got: {msg}");
+    assert!(
+        msg.contains("failed to spawn gh CLI") && msg.contains("(os error 2)"),
+        "the probe's reason must carry the spawn error's cause: {msg}"
+    );
     assert!(msg.contains("v1.0.0"), "must name the tag: {msg}");
     assert!(msg.contains("--force"), "must name the escape hatch: {msg}");
     assert!(
@@ -1175,6 +1179,30 @@ fn release_cleanup_retains_tag_when_release_delete_fails() {
     assert!(
         matches!(outcome, ReleaseCleanup::Retained),
         "a failed owned-release delete must retain the tag for retry"
+    );
+}
+
+/// A lookup whose gh binary cannot be spawned warns with the cause of the
+/// spawn failure, not only the context the gh helper wraps it in.
+#[test]
+#[cfg(unix)]
+fn release_cleanup_warning_names_the_cause_of_a_failed_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_github_origin_repo(tmp.path());
+    let missing = tmp.path().join("nonexistent-gh");
+    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+
+    let outcome = delete_release_at_tag(tmp.path(), &missing, "v1.0.0", true, &log);
+
+    assert!(matches!(outcome, ReleaseCleanup::Retained));
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    let warning = lines
+        .iter()
+        .find(|m| m.contains("could not look up the GitHub release at v1.0.0 for cleanup"))
+        .unwrap_or_else(|| panic!("the failed lookup must warn; got {lines:#?}"));
+    assert!(
+        warning.contains("failed to spawn gh CLI") && warning.contains("(os error 2)"),
+        "the warning must carry the spawn error's cause: {warning}"
     );
 }
 

@@ -331,7 +331,7 @@ fn push_with_ff_hint(cwd: &Path, args: &[&str], remote: &str, branch: Option<&st
     match git_output_in(cwd, args) {
         Ok(_) => Ok(()),
         Err(e) => {
-            let raw = e.to_string();
+            let raw = format!("{e:#}");
             // `! [rejected]` / `non-fast-forward` are git's stable English
             // markers for a stale-ref rejection (`LC_ALL=C` is set on the
             // spawn, so the wording does not localize).

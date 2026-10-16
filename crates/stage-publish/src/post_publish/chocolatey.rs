@@ -221,13 +221,18 @@ pub fn poll(
 /// Single HTTP+parse round. Public-in-module so tests can drive the
 /// HTML classifier directly.
 fn scrape_once(url: &str) -> PageVerdict {
-    let client = match blocking_client(REQUEST_TIMEOUT) {
+    scrape_with(url, blocking_client(REQUEST_TIMEOUT))
+}
+
+/// [`scrape_once`] with the client already built, or the error building it.
+fn scrape_with(url: &str, client: anyhow::Result<reqwest::blocking::Client>) -> PageVerdict {
+    let client = match client {
         Ok(c) => c,
-        Err(e) => return PageVerdict::NetworkError(e.to_string()),
+        Err(e) => return PageVerdict::NetworkError(format!("{e:#}")),
     };
     let resp = match client.get(url).send() {
         Ok(r) => r,
-        Err(e) => return PageVerdict::NetworkError(e.to_string()),
+        Err(e) => return PageVerdict::NetworkError(format!("{:#}", anyhow::Error::from(e))),
     };
     if resp.status().as_u16() == 404 {
         return PageVerdict::NotFound;
@@ -392,6 +397,30 @@ pub fn version_blocked_on_gallery(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_fails_to_build_reports_the_cause() {
+        let built = Err(anyhow::anyhow!("no TLS backend").context("build blocking HTTP client"));
+        match scrape_with("https://community.chocolatey.org/", built) {
+            PageVerdict::NetworkError(msg) => assert_eq!(
+                msg, "build blocking HTTP client: no TLS backend",
+                "the network error must carry the build failure's cause"
+            ),
+            _ => panic!("a client that fails to build is a network error"),
+        }
+    }
+
+    #[test]
+    fn a_refused_connection_reports_the_cause() {
+        let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+        match scrape_once(&format!("http://{addr}/")) {
+            PageVerdict::NetworkError(msg) => assert!(
+                msg.contains("error sending request") && msg.to_lowercase().contains("refused"),
+                "the network error must carry reqwest's causes: {msg}"
+            ),
+            _ => panic!("a refused connection is a network error"),
+        }
+    }
 
     #[test]
     fn approved_message_renders_package_version_pair_then_detail() {

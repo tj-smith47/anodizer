@@ -83,7 +83,7 @@ pub(super) fn register(tera: &mut tera::Tera) {
                 .unwrap_or("%Y-%m-%dT%H:%M:%SZ");
             let chrono_fmt = translate_go_time_format(fmt);
             let now = crate::sde::resolve_now_with_env(&crate::env_source::ProcessEnvSource)
-                .map_err(|e| tera::Error::message(e.to_string()))?;
+                .map_err(|e| tera::Error::message(format!("{e:#}")))?;
             Ok(Value::String(now.format(&chrono_fmt).to_string()))
         },
     );
@@ -212,7 +212,7 @@ pub(super) fn register(tera: &mut tera::Tera) {
                 .ok_or_else(|| tera::Error::message("now_format requires a `format` argument"))?;
             let chrono_fmt = translate_go_time_format(fmt);
             let now = crate::sde::resolve_now_with_env(&crate::env_source::ProcessEnvSource)
-                .map_err(|e| tera::Error::message(e.to_string()))?;
+                .map_err(|e| tera::Error::message(format!("{e:#}")))?;
             Ok(Value::String(now.format(&chrono_fmt).to_string()))
         },
     );

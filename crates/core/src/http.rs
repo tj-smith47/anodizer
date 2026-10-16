@@ -2085,54 +2085,136 @@ mod tests {
         found
     }
 
-    /// Each name in `code` a reqwest client is reached through without
-    /// being spelled `Client::…` or `reqwest::get(`, by offset: a
-    /// `use reqwest::…Client as <alias>` or `…ClientBuilder as <alias>`, a
-    /// `type <alias> = reqwest::…Client;` or `…ClientBuilder;`, an imported
-    /// `get` (`use reqwest::get`, `use reqwest::blocking::get`), a
-    /// `blocking::get(` call in a file that imports `reqwest::blocking`
-    /// (`use reqwest::blocking;`, `use reqwest::{blocking, …}`,
-    /// `use reqwest::blocking::{self}`, nested or not), a `<b>::get(` call
-    /// after `use reqwest::blocking as <b>` or a `self as <b>` in a
-    /// `reqwest::blocking::{…}` list, and a `<r>::get(` or
-    /// `<r>::blocking::get(` call after `use reqwest as <r>`, a
-    /// `self as <r>` in a `reqwest::{…}` list, `extern crate reqwest as <r>`
-    /// in the file, or a crate alias in `crate_aliases`. A path may start
-    /// with `::`. Comments are left out first, so a word in a comment inside
-    /// a `use` list is not an import.
+    /// Which reqwest module a path names: the crate root or `blocking`.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum ReqwestModule {
+        Root,
+        Blocking,
+    }
+
+    /// `path` read through the longest key of `known` that starts it: the
+    /// module the key names and the rest of the path, with a `blocking`
+    /// after the root folded into the module.
+    fn resolve_reqwest_path<'p>(
+        path: &'p [String],
+        known: &[(String, ReqwestModule)],
+    ) -> Option<(ReqwestModule, &'p [String])> {
+        let (key, module) = known
+            .iter()
+            .filter(|(key, _)| {
+                let key: Vec<&str> = key.split("::").collect();
+                key.len() <= path.len() && key.iter().zip(path).all(|(k, p)| k == p)
+            })
+            .max_by_key(|(key, _)| key.split("::").count())?;
+        let rest = &path[key.split("::").count()..];
+        match (module, rest.first()) {
+            (ReqwestModule::Root, Some(next)) if next == "blocking" => {
+                Some((ReqwestModule::Blocking, &rest[1..]))
+            }
+            _ => Some((*module, rest)),
+        }
+    }
+
+    /// The `use` statements of `code` that import a reqwest client or a
+    /// one-shot `get` under another name, by offset, and every name a
+    /// reqwest module is reached through in `code`: `inherited` (the
+    /// crate's `extern crate reqwest as <r>` aliases and the modules other
+    /// files of the crate import, as `crate::<module>::<name>`), each
+    /// `extern crate reqwest as <r>` in `code`, each `use`
+    /// of reqwest or of `reqwest::blocking`, with or without `as`, and each
+    /// `use` of a name already known (`use reqwest as r; use r as q;`).
     ///
-    /// The `use` names are read per file, which covers every function of
-    /// the file. An `extern crate … as <r>` puts `<r>` in every module of
-    /// its crate, so the caller hands the crate root's aliases
-    /// ([`extern_crate_aliases`]) to every file of that crate.
-    fn client_aliases(code: &str, crate_aliases: &[String]) -> Vec<usize> {
-        use crate::test_helpers::test_sources::cached_regex;
-        let code = &without_comments(code);
-        let mut found: Vec<usize> = [
-            r"\buse\s+(?:::)?reqwest::[^;]*?\b(?:Client|ClientBuilder)\s+as\s+\w",
-            r"\btype\s+\w+\s*=\s*(?:::)?reqwest::(?:\w+::)*(?:Client|ClientBuilder)\s*;",
-            r"\buse\s+(?:::)?reqwest::[^;]*?\bget\b",
-        ]
-        .iter()
-        .flat_map(|pattern| cached_regex(pattern.to_string()).find_iter(code))
-        .map(|found| found.start())
-        .collect();
-        let mut calls = Vec::new();
-        let mut krates: Vec<String> = extern_crate_aliases(code);
-        krates.extend(crate_aliases.iter().cloned());
-        for (path, alias) in use_paths(code) {
-            match (path.as_slice(), alias) {
-                ([reqwest, blocking], alias) if reqwest == "reqwest" && blocking == "blocking" => {
-                    let module = alias.unwrap_or_else(|| "blocking".to_string());
-                    calls.push(format!("{module}::get("));
+    /// An import is reported when it brings in `get` (`use reqwest::get`,
+    /// `use r::blocking::get as fetch`), a glob of either module
+    /// (`use reqwest::*`, `use reqwest::blocking::*`, which bring `get` in
+    /// with them), or `Client` / `ClientBuilder` under an `as` name.
+    fn reqwest_imports(
+        code: &str,
+        inherited: &[(String, ReqwestModule)],
+    ) -> (Vec<usize>, Vec<(String, ReqwestModule)>) {
+        let mut known: Vec<(String, ReqwestModule)> =
+            vec![("reqwest".to_string(), ReqwestModule::Root)];
+        known.extend(inherited.iter().cloned());
+        known.extend(
+            extern_crate_aliases(code)
+                .into_iter()
+                .map(|alias| (alias, ReqwestModule::Root)),
+        );
+        let uses = use_paths(code);
+        let mut found = Vec::new();
+        // A `use` may name an alias a later `use` of the file declares, so
+        // the statements are read again until no new name appears.
+        loop {
+            let before = known.len();
+            found.clear();
+            for (path, alias, at) in &uses {
+                let Some((module, rest)) = resolve_reqwest_path(path, &known) else {
+                    continue;
+                };
+                match rest {
+                    [] => {
+                        let Some(name) = alias.clone().or_else(|| path.last().cloned()) else {
+                            continue;
+                        };
+                        if name != "_" && !known.iter().any(|(key, _)| *key == name) {
+                            known.push((name, module));
+                        }
+                    }
+                    [last] if last == "get" || last == "*" => found.push(*at),
+                    [.., last]
+                        if alias.is_some() && (last == "Client" || last == "ClientBuilder") =>
+                    {
+                        found.push(*at)
+                    }
+                    _ => {}
                 }
-                ([reqwest], Some(alias)) if reqwest == "reqwest" => krates.push(alias),
-                _ => {}
+            }
+            if known.len() == before {
+                break;
             }
         }
-        for krate in krates {
-            calls.push(format!("{krate}::get("));
-            calls.push(format!("{krate}::blocking::get("));
+        (found, known)
+    }
+
+    /// Each name in `code` a reqwest client is reached through without
+    /// being spelled `Client::…` or `reqwest::get(`, by offset: an import
+    /// [`reqwest_imports`] reports, a `type <alias> = reqwest::…Client;` or
+    /// `…ClientBuilder;`, and a `<m>::get(` or `<m>::blocking::get(` call
+    /// through a name [`reqwest_imports`] knows for a reqwest module
+    /// (`<m>::get(` only for `blocking`). A path may start with `::`.
+    /// Comments are left out first, so a word in a comment inside a `use`
+    /// list is not an import.
+    ///
+    /// The `use` names are read per file, which covers every function of
+    /// the file. The names other files of the crate reach a module by come
+    /// in through `inherited`: an `extern crate … as <r>` in the crate root
+    /// puts `<r>` in every module, and a module a file imports is reached
+    /// from another file as `crate::<module path>::<name>`. [`alias_findings`]
+    /// reads those once per crate, one level: an import of
+    /// `crate::net::b` read in a third file and imported again from there
+    /// is not followed.
+    fn client_aliases(code: &str, inherited: &[(String, ReqwestModule)]) -> Vec<usize> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let code = &without_comments(code);
+        let (mut found, known) = reqwest_imports(code, inherited);
+        found.extend(
+            cached_regex(
+                r"\btype\s+\w+\s*=\s*(?:::)?reqwest::(?:\w+::)*(?:Client|ClientBuilder)\s*;"
+                    .to_string(),
+            )
+            .find_iter(code)
+            .map(|found| found.start()),
+        );
+        let mut calls = Vec::new();
+        for (key, module) in &known {
+            // `reqwest::get(` itself is a client build `client_builds` reports.
+            if key == "reqwest" {
+                continue;
+            }
+            calls.push(format!("{key}::get("));
+            if *module == ReqwestModule::Root {
+                calls.push(format!("{key}::blocking::get("));
+            }
         }
         for call in &calls {
             found.extend(
@@ -2161,11 +2243,12 @@ mod tests {
         .collect()
     }
 
-    /// Every path a `use` in `code` imports, with its `as` name: the use
-    /// tree flattened, so `use a::{b::{self as c}, d}` gives `a::b` as `c`
-    /// and `a::d`. A `self` in a list names the path the list sits under,
-    /// and a leading `::` is dropped.
-    fn use_paths(code: &str) -> Vec<(Vec<String>, Option<String>)> {
+    /// Every path a `use` in `code` imports, with its `as` name and the
+    /// offset of its `use`: the use tree flattened, so
+    /// `use a::{b::{self as c}, d}` gives `a::b` as `c` and `a::d`. A
+    /// `self` in a list names the path the list sits under, a glob ends its
+    /// path in `*`, and a leading `::` is dropped.
+    fn use_paths(code: &str) -> Vec<(Vec<String>, Option<String>, usize)> {
         fn tree(
             tokens: &[&str],
             at: &mut usize,
@@ -2186,7 +2269,11 @@ mod tests {
                         *at += 1;
                         return;
                     }
-                    "*" => return,
+                    "*" => {
+                        prefix.push("*".to_string());
+                        out.push((prefix, None));
+                        return;
+                    }
                     "," | "}" => {
                         *at -= 1;
                         out.push((prefix, None));
@@ -2220,31 +2307,78 @@ mod tests {
                 .captures_iter(code)
         {
             let tokens: Vec<&str> = word.find_iter(&statement[1]).map(|t| t.as_str()).collect();
-            tree(&tokens, &mut 0, Vec::new(), &mut out);
+            let mut paths = Vec::new();
+            tree(&tokens, &mut 0, Vec::new(), &mut paths);
+            let at = statement.get(0).map_or(0, |m| m.start());
+            out.extend(paths.into_iter().map(|(path, alias)| (path, alias, at)));
         }
         out
     }
 
+    /// The module path of the source at `path` within its crate:
+    /// `src/lib.rs` and `src/main.rs` are the root, `src/net.rs` and
+    /// `src/net/mod.rs` are `net`.
+    fn module_path(path: &str) -> Vec<String> {
+        let Some((_, inner)) = path.split_once("/src/") else {
+            return Vec::new();
+        };
+        let mut parts: Vec<String> = inner
+            .trim_end_matches(".rs")
+            .split('/')
+            .map(str::to_string)
+            .collect();
+        if matches!(
+            parts.last().map(String::as_str),
+            Some("mod" | "lib" | "main")
+        ) {
+            parts.pop();
+        }
+        parts
+    }
+
     /// The `client_aliases` findings of `sources` (path, production text),
-    /// with each crate root's `extern crate reqwest as <r>` applied to every
-    /// file of the crate (`crates/<name>/`).
+    /// with each crate root's `extern crate reqwest as <r>` and each
+    /// reqwest module a file of the crate imports (as
+    /// `crate::<module path>::<name>`) applied to every file of the crate
+    /// (`crates/<name>/`).
     fn alias_findings(sources: &[(String, &str)]) -> Vec<String> {
         let crate_of =
             |path: &str| -> String { path.splitn(3, '/').take(2).collect::<Vec<_>>().join("/") };
-        let mut roots: std::collections::HashMap<String, Vec<String>> =
+        let mut roots: std::collections::HashMap<String, Vec<(String, ReqwestModule)>> =
             std::collections::HashMap::new();
         for (path, text) in sources {
             if path.ends_with("/src/lib.rs") || path.ends_with("/src/main.rs") {
-                roots
+                roots.entry(crate_of(path)).or_default().extend(
+                    extern_crate_aliases(text)
+                        .into_iter()
+                        .map(|alias| (alias, ReqwestModule::Root)),
+                );
+            }
+        }
+        let mut exported: std::collections::HashMap<String, Vec<(String, ReqwestModule)>> =
+            std::collections::HashMap::new();
+        for (path, text) in sources {
+            let inherited = roots.get(&crate_of(path)).cloned().unwrap_or_default();
+            let (_, known) = reqwest_imports(&without_comments(text), &inherited);
+            let module = module_path(path);
+            for (key, kind) in known.into_iter().skip(1 + inherited.len()) {
+                let full = std::iter::once("crate".to_string())
+                    .chain(module.iter().cloned())
+                    .chain(std::iter::once(key))
+                    .collect::<Vec<_>>()
+                    .join("::");
+                exported
                     .entry(crate_of(path))
                     .or_default()
-                    .extend(extern_crate_aliases(text));
+                    .push((full, kind));
             }
         }
         let mut findings = Vec::new();
         for (path, text) in sources {
-            let inherited = roots.get(&crate_of(path)).map_or(&[][..], Vec::as_slice);
-            for at in client_aliases(text, inherited) {
+            let krate = crate_of(path);
+            let mut inherited = roots.get(&krate).cloned().unwrap_or_default();
+            inherited.extend(exported.get(&krate).cloned().unwrap_or_default());
+            for at in client_aliases(text, &inherited) {
                 findings.push(format!("{path}: an alias of a reqwest client type at {at}"));
             }
         }
@@ -2338,6 +2472,15 @@ mod tests {
             "use reqwest::blocking::{self as b};\nfn f() {\n    let r = b::get(url)?;\n}",
             "use reqwest::{blocking::{self as b}};\nfn f() {\n    let r = b::get(url)?;\n}",
             "use reqwest::blocking::{Client, self as b};\nfn f() {\n    let r = b::get(url)?;\n}",
+            "use reqwest::blocking::*;\nfn f() {\n    let r = get(url)?;\n}",
+            "use reqwest::*;\nasync fn f() {\n    let r = get(url).await?;\n}",
+            "use reqwest::{header, blocking::*};\nfn f() {\n    let r = get(url)?;\n}",
+            "use reqwest as r;\nuse r::blocking as b;\nfn f() {\n    let x = b::get(url)?;\n}",
+            "use r::blocking as b;\nuse reqwest as r;\nfn f() {\n    let x = b::get(url)?;\n}",
+            "use reqwest as r;\nuse r as q;\nasync fn f() {\n    let x = q::get(url).await?;\n}",
+            "use reqwest as r;\nuse r::blocking::*;\nfn f() {\n    let x = get(url)?;\n}",
+            "use reqwest as r;\nuse r::get as fetch;\nasync fn f() {\n    let x = fetch(url).await?;\n}",
+            "use reqwest as r;\nuse r::Client as C;\nfn f() {\n    let c = C::new();\n}",
         ] {
             assert_eq!(
                 client_builds(code)
@@ -2371,6 +2514,10 @@ mod tests {
             "use reqwest::{header::{self as h}};\nfn f() {\n    let v = h::get(key);\n}",
             "use reqwest::{self as r};\nfn f() {\n    let v = cache::r::get(key);\n}",
             "use reqwest::{self};\nfn f() {\n    let v = r::get(key);\n}",
+            "use reqwest::header::*;\nfn f() {\n    let v = map.get(key);\n}",
+            "use cache as r;\nuse r::blocking as b;\nfn f() {\n    let v = b::get(key);\n}",
+            "use std::collections::*;\nfn f() {\n    let v = get(key);\n}",
+            "use reqwest as r;\nuse r::header;\nfn f() {\n    let v = header::get(key);\n}",
         ] {
             assert!(
                 client_builds(code).iter().all(|(_, limited)| *limited)
@@ -2392,6 +2539,43 @@ mod tests {
         assert!(
             findings[0].starts_with("crates/x/src/a.rs:"),
             "the crate root's extern crate alias reaches its other files only: {findings:#?}"
+        );
+        let reexported = [
+            (
+                "crates/x/src/lib.rs".to_string(),
+                "pub use reqwest as r;\nmod a;\nmod net;",
+            ),
+            (
+                "crates/x/src/net/mod.rs".to_string(),
+                "pub use reqwest::blocking as b;",
+            ),
+            (
+                "crates/x/src/a.rs".to_string(),
+                "async fn f() {\n    let v = crate::r::get(url).await?;\n    let w = crate::net::b::get(url)?;\n}",
+            ),
+            (
+                "crates/x/src/c.rs".to_string(),
+                "use crate::net::b as fetch;\nfn f() {\n    let v = fetch::get(url)?;\n}",
+            ),
+            (
+                "crates/y/src/d.rs".to_string(),
+                "async fn f() {\n    let v = crate::r::get(url).await?;\n    let w = crate::net::b::get(url)?;\n}",
+            ),
+        ];
+        let findings = alias_findings(&reexported);
+        let files: Vec<&str> = findings
+            .iter()
+            .map(|f| f.split_once(':').map_or("", |(file, _)| file))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "crates/x/src/a.rs",
+                "crates/x/src/a.rs",
+                "crates/x/src/c.rs"
+            ],
+            "a module another file of the crate imports is reached as crate::<path>::<name>: \
+             {findings:#?}"
         );
     }
 

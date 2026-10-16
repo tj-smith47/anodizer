@@ -521,7 +521,16 @@ fn classify_search_for_burn(v: &Value) -> Option<String> {
 }
 
 fn http_get_json(url: &str, token: Option<&str>) -> Result<String, String> {
-    let client = blocking_client(REQUEST_TIMEOUT).map_err(|e| e.to_string())?;
+    http_get_json_with(url, token, blocking_client(REQUEST_TIMEOUT))
+}
+
+/// [`http_get_json`] with the client already built, or the error building it.
+fn http_get_json_with(
+    url: &str,
+    token: Option<&str>,
+    client: anyhow::Result<reqwest::blocking::Client>,
+) -> Result<String, String> {
+    let client = client.map_err(|e| format!("{e:#}"))?;
     let mut req = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -531,7 +540,9 @@ fn http_get_json(url: &str, token: Option<&str>) -> Result<String, String> {
     {
         req = req.header("Authorization", format!("Bearer {}", tok));
     }
-    let resp = req.send().map_err(|e| e.to_string())?;
+    let resp = req
+        .send()
+        .map_err(|e| format!("{:#}", anyhow::Error::from(e)))?;
     let status = resp.status();
     let body = body_of_blocking(resp);
     if !status.is_success() {
@@ -544,6 +555,26 @@ fn http_get_json(url: &str, token: Option<&str>) -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_client_that_fails_to_build_reports_the_cause() {
+        let built = Err(anyhow::anyhow!("no TLS backend").context("build blocking HTTP client"));
+        assert_eq!(
+            http_get_json_with("https://api.github.com/", None, built),
+            Err("build blocking HTTP client: no TLS backend".to_string())
+        );
+    }
+
+    #[test]
+    fn a_refused_connection_reports_the_cause() {
+        let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+        let err = http_get_json(&format!("http://{addr}/"), None)
+            .expect_err("nothing listens on the port");
+        assert!(
+            err.contains("error sending request") && err.to_lowercase().contains("refused"),
+            "the error must carry reqwest's causes: {err}"
+        );
+    }
 
     #[test]
     fn merged_closed_pr_classifies_as_approved() {

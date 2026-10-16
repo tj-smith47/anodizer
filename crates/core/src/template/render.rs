@@ -238,7 +238,8 @@ pub fn render_with_env(
     // BASE_TERA's `time` / `now_format` read the source date from the
     // process env; a render handed another env must read it from that one.
     // A malformed value fails only a template that asks for the time.
-    let source_date = crate::sde::source_date_epoch_with_env(host_env).map_err(|e| e.to_string());
+    let source_date =
+        crate::sde::source_date_epoch_with_env(host_env).map_err(|e| format!("{e:#}"));
     let source_date_for_filter = source_date.clone();
     tera.register_json_function(
         "time",

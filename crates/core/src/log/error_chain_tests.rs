@@ -1,11 +1,17 @@
 //! Every anyhow error a production message prints carries its chain.
 //!
-//! `{}` on an `anyhow::Error` prints only the outermost context, so a
-//! warning built as `format!("…: {e}")` from an error made with
+//! `{}` on an `anyhow::Error`, and the `String` its `.to_string()` makes,
+//! hold only the outermost context, so a warning built as
+//! `format!("…: {e}")` from an error made with
 //! `.with_context(|| "render tag_template")` drops the template engine's
-//! message. `{:#}` prints every cause, joined by `: `. A chainless error
-//! (`std::io::Error`, a `thiserror` enum) prints the same under both, so
-//! the scan reports only a binding it can tell is an anyhow error.
+//! message. `{:#}` walks the cause chain, joined by `: `, and it does so
+//! only on an `anyhow::Error` (the `source()` chain of a std error anyhow
+//! wraps included). A bare `reqwest::Error` or `thiserror` enum prints one
+//! level under `{}` and `{:#}` alike; to show its causes, wrap it
+//! (`anyhow::Error::from(e)`) and print that with `{:#}`. `{:?}` on an
+//! anyhow error prints a multi-line `Caused by:` block (and a backtrace when
+//! `RUST_BACKTRACE` is set), which breaks a one-line message. The scan
+//! reports only a binding it can tell is an anyhow error.
 
 use std::collections::HashSet;
 
@@ -19,10 +25,6 @@ const NOT_ANYHOW_METHODS: &[(&str, &str)] = &[
     (
         "parse",
         "`str::parse` and toml_edit's `parse::<DocumentMut>`",
-    ),
-    (
-        "send",
-        "reqwest's `RequestBuilder::send` and a channel's `Sender::send`",
     ),
     ("acquire", "tokio's `Semaphore::acquire`"),
     (
@@ -41,16 +43,45 @@ struct Workspace {
     external: HashSet<String>,
 }
 
+/// The reqwest request-builder methods: a `.send(` whose receiver calls
+/// one of them (itself or through the `let` that bound it) is reqwest's
+/// `RequestBuilder::send`, not the announcers' `Announcer::send`, which
+/// returns anyhow. A `.send(` on a name a `let (…) = …channel(…)` tuple
+/// bound is a channel's `Sender::send`.
+const REQUEST_BUILDER_CALLS: &[&str] = &[
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "head",
+    "request",
+    "header",
+    "headers",
+    "json",
+    "body",
+    "form",
+    "query",
+    "timeout",
+    "bearer_auth",
+    "basic_auth",
+    "multipart",
+    "try_clone",
+    "version",
+];
+
 /// Whether `call` reaches a workspace function that returns anyhow: its
-/// name is one, it is not a method named in `NOT_ANYHOW_METHODS`, and a
-/// path before it starts with no external crate and, when it ends in a
-/// type, names `Self` or a workspace type (`Regex::new(` is regex's).
+/// name is one, it is not a method named in `NOT_ANYHOW_METHODS`, nor a
+/// `.send(` on a reqwest request or a channel sender, and a path
+/// before it starts with no external crate and, when it ends in a type,
+/// names `Self` or a workspace type (`Regex::new(` is regex's).
 fn reaches_anyhow(call: &Call, workspace: &Workspace) -> bool {
     if !workspace.anyhow.contains(&call.name)
         || (call.method
             && NOT_ANYHOW_METHODS
                 .iter()
                 .any(|(name, _)| *name == call.name))
+        || (call.method && call.name == "send" && call.dependency_send)
     {
         return false;
     }
@@ -211,6 +242,47 @@ struct Call {
     path: Option<String>,
     /// Whether it is a method call (`.name(`).
     method: bool,
+    /// Whether the receiver of a method call is a reqwest request or a
+    /// channel sender ([`is_dependency_sender`]).
+    dependency_send: bool,
+}
+
+/// The initializer of the last `let <name> = …;` before `before` in
+/// `mask`, with whether its type is annotated as an anyhow one.
+fn let_initializer(mask: &str, name: &str, before: usize) -> Option<(usize, usize, bool)> {
+    let pattern = format!(r"\blet\s+(?:mut\s+)?{name}\s*(:[^=;]*)?=");
+    let found = cached_regex(pattern)
+        .captures_iter(&mask[..before])
+        .last()?;
+    let annotated = found
+        .get(1)
+        .is_some_and(|ty| ty.as_str().contains("anyhow::"));
+    let start = found.get(0).map_or(0, |m| m.end());
+    let end = forward_until(mask, start, |rest| rest.starts_with(';'));
+    Some((start, end, annotated))
+}
+
+/// Whether the receiver text `receiver` calls a reqwest request-builder
+/// method, itself or through the `let` that bound a bare name, or is a
+/// bare name a `let (…)` tuple before `before` bound from a `channel(`.
+fn is_dependency_sender(mask: &str, receiver: &str, before: usize) -> bool {
+    let calls_builder = |text: &str| {
+        REQUEST_BUILDER_CALLS
+            .iter()
+            .any(|name| cached_regex(format!(r"\.\s*{name}\s*\(")).is_match(text))
+    };
+    let receiver = receiver.trim();
+    if calls_builder(receiver) {
+        return true;
+    }
+    if !cached_regex(r"^\w+$").is_match(receiver) {
+        return false;
+    }
+    let channel =
+        format!(r"\blet\s*\([^)]*\b{receiver}\b[^)]*\)\s*=[^;]*\bchannel\s*(?:::\s*<[^;]*>\s*)?\(");
+    cached_regex(channel).is_match(&mask[..before])
+        || let_initializer(mask, receiver, before)
+            .is_some_and(|(start, end, _)| calls_builder(&mask[start..end]))
 }
 
 /// What an expression's error type is known to be from its text.
@@ -224,6 +296,7 @@ enum Source {
 /// The source of the error the expression `expr` (masked text) yields,
 /// looking a bare name up in the `let` before `before` in `mask`.
 fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
+    let before_offset = before;
     let mut expr = expr.trim();
     loop {
         let stripped = expr
@@ -241,18 +314,10 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
         .trim_start_matches("mut ")
         .trim();
     if cached_regex(r"^\w+$").is_match(expr) {
-        let pattern = format!(r"\blet\s+(?:mut\s+)?{expr}\s*(:[^=;]*)?=");
-        let found = cached_regex(pattern)
-            .captures_iter(&mask[..before])
-            .last()?;
-        if found
-            .get(1)
-            .is_some_and(|ty| ty.as_str().contains("anyhow::"))
-        {
+        let (start, end, annotated) = let_initializer(mask, expr, before)?;
+        if annotated {
             return Some(Source::Anyhow);
         }
-        let start = found.get(0).map_or(0, |m| m.end());
-        let end = forward_until(mask, start, |rest| rest.starts_with(';'));
         let inner = &mask[start..end];
         return if cached_regex(r"^\s*\w+\s*$").is_match(inner) {
             None
@@ -284,10 +349,14 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
                     .map_or(0, |p| p + 1);
                 head[start..].trim_start_matches("::").to_string()
             });
+            let method = before.ends_with('.');
             last = Some(Call {
                 name: c[1].to_string(),
                 path,
-                method: before.ends_with('.'),
+                method,
+                dependency_send: method
+                    && &c[1] == "send"
+                    && is_dependency_sender(mask, &before[..before.len() - 1], before_offset),
             });
         }
     }
@@ -304,7 +373,9 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
 /// the range of `mask` it is in scope for.
 fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<usize>)> {
     let mut found = Vec::new();
-    for c in cached_regex(r"\bErr\s*\(\s*(\w+)\s*\)\s*=[^=>]").captures_iter(mask) {
+    for c in cached_regex(r"\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*=[^=>]")
+        .captures_iter(mask)
+    {
         let whole = c.get(0).unwrap();
         let start = whole.end() - 1;
         let end = forward_until(mask, start, |rest| {
@@ -318,7 +389,10 @@ fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<us
         };
         found.push((c[1].to_string(), error_source(mask, expr, start), scope));
     }
-    for c in cached_regex(r"\bErr\s*\(\s*(\w+)\s*\)\s*(?:if\b[^=]*)?=>").captures_iter(mask) {
+    for c in
+        cached_regex(r"\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*(?:if\b[^=]*)?=>")
+            .captures_iter(mask)
+    {
         let arm = c.get(0).unwrap();
         let enclosing = cached_regex(r"\bmatch\b")
             .find_iter(&mask[..arm.start()])
@@ -356,6 +430,21 @@ fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<us
             c[1].to_string(),
             error_source(mask, receiver, receiver_end),
             whole.end()..closing(mask, open),
+        ));
+    }
+    for c in cached_regex(r"\blet\s+(?:mut\s+)?(\w+)\s*=").captures_iter(mask) {
+        let start = c.get(0).unwrap().end();
+        let end = forward_until(mask, start, |rest| rest.starts_with(';'));
+        let expr = &mask[start..end];
+        let Some(taken) =
+            cached_regex(r"\.\s*(?:unwrap_err\s*\(\s*\)|expect_err\s*\([^;]*\))\s*$").find(expr)
+        else {
+            continue;
+        };
+        found.push((
+            c[1].to_string(),
+            error_source(mask, &expr[..taken.start()], start),
+            end..forward_until(mask, end, |_| false),
         ));
     }
     found
@@ -401,8 +490,11 @@ fn placeholders(literal: &str) -> Vec<(Option<String>, String)> {
     found
 }
 
-/// Each print of a binding in `bindings` with `{}` in a format macro of
-/// `code`, when the binding's source is anyhow by `is_anyhow`.
+/// Each print of an anyhow error binding of `code` (its source anyhow by
+/// `is_anyhow`) that drops its causes or spreads them over several lines:
+/// a format macro placeholder without `#` or with `?` (`{e}`, `{e:?}`,
+/// `{e:#?}`), and a conversion to a `String` (`e.to_string()`,
+/// `ToString::to_string(&e)`).
 fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
     let code = without_comments(code);
     let mask = masked(&code);
@@ -417,6 +509,24 @@ fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
             continue;
         }
         let window = &mask[scope.clone()];
+        let line_of = |at: usize| {
+            let line_start = code[..at].rfind('\n').map_or(0, |p| p + 1);
+            let line_end = code[at..].find('\n').map_or(code.len(), |p| at + p);
+            code[line_start..line_end].trim().to_string()
+        };
+        let from = match &source {
+            Some(Source::Call(call)) => call.name.as_str(),
+            _ => "an anyhow chain",
+        };
+        let conversion = format!(
+            r"(?:^|[^\w.:])(?:{name}\s*\.\s*to_string\s*\(\s*\)|ToString\s*::\s*to_string\s*\(\s*&?\s*{name}\s*\))"
+        );
+        for m in cached_regex(conversion).find_iter(window) {
+            found.push(format!(
+                "`{name}` from `{from}` turned into a String: {}",
+                line_of(scope.start + m.end() - 1)
+            ));
+        }
         for m in cached_regex(r"\b\w+!\s*[(\[{]").find_iter(window) {
             let open = scope.start + m.end() - 1;
             let args = macro_args(&mask, open);
@@ -454,17 +564,8 @@ fn anyhow_prints(code: &str, is_anyhow: &dyn Fn(&Call) -> bool) -> Vec<String> {
                     Some(key) => named(key).or(Some(key)),
                 };
                 let printed = value.map(|v| v.trim_start_matches('&').trim());
-                if printed == Some(name.as_str()) && !spec.contains('#') && !spec.contains('?') {
-                    let line_start = code[..open].rfind('\n').map_or(0, |p| p + 1);
-                    let line_end = code[open..].find('\n').map_or(code.len(), |p| open + p);
-                    let from = match &source {
-                        Some(Source::Call(call)) => call.name.as_str(),
-                        _ => "an anyhow chain",
-                    };
-                    found.push(format!(
-                        "`{name}` from `{from}`: {}",
-                        code[line_start..line_end].trim()
-                    ));
+                if printed == Some(name.as_str()) && (!spec.contains('#') || spec.contains('?')) {
+                    found.push(format!("`{name}` from `{from}`: {}", line_of(open)));
                 }
             }
         }
@@ -514,19 +615,23 @@ fn anyhow_returning_functions() -> HashSet<String> {
     names
 }
 
-/// Every production format string that prints an anyhow error prints it
-/// with `{:#}` (or `{:?}`), so the causes reach the user.
+/// Every production message that prints an anyhow error prints it with
+/// `{:#}`, so the causes reach the user on one line: no `{}`, `{:?}` or
+/// `{:#?}` placeholder and no `.to_string()` / `ToString::to_string` of it.
 ///
 /// A binding is taken for an anyhow error when it is the `e` of
-/// `let Err(e) = <call>` / `if let Err(e) = <call>`, of a `match <call>`
-/// arm `Err(e) =>`, or of a `.map_err(|e| …)` (and `unwrap_or_else`,
-/// `or_else`, `inspect_err`, `map_or_else`) on `<call>`, where the last
-/// call of `<call>` is `.context(` / `.with_context(`, or names a workspace
-/// function whose signature returns anyhow (`anyhow_returning_functions`),
-/// or `<call>` is a name a `let` bound to such a call or annotated as an
-/// anyhow type. An error of a call the scan cannot place (a std function,
-/// a closure, a field) is not reported, and neither is a name in
-/// `NOT_ANYHOW`.
+/// `let Err(e) = <call>` / `if let Err(e) = <call>` (also `Err(ref e)`,
+/// `Err(mut e)` and an `Err(e)` inside `Some(…)` / `Ok(…)`), of a
+/// `match <call>` arm `Err(e) =>` in the same shapes, of a `.map_err(|e| …)`
+/// (and `unwrap_or_else`, `or_else`, `inspect_err`, `map_or_else`) on
+/// `<call>`, or of `let e = <call>.unwrap_err()` / `.expect_err(…)`, where
+/// the last call of `<call>` is `.context(` / `.with_context(`, or names a
+/// workspace function whose signature returns anyhow
+/// (`anyhow_returning_functions`), or `<call>` is a name a `let` bound to
+/// such a call or annotated as an anyhow type. An error of a call the scan
+/// cannot place (a std function, a closure, a field) is not reported, and
+/// neither is a method named in `NOT_ANYHOW_METHODS` or a `.send(` on a
+/// reqwest request.
 #[test]
 fn every_anyhow_error_is_printed_with_its_chain() {
     let manifest = std::fs::read_to_string(
@@ -578,8 +683,10 @@ fn every_anyhow_error_is_printed_with_its_chain() {
     found.dedup();
     assert!(
         found.is_empty(),
-        "an anyhow error printed with `{{}}` shows only its outer context; print it with \
-         `{{:#}}` (or `{{e:#}}`) so its causes reach the message: {found:#?}"
+        "an anyhow error printed with `{{}}` or turned into a String shows only its outer \
+         context, and `{{:?}}` spreads its causes over several lines; print it with `{{:#}}` \
+         (`format!(\"{{e:#}}\")` for a String) so its causes reach the message on one line: \
+         {found:#?}"
     );
     assert!(
         workspace.anyhow.len() > 500,
@@ -603,13 +710,32 @@ fn an_anyhow_error_printed_without_its_chain_is_reported_in_every_spelling() {
         "async fn f() {\n    match resolve(x).await {\n        Err(e) => log.warn(&format!(\"bad: {e:>4}\")),\n        Ok(_) => {}\n    }\n}",
         "fn f() {\n    let v = ctx\n        .resolve(x)\n        .unwrap_or_else(|err| {\n            log.warn(&format!(\"bad: {0}\", err));\n            d\n        });\n}",
         "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {error}\", error = e));\n    }\n}",
+        "fn f() {\n    if let Err(ref e) = resolve(x) {\n        log.warn(&format!(\"bad: {e}\"));\n    }\n}",
+        "fn f() {\n    if let Err(mut e) = resolve(x) {\n        log.warn(&format!(\"bad: {e}\"));\n    }\n}",
+        "fn f() {\n    if let Some(Err(e)) = resolve(x) {\n        log.warn(&format!(\"bad: {e}\"));\n    }\n}",
+        "fn f() {\n    match resolve(x) {\n        Ok(Err(e)) => log.warn(&format!(\"bad: {e}\")),\n        _ => {}\n    }\n}",
+        "fn f() {\n    match resolve(x) {\n        Some(Err(ref e)) => log.warn(&format!(\"bad: {e}\")),\n        _ => {}\n    }\n}",
+        "fn f() {\n    let e = resolve(x).unwrap_err();\n    log.warn(&format!(\"bad: {e}\"));\n}",
+        "fn f() {\n    let e = resolve(x).expect_err(\"a failure; always\");\n    log.warn(&format!(\"bad: {e}\"));\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {e:?} {e:#?}\"));\n    }\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {:?}\", e));\n    }\n}",
+        "fn f() -> Result<(), String> {\n    resolve(x).map_err(|e| e.to_string())?;\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        let msg = e.to_string();\n        log.warn(&msg);\n    }\n}",
+        "fn f() {\n    match resolve(x) {\n        Err(e) => Verdict::Failed(e .to_string()),\n        Ok(v) => v,\n    }\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        report(ToString::to_string(&e));\n    }\n}",
     ] {
         assert_eq!(anyhow_prints(code, &is_anyhow).len(), 1, "{code}");
     }
     for code in [
         "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {e:#}\"));\n    }\n}",
         "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {:#}\", e));\n    }\n}",
-        "fn f() {\n    if let Err(e) = resolve(x) {\n        log.warn(&format!(\"bad: {e:?} {e:#?}\"));\n    }\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        let msg = format!(\"{e:#}\");\n        log.warn(&msg);\n    }\n}",
+        "fn f() {\n    if let Err(e) = io_thing() {\n        let msg = e.to_string();\n        log.warn(&msg);\n    }\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        let msg = self.e.to_string();\n        log.warn(&msg);\n    }\n}",
+        "fn f() {\n    if let Err(e) = resolve(x) {\n        let msg = ee.to_string();\n        log.warn(&msg);\n    }\n}",
+        "fn f() {\n    let e = resolve(x).unwrap();\n    log.warn(&format!(\"{e}\"));\n}",
+        "fn f() {\n    let e = io_thing().unwrap_err();\n    log.warn(&format!(\"{e}\"));\n}",
+        "fn f() {\n    if let Ok(Err(e)) = io_thing() {\n        log.warn(&format!(\"{e}\"));\n    }\n}",
         "fn f() {\n    match std::fs::read(p) {\n        Err(e) => log.warn(&format!(\"{e}\")),\n        Ok(_) => {}\n    }\n}",
         "fn f() {\n    if let Err(e) = io_thing() {\n        log.warn(&format!(\"{}\", e));\n    }\n}",
         "fn f() {\n    let Ok(v) = resolve(x) else { return; };\n    log.warn(&format!(\"{e}\"));\n}",
@@ -626,14 +752,14 @@ fn an_anyhow_error_printed_without_its_chain_is_reported_in_every_spelling() {
 fn the_callee_rule_tells_a_workspace_call_from_a_dependency_call() {
     let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
     let workspace = Workspace {
-        anyhow: set(&["new", "resolve", "render"]),
+        anyhow: set(&["new", "resolve", "render", "send"]),
         types: set(&["Config"]),
         external: set(&["std", "regex", "tokio"]),
     };
     let is_anyhow = |call: &Call| reaches_anyhow(call, &workspace);
     let print = |call: &str| {
         format!(
-            "fn f() {{\n    if let Err(e) = {call} {{\n        log.warn(&format!(\"bad: {{e}}\"));\n    }}\n}}"
+            "fn f() {{\n    let req = client.put(url).body(data);\n    let (tx, rx) = mpsc::channel();\n    if let Err(e) = {call} {{\n        log.warn(&format!(\"bad: {{e}}\"));\n    }}\n}}"
         )
     };
     for call in [
@@ -644,6 +770,8 @@ fn the_callee_rule_tells_a_workspace_call_from_a_dependency_call() {
         "Config::new(x)",
         "Self::new(x)",
         "template::render(x)",
+        "announcer.send(ctx, &mut queue)",
+        "a.send(ctx)",
     ] {
         assert_eq!(anyhow_prints(&print(call), &is_anyhow).len(), 1, "{call}");
     }
@@ -654,6 +782,10 @@ fn the_callee_rule_tells_a_workspace_call_from_a_dependency_call() {
         "tokio::runtime::Runtime::new()",
         "other(x)",
         "tera.render(x)",
+        "client.post(url).json(&body).send()",
+        "client\n            .get(url)\n            .header(K, v)\n            .send()",
+        "req.send()",
+        "tx.send((i, v))",
     ] {
         assert!(anyhow_prints(&print(call), &is_anyhow).is_empty(), "{call}");
     }

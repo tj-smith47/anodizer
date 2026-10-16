@@ -118,7 +118,7 @@ pub(super) fn delete_release_at_tag(
     let release_id = match git::gh_api_get_with_binary(gh_binary, &endpoint, None) {
         Ok(v) => v.get("id").and_then(serde_json::Value::as_u64),
         Err(e) => {
-            let msg = e.to_string();
+            let msg = format!("{e:#}");
             if msg.contains("HTTP 404") || msg.contains("Not Found") {
                 log.verbose(&format!(
                     "no GitHub release exists at {tag} — nothing to clean up"

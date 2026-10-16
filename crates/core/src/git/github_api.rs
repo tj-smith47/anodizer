@@ -555,7 +555,7 @@ pub fn create_tag_via_github_api_in(
     let response = match gh_api_post_with_binary(gh_binary, &tag_endpoint, &body, log) {
         Ok(resp) => resp,
         Err(e) => {
-            if e.to_string().contains("failed to spawn gh CLI") {
+            if format!("{e:#}").contains("failed to spawn gh CLI") {
                 if strict {
                     anyhow::bail!(
                         "gh CLI not found, cannot create tag via GitHub API (strict mode)"

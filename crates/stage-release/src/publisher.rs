@@ -664,7 +664,7 @@ mod gh_cli_client {
                     }))
                 }
                 Err(e) => {
-                    let s = e.to_string().to_ascii_lowercase();
+                    let s = format!("{e:#}").to_ascii_lowercase();
                     if s.contains("404") || s.contains("not found") {
                         Ok(None)
                     } else {

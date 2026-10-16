@@ -41,7 +41,7 @@ pub(super) fn probe_release_for_tag(
             Some(false) | None => ReleaseProbe::Published,
         },
         Err(e) => {
-            let msg = e.to_string();
+            let msg = format!("{e:#}");
             // gh reports missing releases as `HTTP 404: Not Found`.
             if msg.contains("HTTP 404") || msg.contains("Not Found") {
                 ReleaseProbe::NotBlocking
