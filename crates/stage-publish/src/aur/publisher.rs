@@ -42,7 +42,7 @@ simple_publisher!(
     Some("AUR_SSH_KEY write"),
 );
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct AurOurTarget {
     pub(crate) target: String,
     /// AUR SSH URL — typically
@@ -76,6 +76,8 @@ pub(crate) struct AurOurTarget {
     /// The commit this run pushed; a rollback reverts exactly this one.
     pub(crate) commit: Option<String>,
 }
+
+anodizer_core::debug_redacted!(AurOurTarget { target, git_url, commit } redact { private_key, git_ssh_command });
 
 /// Scan the crate universe for a `publish.aur` block whose `git_url`
 /// matches `git_url` and return the resolved

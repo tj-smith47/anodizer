@@ -101,8 +101,9 @@ pub fn pypi_version_live(
         .with_context(|| format!("pypi: normalize version {version:?} for rollback burn probe"))?;
     let Some((url, expect_filename)) = version_probe(repository, &normalized, &pep440) else {
         bail!(
-            "pypi: could not derive an index-probe URL for repository {repository:?} \
-             (project '{normalized}' at {pep440})"
+            "pypi: could not derive an index-probe URL for repository {} \
+             (project '{normalized}' at {pep440})",
+            anodizer_core::http::display_url(repository)
         );
     };
     if expect_filename {
@@ -168,8 +169,9 @@ pub(crate) fn released_files_body(
     use anodizer_core::retry::{RetryLog, SuccessClass, http_status, retry_http_blocking_deadline};
     let Some((url, _)) = version_probe(repository, normalized_name, version) else {
         bail!(
-            "pypi: could not derive an index-probe URL for repository {repository:?} \
-             (project '{normalized_name}' at {version})"
+            "pypi: could not derive an index-probe URL for repository {} \
+             (project '{normalized_name}' at {version})",
+            anodizer_core::http::display_url(repository)
         );
     };
     let client = anodizer_core::http::blocking_client(Duration::from_secs(10))

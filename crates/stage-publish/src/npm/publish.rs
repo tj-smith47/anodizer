@@ -47,6 +47,7 @@ use std::process::Command;
 
 use anodizer_core::config::{ArchivesConfig, NpmAuthMode, NpmConfig, NpmMode};
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{RetryLog, RetryPolicy, retry_sync_deadline};
 use anyhow::{Context as _, Result, bail};
@@ -75,8 +76,9 @@ pub struct NpmTarget {
     pub package: String,
     /// Published version (semver string).
     pub version: String,
-    /// Registry endpoint (e.g. `https://registry.npmjs.org`).
-    pub registry: String,
+    /// Registry endpoint (e.g. `https://registry.npmjs.org`), printed only
+    /// through [`RenderedUrl::display`].
+    pub registry: RenderedUrl,
     /// Dist-tag the version was pushed under.
     pub dist_tag: String,
     /// Env var NAME the rollback path consults to re-resolve the token.
@@ -288,7 +290,7 @@ fn publish_optional_deps(
                     "platform package",
                     "platform packages"
                 ),
-                registry,
+                registry.display(),
                 dist_tag
             ));
         } else {
@@ -300,7 +302,7 @@ fn publish_optional_deps(
                     "npm platform packages"
                 ),
                 version,
-                registry,
+                registry.display(),
                 dist_tag,
                 layout.metapackage
             ));
@@ -313,8 +315,13 @@ fn publish_optional_deps(
     // (probed via the metapackage) demotes EVERY package in the family to an
     // inert version-tag so `npm install` is not silently downgraded. Off the
     // dry-run path so dry-run stays network-free.
-    let dist_tag =
-        dist_tag_guarded_against_regression(&dist_tag, &version, &registry, &metapackage, log);
+    let dist_tag = dist_tag_guarded_against_regression(
+        &dist_tag,
+        &version,
+        registry.as_str(),
+        &metapackage,
+        log,
+    );
 
     let policy = ctx.retry_policy();
     // One sequence-level wall-clock deadline: the loop propagates the first
@@ -519,7 +526,10 @@ fn publish_postinstall(
     if ctx.is_dry_run() {
         log.status(&format!(
             "(dry-run) would publish npm package '{}@{}' to {} (tag={})",
-            staged.package, version, registry, dist_tag
+            staged.package,
+            version,
+            registry.display(),
+            dist_tag
         ));
         return Ok(());
     }
@@ -529,7 +539,7 @@ fn publish_postinstall(
     // this package to an inert version-tag so `npm install` is not silently
     // downgraded. Off the dry-run path so dry-run stays network-free.
     let dist_tag =
-        dist_tag_guarded_against_regression(&dist_tag, &version, &registry, &pkg_name, log);
+        dist_tag_guarded_against_regression(&dist_tag, &version, registry.as_str(), &pkg_name, log);
 
     let policy = ctx.retry_policy();
     let publish_deadline = ctx.retry_deadline();
@@ -560,7 +570,7 @@ fn publish_one_tarball(
     ctx: &Context,
     staged: &StagedTarball,
     version: &str,
-    registry: &str,
+    registry: &RenderedUrl,
     dist_tag: &str,
     access: &Option<String>,
     policy: &RetryPolicy,
@@ -568,19 +578,21 @@ fn publish_one_tarball(
     cfg: &NpmConfig,
     log: &StageLogger,
 ) -> Result<Option<NpmTarget>> {
-    let (auth, token) = resolve_auth_for_package(ctx, cfg, registry, &staged.package, log)?;
+    let shown = registry.display();
+    let (auth, token) =
+        resolve_auth_for_package(ctx, cfg, registry.as_str(), &staged.package, log)?;
     let cfg_dir = TempDir::new().context("npm: create .npmrc temp dir")?;
-    write_npmrc(cfg_dir.path(), registry, &auth, access.as_deref())?;
+    write_npmrc(cfg_dir.path(), registry.as_str(), &auth, access.as_deref())?;
 
     if version_already_published(&staged.package, version, cfg_dir.path(), registry, log)? {
         log.status(&format!(
             "skipped '{}@{}' — already published to {} (idempotent re-run)",
-            staged.package, version, registry
+            staged.package, version, shown
         ));
         return Ok(Some(NpmTarget {
             package: staged.package.clone(),
             version: version.to_string(),
-            registry: registry.to_string(),
+            registry: registry.clone(),
             dist_tag: dist_tag.to_string(),
             token_env_var: token_env_var(cfg).to_string(),
         }));
@@ -592,7 +604,7 @@ fn publish_one_tarball(
         &auth,
         Some(token),
         cfg_dir.path(),
-        registry,
+        registry.as_str(),
         access.as_deref(),
         log,
         &mut |npmrc_dir, npm_auth| {
@@ -613,19 +625,19 @@ fn publish_one_tarball(
     match outcome {
         NpmPublishOutcome::Published => log.status(&format!(
             "published '{}@{}' to {} (tag={})",
-            staged.package, version, registry, dist_tag
+            staged.package, version, shown, dist_tag
         )),
         NpmPublishOutcome::Staged => log.status(&format!(
             "accepted '{}@{}' — {} is still staging the version an earlier run published; \
              it becomes visible when npm's publish-time scan finishes (idempotent re-run)",
-            staged.package, version, registry
+            staged.package, version, shown
         )),
     }
 
     Ok(Some(NpmTarget {
         package: staged.package.clone(),
         version: version.to_string(),
-        registry: registry.to_string(),
+        registry: registry.clone(),
         dist_tag: dist_tag.to_string(),
         token_env_var: token_env_var(cfg).to_string(),
     }))
@@ -806,6 +818,24 @@ pub(crate) fn build_npm_publish_command(
     cmd
 }
 
+/// `log` with the registry URL in its redaction table when a secret was
+/// rendered into it, so npm's own output (which names the registry it called,
+/// in the live tee under `-v` and in a failure) prints no part of the value.
+pub(crate) fn redacting_registry(log: &StageLogger, registry: &RenderedUrl) -> StageLogger {
+    if registry.carries_secret() {
+        log.with_job_env([(
+            REGISTRY_URL_MASK.to_string(),
+            registry.as_str().trim_end_matches('/').to_string(),
+        )])
+    } else {
+        log.clone()
+    }
+}
+
+/// The name the registry URL is masked as; it ends in `_SECRET` so the
+/// redaction table treats the value as one.
+const REGISTRY_URL_MASK: &str = "NPM_REGISTRY_URL_SECRET";
+
 /// `npm publish <tarball> --userconfig <.npmrc> --registry <url> --tag
 /// <dist_tag> [--access <a>]`, wrapped in [`retry_sync_deadline`]. Transient
 /// registry failures retry until either the attempt count is exhausted or the
@@ -818,7 +848,7 @@ pub(crate) fn build_npm_publish_command(
 pub(crate) fn run_npm_publish(
     tarball: &Path,
     cfg_dir: &Path,
-    registry: &str,
+    registry: &RenderedUrl,
     dist_tag: &str,
     access: Option<&str>,
     auth: &NpmAuth,
@@ -827,14 +857,15 @@ pub(crate) fn run_npm_publish(
     log: &StageLogger,
 ) -> Result<NpmPublishOutcome> {
     retry_npm_publish(policy, deadline, log, |_attempt| {
-        let mut cmd = build_npm_publish_command(tarball, cfg_dir, registry, dist_tag, access, auth);
+        let mut cmd =
+            build_npm_publish_command(tarball, cfg_dir, registry.as_str(), dist_tag, access, auth);
         // Under OIDC the command carries the token-exchange credentials in
         // its own env; the echo and npm's stderr are masked against them.
-        let log = log.with_child_env(&cmd);
+        let log = redacting_registry(&log.with_child_env(&cmd), registry);
         log.verbose(&log.redact(&format!(
             "running npm publish {} --registry {} --tag {}",
             tarball.display(),
-            registry,
+            registry.display(),
             dist_tag
         )));
         let out = match cmd.recorded_output() {
@@ -919,16 +950,18 @@ pub(crate) fn run_npm_unpublish(
     package: &str,
     version: &str,
     cfg_dir: &Path,
-    registry: &str,
+    registry: &RenderedUrl,
     log: &StageLogger,
 ) -> Result<()> {
-    let mut cmd = npm_command(cfg_dir, registry);
+    let mut cmd = npm_command(cfg_dir, registry.as_str());
     cmd.arg("unpublish")
         .arg(format!("{}@{}", package, version))
         .arg("--force");
     log.verbose(&format!(
         "running npm unpublish {}@{} --registry {}",
-        package, version, registry
+        package,
+        version,
+        registry.display()
     ));
     let out = cmd
         .recorded_output()
@@ -938,7 +971,8 @@ pub(crate) fn run_npm_unpublish(
         bail!(
             "npm: `npm unpublish` exited with status {}: {}",
             out.status,
-            anodizer_core::redact::redact_bearer_tokens(stderr.trim())
+            redacting_registry(log, registry)
+                .redact(&anodizer_core::redact::redact_bearer_tokens(stderr.trim()))
         );
     }
     Ok(())

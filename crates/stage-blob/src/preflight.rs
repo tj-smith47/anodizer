@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::PreflightCheck;
 use anodizer_core::config::{BlobConfig, HumanDuration, RetryConfig};
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::retry::RetryPolicy;
 
 use object_store::path::Path as ObjectPath;
@@ -47,7 +48,9 @@ struct ProbeTarget {
     provider: Provider,
     provider_str: String,
     bucket: String,
-    endpoint: Option<String>,
+    /// Printed through [`RenderedUrl::display`]: a token can be templated
+    /// into an endpoint.
+    endpoint: Option<RenderedUrl>,
     /// True when any blob config addressing this destination set
     /// `required: true` — selects Blocker (required) vs Warning (optional)
     /// on a probe failure, matching the runtime gate weight.
@@ -85,7 +88,12 @@ pub(crate) fn run_preflight(ctx: &Context) -> Result<PreflightCheck> {
 
     for target in targets.into_values() {
         let label = target_label(&target);
-        let result = probe_target(ctx, &rt, &target);
+        // object_store names the request URL it sent, which is built on the
+        // endpoint and so holds any value templated into it.
+        let result = probe_target(ctx, &rt, &target).map_err(|e| match &target.endpoint {
+            Some(endpoint) => anyhow::anyhow!(endpoint.scrub(&format!("{e:#}"))),
+            None => e,
+        });
         acc = merge(acc, classify_probe(&label, target.required, result));
     }
     Ok(acc)
@@ -148,12 +156,16 @@ fn collect_targets(
             else {
                 continue;
             };
-            let bucket = bucket.expect("bucket addr field is Some");
+            let bucket = bucket
+                .expect("bucket addr field is Some")
+                .as_str()
+                .to_string();
             let Some(region) =
                 render_addr_field(ctx, acc, &krate.name, "region", blob_cfg.region.as_deref())?
             else {
                 continue;
             };
+            let region = region.map(|r| r.as_str().to_string());
             let Some(endpoint) = render_addr_field(
                 ctx,
                 acc,
@@ -170,7 +182,7 @@ fn collect_targets(
                 provider_str.clone(),
                 bucket.clone(),
                 region.clone(),
-                endpoint.clone(),
+                endpoint.as_ref().map(|e| e.as_str().to_string()),
             );
             targets
                 .entry(key)
@@ -201,11 +213,11 @@ fn render_addr_field(
     crate_name: &str,
     field: &str,
     raw: Option<&str>,
-) -> Result<Option<Option<String>>> {
+) -> Result<Option<Option<RenderedUrl>>> {
     let Some(raw) = raw else {
         return Ok(Some(None));
     };
-    match ctx.render_template(raw) {
+    match ctx.render_url(raw) {
         Ok(s) => Ok(Some(Some(s))),
         Err(e) => {
             *acc = merge(
@@ -239,8 +251,13 @@ fn config_inactive(ctx: &Context, blob_cfg: &BlobConfig) -> Result<bool> {
 /// `provider://bucket` (plus an endpoint hint for S3-compatible mirrors) for
 /// the probe's actionable message.
 fn target_label(t: &ProbeTarget) -> String {
-    match t.endpoint.as_deref() {
-        Some(ep) if !ep.is_empty() => format!("{}://{} (endpoint {ep})", t.provider_str, t.bucket),
+    match t.endpoint.as_ref() {
+        Some(ep) if !ep.as_str().is_empty() => format!(
+            "{}://{} (endpoint {})",
+            t.provider_str,
+            t.bucket,
+            ep.display()
+        ),
         _ => format!("{}://{}", t.provider_str, t.bucket),
     }
 }
@@ -425,6 +442,44 @@ mod preflight_tests {
         assert_eq!(
             run_preflight(&ctx).expect("preflight ok"),
             PreflightCheck::Pass
+        );
+    }
+
+    /// A value templated into the endpoint reaches neither the probe's label
+    /// nor object_store's error, which names the request URL built on the
+    /// endpoint.
+    #[test]
+    #[serial_test::serial(aws_env)]
+    fn a_secret_rendered_into_the_endpoint_is_never_printed_by_the_probe() {
+        const SECRET: &str = "GISTSECRETid4242";
+        let _skip_signature =
+            anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+        let _endpoint = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT");
+        let _endpoint_url = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT_URL");
+        let cfg = BlobConfig {
+            provider: "s3".to_string(),
+            bucket: "releases".to_string(),
+            endpoint: Some("http://127.0.0.1:1/ep?sig={{ .Env.GIST_ID }}".to_string()),
+            region: Some("us-east-1".to_string()),
+            disable_ssl: Some(true),
+            required: Some(true),
+            ..Default::default()
+        };
+        let mut ctx = TestContextBuilder::new()
+            .crates(vec![blob_crate("app", cfg)])
+            .build();
+        ctx.template_vars_mut().set_env("GIST_ID", SECRET);
+        let PreflightCheck::Blocker(msg) = run_preflight(&ctx).expect("preflight runs") else {
+            panic!("a refused required endpoint must block");
+        };
+        assert!(!msg.contains(SECRET), "the probe printed the secret: {msg}");
+        assert!(
+            msg.contains("127.0.0.1:1"),
+            "names the endpoint origin: {msg}"
+        );
+        assert!(
+            msg.contains("PUT http://127.0.0.1:1 "),
+            "object_store's request URL is cut to its origin: {msg}"
         );
     }
 

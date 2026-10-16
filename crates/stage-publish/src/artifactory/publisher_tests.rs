@@ -127,10 +127,12 @@ fn artifactory_rollback_target_extra_roundtrips() {
         ArtifactoryTarget {
             entry: "prod".to_string(),
             url: "https://art.example.com/repo/foo.tar.gz".to_string(),
+            url_carries_secret: false,
         },
         ArtifactoryTarget {
             entry: "staging".to_string(),
             url: "https://art.example.com/staging/bar.zip".to_string(),
+            url_carries_secret: false,
         },
     ];
     let encoded = encode_artifactory_targets(&targets);
@@ -147,6 +149,7 @@ fn artifactory_target_extra_carries_no_secret_material() {
     e.extra = encode_artifactory_targets(&[ArtifactoryTarget {
         entry: "prod".into(),
         url: "https://art.example.com/repo/foo.tar.gz".into(),
+        url_carries_secret: false,
     }]);
     let s = serde_json::to_string(&e).expect("serialize");
     assert!(!s.contains("\"token\":"), "{s}");
@@ -200,7 +203,10 @@ fn parallel_delete_2xx_counts_as_deleted() {
     }]);
     let log = StageLogger::new("artifactory", Verbosity::Quiet);
     let jobs = vec![RollbackJob {
-        url: format!("http://{addr}/repo/gone.tar.gz"),
+        url: anodizer_core::http::RenderedUrl::new(
+            format!("http://{addr}/repo/gone.tar.gz"),
+            false,
+        ),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
     }];
@@ -225,7 +231,10 @@ fn parallel_delete_404_counts_as_already_absent() {
     }]);
     let log = StageLogger::new("artifactory", Verbosity::Quiet);
     let jobs = vec![RollbackJob {
-        url: format!("http://{addr}/repo/missing.tar.gz"),
+        url: anodizer_core::http::RenderedUrl::new(
+            format!("http://{addr}/repo/missing.tar.gz"),
+            false,
+        ),
         basic_auth: None,
         bearer: Some("tok".to_string()),
     }];
@@ -248,7 +257,7 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
         StageLogger::new("artifactory", Verbosity::Quiet).with_capture_handle(capture.clone());
     let url = format!("http://{addr}/repo/boom.tar.gz");
     let jobs = vec![RollbackJob {
-        url: url.clone(),
+        url: anodizer_core::http::RenderedUrl::new(url.clone(), false),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
     }];
@@ -273,7 +282,10 @@ fn parallel_delete_transport_error_counts_as_failed() {
         StageLogger::new("artifactory", Verbosity::Quiet).with_capture_handle(capture.clone());
     // Port 1 on loopback refuses connections.
     let jobs = vec![RollbackJob {
-        url: "http://127.0.0.1:1/repo/unreachable.tar.gz".to_string(),
+        url: anodizer_core::http::RenderedUrl::new(
+            "http://127.0.0.1:1/repo/unreachable.tar.gz".to_string(),
+            false,
+        ),
         basic_auth: None,
         bearer: Some("tok".to_string()),
     }];
@@ -321,7 +333,7 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
     ]);
     let log = StageLogger::new("artifactory", Verbosity::Quiet);
     let mk = |p: &str| RollbackJob {
-        url: format!("http://{addr}{p}"),
+        url: anodizer_core::http::RenderedUrl::new(format!("http://{addr}{p}"), false),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
     };
@@ -364,6 +376,7 @@ fn rollback_issues_delete_for_recorded_url() {
     evidence.extra = encode_artifactory_targets(&[ArtifactoryTarget {
         entry: "prod".to_string(),
         url: url.clone(),
+        url_carries_secret: false,
     }]);
 
     let p = ArtifactoryPublisher::new();
@@ -417,4 +430,42 @@ fn rollback_sends_the_env_bearer_trimmed() {
         .as_deref(),
         Some("Bearer sec")
     );
+}
+
+/// A URL recorded as carrying a secret is named by its origin on every
+/// rollback line, and a URL no target names is treated the same way.
+#[test]
+fn a_rollback_delete_names_a_secret_url_by_its_origin() {
+    const SECRET: &str = "GISTSECRETid4242";
+    let url = format!("http://127.0.0.1:1/repo/{SECRET}/app.tar.gz");
+    let targets = [ArtifactoryTarget {
+        entry: "prod".to_string(),
+        url: url.clone(),
+        url_carries_secret: true,
+    }];
+    let capture = anodizer_core::log::LogCapture::new();
+    let log =
+        StageLogger::new("artifactory", Verbosity::Verbose).with_capture_handle(capture.clone());
+    let jobs = vec![
+        RollbackJob {
+            url: recorded_url(&targets, &url),
+            basic_auth: None,
+            bearer: None,
+        },
+        RollbackJob {
+            url: recorded_url(&targets, &format!("http://127.0.0.1:1/other/{SECRET}")),
+            basic_auth: None,
+            bearer: None,
+        },
+    ];
+    let (_, _, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    assert_eq!(failed, 2);
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("DELETE http://127.0.0.1:1 transport error")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|l| !l.contains(SECRET)), "{lines:#?}");
 }

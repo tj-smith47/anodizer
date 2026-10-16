@@ -62,8 +62,11 @@ pub(super) fn run_cross_platform(
     // invokes rcodesign and upstream callers (incl. tests) commonly
     // point to placeholder paths.
     if !dry_run && !std::path::Path::new(&certificate).exists() {
-        // not-a-credential: a path; base64 content is written to a temp file first
-        bail!("notarize: macos[{idx}] sign.certificate path does not exist: '{certificate}'");
+        // The value is printed nowhere: text that is neither a file nor
+        // base64 is returned as the path, and can be the certificate itself.
+        bail!(
+            "notarize: macos[{idx}] sign.certificate is neither a readable file path nor base64 content"
+        );
     }
 
     let password = ctx
@@ -122,8 +125,9 @@ pub(super) fn run_cross_platform(
         // would have to be read. Skipped in dry-run for the same reason as
         // the cert check above.
         if !dry_run && !std::path::Path::new(&key).exists() {
-            // not-a-credential: a path; base64 content is written to a temp file first
-            bail!("notarize: macos[{idx}] notarize.key path does not exist: '{key}'");
+            bail!(
+                "notarize: macos[{idx}] notarize.key is neither a readable file path nor base64 content"
+            );
         }
         let key_id = ctx.render_template_opt(ncfg.key_id.as_deref())
             .with_context(|| format!("notarize: macos[{idx}] render notarize.key_id"))?
@@ -1344,8 +1348,73 @@ mod tests {
 
         assert!(
             err.to_string()
-                .contains("sign.certificate path does not exist"),
+                .contains("sign.certificate is neither a readable file path nor base64 content"),
             "got: {err}"
+        );
+        assert!(
+            !tools.was_called("rcodesign"),
+            "rcodesign must not spawn on a bad cert path"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_certificate_that_is_neither_a_file_nor_base64_is_never_printed() {
+        // PEM text is not base64 as a whole, so it comes back as the "path";
+        // the refusal does not print it.
+        let tools = FakeToolDir::new();
+        tools.tool("rcodesign").install();
+        let work = TempDir::new().unwrap();
+        let bin = touch(&work, "myapp", "mach-o");
+
+        let mut config = Config::default();
+        config.project_name = "myapp".to_string();
+        config.notarize = Some(NotarizeConfig {
+            skip: None,
+            macos: Some(vec![MacOSSignNotarizeConfig {
+                skip: None,
+                sign: Some(MacOSSignConfig {
+                    certificate: Some(
+                        "-----BEGIN PRIVATE KEY-----\nPEMSECRETbody42\n-----END PRIVATE KEY-----"
+                            .to_string(),
+                    ),
+                    password: Some("pw".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            macos_native: None,
+        });
+
+        let mut ctx = Context::new(
+            config,
+            ContextOptions {
+                dry_run: false,
+                ..Default::default()
+            },
+        );
+        ctx.artifacts.add(Artifact {
+            kind: ArtifactKind::Binary,
+            name: String::new(),
+            path: bin,
+            target: Some("aarch64-apple-darwin".to_string()),
+            crate_name: "myapp".to_string(),
+            metadata: HashMap::from([("id".to_string(), "myapp".to_string())]),
+            size: None,
+        });
+
+        let _g = tools.activate();
+        let err = NotarizeStage.run(&mut ctx).unwrap_err();
+        drop(_g);
+
+        assert!(
+            err.to_string()
+                .contains("sign.certificate is neither a readable file path nor base64 content"),
+            "got: {err}"
+        );
+        assert!(
+            !format!("{err:#}").contains("PEMSECRETbody42"),
+            "the certificate text reached the error: {err:#}"
         );
         assert!(
             !tools.was_called("rcodesign"),

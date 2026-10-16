@@ -594,27 +594,6 @@ fn normalize_include_url(url: &str) -> String {
     }
 }
 
-/// An include URL as written, before `${VAR}` expansion, as it may be
-/// printed: [`display_url`](anodizer_core::http::display_url) with each
-/// variable reference kept as `${NAME}`. A variable expanded into the path
-/// (a secret gist id) is never printed, and the message names the variable
-/// to check.
-fn display_written_url(written: &str) -> String {
-    let mut names: Vec<String> = Vec::new();
-    // A lower-case alphanumeric stand-in survives the URL parser in a host and
-    // a path unchanged; the trailing `x` keeps `var1x` from matching `var10x`.
-    let stand_in = |i: usize| format!("anodizervar{i}x");
-    let parsable = anodizer_core::env_expand::expand_with(written, |name| {
-        names.push(name.to_string());
-        Some(stand_in(names.len() - 1))
-    });
-    let mut shown = anodizer_core::http::display_url(&parsable);
-    for (i, name) in names.iter().enumerate() {
-        shown = shown.replace(&stand_in(i), &format!("${{{name}}}"));
-    }
-    shown
-}
-
 /// Maximum response body size for URL-fetched config files (10 MB).
 const MAX_INCLUDE_BODY_SIZE: u64 = 10 * 1024 * 1024;
 
@@ -812,7 +791,7 @@ fn resolve_include_recursive(
         IncludeSpec::FromUrl { from_url } => {
             let written = normalize_include_url(&from_url.url);
             let url = expand_env_vars(&written);
-            let shown = display_written_url(&written);
+            let shown = anodizer_core::http::display_written_url(&written);
             let value = fetch_url_as_yaml(&url, &shown, from_url.headers.as_ref(), config_path)?;
             // URL includes have no on-disk base_dir; child file includes
             // are resolved relative to the ORIGINAL config_path's parent,
@@ -2007,7 +1986,7 @@ path = "shared.yaml"
         ] {
             let err = fetch_url_as_yaml(
                 url,
-                &display_written_url(url),
+                &anodizer_core::http::display_written_url(url),
                 None,
                 Path::new("test-config.yaml"),
             )
@@ -2030,7 +2009,7 @@ path = "shared.yaml"
     #[test]
     fn a_failed_include_fetch_prints_the_url_as_written() {
         assert_eq!(
-            display_written_url(
+            anodizer_core::http::display_written_url(
                 "https://gist.githubusercontent.com/me/${GIST_ID}/raw/a.yaml?t=$TOKEN"
             ),
             "https://gist.githubusercontent.com/me/${GIST_ID}/raw/a.yaml?t=<redacted>"

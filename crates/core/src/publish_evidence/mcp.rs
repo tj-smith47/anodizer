@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpTargetSnapshot {
     pub target: String,
@@ -19,6 +19,21 @@ pub struct McpTargetSnapshot {
     /// Serializes as `"none"` / `"github"` / `"github-oidc"` per the
     /// rename annotations on [`crate::config::McpAuthMethod`].
     pub auth_method: crate::config::McpAuthMethod,
+}
+
+/// A default snapshot reads as carrying a secret in its URL, as a record
+/// written before the flag existed does.
+impl Default for McpTargetSnapshot {
+    fn default() -> Self {
+        Self {
+            target: Default::default(),
+            server_name: Default::default(),
+            registry_url: Default::default(),
+            registry_carries_secret: carries_secret_by_default(),
+            version: Default::default(),
+            auth_method: Default::default(),
+        }
+    }
 }
 
 /// A snapshot written before it recorded whether a secret was rendered into

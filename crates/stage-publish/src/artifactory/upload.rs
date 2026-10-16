@@ -15,7 +15,7 @@ use crate::publisher_helpers::count_noun;
 pub(crate) struct UploadHeaders<'a> {
     pub(crate) publisher: &'a str,
     pub(crate) method: &'a str,
-    pub(crate) url: &'a str,
+    pub(crate) url: &'a RenderedUrl,
     pub(crate) checksum_header: &'a str,
 }
 
@@ -207,6 +207,8 @@ pub(crate) fn upload_single_artifact_prepared(
         url,
         checksum_header,
     } = *headers;
+    let shown = url.display();
+    let url = url.as_str();
     let UploadAuth { username, password } = *auth;
     let path = &artifact.path;
     if !path.exists() {
@@ -233,7 +235,7 @@ pub(crate) fn upload_single_artifact_prepared(
                 log.verbose(&format!(
                     "skipped {} (already uploaded, sha256 match) — already present at {}",
                     artifact.name(),
-                    url
+                    shown
                 ));
                 return Ok(UploadOutcome::AlreadyPresent);
             }
@@ -243,7 +245,7 @@ pub(crate) fn upload_single_artifact_prepared(
                      (remote {}, local {}). Artifact paths are immutable per release; \
                      bump the version or set `overwrite: true` to replace it.",
                     artifact.name(),
-                    url,
+                    shown,
                     remote_checksum,
                     checksum
                 );
@@ -261,7 +263,7 @@ pub(crate) fn upload_single_artifact_prepared(
         "uploading {} ({} bytes) to {}",
         artifact.name(),
         body.len(),
-        url
+        shown
     ));
 
     // Validate the HTTP method up-front so the per-attempt send closure
@@ -320,7 +322,10 @@ pub(crate) fn upload_single_artifact_prepared(
 
     // Per-artifact upload-success detail is verbose-only; the entry summary
     // (default verbosity) reports the aggregate upload count.
-    log.verbose(&format!("uploaded {} ({status}) → {url}", artifact.name()));
+    log.verbose(&format!(
+        "uploaded {} ({status}) → {shown}",
+        artifact.name()
+    ));
     Ok(UploadOutcome::Uploaded)
 }
 
@@ -539,12 +544,12 @@ pub(crate) fn publish_to_artifactory_recording(
         validate_artifactory_deb_slugs(entry)?;
 
         if ctx.is_dry_run() {
-            let target_url = ctx.render_template(target_template).with_context(|| {
+            let target_url = ctx.render_url(target_template).with_context(|| {
                 format!("artifactory: failed to render target URL for '{}'", name)
             })?;
             log.status(&format!(
                 "(dry-run) would upload artifacts to Artifactory '{}' at {} (mode={}, method={}, user={})",
-                name, log.redact(&target_url), mode, method, username
+                name, log.redact(&target_url.display()), mode, method, username
             ));
             // A header value can carry a credential, so the preview names the
             // header only; its value renders per artifact below.
@@ -622,7 +627,12 @@ pub(crate) fn publish_to_artifactory_recording(
                 let url = render_artifact_url(ctx, target_template, a, custom_artifact_name)?;
                 let url = append_deb_matrix_params(&url, a, entry)?;
                 render_custom_headers(ctx, custom_headers, a)?;
-                log.status(&format!("(dry-run) {} ({}) → {}", a.name(), a.kind, url));
+                log.status(&format!(
+                    "(dry-run) {} ({}) → {}",
+                    a.name(),
+                    a.kind,
+                    url.display()
+                ));
             }
             continue;
         }

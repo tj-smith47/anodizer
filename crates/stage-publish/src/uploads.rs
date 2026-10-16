@@ -203,12 +203,12 @@ pub(crate) fn publish_uploads_recording(
 
         if ctx.is_dry_run() {
             let target_url = ctx
-                .render_template(target_template)
+                .render_url(target_template)
                 .with_context(|| format!("uploads: failed to render target URL for '{}'", name))?;
             log.status(&format!(
                 "(dry-run) would upload artifacts to '{}' at {} (mode={}, method={}, user={})",
                 name,
-                log.redact(&target_url),
+                log.redact(&target_url.display()),
                 mode,
                 method,
                 username
@@ -286,7 +286,7 @@ pub(crate) fn publish_uploads_recording(
                     a.name(),
                     a.kind,
                     method.to_uppercase(),
-                    url
+                    url.display()
                 ));
             }
             continue;
@@ -395,7 +395,7 @@ pub(crate) fn publish_uploads_recording(
             &policy,
             ctx.options.parallelism,
             log,
-            |url, _artifact| Ok(url.to_string()),
+            |url, _artifact| Ok(url.clone()),
         )?;
         summary.uploaded += counts.uploaded;
         summary.already_present += counts.already_present;
@@ -474,7 +474,7 @@ fn active_upload_configs(ctx: &Context) -> Vec<&anodizer_core::config::UploadCon
 fn uploads_evidence(targets: &[ArtifactoryTarget]) -> anodizer_core::PublishEvidence {
     let mut evidence = anodizer_core::PublishEvidence::new("uploads");
     if let Some(first) = targets.first() {
-        evidence.primary_ref = Some(first.url.clone());
+        evidence.primary_ref = Some(first.rendered_url().display());
     }
     evidence.artifact_paths = targets
         .iter()
@@ -652,7 +652,8 @@ impl anodizer_core::Publisher for UploadsPublisher {
                 .get(&url)
                 .and_then(|entry| resolve_rollback_credentials(ctx, entry))
                 .filter(|(u, pw)| !u.is_empty() && !pw.is_empty());
-            log.verbose(&format!("DELETE {}", url));
+            let shown = crate::artifactory::recorded_url(&structured, &url).display();
+            log.verbose(&format!("DELETE {}", shown));
             let mut req = client.delete(&url);
             if let Some((ref u, ref pw)) = basic_auth {
                 req = req.basic_auth(u, Some(pw));
@@ -666,14 +667,14 @@ impl anodizer_core::Publisher for UploadsPublisher {
                             already_absent += 1;
                             log.status(&format!(
                                 "DELETE {} returned HTTP {} (already absent)",
-                                url, status
+                                shown, status
                             ));
                         }
                         crate::artifactory::DeleteOutcome::Failed(_) => {
                             failed += 1;
                             log.warn(&format!(
                                 "DELETE {} returned HTTP {} (manual cleanup may be required)",
-                                url, status
+                                shown, status
                             ));
                         }
                     }
@@ -682,7 +683,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
                     failed += 1;
                     log.warn(&format!(
                         "DELETE {} transport error: {:#} (manual cleanup may be required)",
-                        url,
+                        shown,
                         anodizer_core::http::redacted(e)
                     ));
                 }
@@ -2156,6 +2157,7 @@ mod live_http_tests {
         evidence.extra = crate::artifactory::encode_artifactory_targets(&[ArtifactoryTarget {
             entry: "jarvispro".to_string(),
             url: url_a.clone(),
+            url_carries_secret: false,
         }]);
 
         UploadsPublisher::new()
@@ -2447,6 +2449,137 @@ mod live_http_tests {
             report.results[0].evidence
         );
         assert!(crate::rollback::rollback_candidates(&report).is_empty());
+    }
+    /// A token rendered into the target from a variable reaches no line of
+    /// the dry run, the upload, the rollback or the job summary, and the
+    /// record keeps the flag that has its URL printed by its origin.
+    #[test]
+    fn a_target_carrying_a_rendered_secret_is_never_printed_with_it() {
+        const SECRET: &str = "GISTSECRETid4242";
+        let path = format!("/repo/{SECRET}/app-1.0.0.tar.gz");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let leaked_path: &'static str = Box::leak(path.into_boxed_str());
+        let (_addr, req_log) = spawn_scripted_responder_on(listener, move |_| {
+            vec![
+                ScriptedRoute {
+                    method: "HEAD",
+                    path_pattern: leaked_path,
+                    response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "PUT",
+                    path_pattern: leaked_path,
+                    response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "DELETE",
+                    path_pattern: leaked_path,
+                    response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                },
+            ]
+        });
+        let target = format!("http://{addr}/repo/{{{{ .Env.GIST_ID }}}}/");
+        let env = || MapEnvSource::new().with("GIST_ID", SECRET);
+
+        let mut dry = Context::new(
+            Config {
+                uploads: Some(vec![UploadConfig {
+                    name: Some("mirror".to_string()),
+                    target: target.clone(),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        dry.set_env_source(env());
+        dry.template_vars_mut().set_env("GIST_ID", SECRET);
+        dry.template_vars_mut().set("Version", "1.0.0");
+        dry.artifacts.add(Artifact {
+            kind: ArtifactKind::Archive,
+            name: "app-1.0.0.tar.gz".to_string(),
+            path: std::path::PathBuf::from("dist/app-1.0.0.tar.gz"),
+            target: None,
+            crate_name: "app".to_string(),
+            metadata: std::collections::HashMap::new(),
+            size: None,
+        });
+        let dry_capture = anodizer_core::log::LogCapture::new();
+        let dry_log = dry
+            .logger("uploads")
+            .with_capture_handle(dry_capture.clone());
+        publish_uploads(&dry, &dry_log).expect("the dry run succeeds");
+        let dry_lines: Vec<String> = dry_capture
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
+        assert!(
+            dry_lines.iter().any(|l| l.contains("{{ .Env.GIST_ID }}")),
+            "the dry run names the target as written: {dry_lines:#?}"
+        );
+
+        let target_for_live = target.clone();
+        let (_dir, mut ctx, _checksum, _name) =
+            live_ctx(addr, env(), move |e| e.target = target_for_live);
+        ctx.template_vars_mut().set_env("GIST_ID", SECRET);
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let publishers: Vec<Box<dyn anodizer_core::Publisher>> =
+            vec![Box::new(UploadsPublisher::new())];
+        let report = crate::dispatch::dispatch(
+            &publishers,
+            &mut ctx,
+            &crate::dispatch::DispatchOptions::default(),
+        )
+        .expect("dispatch ok");
+        let evidence = report.results[0].evidence.clone().unwrap_or_else(|| {
+            panic!(
+                "the upload is recorded: {:?} {:?}",
+                report.results[0],
+                req_log.lock().unwrap()
+            )
+        });
+        let anodizer_core::PublishEvidenceExtra::Artifactory(extra) = &evidence.extra else {
+            panic!("uploads records artifactory targets: {evidence:?}");
+        };
+        assert!(
+            extra
+                .artifactory_targets
+                .iter()
+                .all(|t| t.url_carries_secret),
+            "{extra:?}"
+        );
+        assert!(
+            !evidence
+                .primary_ref
+                .clone()
+                .unwrap_or_default()
+                .contains(SECRET),
+            "{evidence:?}"
+        );
+        anodizer_core::Publisher::rollback(&UploadsPublisher::new(), &mut ctx, &evidence)
+            .expect("rollback is warn-only");
+        let summary = anodizer_core::step_summary::summary_lines(Some(&report), &ctx);
+
+        let mut lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("DELETE http://") && l.contains("HTTP 500")),
+            "the rollback names the target: {lines:#?}"
+        );
+        lines.extend(dry_lines);
+        lines.extend(summary);
+        let leaked: Vec<&String> = lines.iter().filter(|l| l.contains(SECRET)).collect();
+        assert!(leaked.is_empty(), "a line prints the secret: {leaked:#?}");
     }
 }
 

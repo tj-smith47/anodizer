@@ -29,10 +29,10 @@ pub(crate) fn version_already_published(
     name: &str,
     version: &str,
     cfg_dir: &Path,
-    registry: &str,
+    registry: &anodizer_core::http::RenderedUrl,
     log: &StageLogger,
 ) -> Result<bool> {
-    let mut cmd = super::publish::npm_command(cfg_dir, registry);
+    let mut cmd = super::publish::npm_command(cfg_dir, registry.as_str());
     cmd.arg("view")
         .arg(format!("{}@{}", name, version))
         .arg("version")
@@ -44,7 +44,10 @@ pub(crate) fn version_already_published(
             log.warn(&format!(
                 "could not probe npm for '{}@{}' on {} (spawn failed: {}); \
                  refusing to publish blind — fix the npm CLI and retry",
-                name, version, registry, e
+                name,
+                version,
+                registry.display(),
+                e
             ));
             bail!(
                 "npm: idempotency probe for '{}@{}' failed to spawn npm view",
@@ -67,8 +70,9 @@ pub(crate) fn version_already_published(
          registry is healthy",
         name,
         version,
-        registry,
-        anodizer_core::redact::redact_bearer_tokens(stderr.trim())
+        registry.display(),
+        super::publish::redacting_registry(log, registry)
+            .redact(&anodizer_core::redact::redact_bearer_tokens(stderr.trim()))
     ));
     bail!(
         "npm: idempotency probe for '{}@{}' returned an inconclusive non-404 error",
@@ -415,6 +419,7 @@ pub(crate) fn dist_tag_guarded_against_regression(
     let current = probe_dist_tag_latest(registry, package, log);
     let guarded = guard_latest_regression(dist_tag, version, current.as_deref());
     if guarded != dist_tag {
+        // not-a-credential: the registry's `latest` version, read from its answer
         log.status(&format!(
             "npm: publishing {}@{} under inert tag '{}' — registry 'latest' is {} (newer); \
              refusing to regress the default-install pointer",

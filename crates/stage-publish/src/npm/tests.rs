@@ -206,7 +206,7 @@ fn npm_config_defaults_resolve_correctly() {
     assert_eq!(resolve_tag(&ctx, &cfg).unwrap(), "latest");
     assert_eq!(resolve_format(&cfg), "tgz");
     assert_eq!(
-        resolve_registry(&ctx, &cfg).unwrap(),
+        resolve_registry(&ctx, &cfg).unwrap().as_str(),
         "https://registry.npmjs.org"
     );
     assert!(resolve_access(&cfg).is_none());
@@ -4196,7 +4196,7 @@ npm error 409 Conflict - PUT https://registry.npmjs.org/@tj-smith47%2fanodizer-l
             super::publish::run_npm_publish(
                 &tmp.path().join("y-1.0.0.tgz"),
                 npmrc_dir,
-                "https://registry.npmjs.org",
+                &anodizer_core::http::RenderedUrl::new("https://registry.npmjs.org".into(), false),
                 "latest",
                 Some("public"),
                 auth,
@@ -5591,6 +5591,7 @@ fn npm_target(token_env: &str) -> anodizer_core::publish_evidence::NpmTargetSnap
         package: "demo".to_string(),
         version: "1.2.3".to_string(),
         registry: "https://registry.npmjs.org".to_string(),
+        registry_carries_secret: false,
         dist_tag: "latest".to_string(),
         token_env_var: token_env.to_string(),
     }
@@ -5898,7 +5899,7 @@ fn a_failed_npm_publish_redacts_the_oidc_env_it_was_given() {
     let err = super::publish::run_npm_publish(
         &tmp.path().join("app-1.0.0.tgz"),
         tmp.path(),
-        "https://registry.npmjs.org/",
+        &anodizer_core::http::RenderedUrl::new("https://registry.npmjs.org/".into(), false),
         "latest",
         None,
         &auth,
@@ -6082,5 +6083,86 @@ fn the_npm_command_runs_the_windows_npm_script() {
             .next()
             .is_some_and(|c| c.is_ascii_digit()),
         "npm --version printed {version:?}"
+    );
+}
+
+/// A token templated into `registry:` reaches npm's `--registry`, and neither
+/// the echo nor npm's own failure text (which names the registry it called)
+/// prints it.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn a_registry_carrying_a_rendered_secret_is_never_printed_with_it() {
+    const SECRET: &str = "GISTSECRETid4242";
+    let mut ctx = TestContextBuilder::new().build();
+    ctx.template_vars_mut().set_env("GIST_ID", SECRET);
+    let registry = super::manifest::resolve_registry(
+        &ctx,
+        &NpmConfig {
+            registry: Some("https://npm.example/{{ .Env.GIST_ID }}/".into()),
+            ..npm_cfg()
+        },
+    )
+    .expect("render");
+    assert_eq!(registry.as_str(), "https://npm.example/GISTSECRETid4242");
+    assert!(registry.carries_secret());
+    assert!(!registry.display().contains(SECRET));
+
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools
+        .tool("npm")
+        .script(
+            "for a in \"$@\"; do case \"$prev\" in --registry) reg=$a;; esac; \
+             case \"$a\" in --registry=*) reg=${a#--registry=};; esac; prev=$a; done\n\
+             echo \"npm error 404 Not Found - PUT $reg/app - Not found\" >&2\n\
+             echo \"npm error 404 Not Found - PUT $reg/app - Not found\"\n\
+             exit 1\n",
+        )
+        .install();
+    let _path = tools.activate();
+    let tmp = tempfile::tempdir().unwrap();
+    let policy = anodizer_core::retry::RetryPolicy {
+        max_attempts: 1,
+        base_delay: std::time::Duration::from_millis(1),
+        max_delay: std::time::Duration::from_millis(1),
+    };
+    let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+        "publish",
+        anodizer_core::log::Verbosity::Verbose,
+    );
+    let err = super::publish::run_npm_publish(
+        &tmp.path().join("app-1.0.0.tgz"),
+        tmp.path(),
+        &registry,
+        "latest",
+        None,
+        &super::auth::NpmAuth::Token("tok".into()),
+        &policy,
+        None,
+        &log,
+    )
+    .unwrap_err();
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("PUT $NPM_REGISTRY_URL_SECRET/app"),
+        "npm's diagnostic is kept with the registry masked: {text}"
+    );
+    assert!(
+        !text.contains(SECRET),
+        "the secret reached the error: {text}"
+    );
+    let unpublish =
+        super::publish::run_npm_unpublish("app", "1.0.0", tmp.path(), &registry, &log).unwrap_err();
+    assert!(!format!("{unpublish:#}").contains(SECRET), "{unpublish:#}");
+    let logged = capture.all_messages();
+    assert!(
+        logged
+            .iter()
+            .any(|(_, m)| m.contains("running npm publish")),
+        "the echo is captured: {logged:?}"
+    );
+    assert!(
+        !logged.iter().any(|(_, m)| m.contains(SECRET)),
+        "the secret reached the log: {logged:?}"
     );
 }

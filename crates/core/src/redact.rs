@@ -186,13 +186,6 @@ fn secret_pairs(env: &[(String, String)]) -> Vec<(&str, &str)> {
     secrets
 }
 
-/// Whether `text` holds the value of a secret entry of `env` ([`is_secret_env`],
-/// the same test the log redaction applies), so a text built from a template
-/// can be told to hold a credential it was handed.
-pub fn holds_secret_value(text: &str, env: &[(String, String)]) -> bool {
-    secret_pairs(env).iter().any(|(_, v)| text.contains(v))
-}
-
 /// Redact secret values in a string, replacing them with `$KEY_NAME`.
 ///
 /// Longer values are replaced first to prevent partial matches. Only a secret
@@ -611,6 +604,12 @@ impl<T> Presence for Option<T> {
     }
 }
 
+impl Presence for str {
+    fn is_set(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
 impl Presence for String {
     fn is_set(&self) -> bool {
         !self.is_empty()
@@ -650,6 +649,17 @@ impl std::fmt::Debug for Redacted {
 /// `redact` prints as [`Redacted`], every other field as a derived `Debug`
 /// prints it. The struct is destructured whole, so a field added later
 /// fails to compile until it is named in one of the two lists.
+///
+/// ```
+/// struct Login {
+///     user: String,
+///     token: Option<String>,
+/// }
+/// anodizer_core::debug_redacted!(Login { user } redact { token });
+/// let login = Login { user: "ci".into(), token: Some("glpat-x".into()) };
+/// assert_eq!(format!("{login:?}"), r#"Login { user: "ci", token: <redacted> }"#);
+/// ```
+#[macro_export]
 macro_rules! debug_redacted {
     ($ty:ident { $($field:ident),* $(,)? } redact { $($secret:ident),+ $(,)? }) => {
         impl ::std::fmt::Debug for $ty {
@@ -663,7 +673,7 @@ macro_rules! debug_redacted {
         }
     };
 }
-pub(crate) use debug_redacted;
+pub(crate) use crate::debug_redacted;
 
 #[cfg(test)]
 mod tests {

@@ -82,17 +82,17 @@ pub(crate) fn mint_token_url(repository: &str) -> Option<String> {
 /// wedged endpoint cannot spend `retry.max_elapsed` once per hop.
 pub(crate) fn mint_trusted_publishing_token(
     ctx: &Context,
-    repository: &str,
+    repository: &anodizer_core::http::RenderedUrl,
     policy: &RetryPolicy,
     deadline: Option<Instant>,
     log: &StageLogger,
 ) -> Result<String> {
-    let mint_url = mint_token_url(repository).ok_or_else(|| {
+    let mint_url = mint_token_url(repository.as_str()).ok_or_else(|| {
         anyhow::anyhow!(
             "pypi: auth=oidc (Trusted Publishing) is only supported against \
              pypi.org and test.pypi.org, not the custom index '{}' — use a token \
              for a custom index",
-            repository
+            repository.display()
         )
     })?;
 

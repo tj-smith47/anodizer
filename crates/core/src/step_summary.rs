@@ -274,7 +274,9 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
             .map(|t| {
                 format!(
                     "Published `{}@{}` to npm ({})",
-                    t.package, t.version, t.registry
+                    t.package,
+                    t.version,
+                    t.registry_url().display()
                 )
             })
             .collect(),
@@ -304,7 +306,7 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
             x.pypi_files
                 .iter()
                 .filter(|f| !f.skipped_existing)
-                .map(|f| f.repository.clone()),
+                .map(|f| f.repository_url().display()),
             "file",
         ),
         E::Schemastore(x) => x
@@ -584,6 +586,7 @@ mod tests {
                 artifactory_targets: vec![ArtifactoryTargetSnapshot {
                     entry: s("production"),
                     url: s("https://artifactory.example/repo/app.tar.gz"),
+                    url_carries_secret: false,
                 }],
             })),
             evidence(E::Cloudsmith(CloudsmithExtra {
@@ -746,7 +749,24 @@ mod tests {
                 ..Default::default()
             }],
         }));
-        let lines: Vec<String> = [mcp, iru]
+        let npm = evidence(PublishEvidenceExtra::Npm(NpmExtra {
+            npm_targets: vec![NpmTargetSnapshot {
+                package: "@acme/app".into(),
+                version: "1.2.3".into(),
+                registry: "https://npm.example/SECRETPATH/?t=SECRETQUERY".into(),
+                registry_carries_secret: true,
+                ..Default::default()
+            }],
+        }));
+        let pypi = evidence(PublishEvidenceExtra::Pypi(PypiExtra {
+            pypi_files: vec![PypiFileSnapshot {
+                filename: "app-1.2.3.tar.gz".into(),
+                repository: "https://pypi.example/SECRETPATH/legacy/".into(),
+                repository_carries_secret: true,
+                ..Default::default()
+            }],
+        }));
+        let lines: Vec<String> = [mcp, iru, npm, pypi]
             .iter()
             .flat_map(|e| evidence_lines(e, &ctx))
             .map(|l| l.trim().to_string())
@@ -756,8 +776,11 @@ mod tests {
             [
                 "Published `io.github.acme/app` 1.2.3 to the MCP registry `https://registry.example`",
                 "Published Custom App `MyApp 1.4.0` to Iru (`https://acme.api.kandji.io`), library item `0f3c`",
+                "Published `@acme/app@1.2.3` to npm (https://npm.example)",
+                "Uploaded 1 file to https://pypi.example",
             ]
         );
+        assert!(lines.iter().all(|l| !l.contains("SECRET")), "{lines:?}");
     }
 
     #[test]

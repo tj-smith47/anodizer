@@ -347,7 +347,12 @@ fn check_one(
             Ok(()) => None,
             Err(reason) => Some((
                 FailureKind::EndpointUnreachable,
-                format!("endpoint '{url}' unreachable: {reason}"),
+                // A probe needs the host alone, and the rest of a rendered
+                // endpoint can hold a token templated into its path or query.
+                format!(
+                    "endpoint '{}' unreachable: {reason}",
+                    crate::http::display_secret_url(url)
+                ),
             )),
         },
         EnvRequirement::DockerDaemon => (!(probes.docker)()).then(|| {
@@ -1331,6 +1336,27 @@ mod tests {
                 .contains("http://minio.local:9000")
         );
         assert!(report.failures[0].message.contains("timed out"));
+    }
+
+    /// The endpoint is the rendered `blobs[].endpoint`, which a template can
+    /// put a token into, so the failure names its origin alone.
+    #[test]
+    fn endpoint_failure_names_the_origin_without_a_rendered_secret() {
+        let reqs = vec![req(
+            "stage:blob",
+            EnvRequirement::Endpoint {
+                url: "http://minio.local:9000/GISTSECRETid4242/ep?sig=GISTSECRETid4242".into(),
+            },
+        )];
+        let probes = EnvProbes {
+            tool: &|_| true,
+            endpoint: &|_| Err("timed out".into()),
+            docker: &|| true,
+        };
+        let report = evaluate(&reqs, &no_env, &probes);
+        let msg = &report.failures[0].message;
+        assert!(!msg.contains("GISTSECRET"), "the secret was printed: {msg}");
+        assert!(msg.contains("'http://minio.local:9000'"), "{msg}");
     }
 
     #[test]

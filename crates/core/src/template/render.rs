@@ -144,6 +144,44 @@ pub fn render(template: &str, vars: &TemplateVars) -> Result<String> {
     render_with_env(template, vars, &ProcessEnvSource)
 }
 
+/// Render the URL template `template` against `vars`, recording whether it
+/// reads a variable whose value can be a credential
+/// ([`reads_a_variable_value`]), so a message prints the URL through
+/// [`RenderedUrl::display`](crate::http::RenderedUrl::display) and never a
+/// token templated into its query or path.
+pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::RenderedUrl> {
+    let url = render(template, vars)?;
+    Ok(crate::http::RenderedUrl::rendered(
+        url,
+        template,
+        reads_a_variable_value(template),
+    ))
+}
+
+/// Whether `template` reads the value of an environment or a custom
+/// variable: `Env` or `Var` named in a `{{ … }}` or `{% … %}` block
+/// (`.Env.TOKEN`, `Env["TOKEN"]`, `{% for k, v in Env %}`, `.Var.x`, a
+/// custom variable being rendered from one), or `envOrDefault` / `get_env`.
+/// A filter applied to the value (`| urlencode`, `| upper`, `b64enc`) does
+/// not change the answer, and neither does the variable's name: a value
+/// read from the environment is what a credential is handed in, so a
+/// `GIST_ID` counts as much as a `GITHUB_TOKEN`.
+///
+/// ```
+/// use anodizer_core::template::reads_a_variable_value;
+/// assert!(reads_a_variable_value("https://h/{{ .Env.GIST_ID | urlencode }}/raw"));
+/// assert!(reads_a_variable_value("https://h/?t={{ envOrDefault \"T\" \"\" }}"));
+/// assert!(!reads_a_variable_value("https://h/{{ .Version }}/{{ .ArtifactName }}"));
+/// assert!(!reads_a_variable_value("https://h/Env/x"));
+/// ```
+pub fn reads_a_variable_value(template: &str) -> bool {
+    static READS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^A-Za-z0-9_])(?:Env|Var|envOrDefault|get_env)(?:[^A-Za-z0-9_]|$)")
+            .expect("the variable-read pattern")
+    });
+    crate::template::live_block_ranges(template).any(|range| READS.is_match(&template[range]))
+}
+
 /// Render `template` against `vars`, routing all env reads (Env.X fallback,
 /// `envOrDefault` / `isEnvSet` fallback, SDE-aware `time(...)` /
 /// `now_format` filters) through the injected `host_env`.

@@ -86,11 +86,11 @@ pub(crate) fn api_url(ctx: &Context, cfg: &IruConfig) -> Result<RenderedUrl> {
     let rendered = ctx
         .render_url(cfg.url.as_deref().unwrap_or(""))
         .context("could not apply templates")?;
-    let url = rendered.as_str().trim().trim_end_matches('/');
-    if url.is_empty() {
+    let url = rendered.map(|u| u.trim().trim_end_matches('/').to_string());
+    if url.as_str().is_empty() {
         bail!("url templated to an empty string");
     }
-    Ok(RenderedUrl::new(url.to_string(), rendered.carries_secret()))
+    Ok(url)
 }
 
 /// The rendered `library_item_id`, `None` when it is unset or empty. A

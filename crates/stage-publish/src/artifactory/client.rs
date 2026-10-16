@@ -78,7 +78,7 @@ pub fn render_artifact_url(
     template: &str,
     artifact: &Artifact,
     custom_artifact_name: bool,
-) -> Result<String> {
+) -> Result<RenderedUrl> {
     let mut vars = ctx.template_vars().clone();
     let art_name = artifact.name();
     vars.set("ArtifactName", art_name);
@@ -89,33 +89,36 @@ pub fn render_artifact_url(
         artifact.metadata.get("amd64_variant").map(String::as_str),
     );
 
-    let mut rendered = anodizer_core::template::render(template, &vars)
+    let rendered = anodizer_core::template::render_url(template, &vars)
         .with_context(|| "artifactory: failed to render target URL template")?;
 
     // The substring check matches both `ArtifactName` and `.ArtifactName`
     // so the same guard works for Tera and Go-template syntax.
     if !custom_artifact_name && !template.contains("ArtifactName") {
-        // The name joins the PATH, not whatever the rendered target ends with:
-        // appending to `…/repo?props=a` would otherwise bury the file name
-        // inside the query. Its bytes are escaped the way a server escapes a
-        // path it received, so a space or `#` in an artifact name survives the
-        // round trip while a directory in the name stays a directory. The
-        // separator is added only when the path lacks one, so a configured
-        // empty segment reaches the server as configured rather than collapsed.
-        let (path, suffix) = match rendered.find(['?', '#']) {
-            Some(i) => rendered.split_at(i),
-            None => (rendered.as_str(), ""),
-        };
-        let mut out = path.to_string();
-        if !out.ends_with('/') {
-            out.push('/');
-        }
-        out.push_str(&anodizer_core::url::percent_encode_url_path(art_name));
-        out.push_str(suffix);
-        rendered = out;
+        let encoded = anodizer_core::url::percent_encode_url_path(art_name);
+        return Ok(rendered.map(|url| join_file_name(url, &encoded)));
     }
-
     Ok(rendered)
+}
+
+/// `url` with `name` joined to its path.
+///
+/// The name joins the PATH, not whatever the URL ends with: appending to
+/// `…/repo?props=a` would otherwise bury the file name inside the query. The
+/// separator is added only when the path lacks one, so a configured empty
+/// segment reaches the server as configured rather than collapsed.
+fn join_file_name(url: &str, name: &str) -> String {
+    let (path, suffix) = match url.find(['?', '#']) {
+        Some(i) => url.split_at(i),
+        None => (url, ""),
+    };
+    let mut out = path.to_string();
+    if !out.ends_with('/') {
+        out.push('/');
+    }
+    out.push_str(name);
+    out.push_str(suffix);
+    out
 }
 
 /// Returns `true` when the artifact is a Debian package (`.deb`) that needs
@@ -217,12 +220,12 @@ pub(crate) fn validate_artifactory_deb_slugs(
 ///
 /// A no-op for non-`.deb` artifacts: the URL is returned unchanged.
 pub(crate) fn append_deb_matrix_params(
-    url: &str,
+    url: &RenderedUrl,
     artifact: &Artifact,
     entry: &anodizer_core::config::ArtifactoryConfig,
-) -> Result<String> {
+) -> Result<RenderedUrl> {
     if !is_deb_artifact(artifact) {
-        return Ok(url.to_string());
+        return Ok(url.clone());
     }
 
     let distributions = entry
@@ -238,7 +241,7 @@ pub(crate) fn append_deb_matrix_params(
         .map(|c| c.join(","))
         .unwrap_or_else(|| "main".to_string());
 
-    let mut out = format!("{url};deb.distribution={distributions};deb.component={components}");
+    let mut out = format!(";deb.distribution={distributions};deb.component={components}");
 
     let architecture = match entry.deb_architecture.clone() {
         Some(explicit) => Some(explicit),
@@ -257,5 +260,5 @@ pub(crate) fn append_deb_matrix_params(
         validate_deb_matrix_slug("deb.architecture", &arch)?;
         out.push_str(&format!(";deb.architecture={arch}"));
     }
-    Ok(out)
+    Ok(url.map(|u| format!("{u}{out}")))
 }

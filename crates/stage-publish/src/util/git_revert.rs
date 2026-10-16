@@ -51,7 +51,7 @@ const GIT_REVERT_PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 /// `target` identifies the artifact within the publisher (formula
 /// name, manifest name, AUR package name, ...) so rollback warnings
 /// can include it. The remaining fields describe how to re-clone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RevertTarget {
     /// Per-publisher human label for the target — typically the
     /// crate name, formula name, or cask name. Appears in log lines.
@@ -88,6 +88,8 @@ pub(crate) struct RevertTarget {
     /// SSH plumbing in [`crate::util::clone_repo_ssh`].
     pub ssh_command: Option<String>,
 }
+
+anodizer_core::debug_redacted!(RevertTarget { target, repo_url, branch, commit, ssh_command } redact { token, private_key });
 
 /// What one target's revert did.
 #[derive(Debug, Clone, PartialEq, Eq)]

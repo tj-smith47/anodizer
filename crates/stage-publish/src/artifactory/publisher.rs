@@ -54,7 +54,7 @@ fn active_artifactory_configs(ctx: &Context) -> Vec<&anodizer_core::config::Arti
 fn artifactory_evidence(targets: &[ArtifactoryTarget]) -> anodizer_core::PublishEvidence {
     let mut evidence = anodizer_core::PublishEvidence::new("artifactory");
     if let Some(first) = targets.first() {
-        evidence.primary_ref = Some(first.url.clone());
+        evidence.primary_ref = Some(first.rendered_url().display());
     }
     evidence.artifact_paths = targets
         .iter()
@@ -205,7 +205,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                     None
                 };
                 RollbackJob {
-                    url,
+                    url: super::recorded_url(&structured, &url),
                     basic_auth,
                     bearer,
                 }

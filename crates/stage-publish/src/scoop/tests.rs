@@ -1127,3 +1127,19 @@ fn test_disambiguate_arch_entries_logs_dropped_via_sink() {
         "warn line should name the dropped archive: {line}"
     );
 }
+
+/// An asset URL's extension is read from its file name with the query and
+/// fragment cut off, so a signed or cache-busted URL still names its format.
+#[test]
+fn an_asset_url_with_a_query_is_read_by_its_file_name() {
+    use super::manifest::asset_url_extension;
+    assert_eq!(asset_url_extension("https://h/a.zip?x=1"), Some("zip"));
+    assert_eq!(asset_url_extension("https://h/a.zip#frag"), Some("zip"));
+    assert_eq!(
+        asset_url_extension("https://h/a.tar.gz?sig=s"),
+        Some("tar.gz")
+    );
+    assert_eq!(asset_url_extension("https://h/a.tgz"), Some("tgz"));
+    assert_eq!(asset_url_extension("https://h/a?f=x.zip"), None);
+    assert_eq!(asset_url_extension("https://h/a.exe?x=1"), None);
+}

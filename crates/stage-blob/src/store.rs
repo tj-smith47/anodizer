@@ -163,9 +163,9 @@ pub(crate) fn build_s3_store(
     }
 
     if let Some(ref endpoint) = config.endpoint {
-        let rendered = template::render(endpoint, ctx.template_vars())
+        let rendered = template::render_url(endpoint, ctx.template_vars())
             .with_context(|| format!("blobs: render endpoint template: {endpoint}"))?;
-        builder = builder.with_endpoint(&rendered);
+        builder = builder.with_endpoint(rendered.as_str());
 
         // Smart default: force path style when custom endpoint is set.
         // MinIO, R2, DO Spaces, Backblaze B2 all need path-style addressing.

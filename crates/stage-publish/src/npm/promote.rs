@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anodizer_core::config::{NpmConfig, NpmMode};
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::promote::{
     Promotable, PromoteOutcome, PromoteRequest, PromoteSelector, PromoteSkipReason,
@@ -229,7 +230,7 @@ impl<'a> ReTagger<'a> {
         for (package, version, registry, token_env_var) in recorded_npm_targets(report) {
             let label = format!("{package}@{version}");
             match self.env_token(&token_env_var) {
-                Ok(token) => match self.npmrc(&registry, &token) {
+                Ok(token) => match self.npmrc(registry.as_str(), &token) {
                     Ok(npmrc) => self.dist_tag_add(&package, &version, &registry, &npmrc),
                     Err(err) => self.failed.push((label, format!("{err:#}"))),
                 },
@@ -250,7 +251,7 @@ impl<'a> ReTagger<'a> {
         };
 
         let token = resolve_token(self.req.ctx, cfg)?;
-        let npmrc = self.npmrc(&registry, &token)?;
+        let npmrc = self.npmrc(registry.as_str(), &token)?;
 
         let Some(version) = self.resolve_version(&metapackage, &registry, &npmrc)? else {
             return Ok(()); // nothing under the from-tag for this entry
@@ -292,14 +293,14 @@ impl<'a> ReTagger<'a> {
     fn resolve_version(
         &self,
         metapackage: &str,
-        registry: &str,
+        registry: &RenderedUrl,
         npmrc: &Path,
     ) -> Result<Option<String>> {
         match self.req.selector {
             PromoteSelector::Version(v) => Ok(Some(v.clone())),
             PromoteSelector::Newest => {
-                let args = npm_dist_tag_ls_command(metapackage, npmrc, registry);
-                let out = self.capture(&args, "npm dist-tag ls")?;
+                let args = npm_dist_tag_ls_command(metapackage, npmrc, registry.as_str());
+                let out = self.capture(&args, registry, "npm dist-tag ls")?;
                 Ok(parse_dist_tag_version(&out, &self.req.from))
             }
             PromoteSelector::FromRun { .. } => unreachable!("FromRun handled by from_recorded"),
@@ -312,11 +313,11 @@ impl<'a> ReTagger<'a> {
         &self,
         metapackage: &str,
         version: &str,
-        registry: &str,
+        registry: &RenderedUrl,
         npmrc: &Path,
     ) -> Result<Vec<(String, String)>> {
-        let args = npm_view_optional_deps_command(metapackage, version, npmrc, registry);
-        let out = self.capture(&args, "npm view optionalDependencies")?;
+        let args = npm_view_optional_deps_command(metapackage, version, npmrc, registry.as_str());
+        let out = self.capture(&args, registry, "npm view optionalDependencies")?;
         parse_optional_deps(&out)
     }
 
@@ -339,14 +340,18 @@ impl<'a> ReTagger<'a> {
 
     /// Re-tag one package best-effort: success is recorded in `applied`, failure
     /// in `failed` (never aborting the rest of the family).
-    fn dist_tag_add(&mut self, package: &str, version: &str, registry: &str, npmrc: &Path) {
+    fn dist_tag_add(&mut self, package: &str, version: &str, registry: &RenderedUrl, npmrc: &Path) {
         let label = format!("{package}@{version}");
-        let args = npm_dist_tag_add_command(package, version, &self.req.to, npmrc, registry);
-        self.log.verbose(&format!("running {}", args.join(" ")));
+        let args =
+            npm_dist_tag_add_command(package, version, &self.req.to, npmrc, registry.as_str());
+        let shown =
+            npm_dist_tag_add_command(package, version, &self.req.to, npmrc, &registry.display());
+        self.log.verbose(&format!("running {}", shown.join(" ")));
         let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
-        match run_checked(&mut cmd, self.log, "npm dist-tag add")
+        let log = super::publish::redacting_registry(self.log, registry);
+        match run_checked(&mut cmd, &log, "npm dist-tag add")
             .with_context(|| format!("failed to re-tag {label} to {}", self.req.to))
         {
             Ok(_) => self.applied.push(label),
@@ -354,12 +359,18 @@ impl<'a> ReTagger<'a> {
         }
     }
 
-    fn capture(&self, args: &[String], label: &'static str) -> Result<String> {
+    fn capture(
+        &self,
+        args: &[String],
+        registry: &RenderedUrl,
+        label: &'static str,
+    ) -> Result<String> {
         let mut cmd = anodizer_core::tool_detect::command(&args[0]);
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
-        let out = run_checked(&mut cmd, self.log, label)?;
-        Ok(self.log.redact(&String::from_utf8_lossy(&out.stdout)))
+        let log = super::publish::redacting_registry(self.log, registry);
+        let out = run_checked(&mut cmd, &log, label)?;
+        Ok(log.redact(&String::from_utf8_lossy(&out.stdout)))
     }
 }
 
@@ -377,7 +388,7 @@ fn fallback_crate_name(ctx: &Context) -> String {
 /// authoritative family a promotion
 /// re-tags. `token_env_var` is retained per-target so a multi-registry family
 /// authenticates each package against its own registry's token.
-fn recorded_npm_targets(report: &PublishReport) -> Vec<(String, String, String, String)> {
+fn recorded_npm_targets(report: &PublishReport) -> Vec<(String, String, RenderedUrl, String)> {
     report
         .results
         .iter()
@@ -392,7 +403,7 @@ fn recorded_npm_targets(report: &PublishReport) -> Vec<(String, String, String, 
             (
                 t.package.clone(),
                 t.version.clone(),
-                t.registry.clone(),
+                t.registry_url(),
                 t.token_env_var.clone(),
             )
         })
@@ -746,6 +757,7 @@ mod tests {
                 package: "@scope/app".into(),
                 version: "2.0.0".into(),
                 registry: "https://registry.npmjs.org".into(),
+                registry_carries_secret: false,
                 dist_tag: "next".into(),
                 token_env_var: "NPM_TOKEN".into(),
             }],
@@ -765,7 +777,7 @@ mod tests {
             vec![(
                 "@scope/app".to_string(),
                 "2.0.0".to_string(),
-                "https://registry.npmjs.org".to_string(),
+                RenderedUrl::new("https://registry.npmjs.org".to_string(), false),
                 "NPM_TOKEN".to_string()
             )]
         );
@@ -929,7 +941,11 @@ mod tests {
         let cfg_dir = TempDir::new().expect("scratch dir");
         let retag = ReTagger::new(&req, &log, cfg_dir.path());
         let v = retag
-            .resolve_version("pkg", "https://registry.npmjs.org", Path::new("/x/.npmrc"))
+            .resolve_version(
+                "pkg",
+                &RenderedUrl::new("https://registry.npmjs.org".into(), false),
+                Path::new("/x/.npmrc"),
+            )
             .expect("resolve version");
         assert_eq!(v, Some("9.9.9".to_string()));
     }
@@ -963,6 +979,7 @@ mod tests {
                 package: "pkg".into(),
                 version: "1.0.0".into(),
                 registry: "https://registry.npmjs.org".into(),
+                registry_carries_secret: false,
                 dist_tag: "next".into(),
                 token_env_var: "DEFINITELY_UNSET_NPM_TOKEN".into(),
             }],

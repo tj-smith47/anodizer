@@ -3,6 +3,7 @@
 use super::*;
 use anodizer_core::config::{ArtifactoryConfig, Config, StringOrBool};
 use anodizer_core::context::{Context, ContextOptions};
+use anodizer_core::http::RenderedUrl;
 use std::path::PathBuf;
 
 fn dry_run_ctx(config: Config) -> Context {
@@ -803,11 +804,17 @@ fn test_render_artifact_url_appends_name() {
     };
 
     // Without custom_artifact_name, appends artifact name to URL
-    let url = render_artifact_url(&ctx, "https://art.example.com/repo", &artifact, false).unwrap();
+    let url = render_artifact_url(&ctx, "https://art.example.com/repo", &artifact, false)
+        .unwrap()
+        .as_str()
+        .to_string();
     assert!(url.ends_with("/myapp-1.0.0.tar.gz"));
 
     // With custom_artifact_name, does NOT append
-    let url = render_artifact_url(&ctx, "https://art.example.com/repo", &artifact, true).unwrap();
+    let url = render_artifact_url(&ctx, "https://art.example.com/repo", &artifact, true)
+        .unwrap()
+        .as_str()
+        .to_string();
     assert!(!url.ends_with("/myapp-1.0.0.tar.gz"));
 }
 
@@ -830,8 +837,14 @@ fn deb_artifact(name: &str, target: Option<&str>) -> Artifact {
 fn deb_matrix_params_default_amd64() {
     let entry = ArtifactoryConfig::default();
     let art = deb_artifact("myapp_1.0.0_amd64.deb", Some("x86_64-unknown-linux-gnu"));
-    let url = append_deb_matrix_params("https://art.example.com/deb-repo/myapp.deb", &art, &entry)
-        .unwrap();
+    let url = append_deb_matrix_params(
+        &RenderedUrl::new("https://art.example.com/deb-repo/myapp.deb".into(), false),
+        &art,
+        &entry,
+    )
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(
         url,
         "https://art.example.com/deb-repo/myapp.deb;deb.distribution=stable;deb.component=main;deb.architecture=amd64"
@@ -848,7 +861,14 @@ fn deb_matrix_params_derives_debian_arch() {
         ("i686-unknown-linux-gnu", "i386"),
     ] {
         let art = deb_artifact("p.deb", Some(target));
-        let url = append_deb_matrix_params("https://a/p.deb", &art, &entry).unwrap();
+        let url = append_deb_matrix_params(
+            &RenderedUrl::new("https://a/p.deb".into(), false),
+            &art,
+            &entry,
+        )
+        .unwrap()
+        .as_str()
+        .to_string();
         assert!(
             url.ends_with(&format!(";deb.architecture={want}")),
             "target {target} → {want}, got: {url}"
@@ -868,7 +888,14 @@ fn deb_matrix_params_multi_and_override() {
         ..Default::default()
     };
     let art = deb_artifact("p.deb", Some("x86_64-unknown-linux-gnu"));
-    let url = append_deb_matrix_params("https://a/p.deb", &art, &entry).unwrap();
+    let url = append_deb_matrix_params(
+        &RenderedUrl::new("https://a/p.deb".into(), false),
+        &art,
+        &entry,
+    )
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(
         url,
         "https://a/p.deb;deb.distribution=bookworm,bullseye;deb.component=main,contrib;deb.architecture=all"
@@ -882,7 +909,14 @@ fn deb_matrix_params_multi_and_override() {
 fn deb_matrix_params_no_target_omits_arch() {
     let entry = ArtifactoryConfig::default();
     let art = deb_artifact("p.deb", None);
-    let url = append_deb_matrix_params("https://a/p.deb", &art, &entry).unwrap();
+    let url = append_deb_matrix_params(
+        &RenderedUrl::new("https://a/p.deb".into(), false),
+        &art,
+        &entry,
+    )
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(
         url,
         "https://a/p.deb;deb.distribution=stable;deb.component=main"
@@ -896,7 +930,14 @@ fn deb_matrix_params_noop_for_non_deb() {
     let entry = ArtifactoryConfig::default();
     for name in ["myapp-1.0.0.tar.gz", "myapp-1.0.0.x86_64.rpm", "myapp.apk"] {
         let art = deb_artifact(name, Some("x86_64-unknown-linux-gnu"));
-        let url = append_deb_matrix_params("https://a/repo/file", &art, &entry).unwrap();
+        let url = append_deb_matrix_params(
+            &RenderedUrl::new("https://a/repo/file".into(), false),
+            &art,
+            &entry,
+        )
+        .unwrap()
+        .as_str()
+        .to_string();
         assert_eq!(url, "https://a/repo/file", "{name} must be untouched");
     }
 }
@@ -1014,8 +1055,12 @@ fn artifactory_deb_slug_entry_rejects_empty_list_element() {
 fn deb_matrix_params_unmapped_target_hard_errors() {
     let entry = ArtifactoryConfig::default();
     let art = deb_artifact("p.deb", Some("frob-unknown-linux-gnu"));
-    let err = append_deb_matrix_params("https://a/p.deb", &art, &entry)
-        .expect_err("unmapped target must hard-fail; a raw fragment must never be injected");
+    let err = append_deb_matrix_params(
+        &RenderedUrl::new("https://a/p.deb".into(), false),
+        &art,
+        &entry,
+    )
+    .expect_err("unmapped target must hard-fail; a raw fragment must never be injected");
     let msg = err.to_string();
     assert!(
         msg.contains("frob-unknown-linux-gnu"),
@@ -1047,7 +1092,9 @@ fn render_artifact_url_interpolates_os_arch_target_ext() {
         &artifact,
         true,
     )
-    .unwrap();
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(
         url,
         "https://art.example.com/linux/amd64/x86_64-unknown-linux-gnu.tar.gz"
@@ -1075,7 +1122,9 @@ fn render_artifact_url_template_referencing_artifact_name_suppresses_append() {
         &artifact,
         false,
     )
-    .unwrap();
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(url, "https://art.example.com/repo/myapp-1.0.0.tar.gz");
 }
 
@@ -1091,7 +1140,10 @@ fn url_for(target: &str, artifact_name: &str, custom_artifact_name: bool) -> Str
         metadata: HashMap::new(),
         size: None,
     };
-    render_artifact_url(&ctx, target, &artifact, custom_artifact_name).unwrap()
+    render_artifact_url(&ctx, target, &artifact, custom_artifact_name)
+        .unwrap()
+        .as_str()
+        .to_string()
 }
 
 /// An artifact name reaches the target as a path, so the bytes a path may not
@@ -1186,7 +1238,10 @@ fn render_artifact_url_keeps_single_slash_when_template_trailing_slashed() {
         metadata: HashMap::new(),
         size: None,
     };
-    let url = render_artifact_url(&ctx, "https://art.example.com/repo/", &artifact, false).unwrap();
+    let url = render_artifact_url(&ctx, "https://art.example.com/repo/", &artifact, false)
+        .unwrap()
+        .as_str()
+        .to_string();
     assert_eq!(url, "https://art.example.com/repo/myapp.tar.gz");
 }
 
@@ -1341,7 +1396,7 @@ fn upload_put_sends_file_body_to_target() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1388,7 +1443,7 @@ fn upload_post_uses_post_verb() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "POST",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -1437,7 +1492,7 @@ fn upload_retries_5xx_then_succeeds() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1478,7 +1533,7 @@ fn upload_5xx_exhausts_retries_and_errors() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1531,7 +1586,7 @@ fn upload_4xx_fast_fails_without_retry() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1582,7 +1637,7 @@ fn upload_rejects_unsupported_method() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "DELETE",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -1631,7 +1686,7 @@ fn upload_routes_url_echo_to_verbose_keeps_concise_result_at_default() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1713,7 +1768,7 @@ fn upload_skip_keeps_concise_result_url_at_verbose() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "X-Checksum-SHA256",
         },
         &UploadAuth {
@@ -1780,7 +1835,7 @@ fn upload_missing_file_bails() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: "http://127.0.0.1:1/repo/gone.tar.gz",
+            url: &RenderedUrl::new("http://127.0.0.1:1/repo/gone.tar.gz".into(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -1824,7 +1879,7 @@ fn upload_directory_path_bails() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: "http://127.0.0.1:1/repo/adir",
+            url: &RenderedUrl::new("http://127.0.0.1:1/repo/adir".into(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -1872,7 +1927,7 @@ fn upload_bad_custom_header_template_fails_fast() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -2386,7 +2441,9 @@ fn the_upload_url_and_headers_render_the_artifacts_target_variant() {
             &artifact,
             true,
         )
-        .unwrap();
+        .unwrap()
+        .as_str()
+        .to_string();
         assert_eq!(url, format!("https://art.example.com/{variant}"));
 
         let headers = crate::artifactory::render_custom_headers(
@@ -2432,7 +2489,9 @@ fn an_untargeted_artifact_renders_no_stale_target_in_the_url_or_the_headers() {
         &artifact,
         true,
     )
-    .unwrap();
+    .unwrap()
+    .as_str()
+    .to_string();
     assert_eq!(url, "https://art.example.com/[|||]");
     let headers = crate::artifactory::render_custom_headers(
         &ctx,
@@ -2522,7 +2581,7 @@ fn an_artifact_upload_outlasts_the_api_request_limit() {
         &UploadHeaders {
             publisher: "artifactory",
             method: "PUT",
-            url: &url,
+            url: &RenderedUrl::new(url.clone(), false),
             checksum_header: "",
         },
         &UploadAuth {
@@ -2538,4 +2597,42 @@ fn an_artifact_upload_outlasts_the_api_request_limit() {
     )
     .expect("the upload keeps its own deadline, longer than the request limit");
     assert_eq!(log_recorder.lock().unwrap().len(), 1);
+}
+
+/// A token rendered into the target from a variable reaches no dry-run
+/// line: the target is named as written, with the variable's name.
+#[test]
+fn a_target_carrying_a_rendered_secret_is_named_as_written_in_the_dry_run() {
+    const SECRET: &str = "GISTSECRETid4242";
+    let mut config = Config::default();
+    config.artifactories = Some(vec![ArtifactoryConfig {
+        name: Some("prod".to_string()),
+        target: Some("https://art.example.com/repo/{{ .Env.GIST_ID }}/".to_string()),
+        mode: Some("archive".to_string()),
+        ..Default::default()
+    }]);
+    let mut ctx = dry_run_ctx(config);
+    ctx.template_vars_mut().set_env("GIST_ID", SECRET);
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::Archive,
+        name: "myapp.tar.gz".to_string(),
+        path: PathBuf::from("dist/myapp.tar.gz"),
+        target: None,
+        crate_name: "myapp".to_string(),
+        metadata: HashMap::new(),
+        size: None,
+    });
+    let capture = anodizer_core::log::LogCapture::new();
+    let log = ctx
+        .logger("artifactory")
+        .with_capture_handle(capture.clone());
+    publish_to_artifactory(&ctx, &log).expect("the dry run succeeds");
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("https://art.example.com/repo/{{ .Env.GIST_ID }}/myapp.tar.gz")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|l| !l.contains(SECRET)), "{lines:#?}");
 }

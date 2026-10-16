@@ -217,8 +217,10 @@ pub(crate) fn render_or_warn_with_vars(
         Ok(rendered) => Ok(rendered),
         Err(e) => {
             if is_strict {
+                // not-a-credential: the template as written, before any variable is expanded
                 bail!("failed to render {field} template {raw:?}: {e:#}");
             }
+            // not-a-credential: the template as written, before any variable is expanded
             log.warn(&format!(
                 "failed to render {field} template {raw:?}: {e:#}; \
                  falling back to raw value"

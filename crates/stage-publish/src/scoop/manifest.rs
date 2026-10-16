@@ -351,7 +351,7 @@ fn windows_assets_uniformly_zip(arch_entries: &[ArchEntry]) -> bool {
 /// `tgz` (the [`SCOOP_PREFERRED_FORMATS`] set), longest-match first so
 /// `.tar.gz` is not mis-read as `gz`. `None` when no known archive extension
 /// matches.
-fn asset_url_extension(url: &str) -> Option<&'static str> {
+pub(super) fn asset_url_extension(url: &str) -> Option<&'static str> {
     let filename = anodizer_core::http::url_file_name(url);
     SCOOP_PREFERRED_FORMATS
         .iter()

@@ -484,7 +484,7 @@ fn upload_sends_twine_protocol_form_fields() {
     }]);
     let out = upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "pypi-AgToken",
         "my-tool",
         &s,
@@ -554,7 +554,7 @@ fn a_429_with_retry_after_sleeps_the_asked_wait_not_the_policy_delay() {
     let started = std::time::Instant::now();
     let out = upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "pypi-AgToken",
         "my-tool",
         &s,
@@ -606,7 +606,7 @@ fn skip_existing_folds_duplicate_400_into_idempotent_skip() {
     }]);
     let out = upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "tok",
         "my-tool",
         &s,
@@ -633,7 +633,7 @@ fn duplicate_is_a_hard_error_when_skip_existing_false() {
     }]);
     let err = upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "tok",
         "my-tool",
         &s,
@@ -1481,7 +1481,10 @@ fn oidc_mint_errors_without_request_env() {
     // ACTIONS_ID_TOKEN_REQUEST_URL, which the closed map does not hold.
     let err = super::oidc::mint_trusted_publishing_token(
         &ctx,
-        "https://upload.pypi.org/legacy/",
+        &anodizer_core::http::RenderedUrl::new(
+            "https://upload.pypi.org/legacy/".to_string(),
+            false,
+        ),
         &anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
         &ctx.logger("publish"),
@@ -1513,7 +1516,10 @@ fn oidc_mode_ignores_a_malformed_inline_token() {
     let err = resolve_upload_credential(
         &ctx,
         &cfg,
-        "https://upload.pypi.org/legacy/",
+        &anodizer_core::http::RenderedUrl::new(
+            "https://upload.pypi.org/legacy/".to_string(),
+            false,
+        ),
         &anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
         "pypis[0]",
@@ -1558,7 +1564,10 @@ fn auto_mode_routes_around_a_token_render_error_to_oidc() {
         &ctx,
         &cfg,
         // Custom index → the token path fast-fails deterministically offline.
-        "https://pypi.example.com/legacy/",
+        &anodizer_core::http::RenderedUrl::new(
+            "https://pypi.example.com/legacy/".to_string(),
+            false,
+        ),
         &anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
         "pypis[0]",
@@ -1595,7 +1604,10 @@ fn auto_mode_returns_the_token_render_error_without_oidc() {
     let err = resolve_upload_credential(
         &ctx,
         &cfg,
-        "https://upload.pypi.org/legacy/",
+        &anodizer_core::http::RenderedUrl::new(
+            "https://upload.pypi.org/legacy/".to_string(),
+            false,
+        ),
         &anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
         "pypis[0]",
@@ -1623,7 +1635,10 @@ fn oidc_mint_errors_on_custom_index() {
     );
     let err = super::oidc::mint_trusted_publishing_token(
         &ctx,
-        "https://pypi.example.com/legacy/",
+        &anodizer_core::http::RenderedUrl::new(
+            "https://pypi.example.com/legacy/".to_string(),
+            false,
+        ),
         &anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
         &ctx.logger("publish"),
@@ -1989,7 +2004,7 @@ fn sdist_upload_form_carries_pkg_info_metadata_version() {
     }]);
     upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "tok",
         "my-tool",
         &s,
@@ -2605,6 +2620,7 @@ fn pypi_file(
         platform_tag: "manylinux_2_28_x86_64".to_string(),
         sha256: "0".repeat(64),
         repository: "https://upload.pypi.org/legacy/".to_string(),
+        repository_carries_secret: false,
         skipped_existing,
     }
 }
@@ -2769,7 +2785,7 @@ fn upload_carries_optional_author_project_url_and_content_type_fields() {
 
     upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "pypi-AgToken",
         "my-tool",
         &s,
@@ -2856,7 +2872,7 @@ fn a_distribution_upload_outlasts_the_api_request_limit() {
     };
     let out = upload_file(
         &client,
-        &format!("http://{addr}/legacy/"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/legacy/"), false),
         "pypi-AgToken",
         "my-tool",
         &s,
@@ -2870,4 +2886,82 @@ fn a_distribution_upload_outlasts_the_api_request_limit() {
     .expect("the upload keeps its own deadline, longer than the request limit");
     assert!(matches!(out, UploadOutcome::Uploaded { .. }));
     assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+/// A token templated into `index_url` reaches the POST, and no printed line,
+/// the record's summary reference or the job summary holds it: the dry run,
+/// the verbose POST, the upload and the duplicate skip name the index as
+/// written, and the record keeps the flag that makes a later print (the job
+/// summary, `a_url_carrying_a_secret_is_summarised_by_its_origin`) show the
+/// origin alone.
+#[test]
+fn an_index_url_carrying_a_rendered_secret_is_never_printed_with_it() {
+    use anodizer_core::publisher::Publisher;
+    const SECRET: &str = "GISTSECRETid4242";
+    for (skip_existing_route, dry_run) in [(false, true), (false, false), (true, false)] {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let response = if skip_existing_route {
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 19\r\n\r\nFile already exists"
+        } else {
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        };
+        let (addr, req_log) = spawn_scripted_responder(vec![ScriptedRoute {
+            method: "POST",
+            path_pattern: "/legacy/GISTSECRETid4242/",
+            response,
+            times: None,
+        }]);
+        let mut ctx = publish_ctx(
+            tmp.path(),
+            vec![demo_crate("demo", ".")],
+            PypiConfig {
+                index_url: Some(format!("http://{addr}/legacy/{{{{ .Env.GIST_ID }}}}/")),
+                ..Default::default()
+            },
+        );
+        ctx.template_vars_mut().set_env("GIST_ID", SECRET);
+        ctx.options.dry_run = dry_run;
+        add_binary(
+            &mut ctx,
+            tmp.path(),
+            "x86_64-unknown-linux-musl",
+            "demo",
+            "demo",
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let evidence = PypiPublisher::new().run(&mut ctx).expect("publish");
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(!lines.is_empty());
+        for line in &lines {
+            assert!(!line.contains(SECRET), "a line printed the secret: {line}");
+        }
+        assert!(
+            lines.iter().any(|l| l.contains("{{ .Env.GIST_ID }}")),
+            "the index is named as written: {lines:?}"
+        );
+        if dry_run {
+            assert!(
+                req_log.lock().unwrap().is_empty(),
+                "a dry run sends nothing"
+            );
+            continue;
+        }
+        assert_eq!(
+            req_log.lock().unwrap().len(),
+            1,
+            "the POST reached the secret path"
+        );
+        let primary = evidence.primary_ref.clone().unwrap_or_default();
+        assert!(!primary.contains(SECRET), "primary_ref: {primary}");
+        let anodizer_core::publish_evidence::PublishEvidenceExtra::Pypi(snap) = &evidence.extra
+        else {
+            panic!("pypi evidence");
+        };
+        assert!(!snap.pypi_files.is_empty());
+        assert!(
+            snap.pypi_files.iter().all(|f| f.repository_carries_secret),
+            "the record keeps the flag, so the job summary prints the origin alone"
+        );
+    }
 }

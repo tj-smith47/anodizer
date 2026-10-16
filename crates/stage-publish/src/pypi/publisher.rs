@@ -78,7 +78,7 @@ pub(crate) fn resolve_token(ctx: &Context, cfg: &PypiConfig) -> Result<String> {
 pub(crate) fn resolve_upload_credential(
     ctx: &Context,
     cfg: &PypiConfig,
-    repository: &str,
+    repository: &anodizer_core::http::RenderedUrl,
     policy: &anodizer_core::retry::RetryPolicy,
     deadline: Option<std::time::Instant>,
     label: &str,
@@ -92,7 +92,7 @@ pub(crate) fn resolve_upload_credential(
                 bail!(
                     "pypi: auth=token requires an API token to upload to {} (entry '{}'). \
                      Set $PYPI_TOKEN (or $MATURIN_PYPI_TOKEN) or `pypis[].token`.",
-                    repository,
+                    repository.display(),
                     label
                 );
             }
@@ -126,7 +126,7 @@ pub(crate) fn resolve_upload_credential(
                         "pypi: no credential available to upload to {} (entry '{}'). \
                          Set $PYPI_TOKEN (or $MATURIN_PYPI_TOKEN) or `pypis[].token`, or run \
                          under GitHub Actions with id-token: write for Trusted Publishing.",
-                        repository,
+                        repository.display(),
                         label
                     );
                 }
@@ -210,12 +210,18 @@ pub(crate) fn resolve_name(ctx: &Context, cfg: &PypiConfig) -> String {
 }
 
 /// Resolve the (templated) repository URL, defaulting to production PyPI.
-pub(crate) fn resolve_repository(ctx: &Context, cfg: &PypiConfig) -> Result<String> {
+pub(crate) fn resolve_repository(
+    ctx: &Context,
+    cfg: &PypiConfig,
+) -> Result<anodizer_core::http::RenderedUrl> {
     match cfg.index_url.as_deref().filter(|r| !r.is_empty()) {
         Some(raw) => ctx
-            .render_template(raw)
+            .render_url(raw)
             .context("pypi: render index_url template"),
-        None => Ok(DEFAULT_REPOSITORY.to_string()),
+        None => Ok(anodizer_core::http::RenderedUrl::new(
+            DEFAULT_REPOSITORY.to_string(),
+            false,
+        )),
     }
 }
 
@@ -558,7 +564,7 @@ pub(crate) fn publish_to_pypi(
             log.status(&format!(
                 "(dry-run) would upload {} to {}",
                 count_noun(binaries.len() + usize::from(cfg.sdist), "file", "files"),
-                repository
+                repository.display()
             ));
             continue;
         }
@@ -590,7 +596,7 @@ pub(crate) fn publish_to_pypi(
             )?;
             let (sha256, skipped) = match outcome {
                 UploadOutcome::Uploaded { sha256 } => {
-                    log.status(&format!("uploaded {} → {}", filename, repository));
+                    log.status(&format!("uploaded {} → {}", filename, repository.display()));
                     (sha256, false)
                 }
                 UploadOutcome::SkippedExisting { sha256 } => (sha256, true),
@@ -599,7 +605,8 @@ pub(crate) fn publish_to_pypi(
                 filename,
                 platform_tag: f.spec.platform_tag.clone(),
                 sha256,
-                repository: repository.clone(),
+                repository: repository.as_str().to_string(),
+                repository_carries_secret: repository.carries_secret(),
                 skipped_existing: skipped,
             });
         }
@@ -782,7 +789,7 @@ impl anodizer_core::Publisher for PypiPublisher {
                 expected.push(super::wheel::wheel_filename(&name, &version, &tag));
             }
             let body = match super::preflight::released_files_body(
-                &repository,
+                repository.as_str(),
                 &normalized,
                 &version,
                 &policy,
@@ -829,7 +836,7 @@ impl anodizer_core::Publisher for PypiPublisher {
         if let Some(first) = files.first() {
             evidence.primary_ref = Some(format!(
                 "{}#{}",
-                first.repository.trim_end_matches('/'),
+                first.repository_url().display().trim_end_matches('/'),
                 first.filename
             ));
         }
@@ -871,7 +878,8 @@ impl anodizer_core::Publisher for PypiPublisher {
                 "pypi rollback cannot undo '{}' on {} — PyPI uploads are one-way \
                  (a filename can never be re-uploaded, even after deletion); \
                  fix forward to the next version",
-                f.filename, f.repository
+                f.filename,
+                f.repository_url().display()
             ));
         }
         Ok(())
@@ -944,7 +952,8 @@ impl anodizer_core::Publisher for PypiPublisher {
             );
             acc = merge(acc, platform_tag_collision_check(ctx, cfg));
             let normalized = normalize_project_name(&name);
-            let already_published = match version_probe(&repository, &normalized, &version) {
+            let already_published = match version_probe(repository.as_str(), &normalized, &version)
+            {
                 Some((url, false)) => probe_version_published(
                     &url,
                     "preflight: pypi version probe",
@@ -965,7 +974,10 @@ impl anodizer_core::Publisher for PypiPublisher {
                         "pypi: {}=={} already appears on the index ({}); existing files \
                          will be skipped (`skip_existing`), and a changed file with the \
                          same name can never replace the published one",
-                        normalized, version, url
+                        normalized,
+                        version,
+                        anodizer_core::http::RenderedUrl::new(url, repository.carries_secret())
+                            .display()
                     )),
                 );
             }

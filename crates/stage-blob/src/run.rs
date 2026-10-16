@@ -516,12 +516,14 @@ impl BlobStage {
                     .endpoint
                     .as_deref()
                     .map(|e| {
-                        ctx.render_template(e).with_context(|| {
-                            format!(
-                                "blobs[{}]: render endpoint template for crate {}",
-                                config_label, krate.name
-                            )
-                        })
+                        ctx.render_url(e)
+                            .map(|u| u.as_str().to_string())
+                            .with_context(|| {
+                                format!(
+                                    "blobs[{}]: render endpoint template for crate {}",
+                                    config_label, krate.name
+                                )
+                            })
                     })
                     .transpose()?;
 

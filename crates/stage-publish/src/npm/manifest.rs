@@ -188,7 +188,10 @@ pub(crate) fn resolve_format(cfg: &NpmConfig) -> &str {
 
 /// Resolve the effective registry endpoint, trimming trailing slashes so
 /// the publish URL constructor can append `/<path>` without doubling up.
-pub(crate) fn resolve_registry(ctx: &Context, cfg: &NpmConfig) -> anyhow::Result<String> {
+pub(crate) fn resolve_registry(
+    ctx: &Context,
+    cfg: &NpmConfig,
+) -> anyhow::Result<anodizer_core::http::RenderedUrl> {
     let raw = cfg
         .registry
         .as_deref()
@@ -196,9 +199,9 @@ pub(crate) fn resolve_registry(ctx: &Context, cfg: &NpmConfig) -> anyhow::Result
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_REGISTRY);
     let rendered = ctx
-        .render_template(raw)
-        .with_context(|| format!("npm: render registry template {raw:?}"))?;
-    Ok(rendered.trim_end_matches('/').to_string())
+        .render_url(raw)
+        .context("npm: render the registry template")?;
+    Ok(rendered.map(|u| u.trim_end_matches('/').to_string()))
 }
 
 /// Resolve the effective access value. Scoped packages on the public npm

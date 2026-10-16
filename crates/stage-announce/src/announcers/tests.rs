@@ -170,7 +170,11 @@ fn a_mistyped_webhook_endpoint_prints_no_part_but_its_origin() {
         ),
         (
             "mailto:SECRET@example.com",
-            "announce.webhook: endpoint_url has no host (scheme mailto)",
+            "announce.webhook: endpoint_url must be http or https (scheme mailto)",
+        ),
+        (
+            "data:text/plain,SECRET",
+            "announce.webhook: endpoint_url must be http or https (scheme data)",
         ),
     ] {
         let err = format!("{:#}", validate_webhook_endpoint_url(url).unwrap_err());

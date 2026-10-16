@@ -65,10 +65,12 @@ pub fn env_requirements(
                 if !refs.is_empty() {
                     out.push(anodizer_core::EnvRequirement::EnvAllOf { vars: refs });
                 }
-                if let Ok(rendered) = anodizer_core::template::render(endpoint, ctx.template_vars())
-                    && !rendered.trim().is_empty()
+                if let Ok(rendered) = ctx.render_url(endpoint)
+                    && !rendered.as_str().trim().is_empty()
                 {
-                    out.push(anodizer_core::EnvRequirement::Endpoint { url: rendered });
+                    out.push(anodizer_core::EnvRequirement::Endpoint {
+                        url: rendered.as_str().to_string(),
+                    });
                 }
             }
             if let Some(kms_key) = b.kms_key.as_deref() {

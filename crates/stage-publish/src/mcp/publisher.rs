@@ -827,6 +827,46 @@ mod publisher_tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A record written before `registry_carries_secret` existed is read as
+    /// carrying one, so its rollback names the registry by its origin only.
+    #[test]
+    fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+        let (addr, _calls) = spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        let registry = format!("http://{addr}/reg-S3CRETpath42");
+        let mut ctx = rollback_ctx("io.github.user/weather", &registry);
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let json = serde_json::json!({
+            "target": "io.github.user/weather",
+            "server_name": "io.github.user/weather",
+            "registry_url": registry,
+            "version": "1.0.0",
+            "auth_method": "none",
+        });
+        let target: McpTarget = serde_json::from_value(json).expect("an old record decodes");
+        assert!(target.registry_carries_secret);
+        assert!(McpTarget::default().registry_carries_secret);
+        let mut evidence = PublishEvidence::new("mcp");
+        evidence.extra =
+            anodizer_core::PublishEvidenceExtra::Mcp(anodizer_core::publish_evidence::McpExtra {
+                mcp_targets: vec![target],
+            });
+        assert!(McpPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines.iter().all(|m| !m.contains("S3CRETpath42")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.contains(&format!("not found on http://{addr} "))),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn mcp_rollback_degrades_to_warn_on_404() {
         // 404 fast-fails after one attempt.

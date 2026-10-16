@@ -260,6 +260,17 @@ fn a_remote_prints_by_its_shape_and_never_its_secret() {
             "https://ci:SECRETPASS@gitlab.example.com/org/repo.git",
             "https://<redacted>@gitlab.example.com/org/repo.git",
         ),
+        (
+            "user:SECRETPASS@github.com:org/repo.git",
+            "<unparseable URL>",
+        ),
+        ("user:SEC/RET@github.com:org/repo.git", "<unparseable URL>"),
+        (
+            "github.example.com:org/re@po.git",
+            "github.example.com:org/re@po.git",
+        ),
+        ("[::1]:org/repo.git", "[::1]:org/repo.git"),
+        ("git@[::1]:org/repo.git", "[::1]:org/repo.git"),
     ] {
         assert_eq!(display_remote(remote), shown, "{remote}");
     }
@@ -4416,6 +4427,16 @@ mod secret_renders {
     /// and that prints nothing secret, with its reason after the colon.
     const NOT_A_CREDENTIAL_MARKER: &str = "// not-a-credential:";
 
+    /// Whether `line` carries [`NOT_A_CREDENTIAL_MARKER`] in a `//` comment:
+    /// the marker spelled inside a string literal is left in place by
+    /// `without_comments` and so marks nothing.
+    fn marked_in_a_comment(line: &str) -> bool {
+        line.matches(NOT_A_CREDENTIAL_MARKER).count()
+            > crate::test_helpers::test_sources::without_comments(line)
+                .matches(NOT_A_CREDENTIAL_MARKER)
+                .count()
+    }
+
     /// Whether `value` (an expression's [`value_part`]) is the result of a
     /// call that yields a credential: a secret renderer, or
     /// `non_blank_token`, which hands back an env token trimmed.
@@ -4440,19 +4461,344 @@ mod secret_renders {
         .is_some_and(|c| super::credential_env_reads::is_credential_name(&c[1]))
     }
 
+    /// A config field name that reads as a URL: `url`, `*_url`, `url_*`,
+    /// `*_urls`, `endpoint`, `registry`, `index`, `api`, `upload`,
+    /// `download`, `server`, `host`, `homepage`, `target`, `from_url`.
+    const URL_NAME: &str = r"^(url|urls|endpoint|registry|index|index_url|api|upload|download|server|host|homepage|target|from_url|[a-z_]+_url|[a-z_]+_urls|url_[a-z_]+)$";
+
+    /// Every config field whose value is a URL, as `Struct.field`, with what
+    /// the URL is. A plain render whose arguments read one of these fields
+    /// renders a URL ([`renders_a_url`]).
+    const URL_FIELDS: &[(&str, &str)] = &[
+        ("BlueskyAnnounce.pds_url", "the PDS posted to"),
+        ("DiscourseAnnounce.server", "the Discourse server posted to"),
+        ("MastodonAnnounce.server", "the Mastodon server posted to"),
+        (
+            "DiscordAnnounce.webhook_url",
+            "a credential (`CREDENTIAL_FIELDS`)",
+        ),
+        (
+            "DiscordAnnounce.icon_url",
+            "written into the published manifest",
+        ),
+        (
+            "WebhookConfig.endpoint_url",
+            "a credential (`CREDENTIAL_FIELDS`)",
+        ),
+        (
+            "TeamsAnnounce.webhook_url",
+            "a credential (`CREDENTIAL_FIELDS`)",
+        ),
+        (
+            "TeamsAnnounce.icon_url",
+            "written into the published manifest",
+        ),
+        (
+            "MattermostAnnounce.webhook_url",
+            "a credential (`CREDENTIAL_FIELDS`)",
+        ),
+        (
+            "MattermostAnnounce.icon_url",
+            "written into the published manifest",
+        ),
+        ("EmailAnnounce.host", "the SMTP host sent through"),
+        ("RedditAnnounce.url_template", "the link posted"),
+        (
+            "SlackAnnounce.webhook_url",
+            "a credential (`CREDENTIAL_FIELDS`)",
+        ),
+        (
+            "SlackAnnounce.icon_url",
+            "written into the published manifest",
+        ),
+        ("ArtifactoryConfig.target", "the PUT URL of each artifact"),
+        (
+            "AurSourceConfig.homepage",
+            "written into the published package",
+        ),
+        (
+            "AurSourceConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("AurSourceConfig.git_url", "the AUR ssh remote pushed to"),
+        (
+            "BinstallConfig.pkg_url",
+            "written into the crate metadata, checked against the assets",
+        ),
+        (
+            "BinstallOverride.pkg_url",
+            "written into the crate metadata, checked against the assets",
+        ),
+        (
+            "BlobConfig.endpoint",
+            "the S3-compatible endpoint requested",
+        ),
+        ("ContentFromUrl.url", "the address fetched"),
+        ("DockerHubFromUrl.url", "the address fetched"),
+        (
+            "HomebrewCoreConfig.download_url",
+            "the archive URL fetched for its checksum",
+        ),
+        ("IruConfig.url", "the Iru API base requested"),
+        ("McpConfig.homepage", "written into the published package"),
+        ("McpConfig.registry", "the MCP registry published to"),
+        ("McpRepository.url", "written into the server manifest"),
+        ("McpTransport.url", "written into the server manifest"),
+        ("IncludeUrlConfig.url", "the address fetched"),
+        ("NfpmConfig.homepage", "written into the published package"),
+        (
+            "MacOSSignConfig.timestamp_url",
+            "the timestamp server codesign asks",
+        ),
+        ("NpmConfig.homepage", "written into the published package"),
+        (
+            "NpmConfig.repository_url",
+            "written into the package manifest",
+        ),
+        (
+            "NpmConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("NpmConfig.registry", "the registry published to"),
+        ("AurConfig.homepage", "written into the published package"),
+        (
+            "AurConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("AurConfig.git_url", "the AUR ssh remote pushed to"),
+        (
+            "ChocolateyConfig.package_source_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.project_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.icon_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.license_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.project_source_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.docs_url",
+            "written into the published manifest",
+        ),
+        (
+            "ChocolateyConfig.bug_tracker_url",
+            "written into the published manifest",
+        ),
+        (
+            "HomebrewConfig.homepage",
+            "written into the published package",
+        ),
+        (
+            "HomebrewConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("HomebrewLivecheck.url", "written into the formula"),
+        (
+            "HomebrewCaskConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        (
+            "HomebrewCaskConfig.homepage",
+            "written into the published package",
+        ),
+        ("ScoopConfig.homepage", "written into the published package"),
+        (
+            "ScoopConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("KrewConfig.homepage", "written into the published package"),
+        (
+            "KrewConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        (
+            "GitRepoConfig.url",
+            "a credential (`CREDENTIAL_FIELDS`): the clone remote",
+        ),
+        (
+            "CargoPublishConfig.index",
+            "written into the published manifest",
+        ),
+        (
+            "NixConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        ("NixConfig.homepage", "written into the published package"),
+        ("SchemaEntry.url", "the schema URL written into the catalog"),
+        (
+            "WingetConfig.publisher_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetConfig.publisher_support_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetConfig.privacy_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetConfig.copyright_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetConfig.license_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetConfig.homepage",
+            "written into the published package",
+        ),
+        (
+            "WingetConfig.url_template",
+            "the asset URL written into the published manifest",
+        ),
+        (
+            "WingetConfig.release_notes_url",
+            "written into the published manifest",
+        ),
+        ("WingetDocumentation.url", "written into the manifest"),
+        (
+            "WingetLocaleConfig.publisher_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetLocaleConfig.publisher_support_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetLocaleConfig.privacy_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetLocaleConfig.homepage",
+            "written into the published package",
+        ),
+        (
+            "WingetLocaleConfig.license_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetLocaleConfig.copyright_url",
+            "written into the published manifest",
+        ),
+        (
+            "WingetLocaleConfig.release_notes_url",
+            "written into the published manifest",
+        ),
+        ("PypiConfig.index_url", "the index uploaded to"),
+        (
+            "PypiConfig.project_urls",
+            "written into the package metadata",
+        ),
+        ("PypiConfig.homepage", "written into the published package"),
+        ("GitHubUrlsConfig.api", "the forge API requested"),
+        ("GitHubUrlsConfig.upload", "the forge upload API requested"),
+        ("GitHubUrlsConfig.download", "the forge download base"),
+        ("GitLabUrlsConfig.api", "the forge API requested"),
+        ("GitLabUrlsConfig.download", "the forge download base"),
+        ("GiteaUrlsConfig.api", "the forge API requested"),
+        ("GiteaUrlsConfig.download", "the forge download base"),
+        (
+            "MetadataConfig.homepage",
+            "written into the published package",
+        ),
+        ("UploadConfig.target", "the PUT URL of each artifact"),
+        (
+            "AuthenticodeConfig.timestamp_url",
+            "the timestamp server the signer asks",
+        ),
+        (
+            "AuthenticodeConfig.url",
+            "the program URL written into the signature",
+        ),
+    ];
+
+    /// The config fields whose name matches [`URL_NAME`] that hold no URL,
+    /// with the reason.
+    const NOT_A_URL: &[(&str, &str)] = &[
+        (
+            "ChangelogAiPromptSource.from_url",
+            "a block; its `ContentFromUrl.url` is the URL",
+        ),
+        (
+            "DockerHubFullDescription.from_url",
+            "a block; its `DockerHubFromUrl.url` is the URL",
+        ),
+        (
+            "Config.github_urls",
+            "a block; each of its fields is classified",
+        ),
+        (
+            "Config.gitlab_urls",
+            "a block; each of its fields is classified",
+        ),
+        (
+            "Config.gitea_urls",
+            "a block; each of its fields is classified",
+        ),
+        (
+            "NfpmIpkAlternative.target",
+            "the path an alternative points at",
+        ),
+        (
+            "HomebrewConfig.url_headers",
+            "header lines written into the formula",
+        ),
+        (
+            "HomebrewCaskConfig.url",
+            "a block; its `url_template` and the cask URL fields are the URL",
+        ),
+        (
+            "CargoPublishConfig.registry",
+            "the name of a registry in the cargo config",
+        ),
+        ("CargoPublishConfig.target", "a build target triple"),
+    ];
+
+    /// The field names of [`URL_FIELDS`] that do not spell `url`, which
+    /// [`renders_a_url`] reads as a field access (`.endpoint`).
+    fn url_field_names() -> String {
+        URL_FIELDS
+            .iter()
+            .filter_map(|(f, _)| f.split_once('.').map(|(_, n)| n))
+            .filter(|n| !n.contains("url"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
     /// Whether `root` renders a URL from a config template: a plain render
-    /// (`render_template(&from_url.url)`, `.render(cfg.url_template…)`) whose
-    /// arguments name a field or variable holding `url`, or
+    /// (`render_template(&from_url.url)`, `.render(cfg.url_template…)`,
+    /// `render_template(&cfg.endpoint)`) whose arguments name a field or
+    /// variable holding `url` or read a field of [`URL_FIELDS`], or
     /// `Context::render_url`, whose raw text (`as_str()`) is the rendered URL.
     fn renders_a_url(root: &str) -> bool {
         if cached_regex(r"(?:^|[^\w])render_url\s*\(").is_match(root) {
             return true;
         }
+        let field = cached_regex(format!(r"\.(?:{})\b", url_field_names()));
         RENDER_CALLS.iter().any(|call| {
             root.match_indices(call).any(|(idx, _)| {
+                let args = call_arguments(&root[idx + call.len()..]);
                 is_whole_call(root, idx, call)
-                    && cached_regex(r"(?i)\b[a-z_0-9]*url[a-z_0-9]*\b")
-                        .is_match(call_arguments(&root[idx + call.len()..]))
+                    && (cached_regex(r"(?i)\b[a-z_0-9]*url[a-z_0-9]*\b").is_match(args)
+                        || field.is_match(args))
             })
         })
     }
@@ -4603,8 +4949,9 @@ mod secret_renders {
     /// parameters some caller hands it, keyed by body.
     ///
     /// A call is matched to its function by name. A free call `check(…)`
-    /// reaches the functions of that name in its own file, or every one of
-    /// that name when its file has none; `self.check(…)` and `Self::check(…)`
+    /// reaches the functions of that name in its own file, else those in
+    /// its own directory (the module's siblings, which a `use super::…`
+    /// names), else every one of that name; `self.check(…)` and `Self::check(…)`
     /// reach those of its own file; `Type::check(…)` reaches the one
     /// function of that name, or, when several carry it, those in the files
     /// that hold an `impl` of `Type`. Any other method call is not followed,
@@ -4723,7 +5070,21 @@ mod secret_renders {
                                     .collect()
                             }
                         } else if same_file.is_empty() {
-                            defs.clone()
+                            let dir = |f: &str| {
+                                std::path::Path::new(f)
+                                    .parent()
+                                    .map(std::path::Path::to_path_buf)
+                            };
+                            let same_dir: Vec<usize> = defs
+                                .iter()
+                                .copied()
+                                .filter(|&d| dir(&sources[d].0) == dir(file))
+                                .collect();
+                            if same_dir.is_empty() {
+                                defs.clone()
+                            } else {
+                                same_dir
+                            }
                         } else {
                             same_file
                         };
@@ -5126,8 +5487,8 @@ mod secret_renders {
                     .next()
                     .unwrap_or("")
                     .trim();
-                if line.contains(NOT_A_CREDENTIAL_MARKER)
-                    || (above.starts_with("//") && above.contains(NOT_A_CREDENTIAL_MARKER))
+                if marked_in_a_comment(line)
+                    || (above.starts_with("//") && marked_in_a_comment(above))
                 {
                     return;
                 }
@@ -5580,12 +5941,18 @@ mod secret_renders {
     /// [`CREDENTIAL_NAME`], read from `crates/core/src/config/**` and
     /// `crates/core/src/signing.rs`.
     fn credential_named_fields() -> BTreeSet<String> {
+        config_fields_named(CREDENTIAL_NAME)
+    }
+
+    /// Every `pub` field of a config struct (`crates/core/src/config/`,
+    /// `signing.rs`) whose name matches `pattern`, as `Struct.field`.
+    fn config_fields_named(pattern: &str) -> BTreeSet<String> {
         let core = workspace_crate_dirs()
             .into_iter()
             .find(|d| d.ends_with("core"))
             .expect("the core crate");
         let (config, signing) = (core.join("src/config"), core.join("src/signing.rs"));
-        let name = cached_regex(CREDENTIAL_NAME);
+        let name = cached_regex(pattern);
         let field = cached_regex(r"^\s*pub ([a-z_0-9]+)\s*:");
         let strukt = cached_regex(r"^pub struct ([A-Za-z0-9_]+)");
         let mut out = BTreeSet::new();
@@ -6022,6 +6389,29 @@ mod secret_renders {
         );
     }
 
+    /// Every config field whose name reads as a URL is in [`URL_FIELDS`] or
+    /// [`NOT_A_URL`], both ways, so a new URL field is classified before a
+    /// render of it can print a secret.
+    #[test]
+    fn every_url_named_config_field_is_classified() {
+        let found = config_fields_named(URL_NAME);
+        let classified: BTreeSet<String> = URL_FIELDS
+            .iter()
+            .chain(NOT_A_URL)
+            .map(|(f, _)| f.to_string())
+            .collect();
+        assert_eq!(
+            found.difference(&classified).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "these config fields have a URL name and are in neither URL_FIELDS nor NOT_A_URL"
+        );
+        assert_eq!(
+            classified.difference(&found).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "these classified fields are not config fields with a URL name"
+        );
+    }
+
     /// A config struct that holds a credential prints it with `Debug` only
     /// as `<redacted>`: its `Debug` comes from `debug_redacted!`, whose
     /// `redact` list names each of its [`CREDENTIAL_FIELDS`], so a
@@ -6061,6 +6451,104 @@ mod secret_renders {
             missing.is_empty(),
             "these credential fields print through Debug; give the struct \
              `crate::redact::debug_redacted!` with the field under `redact`: {missing:#?}"
+        );
+        let derived: Vec<String> = production_corpus()
+            .iter()
+            .flat_map(|source| {
+                derived_debug_credential_fields(&source.text)
+                    .into_iter()
+                    .map(|f| format!("{}: {f}", source.path.display()))
+            })
+            .filter(|f| {
+                let field = f.rsplit(": ").next().unwrap_or("");
+                !NOT_A_CREDENTIAL.iter().any(|(n, _)| *n == field)
+                    && !DERIVED_DEBUG_NOT_A_CREDENTIAL
+                        .iter()
+                        .any(|(n, _)| *n == field)
+            })
+            .collect();
+        assert!(
+            derived.is_empty(),
+            "these structs derive Debug over a credential-named field; give them \
+             `anodizer_core::debug_redacted!` (or a hand-written Debug) with the field \
+             redacted, or name the field in DERIVED_DEBUG_NOT_A_CREDENTIAL with its \
+             reason: {derived:#?}"
+        );
+        for (field, _) in DERIVED_DEBUG_NOT_A_CREDENTIAL {
+            assert!(
+                production_corpus()
+                    .iter()
+                    .any(|s| derived_debug_credential_fields(&s.text)
+                        .iter()
+                        .any(|f| f == field)),
+                "{field} is no longer a derived-Debug field with a credential name"
+            );
+        }
+    }
+
+    /// Fields of a non-config struct that derive `Debug` under a credential
+    /// name and hold none, with the reason.
+    const DERIVED_DEBUG_NOT_A_CREDENTIAL: &[(&str, &str)] = &[(
+        "ReleaseToken.token",
+        "a `--skip` vocabulary word, a `&'static str` in the binary",
+    )];
+
+    /// Every `Type.field` of a struct in `text` that derives `Debug` and
+    /// holds a non-`bool` field whose name reads as a credential (`token`,
+    /// `*_token`, `password`, `*passphrase`, `private_key`, `api_key`,
+    /// `*secret`, `bearer`, `basic_auth`).
+    fn derived_debug_credential_fields(text: &str) -> Vec<String> {
+        let name = cached_regex(
+            r"^(token|\w+_token|\w*password|\w*passphrase|private_key|api_key|\w*secret|bearer|basic_auth)$",
+        );
+        let head = cached_regex(
+            r"^(\s*(#\[[^\]]*\]|//[^\n]*))*\s*(pub(\([^)]*\))?\s+)?struct\s+(\w+)[^{;(]*\{",
+        );
+        let field = cached_regex(r"(?m)^\s*(pub(\([^)]*\))?\s+)?(\w+)\s*:\s*([^\n]+)");
+        let mut out = Vec::new();
+        for derive in cached_regex(r"#\[derive\(([^)]*)\)\]").captures_iter(text) {
+            if !derive[1].split(',').any(|d| d.trim() == "Debug") {
+                continue;
+            }
+            let rest = &text[derive.get(0).expect("whole").end()..];
+            let Some(h) = head.captures(rest) else {
+                continue;
+            };
+            let body = &rest[h.get(0).expect("whole").end()..];
+            let mut depth = 1usize;
+            let end = body
+                .char_indices()
+                .find(|&(_, c)| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(body.len(), |(i, _)| i);
+            for f in field.captures_iter(&body[..end]) {
+                if name.is_match(&f[3]) && !f[4].contains("bool") {
+                    out.push(format!("{}.{}", &h[5], &f[3]));
+                }
+            }
+        }
+        out
+    }
+
+    /// The derived-`Debug` scan reads a credential-named field of any
+    /// struct that derives `Debug`, and nothing else.
+    #[test]
+    fn a_derived_debug_over_a_credential_field_is_found() {
+        let text = "#[derive(Debug, Clone)]\n/// doc\n#[serde(x)]\npub(crate) struct A<'a> {\n    \
+                    /// doc\n    pub token: Option<String>,\n    bearer: &'a str,\n    \
+                    use_job_token: bool,\n    name: String,\n}\n\
+                    #[derive(Clone)]\nstruct B {\n    password: String,\n}\n\
+                    #[derive(Debug)]\nenum C {\n    Token { token: String },\n}\n\
+                    #[derive(Debug)]\nstruct D {\n    api_secret: String,\n    inner: E,\n}\n";
+        assert_eq!(
+            derived_debug_credential_fields(text),
+            vec!["A.token", "A.bearer", "D.api_secret"]
         );
     }
 
@@ -6270,6 +6758,14 @@ mod secret_renders {
                  retry(RetryLog::new(&label, log));\n}".to_string()],
                 "RetryLog::new(: &label",
             ),
+            (
+                vec!["fn f() {\n    bail!(\"// not-a-credential: {}\", cfg.token.as_deref().unwrap_or(\"\"));\n}".to_string()],
+                "bail!: cfg.token.as_deref().unwrap_or(\"\")",
+            ),
+            (
+                vec!["fn f() {\n    let m = \"// not-a-credential: x\";\n    bail!(\"{} {m}\", cfg.token.as_deref().unwrap_or(\"\"));\n}".to_string()],
+                "bail!: cfg.token.as_deref().unwrap_or(\"\")",
+            ),
         ];
         for (bodies, print) in &reported {
             let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -6452,6 +6948,37 @@ mod secret_renders {
         assert_eq!(
             scan.parameters_of("new"),
             BTreeSet::from(["url".to_string()])
+        );
+        let sources = [
+            ("npm/auth.rs", "fn probe(registry: &str) -> Result<bool> {\n    bail!(\"bad {registry}\")\n}"),
+            ("fury/publish.rs", "fn probe(version: &str) -> Result<bool> {\n    bail!(\"bad {version}\")\n}"),
+            (
+                "npm/publish.rs",
+                "fn go(ctx: &Context) -> Result<()> {\n    let u = ctx.render_template(&cfg.url)?;\n    probe(&u)?;\n    Ok(())\n}",
+            ),
+            (
+                "other/run.rs",
+                "fn go(ctx: &Context) -> Result<()> {\n    let u = ctx.render_template(&cfg.url)?;\n    check(&u)?;\n    Ok(())\n}",
+            ),
+            ("x/a.rs", "fn check(a_url: &str) -> Result<()> {\n    bail!(\"bad {a_url}\")\n}"),
+            ("y/b.rs", "fn check(b_url: &str) -> Result<()> {\n    bail!(\"bad {b_url}\")\n}"),
+        ]
+        .map(|(f, b)| (f.to_string(), b.to_string()));
+        let scan = PrintScan::over(
+            Printed::RenderedUrl,
+            &BTreeSet::new(),
+            &sources,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            scan.parameters_of("probe"),
+            BTreeSet::from(["registry".to_string()]),
+            "a free call reaches its own directory's function first"
+        );
+        assert_eq!(
+            scan.parameters_of("check"),
+            BTreeSet::from(["a_url".to_string(), "b_url".to_string()]),
+            "with none in its directory, every function of the name"
         );
     }
 

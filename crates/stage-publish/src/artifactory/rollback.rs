@@ -102,11 +102,24 @@ pub(crate) fn classify_delete_status(status: reqwest::StatusCode) -> DeleteOutco
 /// otherwise `bearer` falls back to `ARTIFACTORY_TOKEN` /
 /// `ARTIFACTORY_SECRET`. Both `None` is acceptable — the DELETE will
 /// report a 401 in the failed bucket.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct RollbackJob {
-    pub(crate) url: String,
+    pub(crate) url: RenderedUrl,
     pub(crate) basic_auth: Option<(String, String)>,
     pub(crate) bearer: Option<String>,
+}
+
+anodizer_core::debug_redacted!(RollbackJob { url } redact { basic_auth, bearer });
+
+/// The URL a record names, with the flag its target recorded: a URL no
+/// target names (a record written before the targets were) prints as its
+/// origin alone.
+pub(crate) fn recorded_url(targets: &[ArtifactoryTarget], url: &str) -> RenderedUrl {
+    targets
+        .iter()
+        .find(|t| t.url == url)
+        .map(ArtifactoryTarget::rendered_url)
+        .unwrap_or_else(|| RenderedUrl::new(url.to_string(), true))
 }
 
 /// Fan out per-URL DELETE requests under [`ROLLBACK_PARALLELISM`], applying
@@ -128,14 +141,15 @@ pub(crate) fn parallel_delete(
             for job in chunk {
                 let retry_scope = retry_scope.clone();
                 let client = client.clone();
-                let url = job.url.clone();
+                let url = job.url.as_str().to_string();
+                let shown = job.url.display();
                 let basic_auth = job.basic_auth.clone();
                 let bearer = job.bearer.clone();
                 let log = log.clone();
                 let counts = &counts;
                 handles.push(s.spawn(move || {
                     let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
-                    log.verbose(&format!("DELETE {}", url));
+                    log.verbose(&format!("DELETE {}", shown));
                     let mut req = client.delete(&url);
                     if let Some((ref u, ref p)) = basic_auth {
                         req = req.basic_auth(u, Some(p));
@@ -155,7 +169,7 @@ pub(crate) fn parallel_delete(
                                     c.1 += 1;
                                     log.status(&format!(
                                         "DELETE {} returned HTTP {} (already absent)",
-                                        url, status
+                                        shown, status
                                     ));
                                 }
                                 DeleteOutcome::Failed(_) => {
@@ -163,7 +177,7 @@ pub(crate) fn parallel_delete(
                                     c.2 += 1;
                                     log.warn(&format!(
                                         "DELETE {} returned HTTP {} (manual cleanup may be required)",
-                                        url, status
+                                        shown, status
                                     ));
                                 }
                             }
@@ -173,7 +187,7 @@ pub(crate) fn parallel_delete(
                             c.2 += 1;
                             log.warn(&format!(
                                 "DELETE {} transport error: {:#} (manual cleanup may be required)",
-                                url,
+                                shown,
                                 anodizer_core::http::redacted(e)
                             ));
                         }

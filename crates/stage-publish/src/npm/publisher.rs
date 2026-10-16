@@ -276,7 +276,8 @@ impl anodizer_core::Publisher for NpmPublisher {
             }
             for name in &names {
                 let url = format!(
-                    "{registry}/{}/{version}",
+                    "{}/{}/{version}",
+                    registry.as_str(),
                     super::auth::encode_package_path(name)
                 );
                 match crate::publisher_preflight::probe_version_landing(
@@ -359,7 +360,8 @@ impl anodizer_core::Publisher for NpmPublisher {
                 target: t.package.clone(),
                 package: t.package,
                 version: t.version,
-                registry: t.registry,
+                registry_carries_secret: t.registry.carries_secret(),
+                registry: t.registry.as_str().to_string(),
                 dist_tag: t.dist_tag,
                 token_env_var: t.token_env_var,
             })
@@ -369,7 +371,7 @@ impl anodizer_core::Publisher for NpmPublisher {
         if let Some(first) = targets.first() {
             evidence.primary_ref = Some(format!(
                 "{}/{}/{}",
-                first.registry.trim_end_matches('/'),
+                first.registry_url().display().trim_end_matches('/'),
                 first.package,
                 first.version
             ));
@@ -460,7 +462,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 &t.package,
                 &t.version,
                 cfg_dir.path(),
-                &t.registry,
+                &t.registry_url(),
                 &log,
             ) {
                 Ok(()) => {
@@ -579,8 +581,9 @@ impl anodizer_core::Publisher for NpmPublisher {
                         .is_some_and(|v| !v.trim().is_empty());
                 if has_token {
                     ctx.logger("preflight").verbose(&format!(
-                        "npm: auth mode is `oidc` for '{entry_name}' on {registry} — the \
-                         configured token is ignored and not validated"
+                        "npm: auth mode is `oidc` for '{entry_name}' on {} — the \
+                         configured token is ignored and not validated",
+                        registry.display()
                     ));
                 }
             } else {
@@ -604,7 +607,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 };
                 if !token.is_empty() {
                     let outcome = match probe_token_auth(
-                        &format!("{registry}/-/whoami"),
+                        &format!("{}/-/whoami", registry.as_str()),
                         &format!("Bearer {token}"),
                         "preflight: npm whoami",
                         &policy,
@@ -614,7 +617,8 @@ impl anodizer_core::Publisher for NpmPublisher {
                     ) {
                         TokenAuth::Valid => PreflightCheck::Pass,
                         TokenAuth::Invalid => token_defect(format!(
-                            "npm token invalid or expired for '{entry_name}' on {registry}"
+                            "npm token invalid or expired for '{entry_name}' on {}",
+                            registry.display()
                         )),
                         // `--strict` promotes an unverifiable token to a
                         // Blocker, but not where OIDC already covers every
@@ -716,7 +720,8 @@ impl anodizer_core::Publisher for NpmPublisher {
             };
             for name in &names {
                 let url = format!(
-                    "{registry}/{}/{version}",
+                    "{}/{}/{version}",
+                    registry.as_str(),
                     super::auth::encode_package_path(name)
                 );
                 if probe_version_published(

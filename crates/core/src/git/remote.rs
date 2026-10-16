@@ -122,32 +122,41 @@ fn split_scp_url(url: &str) -> Option<(&str, &str)> {
 
 /// The host and path of a scp-style `user@host:path` or `host:path` URL as
 /// written, any userinfo dropped; `None` for any other shape (see
-/// [`split_scp_url`]).
+/// [`split_scp_url`]). The userinfo is the text before the first `@` when it
+/// holds no `/`; one holding a `:` is a `user:password` pair, which the scp
+/// form has no syntax for, so the URL is not read as scp.
 fn scp_parts(url: &str) -> Option<(&str, &str)> {
+    let user = url.find('@').filter(|&at| !url[..at].contains(['/', '\\']));
+    if user.is_some_and(|at| url[..at].contains(':')) {
+        return None;
+    }
+    let host_start = user.map_or(0, |at| at + 1);
     // A bracketed IPv6 host carries colons of its own; the separating colon
     // is the first one after its closing bracket.
-    let host_start = url.rfind('@').map_or(0, |at| at + 1);
     let split_at = if url[host_start..].starts_with('[') {
         let close = host_start + url[host_start..].find(']')?;
         close + url[close..].find(':')?
     } else {
-        url.find(':')?
+        host_start + url[host_start..].find(':')?
     };
-    let (before, path) = (&url[..split_at], &url[split_at + 1..]);
-    if before.contains(['/', '\\'])
-        || !(before.contains('@') || before.contains('.'))
+    let (host, path) = (&url[host_start..split_at], &url[split_at + 1..]);
+    if host.is_empty()
+        || host.contains(['/', '\\'])
+        || !(user.is_some() || host.contains('.'))
         || path.is_empty()
     {
         return None;
     }
-    Some((before.rsplit('@').next().unwrap_or(before), path))
+    Some((host, path))
 }
 
 /// A git remote URL as it may be printed. A URL with a scheme goes through
 /// [`display_url`](crate::http::display_url), which masks its userinfo,
 /// query values and fragment, except a `file://` URL, which prints as
 /// `file://<path>`; a scp-style `[user@]host:path` prints as `host:path`;
-/// anything else is a local path and prints as written. The scp form has no
+/// a remote holding both `@` and `:` in any other shape (a
+/// `user:TOKEN@host:path`) goes through `display_url` too; anything else is
+/// a local path and prints as written. The scp form has no
 /// password syntax and a path names a directory, so neither carries a
 /// secret, and printing them names the remote the user has to fix.
 pub(crate) fn display_remote(url: &str) -> String {
@@ -162,6 +171,9 @@ pub(crate) fn display_remote(url: &str) -> String {
     }
     match scp_parts(url) {
         Some((host, path)) => format!("{host}:{path}"),
+        // `user:password@host:path` is no scp remote and no local path; the
+        // URL parser masks its userinfo or refuses it whole.
+        None if url.contains('@') && url.contains(':') => crate::http::display_url(url),
         None => url.to_string(),
     }
 }

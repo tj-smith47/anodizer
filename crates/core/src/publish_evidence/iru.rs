@@ -24,7 +24,7 @@ pub enum IruMode {
 ///
 /// **CREDENTIAL CONTRACT**: no token field. The rollback resolves the API
 /// token again from `iru.api_token`, then `IRU_API_TOKEN`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IruTargetSnapshot {
     /// Per-target label, `<name> (<library item id>)`, for log lines.
@@ -56,6 +56,26 @@ pub struct IruTargetSnapshot {
     /// Where the token came from: the variable NAME (`IRU_API_TOKEN`) or
     /// `iru.api_token`. NEVER the token VALUE.
     pub api_token_env_var: String,
+}
+
+/// A default snapshot reads as carrying a secret in its URL, as a record
+/// written before the flag existed does.
+impl Default for IruTargetSnapshot {
+    fn default() -> Self {
+        Self {
+            target: Default::default(),
+            url: Default::default(),
+            url_carries_secret: super::carries_secret_by_default(),
+            library_item_id: Default::default(),
+            name: Default::default(),
+            artifact: Default::default(),
+            sha256: Default::default(),
+            mode: Default::default(),
+            previous_file_key: Default::default(),
+            previous_name: Default::default(),
+            api_token_env_var: Default::default(),
+        }
+    }
 }
 
 impl IruTargetSnapshot {

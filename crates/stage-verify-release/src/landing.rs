@@ -2327,6 +2327,7 @@ mod tests {
                     platform_tag: "any".to_string(),
                     sha256: "0".repeat(64),
                     repository: "https://upload.pypi.org/legacy/".to_string(),
+                    repository_carries_secret: false,
                     skipped_existing: false,
                 })
                 .collect(),

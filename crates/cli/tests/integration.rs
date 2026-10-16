@@ -7025,3 +7025,140 @@ fn a_zero_padded_prerelease_part_is_never_released_under_another_name() {
     assert!(!out.contains("v1.3.0-rc.1"), "{out}");
     assert!(!out.contains("tag=v1.3.0-rc.01"), "{out}");
 }
+
+/// A token rendered from a variable into an `uploads:` target or a blob
+/// `endpoint:` is printed by neither `release --dry-run` nor `preflight`, at
+/// the default level or under `-v`, in a single crate, a lockstep workspace
+/// and a per-crate workspace.
+#[test]
+fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() {
+    const SECRET: &str = "ghp_PROBESECRETvalue0123456789";
+    const PASSWORD: &str = "UPPASSsecret42";
+    let modes: [(&str, &[(&str, &str)]); 3] = [
+        ("single", &[("app", "v{{ Version }}")]),
+        (
+            "lockstep",
+            &[("core", "v{{ Version }}"), ("app", "v{{ Version }}")],
+        ),
+        (
+            "per-crate",
+            &[
+                ("core", "core-v{{ Version }}"),
+                ("app", "app-v{{ Version }}"),
+            ],
+        ),
+    ];
+    for (mode, crates) in modes {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let members: Vec<String> = crates
+            .iter()
+            .map(|(name, _)| format!("\"crates/{name}\""))
+            .collect();
+        let mut manifest = format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+            members.join(", ")
+        );
+        if mode == "lockstep" {
+            manifest.push_str("[workspace.package]\nversion = \"1.0.0\"\n");
+        }
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        let mut yaml = String::from("project_name: demo\ncrates:\n");
+        let mut tags = Vec::new();
+        for (name, template) in crates {
+            fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+            fs::write(
+                dir.join(format!("crates/{name}/src/main.rs")),
+                "fn main() {}\n",
+            )
+            .unwrap();
+            let version = if mode == "lockstep" {
+                "version.workspace = true"
+            } else {
+                "version = \"1.0.0\""
+            };
+            fs::write(
+                dir.join(format!("crates/{name}/Cargo.toml")),
+                format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            yaml.push_str(&format!(
+                "  - name: {name}\n    path: crates/{name}\n    tag_template: \"{template}\"\n    blobs:\n      - provider: s3\n        bucket: b\n        endpoint: \"http://127.0.0.1:1/ep?sig={{{{ .Env.PROBE_TOKEN }}}}\"\n"
+            ));
+            tags.push(template.replace("{{ Version }}", "1.0.0"));
+        }
+        yaml.push_str(
+            "uploads:\n  - name: probe\n    target: \"http://127.0.0.1:1/up/{{ .Version }}/?token={{ .Env.PROBE_TOKEN }}\"\n    username: u\n    password: \"{{ .Env.UPLOAD_PROBE_SECRET }}\"\n",
+        );
+        fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+        fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+        anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
+        anodizer_core::test_helpers::git_test_ok(
+            dir,
+            &["remote", "add", "origin", "https://github.com/o/demo.git"],
+        );
+        anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
+        anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "init"]);
+        tags.dedup();
+        for tag in &tags {
+            anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
+        }
+        let runs: [&[&str]; 4] = [
+            &[
+                "release",
+                "--dry-run",
+                "--skip=sign,sbom,announce,verify-release",
+            ],
+            &[
+                "release",
+                "--dry-run",
+                "--skip=sign,sbom,announce,verify-release",
+                "--verbose",
+            ],
+            &["preflight"],
+            &["preflight", "--verbose"],
+        ];
+        for args in runs {
+            let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+                .args(args)
+                .env("PROBE_TOKEN", SECRET)
+                .env("UPLOAD_PROBE_SECRET", PASSWORD)
+                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+                .env("AWS_SECRET_ACCESS_KEY", "probe")
+                .env("GITHUB_TOKEN", "x")
+                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                .env_remove("GH_TOKEN")
+                .env_remove("ANODIZER_GITHUB_TOKEN")
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for secret in [SECRET, PASSWORD] {
+                assert!(
+                    !text.contains(secret),
+                    "{mode} {args:?}: `{secret}` printed in:\n{text}"
+                );
+            }
+            let expected = if args[0] == "release" {
+                assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
+                "would upload artifacts to 'probe' at http://127.0.0.1:1/up/{{ .Version }}/?token=<redacted>"
+            } else {
+                "endpoint 'http://127.0.0.1:1' unreachable"
+            };
+            assert!(
+                text.contains(expected),
+                "{mode} {args:?}: no `{expected}` in:\n{text}"
+            );
+            if args[0] == "preflight" {
+                assert!(
+                    text.contains("[needed by: stage:blob]"),
+                    "{mode} {args:?}: the blob endpoint was not probed:\n{text}"
+                );
+            }
+        }
+    }
+}

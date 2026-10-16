@@ -14,6 +14,7 @@ use anodizer_core::retry::RetryPolicy;
 use anyhow::{Context as _, Result};
 
 use crate::artifactory::{UploadAuth, UploadHeaders, UploadOutcome, render_artifact_url};
+use anodizer_core::http::RenderedUrl;
 
 /// Caller spec for `resolve_http_credentials`. Captures the small handful
 /// of per-publisher knobs that distinguish artifactory's refusal of
@@ -178,10 +179,14 @@ pub(crate) struct UploadEntryRequest<'a> {
 }
 
 /// A rollback target for one URL the run wrote.
-pub(crate) fn written_target(entry: &str, url: &str) -> crate::artifactory::ArtifactoryTarget {
+pub(crate) fn written_target(
+    entry: &str,
+    url: &RenderedUrl,
+) -> crate::artifactory::ArtifactoryTarget {
     crate::artifactory::ArtifactoryTarget {
         entry: entry.to_string(),
-        url: url.to_string(),
+        url: url.as_str().to_string(),
+        url_carries_secret: url.carries_secret(),
     }
 }
 
@@ -193,7 +198,7 @@ pub(crate) fn written_target(entry: &str, url: &str) -> crate::artifactory::Arti
 /// through [`render_artifact_url`] (the same template path dry-run previews
 /// use); `rewrite_url` lets a caller post-process each rendered URL
 /// (Artifactory appends Debian matrix params there) before the bytes move —
-/// an identity closure (`|url, _| Ok(url.to_string())`) opts out. Each upload
+/// an identity closure (`|url, _| Ok(url.clone())`) opts out. Each upload
 /// goes through
 /// [`upload_single_artifact_prepared`](crate::artifactory::upload_single_artifact_prepared),
 /// which carries the
@@ -202,7 +207,7 @@ pub(crate) fn written_target(entry: &str, url: &str) -> crate::artifactory::Arti
 /// and its rendered custom-header set. Prepared in the serial pre-pass (all
 /// three touch the non-`Sync` `ctx`) so the network PUT can run on a worker
 /// thread.
-type UploadJob<'a> = (&'a Artifact, String, Vec<(String, String)>);
+type UploadJob<'a> = (&'a Artifact, RenderedUrl, Vec<(String, String)>);
 
 /// `parallelism` bounds how many idempotent PUTs/POSTs run concurrently. Each
 /// upload targets a distinct, independent path and carries its own idempotency
@@ -221,7 +226,7 @@ pub(crate) fn upload_artifact_set(
     policy: &RetryPolicy,
     parallelism: usize,
     log: &StageLogger,
-    mut rewrite_url: impl FnMut(&str, &Artifact) -> Result<String>,
+    mut rewrite_url: impl FnMut(&RenderedUrl, &Artifact) -> Result<RenderedUrl>,
 ) -> Result<UploadEntryCounts> {
     // Idempotent uploads keep a transient-error retry minimum even when a
     // stateful mode (`--publish-only`) resolves `max_attempts` to 1.

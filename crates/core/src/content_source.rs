@@ -369,9 +369,9 @@ mod tests {
     }
 
     /// A secret variable rendered anywhere into the URL, the path included,
-    /// leaves only the origin in the message.
+    /// is named in the message by the template as written, never its value.
     #[test]
-    fn a_from_url_rendered_from_a_secret_variable_prints_its_origin_only() {
+    fn a_from_url_rendered_from_a_secret_variable_prints_the_template_as_written() {
         let mut ctx = ctx();
         ctx.template_vars_mut()
             .set_env("GIST_TOKEN", "SECRETPATHPART");
@@ -385,9 +385,42 @@ mod tests {
         );
         assert!(!chain.contains("SECRETPATHPART"), "{chain}");
         assert!(
-            chain.contains("release header from_url http://127.0.0.1:1: "),
+            chain.contains(
+                "release header from_url http://127.0.0.1:1/{{ .Env.GIST_TOKEN }}/a.md: "
+            ),
             "{chain}"
         );
+    }
+
+    /// A variable read through any filter marks the URL, so the label and the
+    /// error name the template as written and never the value in any form.
+    #[test]
+    fn a_from_url_reading_a_variable_through_a_filter_prints_no_form_of_its_value() {
+        let mut ctx = ctx();
+        ctx.template_vars_mut()
+            .set_env("GIST_ID", "GISTSECRETid4242");
+        for template in [
+            "http://127.0.0.1:1/{{ .Env.GIST_ID | urlencode }}/a.md",
+            "http://127.0.0.1:1/{{ upper .Env.GIST_ID }}/a.md",
+            "http://127.0.0.1:1/{{ b64enc .Env.GIST_ID }}/a.md",
+            "http://127.0.0.1:1/raw/a.md?id={{ .Env.GIST_ID }}",
+        ] {
+            let src = ContentSource::FromUrl {
+                from_url: template.to_string(),
+                headers: None,
+            };
+            let chain = format!(
+                "{:#}",
+                resolve(&src, "release header", &ctx, tlog()).unwrap_err()
+            );
+            for form in [
+                "GISTSECRETid4242",
+                "GISTSECRETID4242",
+                "R0lTVFNFQ1JFVGlkNDI0Mg",
+            ] {
+                assert!(!chain.contains(form), "{template}: {chain}");
+            }
+        }
     }
 
     #[test]

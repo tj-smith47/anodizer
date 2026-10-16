@@ -1272,6 +1272,52 @@ fn rollback(
     (log, capture, base)
 }
 
+/// A record written before `url_carries_secret` existed is read as carrying
+/// one, so its rollback names the Iru API by its origin only.
+#[test]
+fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    let mut json = serde_json::to_value(snapshot("", "i1", IruMode::Created)).unwrap();
+    json.as_object_mut().unwrap().remove("url_carries_secret");
+    let old: IruTargetSnapshot = serde_json::from_value(json).expect("an old record decodes");
+    assert!(old.url_carries_secret);
+    assert!(IruTargetSnapshot::default().url_carries_secret);
+    let (addr, log) = spawn_scripted_responder_with(|_| {
+        vec![route(
+            "DELETE",
+            "/t-S3CRETpath42/api/v1/library/custom-apps/i1",
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+            None,
+        )]
+    });
+    let mut old = old;
+    old.url = format!("http://{addr}/t-S3CRETpath42");
+    let (mut ctx, capture) = ctx_with(base_cfg("http://iru.invalid"), Vec::new());
+    IruPublisher::new()
+        .rollback(&mut ctx, &evidence_of(vec![old]))
+        .expect("a rollback reports by warning");
+    assert_eq!(
+        calls(
+            &log,
+            "DELETE",
+            "/t-S3CRETpath42/api/v1/library/custom-apps/i1"
+        )
+        .len(),
+        1
+    );
+    let lines = messages(&capture);
+    assert!(
+        lines.iter().all(|m| !m.contains("S3CRETpath42")),
+        "{lines:?}"
+    );
+    assert!(
+        has_message(
+            &capture,
+            &format!("deleted Custom App demo (i1) from Iru http://{addr}")
+        ),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn rollback_deletes_each_created_item_and_warns_on_one_already_gone() {
     let evidence = evidence_of(vec![
@@ -1916,7 +1962,7 @@ fn a_next_link_differing_only_in_its_fragment_is_a_page_already_read() {
         ]
     });
     let expected = format!(
-        "the listing page {base}{APPS}?page=<redacted> links back to {base}{APPS}?page=<redacted>, a page already read"
+        "the listing page {base}{APPS}?page=1 links back to {base}{APPS}?page=1, a page already read"
     );
     assert!(
         matches!(state, ReconcileState::Unknown { ref reason } if *reason == expected),

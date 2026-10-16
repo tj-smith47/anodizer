@@ -52,7 +52,7 @@ pub trait McpAuthProvider {
 /// The token-response body returned by the registry's
 /// token-exchange endpoints (`/v0/auth/none`, `/v0/auth/github-at`,
 /// `/v0/auth/github-oidc`). `expires_at` is currently unused here.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RegistryTokenResponse {
     /// Registry JWT to use as the `Bearer` token for `/v0/publish`.
     #[serde(default)]
@@ -61,16 +61,40 @@ struct RegistryTokenResponse {
 
 /// Body shape for `/v0/auth/github-at` (PAT exchange): a JSON object
 /// `{"github_token": ...}`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct GithubAtBody<'a> {
     github_token: &'a str,
 }
 
 /// Body shape for `/v0/auth/github-oidc` (OIDC exchange): a JSON object
 /// `{"oidc_token": ...}`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct GithubOidcBody<'a> {
     oidc_token: &'a str,
+}
+
+anodizer_core::debug_redacted!(RegistryTokenResponse {} redact { registry_token });
+
+impl std::fmt::Debug for GithubAtBody<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GithubAtBody")
+            .field(
+                "github_token",
+                &anodizer_core::redact::Redacted::of(self.github_token),
+            )
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for GithubOidcBody<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GithubOidcBody")
+            .field(
+                "oidc_token",
+                &anodizer_core::redact::Redacted::of(self.oidc_token),
+            )
+            .finish()
+    }
 }
 
 // Provider factory

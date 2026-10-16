@@ -85,7 +85,7 @@ pub(crate) fn is_duplicate_rejection(status: u16, body: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_file(
     client: &anodizer_core::http::TransferClient<reqwest::blocking::Client>,
-    repository: &str,
+    repository: &anodizer_core::http::RenderedUrl,
     token: &str,
     normalized_name: &str,
     spec: &WheelSpec,
@@ -107,10 +107,12 @@ pub(crate) fn upload_file(
     let sha256 = anodizer_core::hashing::hex_lower(&Sha256::digest(&bytes));
     let send_deadline = client.deadline_for(bytes.len() as u64);
     drop(bytes);
+    let shown = repository.display();
+    let repository = repository.as_str();
 
     log.verbose(&format!(
         "POST {} ({} {}, sha256 {})",
-        repository,
+        shown,
         file_type.filetype(),
         filename,
         sha256
@@ -205,7 +207,7 @@ pub(crate) fn upload_file(
                     // Transport-level failure — retry.
                     return Err(ControlFlow::Continue(
                         anodizer_core::http::redacted(e)
-                            .context(format!("pypi: send POST {}", repository)),
+                            .context(format!("pypi: send POST {}", shown)),
                     ));
                 }
             };
@@ -222,7 +224,7 @@ pub(crate) fn upload_file(
             }
             let inner = anyhow::anyhow!(
                 "pypi: POST {} for '{}' returned HTTP {}: {}",
-                repository,
+                shown,
                 filename,
                 status,
                 redact_bearer_tokens(body.trim())
@@ -249,12 +251,12 @@ pub(crate) fn upload_file(
                  duplicate upload a hard error (a published filename can never be \
                  replaced — bump the version to ship new bytes)",
                 filename,
-                repository
+                shown
             );
         }
         log.status(&format!(
             "skipped '{}' — already on {} (idempotent)",
-            filename, repository
+            filename, shown
         ));
         return Ok(UploadOutcome::SkippedExisting { sha256 });
     }
