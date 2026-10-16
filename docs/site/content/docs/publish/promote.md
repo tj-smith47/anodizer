@@ -187,12 +187,30 @@ resolved as the release resolves it: `false` keeps the release off latest,
 repository holding one tag family. A tag below the highest stable tag of its
 own family is sent with `false` whatever the block says: with `v2.3.0` tagged,
 `--version v1.0.0-rc.1` makes that release stable and leaves latest on
-`v2.3.0`. On a repository several tag families share
+`v2.3.0`.
+
+Every selector reads only the tags of the crate's tag family (`v1.2.0` and
+`v1.3.0-rc.1` under `v{{ Version }}`); a release tagged outside it, such as
+`legacy-tool-9.0.0`, is neither promoted nor counted as the family's newest
+stable release. On a repository several tag families share
 ([Several tag families in one repository](@/docs/publish/github.md#several-tag-families-in-one-repository)),
 each family is promoted on its own: the newest selector picks the newest
 prerelease of that family, a version or a recorded run flips only a tag of
 that family, and `auto` is sent as `true` only for a tag at or above the
 family's highest stable version.
+
+The family's highest stable tag is read from the git checkout promote runs
+in, so the checkout needs the tags fetched: `git fetch --tags`, or
+`fetch-depth: 0` on `actions/checkout`. A flip to stable in a checkout that
+holds no tag of the family (a shallow clone made without tags) is refused,
+and nothing is flipped:
+
+```text
+read the tags of crate 'app' (v{{ Version }}) to decide whether v1.0.0-rc.1 takes latest: /work/app holds no tag of the family; run from a git checkout with its tags fetched (git fetch --tags) and run promote again
+```
+
+A track whose `make_latest` is `false` sends `false` without reading the
+tags, except for the newest selector, which always reads them.
 
 ```yaml
 workspaces:
@@ -217,11 +235,11 @@ $ anodizer promote --to stable --dry-run
 
 The newest selector reads the repository's releases newest-first, 100 per
 page, until it finds the family's newest candidate. A prerelease whose version
-is not above the newest stable release of its family among the pages read is
-not promoted; the run prints
-`nothing to promote: v1.0.0-rc.1 is below the newest stable v2.99.0`, and on
-a repository several families share the line names the crate
-(`nothing to promote (crate 'cfgd'): …`).
+is not above the family's highest stable tag in the checkout is not promoted,
+wherever that stable release sits in the list; the run prints
+`nothing to promote on acme/app: v1.0.0-rc.1 is below the newest stable v2.99.0`,
+and on a repository several families share the line names the crate
+(`nothing to promote on acme/app (crate 'cfgd'): …`).
 The selector stops after 5000 releases with a warning that older releases were
 not read; name such a release with `--version`.
 

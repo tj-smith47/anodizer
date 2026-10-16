@@ -338,7 +338,7 @@ On such a repository anodizer decides `auto` itself, per release:
 | `true` / `false` / any other template | sent as written | sent as `false` |
 | unset | not sent (GitHub marks it latest) | sent as `false` |
 
-The highest stable version is read from the repository's tags of the track's own family; another family's tags and the family's prereleases do not count. With `v0.12.0` already tagged, a hotfix `v0.11.5` and a re-publish of `v0.11.0` are both sent as `false`, so latest stays on `v0.12.0`; `v0.12.0` itself, or `v0.13.0`, is sent as `true`.
+The highest stable version is read from the checkout's git tags of the track's own family; another family's tags, a tag outside the family's template and the family's prereleases do not count. The release's own tag is there once `anodizer tag` has made it; a checkout holding no tag of the family at all (a clone made without tags) stops the release with an error asking for `git fetch --tags`, since an empty listing cannot tell a first release from missing tags. With `v0.12.0` already tagged, a hotfix `v0.11.5` and a re-publish of `v0.11.0` are both sent as `false`, so latest stays on `v0.12.0`; `v0.12.0` itself, or `v0.13.0`, is sent as `true`.
 
 A repository with one tag family, a single crate or a lockstep workspace, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
 

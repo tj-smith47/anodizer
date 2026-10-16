@@ -339,32 +339,25 @@ pub fn list_tags_with_prefix(
         .collect())
 }
 
-/// The highest stable (non-prerelease) version among the local tags of the
-/// family `tag_template` creates, with the tags of any narrower family in
-/// `sibling_templates` and nightly tags left out. `None` when the family has
-/// no stable tag yet.
-///
-/// A tag whose version does not parse is not counted.
-pub fn highest_stable_version_in_family_in(
+/// Every local tag of the family `tag_template` creates, with its version,
+/// as [`family_tag_version`](super::family::family_tag_version) reads it:
+/// the tags of any narrower family in `sibling_templates`, nightly tags and
+/// tags whose version does not parse are left out. Empty when the checkout
+/// holds no tag of the family.
+pub fn family_tag_versions_in(
     cwd: &Path,
     tag_template: &str,
     monorepo_prefix: Option<&str>,
     sibling_templates: &[String],
-) -> Result<Option<SemVer>> {
+) -> Result<Vec<(String, SemVer)>> {
     let listing = git_output_in(cwd, &["tag", "--list"])?;
     Ok(listing
         .lines()
         .map(str::trim)
         .filter(|t| !is_nightly_tag(t))
-        .filter(|t| {
-            super::family::tag_in_family_excluding_siblings(
-                t,
-                tag_template,
-                monorepo_prefix,
-                sibling_templates,
-            )
+        .filter_map(|t| {
+            super::family::family_tag_version(t, tag_template, monorepo_prefix, sibling_templates)
+                .map(|v| (t.to_string(), v))
         })
-        .filter_map(|t| parse_semver_tag(t).ok())
-        .filter(|v| !v.is_prerelease())
-        .max())
+        .collect())
 }

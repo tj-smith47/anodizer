@@ -15,13 +15,14 @@
 //!   github-release [`PublishEvidence`].
 //! * [`PromoteSelector::Newest`] → the newest release still flagged
 //!   `prerelease` (and not a draft), when its version is above the family's
-//!   newest stable release.
+//!   highest stable tag.
 //!
-//! A repository several tag families release into is promoted once per
-//! family: each selector looks only at that family's tags, and the stable
-//! flip sends that family's `make_latest`, resolved as the release does. A
-//! flip never sends `make_latest: true` for a tag below the family's highest
-//! stable tag.
+//! Every selector looks only at the tags of the target's family
+//! ([`TagFamily`]), and a repository several tag families release into is
+//! promoted once per family, with that family's `make_latest` resolved as the
+//! release does. The family's highest stable tag is read from the checkout's
+//! tags, and a checkout holding no tag of the family is refused, so a flip
+//! never sends `make_latest: true` for a tag below it.
 //!
 //! [`PublishEvidence`]: anodizer_core::PublishEvidence
 
@@ -37,6 +38,7 @@ use anodizer_core::{PublishEvidenceExtra, PublishReport};
 use anyhow::{Context as _, Result, anyhow, bail};
 use octocrab::models::repos::Release;
 
+use crate::flags::{TagFamily, TagReader};
 use crate::github::{build_octocrab_client, is_octocrab_404, retry_octocrab_call};
 
 /// Canonical track that promotes a release to non-prerelease + latest.
@@ -118,7 +120,7 @@ impl Promotable for GithubReleasePromoter {
         let mut promoted: Vec<String> = Vec::new();
         let mut failed: Vec<(String, String)> = Vec::new();
         for repo in &repos {
-            let label = format!("{}/{}{}", repo.owner, repo.name, repo.family_label());
+            let label = repo.label();
             match flip_one(repo, req, &rt, &policy, deadline, to_stable, &log) {
                 Ok(Some(tag)) => promoted.push(format!("{label}@{tag}")),
                 Ok(None) => {}
@@ -253,6 +255,9 @@ struct GithubTarget {
     /// On a repository several tag families share, the family this target
     /// promotes; `None` on a repository holding one family.
     family: Option<String>,
+    /// The tags this target promotes, on a repository with one family or
+    /// several.
+    tag_family: TagFamily,
 }
 
 impl GithubTarget {
@@ -265,19 +270,16 @@ impl GithubTarget {
         }
     }
 
-    /// Whether `tag` is one this target promotes: any tag on a repository
-    /// with one family, else a tag of this target's family and of no
-    /// narrower family the config declares.
-    fn owns_tag(&self, ctx: &Context, tag: &str) -> bool {
-        let Some(family) = &self.family else {
-            return true;
-        };
-        anodizer_core::git::tag_in_family_excluding_siblings(
-            tag,
-            family,
-            ctx.config.monorepo_tag_prefix(),
-            &ctx.config.sibling_tag_families_of(family),
-        )
+    /// `owner/name`, with the crate on a repository several families share.
+    fn label(&self) -> String {
+        format!("{}/{}{}", self.owner, self.name, self.family_label())
+    }
+
+    /// Whether `tag` is one this target promotes: a tag of the crate's tag
+    /// family whose version parses, and of no narrower family the config
+    /// declares, on a repository with one family or several.
+    fn owns_tag(&self, tag: &str) -> bool {
+        self.tag_family.version_of(tag).is_some()
     }
 }
 
@@ -297,11 +299,17 @@ fn promoted_make_latest(
     use octocrab::repos::releases::MakeLatest;
     let resolved =
         crate::release_body::resolve_make_latest(&target.make_latest, |s| ctx.render_template(s))?;
-    let resolved =
-        crate::flags::shared_repository_make_latest(ctx, &target.crate_name, tag, false, resolved)?
-            .unwrap_or(MakeLatest::True);
+    let resolved = crate::flags::shared_repository_make_latest(
+        ctx,
+        &target.crate_name,
+        tag,
+        false,
+        resolved,
+        TagReader::Promote,
+    )?
+    .unwrap_or(MakeLatest::True);
     if matches!(resolved, MakeLatest::False)
-        || crate::flags::tops_its_tag_family(ctx, &target.crate_name, tag)?
+        || crate::flags::tops_its_tag_family(ctx, &target.crate_name, tag, TagReader::Promote)?
     {
         return Ok(Some(resolved));
     }
@@ -350,6 +358,7 @@ fn resolve_github_repos(ctx: &Context) -> Result<Vec<GithubTarget>> {
             crate_name: krate.name.clone(),
             make_latest: release_cfg.make_latest.clone(),
             family,
+            tag_family: TagFamily::of_crate(ctx, krate),
         });
     }
     Ok(out)
@@ -372,7 +381,7 @@ async fn locate_release(
     retry_after: Option<&crate::github::RetryAfterCapture>,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<Option<Release>> {
-    let owns = |tag: &str| repo.owns_tag(req.ctx, tag);
+    let owns = |tag: &str| repo.owns_tag(tag);
     match req.selector {
         PromoteSelector::Version(v) => Ok(get_release_by_tag(octo, repo, v, policy, retry_after)
             .await?
@@ -384,7 +393,25 @@ async fn locate_release(
             }
         }
         PromoteSelector::Newest => {
-            newest_release(octo, repo, policy, to_stable, retry_after, owns, log).await
+            let newest_stable = if to_stable {
+                repo.tag_family.newest_stable(
+                    req.ctx,
+                    "find its newest stable tag",
+                    TagReader::Promote,
+                )?
+            } else {
+                None
+            };
+            newest_release(
+                octo,
+                repo,
+                policy,
+                to_stable,
+                newest_stable,
+                retry_after,
+                log,
+            )
+            .await
         }
     }
 }
@@ -434,20 +461,20 @@ const MAX_RELEASE_PAGES: usize = 50;
 /// pre-track finds the newest current non-prerelease (a reverse promotion /
 /// demotion).
 ///
-/// A prerelease whose version is not above the family's newest stable
-/// release among the pages read is stale, not the release to stabilize: it
-/// is reported and nothing is promoted, so a paged-back old candidate is
-/// never flipped past a newer stable line.
+/// A prerelease whose version is not above `newest_stable`, the family's
+/// highest stable tag read from the checkout ([`TagFamily::newest_stable`]),
+/// is stale, not the release to stabilize: it is reported and nothing is
+/// promoted, so an old candidate is never flipped past a newer stable line,
+/// wherever that line's release sits in the list.
 async fn newest_release(
     octo: &Arc<octocrab::Octocrab>,
     repo: &GithubTarget,
     policy: &anodizer_core::retry::RetryPolicy,
     to_stable: bool,
+    newest_stable: Option<(String, anodizer_core::git::SemVer)>,
     retry_after: Option<&crate::github::RetryAfterCapture>,
-    owns: impl Fn(&str) -> bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<Option<Release>> {
-    let mut newest_stable: Option<(anodizer_core::git::SemVer, String)> = None;
     for page in 1..=MAX_RELEASE_PAGES {
         let route = format!(
             "/repos/{}/{}/releases?per_page={RELEASES_PER_PAGE}&page={page}",
@@ -467,27 +494,18 @@ async fn newest_release(
                 )
             })?;
         let last_page = releases.len() < RELEASES_PER_PAGE;
-        for stable in releases
-            .iter()
-            .filter(|r| !r.draft && !r.prerelease && owns(&r.tag_name))
-        {
-            if let Ok(version) = anodizer_core::git::parse_semver_tag(&stable.tag_name)
-                && newest_stable.as_ref().is_none_or(|(v, _)| version > *v)
-            {
-                newest_stable = Some((version, stable.tag_name.clone()));
-            }
-        }
         if let Some(found) = releases.into_iter().find(|r| {
-            newest_direction_matches(r.prerelease, r.draft, to_stable) && owns(&r.tag_name)
+            newest_direction_matches(r.prerelease, r.draft, to_stable) && repo.owns_tag(&r.tag_name)
         }) {
-            if to_stable
-                && let Some((stable_version, stable_tag)) = &newest_stable
-                && anodizer_core::git::parse_semver_tag(&found.tag_name)
-                    .is_ok_and(|v| v <= *stable_version)
+            if let Some((stable_tag, stable_version)) = &newest_stable
+                && repo
+                    .tag_family
+                    .version_of(&found.tag_name)
+                    .is_some_and(|v| v <= *stable_version)
             {
                 log.status(&format!(
-                    "nothing to promote{}: {} is below the newest stable {stable_tag}",
-                    repo.family_label(),
+                    "nothing to promote on {}: {} is below the newest stable {stable_tag}",
+                    repo.label(),
                     found.tag_name
                 ));
                 return Ok(None);
@@ -499,16 +517,14 @@ async fn newest_release(
         }
     }
     log.warn(&format!(
-        "read the newest {} of {}/{}{} and found no {}; older releases were not read, \
+        "read the newest {} of {} and found no {}; older releases were not read, \
          so name the release with --version",
         anodizer_core::text::count_noun(
             MAX_RELEASE_PAGES * RELEASES_PER_PAGE,
             "release",
             "releases"
         ),
-        repo.owner,
-        repo.name,
-        repo.family_label(),
+        repo.label(),
         if to_stable {
             "prerelease to promote"
         } else {
@@ -1427,7 +1443,11 @@ mod tests {
             project_name: "ws".to_string(),
             workspaces: Some(vec![WorkspaceConfig {
                 name: "ws".to_string(),
-                crates: vec![github_crate_cfg("a", "acme", "app", Some("ghp_live"))],
+                crates: vec![{
+                    let mut krate = github_crate_cfg("a", "acme", "app", Some("ghp_live"));
+                    krate.tag_template = Some("v{{ Version }}".to_string());
+                    krate
+                }],
                 ..Default::default()
             }]),
             github_urls: Some(GitHubUrlsConfig {
@@ -1453,7 +1473,7 @@ mod tests {
             ok_release(release_json(42, "v1.2.3", true, false)),
             ok_release(release_json(42, "v1.2.3", false, false)),
         ]);
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v1.2.3"]);
         let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Version("v1.2.3".to_string());
         let outcome = GithubReleasePromoter
@@ -1514,7 +1534,7 @@ mod tests {
             ok_release(release_json(42, "v1.2.3", true, false)),
             err_status_response("422 Unprocessable Entity"),
         ]);
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v1.2.3"]);
         let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Version("v1.2.3".to_string());
         let err = GithubReleasePromoter
@@ -1551,7 +1571,7 @@ mod tests {
             ]),
             ok_release(release_json(49, "v2.1.0-rc.1", false, false)),
         ]);
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v2.0.0", "v2.1.0-rc.1"]);
         let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::Newest;
         let outcome = GithubReleasePromoter
@@ -1606,7 +1626,7 @@ mod tests {
             ok_release(release_json(77, "v3.0.0-rc.1", true, false)),
             ok_release(release_json(77, "v3.0.0-rc.1", false, false)),
         ]);
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v3.0.0-rc.1"]);
         let ctx = loopback_ctx(addr, repo.path());
         let selector = PromoteSelector::FromRun {
             run_id: "run-123".to_string(),
@@ -1671,9 +1691,11 @@ mod tests {
         Context::new(config, options)
     }
 
+    /// A git repository holding exactly `tags`.
     fn tagged_repo(tags: &[&str]) -> tempfile::TempDir {
         let repo = tempfile::tempdir().expect("tempdir");
         anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", "-d", "v0.1.0"]);
         for t in tags {
             anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", t]);
         }
@@ -1785,12 +1807,13 @@ mod tests {
 
     /// On a repository two tag families share, each family is promoted on
     /// its own: `newest` picks the newest prerelease of that family, not the
-    /// repository's, and `auto` follows the shared-repository rule (`true`
-    /// only for a tag at or above the family's highest stable tag).
+    /// repository's, a version flips only on its own family's target, and
+    /// `auto` follows the shared-repository rule (`true` only for a tag at
+    /// or above the family's highest stable tag).
     #[test]
     fn a_shared_repository_promotes_each_family_with_its_own_newest_and_make_latest() {
         use anodizer_core::config::MakeLatestConfig;
-        let repo = tagged_repo(&["v0.13.0", "operator-v0.10.0"]);
+        let repo = tagged_repo(&["v0.12.0", "operator-v0.10.0"]);
         let crates = vec![
             crate_with_make_latest("cfgd", "v{{ Version }}", Some(MakeLatestConfig::Auto)),
             crate_with_make_latest(
@@ -1814,10 +1837,14 @@ mod tests {
                     ok_release(release_json(59, "v0.12.1-rc.1", false, false)).to_string(),
                     list(),
                     ok_release(release_json(60, "operator-v0.11.0-rc.1", false, false)).to_string(),
+                    ok_release(release_json(58, "v0.11.5", true, false)).to_string(),
+                    ok_release(release_json(58, "v0.11.5", false, false)).to_string(),
+                    ok_release(release_json(58, "v0.11.5", true, false)).to_string(),
                 ]
             });
         let ctx = loopback_ctx_with(addr, crates, true, repo.path());
         promote_to_stable(&ctx, &PromoteSelector::Newest);
+        promote_to_stable(&ctx, &PromoteSelector::Version("v0.11.5".to_string()));
         let captured = captured.lock().unwrap();
         let patched: Vec<&str> = captured
             .iter()
@@ -1829,13 +1856,18 @@ mod tests {
             vec![
                 "PATCH /repos/acme/app/releases/59 HTTP/1.1",
                 "PATCH /repos/acme/app/releases/60 HTTP/1.1",
+                "PATCH /repos/acme/app/releases/58 HTTP/1.1",
             ],
-            "each family flips its own newest prerelease"
+            "each family flips its own newest prerelease, and only cfgd flips v0.11.5"
         );
         assert_eq!(
             patched_make_latest(&captured),
-            vec![Some("false".to_string()), Some("true".to_string())],
-            "v0.12.1 is below the family's v0.13.0; operator-v0.11.0 tops its family"
+            vec![
+                Some("true".to_string()),
+                Some("true".to_string()),
+                Some("false".to_string())
+            ],
+            "v0.12.1 and operator-v0.11.0 top their families; v0.11.5 is below v0.12.0"
         );
     }
 
@@ -1843,7 +1875,7 @@ mod tests {
     /// not flipped by this family's target.
     #[test]
     fn a_version_of_another_family_is_not_promoted_by_this_family() {
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["operator-v1.0.0-rc.1"]);
         let crates = vec![
             crate_with_make_latest("cfgd", "v{{ Version }}", None),
             crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
@@ -1874,7 +1906,7 @@ mod tests {
     /// family's newest prerelease is found on the second page and flipped.
     #[test]
     fn the_newest_selector_reads_the_next_page_until_the_family_matches() {
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v0.12.0", "operator-v0.100.0"]);
         let crates = vec![
             crate_with_make_latest("cfgd", "v{{ Version }}", None),
             crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
@@ -2025,7 +2057,8 @@ mod tests {
                 .filter(|(level, _)| *level == LogLevel::Status)
                 .map(|(_, m)| m)
                 .collect();
-            let line = "nothing to promote: v1.0.0-rc.1 is below the newest stable v2.99.0";
+            let line = "nothing to promote on acme/app: v1.0.0-rc.1 is below the newest stable \
+                        v2.99.0";
             assert!(status.iter().any(|m| m == line), "{mode}: {status:?}");
             assert!(
                 anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md")
@@ -2105,7 +2138,7 @@ mod tests {
     #[test]
     fn the_newest_selector_warns_when_it_stops_at_the_page_cap() {
         use anodizer_core::log::LogCapture;
-        let repo = tagged_repo(&[]);
+        let repo = tagged_repo(&["v1.0.0"]);
         let page = |n: usize| {
             ok_release_list(
                 (0..super::RELEASES_PER_PAGE)
@@ -2141,6 +2174,237 @@ mod tests {
                 "{mode}"
             );
         }
+    }
+
+    fn status_lines(capture: &anodizer_core::log::LogCapture) -> Vec<String> {
+        capture
+            .all_messages()
+            .into_iter()
+            .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
+            .map(|(_, m)| m)
+            .collect()
+    }
+
+    /// A stable release of a tag outside the crate's tag family
+    /// (`legacy-tool-9.0.0` beside `v{{ Version }}`) is not the family's
+    /// newest stable on a repository with one family: the family's
+    /// `v3.0.0-rc.1` is promoted and takes latest, and the foreign tag is not
+    /// promoted by name either.
+    #[test]
+    fn a_foreign_stable_release_does_not_hold_back_the_familys_prerelease() {
+        let repo = tagged_repo(&["v2.0.0", "legacy-tool-9.0.0"]);
+        for (mode, crates, workspace) in one_family_modes(None) {
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                    vec![
+                        ok_release_list(vec![
+                            release_json(3, "legacy-tool-9.0.0", false, false),
+                            release_json(2, "v3.0.0-rc.1", true, false),
+                            release_json(1, "v2.0.0", false, false),
+                        ])
+                        .to_string(),
+                        ok_release(release_json(2, "v3.0.0-rc.1", false, false)).to_string(),
+                        ok_release(release_json(3, "legacy-tool-9.0.0", true, false)).to_string(),
+                    ]
+                });
+            let ctx = loopback_ctx_with(addr, crates, workspace, repo.path());
+            promote_newest_to_stable(&ctx);
+            promote_to_stable(
+                &ctx,
+                &PromoteSelector::Version("legacy-tool-9.0.0".to_string()),
+            );
+            let captured = captured.lock().unwrap();
+            assert_eq!(
+                request_lines(&captured),
+                vec![
+                    PAGE_1.to_string(),
+                    "PATCH /repos/acme/app/releases/2 HTTP/1.1".to_string(),
+                    "GET /repos/acme/app/releases/tags/legacy-tool-9.0.0 HTTP/1.1".to_string(),
+                ],
+                "{mode}"
+            );
+            assert_eq!(
+                patched_make_latest(&captured),
+                vec![Some("true".to_string())],
+                "{mode}"
+            );
+        }
+    }
+
+    /// A checkout holding no tag of the family (a clone made without its
+    /// tags) cannot tell whether a release takes latest, so the flip is
+    /// refused with the remedy instead of sending `make_latest: true`; a
+    /// directory outside any git checkout is refused the same way. The
+    /// remedy is promote's own: its dry run promotes nothing.
+    #[test]
+    fn a_checkout_without_the_familys_tags_is_refused_instead_of_taking_latest() {
+        let tagless = tagged_repo(&[]);
+        let not_git = tempfile::tempdir().expect("tempdir");
+        let remedy = "run from a git checkout with its tags fetched (git fetch --tags) and run \
+                      promote again";
+        for (mode, crates, workspace) in one_family_modes(None) {
+            for (dir, selector, want) in [
+                (
+                    tagless.path(),
+                    PromoteSelector::Version("v1.0.0-rc.1".to_string()),
+                    format!(
+                        "read the tags of crate 'a' (v{{{{ Version }}}}) to decide whether \
+                         v1.0.0-rc.1 takes latest: {} holds no tag of the family; {remedy}",
+                        tagless.path().display()
+                    ),
+                ),
+                (
+                    tagless.path(),
+                    PromoteSelector::Newest,
+                    format!(
+                        "read the tags of crate 'a' (v{{{{ Version }}}}) to find its newest \
+                         stable tag: {} holds no tag of the family; {remedy}",
+                        tagless.path().display()
+                    ),
+                ),
+                (
+                    not_git.path(),
+                    PromoteSelector::Version("v1.0.0-rc.1".to_string()),
+                    format!(
+                        "read the tags of crate 'a' (v{{{{ Version }}}}) to decide whether \
+                         v1.0.0-rc.1 takes latest: {remedy}: "
+                    ),
+                ),
+            ] {
+                let (addr, captured) =
+                    anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                        |_| {
+                            vec![
+                                ok_release(release_json(7, "v1.0.0-rc.1", true, false)).to_string(),
+                            ]
+                        },
+                    );
+                let ctx = loopback_ctx_with(addr, crates.clone(), workspace, dir);
+                let err = GithubReleasePromoter
+                    .promote(&PromoteRequest {
+                        from: "prerelease".to_string(),
+                        to: "stable".to_string(),
+                        selector: &selector,
+                        dry_run: false,
+                        ctx: &ctx,
+                    })
+                    .expect_err("a checkout without the family's tags is refused");
+                let msg = format!("{err:#}");
+                assert!(msg.contains(&want), "{mode}: {msg}");
+                assert!(!msg.contains("--dry-run"), "{mode}: {msg}");
+                assert!(
+                    !captured
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.starts_with("PATCH ")),
+                    "{mode}: no PATCH"
+                );
+            }
+        }
+    }
+
+    /// promote.md quotes the refusal a checkout without the family's tags
+    /// gets, with the checkout's path written as `/work/app`; it is the only
+    /// such line on the page.
+    #[test]
+    fn the_tagless_refusal_quoted_in_the_promote_docs_is_what_promote_prints() {
+        let tagless = tagged_repo(&[]);
+        let (addr, _captured) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec![ok_release(release_json(7, "v1.0.0-rc.1", true, false)).to_string()]
+            });
+        let crates = vec![crate_with_make_latest("app", "v{{ Version }}", None)];
+        let ctx = loopback_ctx_with(addr, crates, false, tagless.path());
+        let err = GithubReleasePromoter
+            .promote(&PromoteRequest {
+                from: "prerelease".to_string(),
+                to: "stable".to_string(),
+                selector: &PromoteSelector::Version("v1.0.0-rc.1".to_string()),
+                dry_run: false,
+                ctx: &ctx,
+            })
+            .expect_err("a tagless checkout is refused");
+        let msg = format!("{err:#}");
+        let cause = msg
+            .split_once("failed on acme/app: ")
+            .map(|(_, cause)| cause)
+            .unwrap_or_else(|| panic!("the refusal names the repository: {msg}"))
+            .replace(&tagless.path().display().to_string(), "/work/app");
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
+        let quoted: Vec<&str> = page
+            .lines()
+            .filter(|l| l.starts_with("read the tags of crate "))
+            .collect();
+        assert_eq!(quoted, vec![cause.as_str()]);
+    }
+
+    /// The newest selector compares its candidate with the family's highest
+    /// stable tag in the checkout, so a stale prerelease is refused on the
+    /// first page even when the newer stable release sits on the second, in
+    /// every config mode and on a repository two families share (whose line
+    /// names the crate).
+    #[test]
+    fn the_newest_selector_refuses_a_stale_prerelease_whatever_page_holds_the_newer_stable() {
+        use anodizer_core::log::LogCapture;
+        let first_page = || {
+            let mut releases = vec![release_json(1000, "v1.5.1-rc.1", true, false)];
+            releases.extend(
+                (1..super::RELEASES_PER_PAGE as u64)
+                    .map(|i| release_json(1000 - i, &format!("v1.4.{}", 99 - i), false, false)),
+            );
+            ok_release_list(releases).to_string()
+        };
+        let second_page =
+            || ok_release_list(vec![release_json(1, "v2.0.0", false, false)]).to_string();
+        let line = "v1.5.1-rc.1 is below the newest stable v2.0.0";
+        let one_family = tagged_repo(&["v2.0.0"]);
+        for (mode, crates, workspace) in one_family_modes(None) {
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                    vec![first_page(), second_page()]
+                });
+            let mut ctx = loopback_ctx_with(addr, crates, workspace, one_family.path());
+            let capture = LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            promote_newest_to_stable(&ctx);
+            assert_eq!(
+                request_lines(&captured.lock().unwrap()),
+                vec![PAGE_1],
+                "{mode}"
+            );
+            let want = format!("nothing to promote on acme/app: {line}");
+            assert!(
+                status_lines(&capture).contains(&want),
+                "{mode}: {:?}",
+                status_lines(&capture)
+            );
+        }
+
+        let shared = tagged_repo(&["v2.0.0", "operator-v0.1.0"]);
+        let crates = vec![
+            crate_with_make_latest("cfgd", "v{{ Version }}", None),
+            crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
+        ];
+        let (addr, captured) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec![first_page(), first_page(), second_page()]
+            });
+        let mut ctx = loopback_ctx_with(addr, crates, true, shared.path());
+        let capture = LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        promote_newest_to_stable(&ctx);
+        assert_eq!(
+            request_lines(&captured.lock().unwrap()),
+            vec![PAGE_1, PAGE_1, PAGE_2],
+            "the cfgd family stops on page 1, the operator family reads to the end"
+        );
+        let want = format!("nothing to promote on acme/app (crate 'cfgd'): {line}");
+        assert!(
+            status_lines(&capture).contains(&want),
+            "{:?}",
+            status_lines(&capture)
+        );
     }
 
     /// A context in one config mode with `env` as its whole environment.
@@ -2246,14 +2510,37 @@ mod tests {
             .enumerate()
             .map(|(i, item)| format!("{}. {item}", i + 1))
             .collect();
+        let numbered = |line: &str| {
+            line.split_once(". ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
         for page in ["publish/github.md", "publish/promote.md"] {
             let text = read_docs_page(page);
-            let lines: Vec<&str> = text.lines().collect();
-            let found = lines
-                .windows(want.len())
-                .filter(|w| w.iter().zip(&want).all(|(l, w)| l == w))
-                .count();
-            assert_eq!(found, 1, "{page} lists the token order once: {want:#?}");
+            // Every whole numbered list that starts with the first item, so an
+            // item added after the last one is part of the list compared.
+            let mut lists: Vec<Vec<&str>> = Vec::new();
+            let mut current: Option<Vec<&str>> = None;
+            for line in text.lines() {
+                if numbered(line) {
+                    match current.as_mut() {
+                        Some(list) => list.push(line),
+                        None => current = Some(vec![line]),
+                    }
+                } else if let Some(list) = current.take() {
+                    lists.push(list);
+                }
+            }
+            lists.extend(current);
+            let token_lists: Vec<&Vec<&str>> = lists.iter().filter(|l| l[0] == want[0]).collect();
+            assert_eq!(
+                token_lists.len(),
+                1,
+                "{page} lists the token order once: {want:#?}"
+            );
+            assert_eq!(
+                *token_lists[0], want,
+                "{page} lists exactly the token order"
+            );
         }
     }
 }

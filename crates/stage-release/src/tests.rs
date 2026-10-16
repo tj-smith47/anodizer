@@ -6974,6 +6974,78 @@ fn a_dry_run_or_snapshot_on_a_shared_repository_reads_no_tags() {
     }
 }
 
+/// A release's own tag is in the checkout once `anodizer tag` made it, so a
+/// checkout holding that one tag is not refused as tagless: `auto` sends
+/// `true` on a repository two families share (top-level crates and one
+/// workspace per family) and stays `legacy` on one family (a single crate,
+/// a lockstep pair, a crate in a workspace).
+#[test]
+fn a_release_whose_tag_is_its_familys_only_tag_resolves_latest() {
+    use anodizer_core::config::WorkspaceConfig;
+    use octocrab::repos::releases::MakeLatest;
+    let repo = tempfile::tempdir().expect("tempdir");
+    anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+    anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", "-d", "v0.1.0"]);
+    anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", "v1.0.0"]);
+    let crate_of = |(name, tag_template): &(&str, &str)| CrateConfig {
+        name: (*name).to_string(),
+        tag_template: Some((*tag_template).to_string()),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
+    let release_cfg = ReleaseConfig {
+        prerelease: Some(anodizer_core::config::PrereleaseConfig::Auto),
+        make_latest: Some(MakeLatestConfig::Auto),
+        ..Default::default()
+    };
+    let lockstep = [("a", "v{{ Version }}"), ("b", "v{{ Version }}")];
+    let single = [("a", "v{{ Version }}")];
+    type Families<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Families, bool, bool); 5] = [
+        ("shared, top-level crates", &SHARED_FAMILIES, false, true),
+        (
+            "shared, one workspace per family",
+            &SHARED_FAMILIES,
+            true,
+            true,
+        ),
+        ("single crate", &single, false, false),
+        ("lockstep", &lockstep, false, false),
+        ("one crate in a workspace", &single, true, false),
+    ];
+    for (mode, families, workspaces, shared) in cases {
+        let builder = TestContextBuilder::new().project_root(repo.path().to_path_buf());
+        let builder = if workspaces {
+            builder.workspaces(
+                families
+                    .iter()
+                    .map(|family| WorkspaceConfig {
+                        name: family.0.to_string(),
+                        crates: vec![crate_of(family)],
+                        ..Default::default()
+                    })
+                    .collect(),
+            )
+        } else {
+            builder.crates(families.iter().map(crate_of).collect())
+        };
+        let ctx = builder.build();
+        let name = families[0].0;
+        let flags = super::flags::resolve_release_flags(&ctx, &release_cfg, name, "v1.0.0")
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let want = if shared {
+            MakeLatest::True
+        } else {
+            MakeLatest::Legacy
+        };
+        assert_eq!(
+            flags.make_latest.map(|m| m.to_string()),
+            Some(want.to_string()),
+            "{mode}"
+        );
+    }
+}
+
 /// A hotfix cut below the family's highest stable tag, and a re-publish of an
 /// older tag, stay off latest on a shared repository: GitHub would otherwise
 /// move latest back to the older line. A sibling family's higher tag

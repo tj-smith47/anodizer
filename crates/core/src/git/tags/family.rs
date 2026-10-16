@@ -325,6 +325,35 @@ pub fn tag_in_family_excluding_siblings(
         .any(|p| tag.starts_with(p))
 }
 
+/// The version of `tag` when it is a tag of the family `tag_template` creates
+/// (and of no narrower family in `sibling_templates`, as
+/// [`tag_in_family_excluding_siblings`] decides) whose text past the family
+/// prefix is a SemVer version; `None` otherwise.
+///
+/// The version is read strictly from what follows the prefix, so a tag that
+/// merely starts with the prefix (`vendor-v1.0.0` under `v`) or ends in a
+/// version (`legacy-tool-9.0.0`) is no tag of the family.
+///
+/// # Examples
+/// ```
+/// # use anodizer_core::git::family_tag_version;
+/// assert!(family_tag_version("v1.2.3", "v{{ Version }}", None, &[]).is_some());
+/// assert!(family_tag_version("legacy-tool-9.0.0", "v{{ Version }}", None, &[]).is_none());
+/// assert!(family_tag_version("vendor-v1.0.0", "v{{ Version }}", None, &[]).is_none());
+/// ```
+pub fn family_tag_version(
+    tag: &str,
+    tag_template: &str,
+    monorepo_prefix: Option<&str>,
+    sibling_templates: &[String],
+) -> Option<SemVer> {
+    if !tag_in_family_excluding_siblings(tag, tag_template, monorepo_prefix, sibling_templates) {
+        return None;
+    }
+    let scope = tag_family_scope(tag_template, monorepo_prefix)?;
+    crate::git::semver::parse_semver(scope.strip(tag)).ok()
+}
+
 /// The sibling family prefixes that [`tag_in_family_excluding_siblings`] takes
 /// tags away from this family — every configured family strictly narrower than
 /// this one, in `sibling_templates` order, deduplicated.

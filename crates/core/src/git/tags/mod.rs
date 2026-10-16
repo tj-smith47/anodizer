@@ -26,16 +26,16 @@ mod tests;
 pub(crate) use crate::git::{git_output_in, has_remote_in};
 
 pub use discover::{
-    find_latest_tag_matching, find_latest_tag_matching_in, find_latest_tag_matching_with_prefix,
-    find_latest_tag_matching_with_prefix_in, get_all_semver_tags, get_all_semver_tags_in,
-    get_branch_semver_tags, get_branch_semver_tags_in, highest_stable_version_in_family_in,
+    family_tag_versions_in, find_latest_tag_matching, find_latest_tag_matching_in,
+    find_latest_tag_matching_with_prefix, find_latest_tag_matching_with_prefix_in,
+    get_all_semver_tags, get_all_semver_tags_in, get_branch_semver_tags, get_branch_semver_tags_in,
     list_remote_tag_names_in, list_tags_with_prefix,
 };
 pub use family::{
-    compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, filter_ignored_tags,
-    has_version_placeholder, is_nightly_tag, per_crate_tag_prefix, render_ignore_patterns,
-    strip_monorepo_prefix, tag_family_glob, tag_family_prefix, tag_in_family,
-    tag_in_family_excluding_siblings,
+    compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, family_tag_version,
+    filter_ignored_tags, has_version_placeholder, is_nightly_tag, per_crate_tag_prefix,
+    render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
+    tag_in_family, tag_in_family_excluding_siblings,
 };
 pub(crate) use family::{nightly_exclude_describe_args, per_crate_tag_family_template};
 pub use mutate::{

@@ -192,7 +192,14 @@ pub(crate) fn resolve_release_flags(
             resolve_make_latest(&release_cfg.make_latest, |s| ctx.render_template(s))?;
         (
             prerelease,
-            shared_repository_make_latest(ctx, crate_name, tag, prerelease, make_latest)?,
+            shared_repository_make_latest(
+                ctx,
+                crate_name,
+                tag,
+                prerelease,
+                make_latest,
+                TagReader::Release,
+            )?,
         )
     };
     // A nightly release lives for a night: `retention_keep_last` deletes it,
@@ -249,6 +256,7 @@ pub(crate) fn shared_repository_make_latest(
     tag: &str,
     prerelease: bool,
     make_latest: Option<octocrab::repos::releases::MakeLatest>,
+    reader: TagReader,
 ) -> Result<Option<octocrab::repos::releases::MakeLatest>> {
     use octocrab::repos::releases::MakeLatest;
     Ok(match make_latest {
@@ -256,7 +264,7 @@ pub(crate) fn shared_repository_make_latest(
             Some(MakeLatest::Legacy)
         }
         Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => Some(
-            if !prerelease && tops_its_tag_family(ctx, crate_name, tag)? {
+            if !prerelease && tops_its_tag_family(ctx, crate_name, tag, reader)? {
                 MakeLatest::True
             } else {
                 MakeLatest::False
@@ -266,40 +274,132 @@ pub(crate) fn shared_repository_make_latest(
     })
 }
 
-/// Whether `tag` is at or above the highest stable version among the local
-/// tags of `crate_name`'s own tag family, with the repository's other
-/// families left out. A tag with no version is never the family's newest.
-/// Reading the tags needs a git checkout; the error says how to get one.
-pub(crate) fn tops_its_tag_family(ctx: &Context, crate_name: &str, tag: &str) -> Result<bool> {
-    let Ok(version) = anodizer_core::git::parse_semver_tag(tag) else {
-        return Ok(false);
-    };
-    let universe = ctx.config.repository_universe();
-    let Some(own) = universe.iter().find(|c| c.name == crate_name) else {
-        return Ok(false);
-    };
-    let family = own.tag_family_template();
-    let siblings = ctx.config.sibling_tag_families_of(&family);
-    let cwd = ctx
-        .options
-        .project_root
-        .clone()
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let highest = anodizer_core::git::highest_stable_version_in_family_in(
-        &cwd,
-        &family,
-        ctx.config.monorepo_tag_prefix(),
-        &siblings,
-    )
-    .with_context(|| {
-        format!(
-            "read the tags of crate '{crate_name}' ({family}) to decide whether {tag} takes \
-             latest: run from a git checkout with its tags fetched (git fetch --tags), or use \
-             --dry-run"
+/// The command reading a tag family's tags, which decides the remedy its
+/// error names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagReader {
+    Release,
+    Promote,
+}
+
+impl TagReader {
+    fn remedy(self) -> &'static str {
+        match self {
+            // A release dry run sends no release, so it reads no tags.
+            Self::Release => ", or use --dry-run",
+            // A promote dry run flips nothing, so it is no way to promote.
+            Self::Promote => " and run promote again",
+        }
+    }
+}
+
+/// One crate's tag family in its release repository: the crate's tag
+/// template, the monorepo prefix and the families of the repository's other
+/// crates. [`TagFamily::version_of`] is the one test of whether a tag belongs
+/// to it, used by both the promote selectors and the latest decision.
+pub(crate) struct TagFamily {
+    crate_name: String,
+    template: String,
+    monorepo_prefix: Option<String>,
+    siblings: Vec<String>,
+}
+
+impl TagFamily {
+    pub(crate) fn of_crate(ctx: &Context, krate: &anodizer_core::config::CrateConfig) -> Self {
+        let template = krate.tag_family_template();
+        Self {
+            crate_name: krate.name.clone(),
+            siblings: ctx.config.sibling_tag_families_of(&template),
+            monorepo_prefix: ctx.config.monorepo_tag_prefix().map(str::to_string),
+            template,
+        }
+    }
+
+    /// The family of `crate_name`; `None` for a crate outside the
+    /// repository's crates.
+    pub(crate) fn of(ctx: &Context, crate_name: &str) -> Option<Self> {
+        ctx.config
+            .repository_universe()
+            .iter()
+            .find(|c| c.name == crate_name)
+            .map(|c| Self::of_crate(ctx, c))
+    }
+
+    /// The version of `tag` when it is a tag of this family.
+    pub(crate) fn version_of(&self, tag: &str) -> Option<anodizer_core::git::SemVer> {
+        anodizer_core::git::family_tag_version(
+            tag,
+            &self.template,
+            self.monorepo_prefix.as_deref(),
+            &self.siblings,
         )
-    })?;
-    Ok(highest.is_none_or(|h| version >= h))
+    }
+
+    /// The family's highest stable tag among the checkout's tags (nightly
+    /// tags left out), or `None` when it has only prereleases. A checkout
+    /// holding no tag of the family at all is an error: a shallow clone
+    /// without its tags would otherwise read as a family with no stable
+    /// release, and every tag would take latest. `purpose` completes "read
+    /// the tags of crate '<name>' (<family>) to …".
+    pub(crate) fn newest_stable(
+        &self,
+        ctx: &Context,
+        purpose: &str,
+        reader: TagReader,
+    ) -> Result<Option<(String, anodizer_core::git::SemVer)>> {
+        let cwd = ctx
+            .options
+            .project_root
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let what = format!(
+            "read the tags of crate '{}' ({}) to {purpose}",
+            self.crate_name, self.template
+        );
+        let remedy = format!(
+            "run from a git checkout with its tags fetched (git fetch --tags){}",
+            reader.remedy()
+        );
+        let tags = anodizer_core::git::family_tag_versions_in(
+            &cwd,
+            &self.template,
+            self.monorepo_prefix.as_deref(),
+            &self.siblings,
+        )
+        .with_context(|| format!("{what}: {remedy}"))?;
+        if tags.is_empty() {
+            bail!(
+                "{what}: {} holds no tag of the family; {remedy}",
+                cwd.display()
+            );
+        }
+        Ok(tags
+            .into_iter()
+            .filter(|(_, v)| !v.is_prerelease())
+            .max_by(|a, b| a.1.cmp(&b.1)))
+    }
+}
+
+/// Whether `tag` is at or above the highest stable tag of `crate_name`'s own
+/// tag family ([`TagFamily::newest_stable`]), with the repository's other
+/// families left out. A tag outside the family is never its newest. Reading
+/// the tags needs a git checkout holding them; the error says how to get one.
+pub(crate) fn tops_its_tag_family(
+    ctx: &Context,
+    crate_name: &str,
+    tag: &str,
+    reader: TagReader,
+) -> Result<bool> {
+    let Some(family) = TagFamily::of(ctx, crate_name) else {
+        return Ok(false);
+    };
+    let Some(version) = family.version_of(tag) else {
+        return Ok(false);
+    };
+    let newest =
+        family.newest_stable(ctx, &format!("decide whether {tag} takes latest"), reader)?;
+    Ok(newest.is_none_or(|(_, h)| version >= h))
 }
 
 /// Warn when nightly retention / `publish_repo` is configured for an SCM
