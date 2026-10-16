@@ -96,7 +96,10 @@ pub(crate) fn render_crate_changelog(
     // commit range collapses to zero). An explicit `--from <ref>` overrides
     // the auto-discovered tag as the range start.
     let monorepo_prefix = ctx.config.monorepo_tag_prefix();
-    let current_tag = ctx.template_vars().get("Tag").cloned();
+    // The run-wide `Tag` is one family's; with several families at HEAD the
+    // crate's own tag is the one its range must start before.
+    let current_tag = anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg)
+        .or_else(|| ctx.template_vars().get("Tag").cloned());
     let tag_family =
         anodizer_core::git::tag_family_glob(&crate_cfg.tag_family_template(), monorepo_prefix);
     let prev_tag = resolve_prev_tag(ctx, crate_cfg, monorepo_prefix, current_tag.as_deref())?;

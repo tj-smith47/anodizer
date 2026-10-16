@@ -58,15 +58,18 @@ pub fn crate_template_overrides(name: &str, tag: &str) -> Result<Vec<(&'static s
 ///
 /// Resolution order:
 ///
-/// 0. The crate's `tag_template` rendered against its planned version
+/// 0. The tag the run already knows for the crate
+///    ([`known_tag_for_crate`](crate::release_tag::known_tag_for_crate)): its
+///    declared tag, or its family's tag at HEAD, as written.
+/// 1. The crate's `tag_template` rendered against its planned version
 ///    ([`Context::planned_crate_versions`]) — a tag that does not exist yet,
 ///    on a tree whose release will create it.
-/// 1. The crate's `tag_template` rendered against the context's CURRENT
+/// 2. The crate's `tag_template` rendered against the context's CURRENT
 ///    version, when a tag by that name exists. This is the tag being
 ///    released, which is not always the newest one: re-publishing an older
 ///    tag (the `workflow_dispatch` recovery flow) scopes `ctx` to that older
 ///    version while newer tags exist in the repo.
-/// 2. Otherwise the latest tag matching the template — the independent-version
+/// 3. Otherwise the latest tag matching the template — the independent-version
 ///    case, where the crate's own version legitimately differs from the
 ///    context's.
 ///
@@ -74,6 +77,12 @@ pub fn crate_template_overrides(name: &str, tag: &str) -> Result<Vec<(&'static s
 /// than the process cwd.
 pub fn resolve_crate_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Option<String> {
     let monorepo_prefix = ctx.config.monorepo_tag_prefix();
+    if let Some(known) = crate::release_tag::known_tag_for_crate(ctx, crate_cfg) {
+        return Some(match monorepo_prefix {
+            Some(prefix) => crate::git::strip_monorepo_prefix(&known, prefix).to_string(),
+            None => known,
+        });
+    }
     if let Some(version) = ctx.planned_crate_versions.get(&crate_cfg.name) {
         let template = crate_cfg.tag_family_template();
         // The family template defines the tag, so it cannot read one.

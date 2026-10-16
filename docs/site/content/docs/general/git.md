@@ -124,8 +124,8 @@ Anodizer detects the following information from git, all available as template v
 | `{{ IsGitClean }}` | Inverse of `IsGitDirty` |
 | `{{ GitTreeState }}` | `"clean"` or `"dirty"` |
 | `{{ GitURL }}` | Git remote URL. An `http://` or `https://` remote loses its userinfo (`https://user:token@host/repo.git` becomes `https://host/repo.git`); another scheme keeps a bare username (`ssh://git@host/repo.git`) and has a `user:secret` pair replaced with `<redacted>` |
-| `{{ Version }}` | Semver version (tag without `v` prefix) |
-| `{{ RawVersion }}` | Raw version string before normalization |
+| `{{ Version }}` | The tag's text after its prefix, as written (`v2024.01.15` gives `2024.01.15`) |
+| `{{ RawVersion }}` | `major.minor.patch` of the parsed version, without prerelease or build metadata (`2024.1.15`) |
 | `{{ Major }}` | Semver major version number |
 | `{{ Minor }}` | Semver minor version number |
 | `{{ Patch }}` | Semver patch version number |

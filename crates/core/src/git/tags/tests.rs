@@ -537,30 +537,38 @@ mod family_tag_version_tests {
         assert_eq!(version("v1.2.0-linux", t, Some("sub/")), None);
     }
 
-    /// The version text is read by the one parser: a zero-padded numeric
-    /// part is read without its zeros, and text that is not a version is no
-    /// tag of the family.
+    /// The version text is read by the one parser, as GoReleaser's
+    /// Masterminds semver reads it: a zero-padded or missing numeric part
+    /// orders as its number, the text is kept as written, and a zero-padded
+    /// prerelease identifier or text that is not a version is no tag of the
+    /// family.
     #[test]
     fn the_version_text_is_read_by_the_one_parser() {
-        for tag in ["vv1.2.3", "v1.2", "v1.2.3-", "v1.2.3-rc_1"] {
+        for tag in [
+            "vv1.2.3",
+            "v1.2.3-",
+            "v1.2.3-rc_1",
+            "v1.2.3-01",
+            "v1.3.0-rc.01",
+        ] {
             assert_eq!(version(tag, "v{{ Version }}", None), None, "{tag}");
         }
-        for (tag, read) in [
-            ("v01.2.3", "1.2.3"),
-            ("v1.02.3", "1.2.3"),
-            ("v1.2.3-01", "1.2.3-1"),
-            ("v2024.01.15", "2024.1.15"),
+        for (tag, read, parts) in [
+            ("v01.2.3", "01.2.3", (1, 2, 3)),
+            ("v1.02.3", "1.02.3", (1, 2, 3)),
+            ("v2024.01.15", "2024.01.15", (2024, 1, 15)),
+            ("v1.2", "1.2", (1, 2, 0)),
+            ("v3", "3", (3, 0, 0)),
         ] {
-            assert_eq!(
-                version(tag, "v{{ Version }}", None).as_deref(),
-                Some(read),
-                "{tag}"
-            );
+            let sv = family_tag_version(tag, "v{{ Version }}", None, &[])
+                .unwrap_or_else(|| panic!("{tag} is a tag of the family"));
+            assert_eq!(sv.version_string(), read, "{tag}");
+            assert_eq!((sv.major, sv.minor, sv.patch), parts, "{tag}");
         }
         assert_eq!(version("app-v1.2.3", "app-{{ Version }}", None), None);
         assert_eq!(
             version("01.2.3", "{{ Version }}", None).as_deref(),
-            Some("1.2.3")
+            Some("01.2.3")
         );
         assert_eq!(
             version("v1.2.3+build.5", "v{{ Version }}", None).as_deref(),
@@ -585,7 +593,7 @@ mod family_tag_version_tests {
             "v1.2.0-linux",
             "v2.0.0",
             "v1.9.0-darwin",
-            "v1.3-linux",
+            "v1.x-linux",
         ] {
             crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
         }
@@ -674,7 +682,8 @@ mod family_tag_version_tests {
         for prefix in ["v", "core-v"] {
             for (versions, newest) in [
                 (&["2024.01.15", "2024.02.03"][..], "2024.02.03"),
-                (&["1.2.0", "1.3.0-rc.01"][..], "1.3.0-rc.01"),
+                (&["1.2.0", "1.3.0-rc.01"][..], "1.2.0"),
+                (&["1.1.9", "1.2"][..], "1.2"),
             ] {
                 let repo = tempfile::tempdir().unwrap();
                 crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
@@ -750,6 +759,75 @@ mod family_tag_version_tests {
         }
     }
 
+    /// The tag at HEAD is chosen among the family's tags there by the same
+    /// `git.tag_sort` and `git.prerelease_suffix` as the latest-tag search,
+    /// as GoReleaser's `git tag --points-at HEAD --sort` does.
+    #[test]
+    fn the_tag_at_head_honours_the_tag_sort_and_the_prerelease_suffix() {
+        use crate::git::{find_family_tag_at_head_in, find_latest_tag_matching_with_prefix_in};
+        let tag_at = |dir: &std::path::Path, tag: &str, date: &str| {
+            let out = crate::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = crate::git::git_command();
+                    cmd.args(["tag", "-a", tag, "-m", tag])
+                        .current_dir(dir)
+                        .env("GIT_COMMITTER_DATE", date);
+                    cmd
+                },
+                "git",
+            );
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let by_date = crate::config::GitConfig {
+            tag_sort: Some("-version:creatordate".to_string()),
+            ..Default::default()
+        };
+        let suffix = crate::config::GitConfig {
+            prerelease_suffix: Some("-beta".to_string()),
+            ..Default::default()
+        };
+        // `v` is a single crate's or a lockstep workspace's family, `core-v`
+        // one crate's family in a per-crate workspace.
+        for prefix in ["v", "core-v"] {
+            let template = crate::git::prefix_tag_template(prefix);
+            let repo = tempfile::tempdir().unwrap();
+            crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", "-d", "v0.1.0"]);
+            tag_at(repo.path(), &format!("{prefix}1.1.0"), "1700000000 +0000");
+            tag_at(repo.path(), &format!("{prefix}1.0.0"), "1700000100 +0000");
+            tag_at(repo.path(), &format!("{prefix}1.2.0"), "1700000050 +0000");
+            tag_at(
+                repo.path(),
+                &format!("{prefix}1.2.0-rc.1"),
+                "1699999000 +0000",
+            );
+            let at_head = |gc: Option<&crate::config::GitConfig>| {
+                find_family_tag_at_head_in(repo.path(), &template, gc, None, None, &[]).unwrap()
+            };
+            let latest = |gc: Option<&crate::config::GitConfig>| {
+                find_latest_tag_matching_with_prefix_in(repo.path(), &template, gc, None, None)
+                    .unwrap()
+            };
+            let want = |v: &str| Some(format!("{prefix}{v}"));
+            assert_eq!(at_head(None), want("1.2.0"), "{prefix}: by version");
+            assert_eq!(at_head(Some(&by_date)), want("1.0.0"), "{prefix}: by date");
+            // An unrelated suffix leaves git's own order, which puts an rc
+            // above its release.
+            assert_eq!(
+                at_head(Some(&suffix)),
+                want("1.2.0-rc.1"),
+                "{prefix}: suffix"
+            );
+            for gc in [None, Some(&by_date), Some(&suffix)] {
+                assert_eq!(at_head(gc), latest(gc), "{prefix}: {gc:?}");
+            }
+        }
+    }
+
     /// The base listing reads `<prefix><version>` as a template: a tag that
     /// only starts with the prefix, or another family's tag under an empty
     /// prefix, is not a base.
@@ -763,8 +841,8 @@ mod family_tag_version_tests {
         }
         assert_eq!(
             get_all_semver_tags_in(repo.path(), "v", None, None).unwrap(),
-            // `v0.1.0` is the fixture's own first tag.
-            vec!["v1.0.0", "v0.1.0"]
+            // `v0.1.0` is the fixture's own first tag; `v1.5` reads as 1.5.0.
+            vec!["v1.5", "v1.0.0", "v0.1.0"]
         );
         assert_eq!(
             get_all_semver_tags_in(repo.path(), "", None, None).unwrap(),

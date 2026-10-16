@@ -9,10 +9,10 @@ use crate::redact::strip_url_userinfo;
 
 /// How the tag carried by a [`GitInfo`] was arrived at.
 ///
-/// The two are not interchangeable to a gate that reasons about *which*
-/// version a run targets: an inferred tag is a guess about intent that the
-/// repository's own history can contradict, while a declared one is the
-/// operator stating the target outright.
+/// The sources are not interchangeable to a gate that reasons about *which*
+/// version a run targets: an inferred or HEAD tag is read from the
+/// repository, whose own history can contradict it, while a declared one is
+/// the operator stating the target outright.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TagSource {
     /// Discovered by scanning the repository for the newest ref matching the
@@ -20,6 +20,10 @@ pub enum TagSource {
     /// repository has no matching tag at all.
     #[default]
     Inferred,
+    /// The tag of the crate's family that HEAD carries: the tag this release
+    /// is created on, taken as written and never re-derived from the
+    /// `tag_template`.
+    Head,
     /// Supplied verbatim by the operator through the current-tag override
     /// chain (`ANODIZER_CURRENT_TAG`, the `GORELEASER_CURRENT_TAG` compat
     /// alias, or a tag-push `GITHUB_REF_NAME`).
@@ -145,6 +149,7 @@ pub fn detect_git_info_in(cwd: &Path, tag: &str, skip_validate: bool) -> Result<
                 patch: 0,
                 prerelease: None,
                 build_metadata: None,
+                text: None,
             },
             commit_date: String::new(),
             commit_timestamp: String::new(),
@@ -246,6 +251,7 @@ pub fn detect_git_info_in(cwd: &Path, tag: &str, skip_validate: bool) -> Result<
                     patch: 0,
                     prerelease: None,
                     build_metadata: None,
+                    text: None,
                 }
             } else {
                 return Err(e);

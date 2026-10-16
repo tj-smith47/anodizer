@@ -292,8 +292,8 @@ If you hit a construct not covered here, open an issue with the failing template
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `ProjectName` | Project name from config | `myapp` |
-| `Version` | Semantic version (without `v` prefix) | `1.2.3` |
-| `RawVersion` | Version string as-is from Cargo.toml | `1.2.3-rc.1` |
+| `Version` | The tag's text after its prefix, as written (`v2024.01.15` gives `2024.01.15`) | `1.2.3-rc.1` |
+| `RawVersion` | `major.minor.patch` of the parsed version, without prerelease or build metadata | `1.2.3` |
 | `Tag` | Full git tag | `v1.2.3` |
 | `Major` | Major version component | `1` |
 | `Minor` | Minor version component | `2` |

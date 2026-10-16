@@ -71,7 +71,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             let sv = git::parse_semver(raw).map_err(|_| {
                 anyhow::anyhow!("--version {:?} is not a valid semver version", raw)
             })?;
-            Some(sv.version_string())
+            Some(sv.normalized_version_string())
         }
         None => None,
     };

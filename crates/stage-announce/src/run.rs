@@ -376,6 +376,12 @@ pub fn emit_summary(ctx: &mut Context) {
         anodizer_stage_publish::run_summary::PublishDisposition::Skipped
     };
     anodizer_stage_publish::run_summary::emit_status_table(&summary, disposition, &log);
+    // A dry run goes past what would stop a real release (a tag behind HEAD,
+    // a dirty tree); its warning scrolled by at the start, so it is repeated
+    // where the run's outcome is read.
+    for stop in ctx.release_stops.clone() {
+        log.warn(&stop);
+    }
     anodizer_core::step_summary::write(ctx, &log);
 }
 
@@ -1061,6 +1067,26 @@ mod summary_tests {
         let summary = parse_summary(&summary_path);
         assert_eq!(summary.schema_version, RunSummary::CURRENT_SCHEMA_VERSION);
         assert_eq!(summary.tag, "v1.2.3");
+    }
+
+    /// A dry run's release stops are repeated in the Summary section, word for
+    /// word and as warnings, after the status rows.
+    #[test]
+    fn emit_summary_repeats_each_release_stop_as_a_warning() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut ctx = ctx_with(
+            tmp.path(),
+            opts_with_summary_path(tmp.path().join("summary.json")),
+            None,
+            Some(PublishReport::default()),
+        );
+        let stop = "tag v1.2.3 does not point at HEAD (abc1234); a real release would stop here."
+            .to_string();
+        ctx.release_stops.push(stop.clone());
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        emit_summary(&mut ctx);
+        assert_eq!(capture.warn_messages(), vec![stop]);
     }
 
     /// The pipeline-end write is also where the GitHub Actions job summary

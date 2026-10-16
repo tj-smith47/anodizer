@@ -19,13 +19,14 @@ use crate::log::StageLogger;
 ///
 /// 1. `nightly.tag_name` — nightly runs only, so the narrower knob wins.
 /// 2. `release.tag` — the Pro `release.tag` override, on every run.
-/// 3. the tag the operator declared for this run (`ANODIZER_CURRENT_TAG`, or a
-///    tag-push `GITHUB_REF_NAME`) — already the exact tag, so it is taken, not
-///    re-derived, but ONLY for the crate whose family that tag belongs to. The
-///    declared tag is run-wide while a release is per-crate, so a push of
-///    `operator-v1.2.3` names the `operator` release and says nothing about
-///    `app`'s.
-/// 4. the crate's [`tag_family_template`](crate::config::CrateConfig::tag_family_template).
+/// 3. the tag this run already knows for the crate ([`known_tag_for_crate`]):
+///    the tag the operator declared (`ANODIZER_CURRENT_TAG`, or a tag-push
+///    `GITHUB_REF_NAME`), else the tag of the crate's family that HEAD
+///    carries. Either is the exact tag, so it is taken as written, not
+///    re-derived: `v2024.01.15` is released as `v2024.01.15`, never as the
+///    `v2024.1.15` a template rendered from a normalized version would give.
+/// 4. the crate's [`tag_family_template`](crate::config::CrateConfig::tag_family_template),
+///    for a tag that does not exist yet.
 ///
 /// A `nightly.tag_name` is prefixed with the crate's own tag family in a
 /// workspace that creates more than one (`operator-v` + `edge` →
@@ -72,8 +73,8 @@ pub fn resolve_release_tag(
             .render_template(tmpl)
             .with_context(|| format!("release: render {source} for crate '{crate_name}'"))?;
         (rendered, source)
-    } else if let Some(declared) = declared_tag_for_crate(ctx, crate_cfg) {
-        (declared, "the declared current tag")
+    } else if let Some(known) = known_tag_for_crate(ctx, crate_cfg) {
+        (known, "the known release tag")
     } else {
         let source = "tag_template";
         let rendered = ctx
@@ -151,6 +152,34 @@ fn declared_tag_for_crate(ctx: &Context, crate_cfg: &CrateConfig) -> Option<Stri
         .map(str::to_string)
 }
 
+/// The tag this run already knows for `crate_cfg`, as written: the
+/// operator's declared tag when it belongs to the crate's family, else the tag
+/// of that family HEAD carries (`Context::head_family_tags`, never set under
+/// `--snapshot` or nightly). `None` when the crate's tag does not exist yet.
+///
+/// Every reader that needs a crate's existing release tag (the release
+/// itself, its download URLs, the per-crate template scope) asks here before
+/// it renders a `tag_template`: a render goes through the parsed version and
+/// can spell a different tag (`v2024.1.15` for `v2024.01.15`). A HEAD tag is
+/// returned in the template's own spelling, without a monorepo namespace the
+/// template leaves implicit, as a render of the template gives it.
+pub fn known_tag_for_crate(ctx: &Context, crate_cfg: &CrateConfig) -> Option<String> {
+    declared_tag_for_crate(ctx, crate_cfg).or_else(|| {
+        if ctx.is_snapshot() || ctx.is_nightly() {
+            return None;
+        }
+        let family = crate_cfg.tag_family_template();
+        let tag = ctx.head_family_tags.get(&family)?;
+        let spelled = match ctx.config.monorepo_tag_prefix() {
+            Some(ns) if !ns.is_empty() && !family.starts_with(ns) => {
+                crate::git::strip_monorepo_prefix(tag, ns)
+            }
+            _ => tag.as_str(),
+        };
+        Some(spelled.to_string())
+    })
+}
+
 /// The tag TEMPLATE a crate's release is issued from: an explicit
 /// `release.tag` override, else the crate's own tag family.
 ///
@@ -188,14 +217,17 @@ fn scope_to_tag_family(ctx: &Context, crate_cfg: &CrateConfig, rendered: String)
     }
 }
 
-/// Re-anchor `Tag` and `PreviousTag` to one crate's own release tag.
+/// Re-anchor `Tag`, the version vars and `PreviousTag` to one crate's own
+/// release tag.
 ///
 /// A run-wide `Tag` is whichever family the version base came from, so in a
 /// workspace creating several families every crate but that one would render
 /// `{{ Tag }}` — release header, blob directory, announce body, compare link
-/// — against a tag its release was never created on. Both variables move
-/// together: a `PreviousTag` left behind from another family would bound a
-/// changelog range that spans two tracks.
+/// — against a tag its release was never created on. `Version` and its parts
+/// are read from the tag's own text (`app-v2024.02.03` gives `2024.02.03`),
+/// except in a snapshot or nightly run, which keeps its synthesized version.
+/// `PreviousTag` moves with them: one left behind from another family would
+/// bound a changelog range that spans two tracks.
 pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, log: &StageLogger) {
     let tag_template = crate_cfg.tag_family_template();
     let siblings = ctx.config.sibling_tag_families_of(&tag_template);
@@ -218,7 +250,23 @@ pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, l
         ctx.config.monorepo_tag_prefix(),
         &siblings,
     );
-    ctx.template_vars_mut().set("Tag", tag);
+    // A snapshot or nightly run keeps its own synthesized Version; anywhere
+    // else the crate's tag spells the version its templates render, so a
+    // second tag family does not inherit the first family's Version.
+    let own_version = if ctx.is_snapshot() || ctx.is_nightly() {
+        None
+    } else {
+        crate::git::family_tag_version(
+            tag,
+            &tag_template,
+            ctx.config.monorepo_tag_prefix(),
+            &siblings,
+        )
+    };
+    match own_version {
+        Some(semver) => ctx.set_tag_version_vars(&semver, tag),
+        None => ctx.template_vars_mut().set("Tag", tag),
+    }
     match previous {
         Ok(Some(prev)) => ctx.template_vars_mut().set("PreviousTag", &prev),
         Ok(None) => {
@@ -444,5 +492,154 @@ mod tests {
             Some("operator-v2.4.0"),
         );
         assert_eq!(ctx.template_vars().get("PreviousTag"), None);
+    }
+
+    /// A crate's own tag sets the version vars from its text, so a second
+    /// tag family renders its own `Version`, not the first family's.
+    #[test]
+    fn anchoring_a_crate_tag_sets_the_version_vars_from_the_tag_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let _cwd = crate::test_helpers::CwdGuard::new(dir.path()).unwrap();
+        let core = crate_cfg("core", "core-v{{ Version }}");
+        let app = crate_cfg("app", "app-v{{ Version }}");
+        let config = Config {
+            crates: vec![core, app.clone()],
+            ..Default::default()
+        };
+        let mut ctx = Context::new(config.clone(), ContextOptions::default());
+        ctx.template_vars_mut().set("Version", "2024.01.15");
+        anchor_crate_tag(
+            &mut ctx,
+            &app,
+            "app-v2024.02.03-rc.1",
+            crate::test_helpers::test_logger(),
+        );
+        let var = |k: &str| ctx.template_vars().get(k).cloned().unwrap_or_default();
+        assert_eq!(var("Tag"), "app-v2024.02.03-rc.1");
+        assert_eq!(var("Version"), "2024.02.03-rc.1");
+        assert_eq!(var("RawVersion"), "2024.2.3");
+        assert_eq!(var("Minor"), "2");
+        assert_eq!(var("Prerelease"), "rc.1");
+
+        // A snapshot keeps the version it synthesized.
+        let mut snap = Context::new(
+            config,
+            ContextOptions {
+                snapshot: true,
+                ..Default::default()
+            },
+        );
+        snap.template_vars_mut()
+            .set("Version", "2024.1.16-SNAPSHOT-abc");
+        anchor_crate_tag(
+            &mut snap,
+            &app,
+            "app-v2024.02.03",
+            crate::test_helpers::test_logger(),
+        );
+        assert_eq!(
+            snap.template_vars().get("Version").map(String::as_str),
+            Some("2024.1.16-SNAPSHOT-abc"),
+        );
+    }
+
+    /// A production function that renders a tag template either reads the
+    /// tag the run already knows first, or renders a tag for a version that
+    /// has no tag yet. Re-rendering the template for an existing tag spells
+    /// `v2024.01.15` as `v2024.1.15`, a release on a tag that does not exist.
+    #[test]
+    fn no_production_site_renders_the_tag_template_over_a_known_tag() {
+        use crate::test_helpers::test_sources::{production_corpus, without_comments};
+        // (file suffix, function, reads the existing tag first, why it renders)
+        const SITES: &[(&str, &str, bool, &str)] = &[
+            (
+                "core/src/release_tag.rs",
+                "resolve_release_tag",
+                true,
+                "renders only when no tag is declared or at HEAD for the family",
+            ),
+            (
+                "core/src/crate_scope.rs",
+                "resolve_crate_tag",
+                true,
+                "renders a planned version, which has no tag yet",
+            ),
+            (
+                "core/src/crate_scope.rs",
+                "tag_for_current_version",
+                false,
+                "reached only after resolve_crate_tag found no known tag",
+            ),
+            (
+                "core/src/binstall.rs",
+                "render_tag_with_version_token",
+                false,
+                "renders a pkg_url pattern for any future version",
+            ),
+            (
+                "stage-install-script/src/lib.rs",
+                "resolve_tag_prefix",
+                false,
+                "renders the tag prefix an installer puts before a runtime version",
+            ),
+            (
+                "cli/src/commands/release/milestones.rs",
+                "milestone_names",
+                false,
+                "renders name_template; the tag template only names the families",
+            ),
+        ];
+        let tag_template = [
+            ".tag_family_template()",
+            "release_tag_template(",
+            ".tag_template",
+        ];
+        let render = [
+            "render_template(",
+            "render_template_for_version(",
+            "template::render(",
+        ];
+        let mut seen = Vec::new();
+        let mut failures = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.display().to_string().replace('\\', "/");
+            for body in &source.bodies {
+                let code = without_comments(body);
+                if !tag_template.iter().any(|t| code.contains(t))
+                    || !render.iter().any(|r| code.contains(r))
+                {
+                    continue;
+                }
+                let name = code
+                    .lines()
+                    .find_map(|l| l.split("fn ").nth(1))
+                    .and_then(|l| l.split(['(', '<']).next())
+                    .unwrap_or("?")
+                    .to_string();
+                let Some(site) = SITES
+                    .iter()
+                    .find(|(file, func, ..)| path.ends_with(file) && *func == name)
+                else {
+                    failures.push(format!("{path}::{name} renders a tag template"));
+                    continue;
+                };
+                seen.push(name.clone());
+                if site.2 {
+                    let known = code.find("known_tag_for_crate(");
+                    let template = tag_template.iter().filter_map(|t| code.find(t)).min();
+                    if known.is_none() || known > template {
+                        failures.push(format!(
+                            "{path}::{name} reads its tag template before known_tag_for_crate"
+                        ));
+                    }
+                }
+            }
+        }
+        for (file, func, ..) in SITES {
+            if !seen.iter().any(|s| s == func) {
+                failures.push(format!("{file}::{func} is listed but no longer renders"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

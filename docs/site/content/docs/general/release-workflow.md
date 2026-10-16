@@ -27,6 +27,47 @@ Anodizer's release pipeline is one ordered list of stages. Most operators run it
 
 For composition with the `--skip=` flag (used to drop individual stages from any invocation above), see the inline help on `anodizer release --skip --help`.
 
+## The tag at HEAD
+
+A release publishes the tag HEAD carries. Each crate's release takes its tag
+family's tag at HEAD, spelled as written (`v2024.01.15` stays `v2024.01.15`),
+chosen among several tags at HEAD by `git.tag_sort` and
+`git.prerelease_suffix` as the latest-tag search orders them. When HEAD
+carries none, the family's newest tag is the release tag, and a real run stops
+before any stage:
+
+```text
+$ anodizer release --crate demo
+       Error tag v0.1.0 does not point at HEAD (841dd40). Check out the tag or use --snapshot to skip this check.
+```
+
+`--dry-run` goes on, warns where the real run would stop, and repeats the
+warning at the end of its Summary, as it does for a dirty tree:
+
+```text
+$ anodizer release --dry-run --skip=build,archive,checksum,sign,sbom,publish,announce,verify-release
+   Preparing release
+     Warning tag v0.1.0 does not point at HEAD (841dd40); a real release would stop here.
+  Generating changelog
+     • no previous tag found for crate 'demo', using all commits
+     • (dry-run) would write ./dist/CHANGELOG.md
+   Archiving source
+     • skipped source archive — not enabled
+     Running prepublish-guard
+     • all publisher + announce + snapcraft templates render
+     Summary
+     • publishers  none ran (publish stages did not run)
+     • run flags   submitter_gated=false announce_gated=false
+     Warning tag v0.1.0 does not point at HEAD (841dd40); a real release would stop here.
+  Finalizing
+     • (dry-run) would write ./dist/metadata.json
+     • (dry-run) would write ./dist/artifacts.json
+```
+
+`--snapshot` and nightly runs make their own version and skip the check.
+`anodizer release` with no `--crate` or `--all` on a HEAD with no release tag
+prints `no release tags at HEAD — nothing to do` and exits 0.
+
 ## `release --prepare` vs `release --publish-only`
 
 These are the two halves of the split-merge flow.

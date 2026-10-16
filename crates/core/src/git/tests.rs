@@ -56,35 +56,59 @@ fn test_parse_semver_rejects_prefix() {
     assert!(parse_semver("release-notes-v1.2.3").is_err());
 }
 
-/// One parser decides what a version is, for a bare version and a tag alike:
-/// a missing part, an empty or doubled identifier is refused, and a
-/// zero-padded numeric part is read without its zeros, as GoReleaser reads a
-/// CalVer tag.
+/// One parser decides what a version is, for a bare version and a tag alike,
+/// as GoReleaser's Masterminds semver v3.5.0 (`NewVersion`, coercing) reads
+/// it: one to three numeric parts, a zero-padded or missing part ordered as
+/// its number, the text kept as written for `Version`; a zero-padded
+/// numeric prerelease identifier, an empty or doubled identifier is refused.
 #[test]
 fn parse_semver_and_parse_semver_tag_refuse_what_semver_refuses() {
-    for (text, normalized) in [
-        ("01.2.3", "1.2.3"),
-        ("1.02.3", "1.2.3"),
-        ("2024.01.15", "2024.1.15"),
-        ("1.2.00", "1.2.0"),
-        ("1.3.0-rc.01", "1.3.0-rc.1"),
-        ("1.3.0-rc.01+build.05", "1.3.0-rc.1+build.05"),
-        ("1.3.0-01a.002", "1.3.0-01a.2"),
+    for (text, parts, normalized) in [
+        ("01.2.3", (1, 2, 3), "1.2.3"),
+        ("1.02.3", (1, 2, 3), "1.2.3"),
+        ("2024.01.15", (2024, 1, 15), "2024.1.15"),
+        ("1.2.00", (1, 2, 0), "1.2.0"),
+        ("1.2.3+build.05", (1, 2, 3), "1.2.3+build.05"),
+        ("1.3.0-01a.2", (1, 3, 0), "1.3.0-01a.2"),
     ] {
         for spelled in [text.to_string(), format!("v{text}")] {
             let sv = parse_semver(&spelled).unwrap_or_else(|e| panic!("{spelled}: {e}"));
-            assert_eq!(sv.version_string(), normalized, "{spelled}");
+            assert_eq!((sv.major, sv.minor, sv.patch), parts, "{spelled}");
+            assert_eq!(sv.version_string(), text, "{spelled}");
+            assert_eq!(sv.normalized_version_string(), normalized, "{spelled}");
         }
         let sv = parse_semver_tag(&format!("core-v{text}")).unwrap();
-        assert_eq!(sv.version_string(), normalized, "core-v{text}");
+        assert_eq!(sv.version_string(), text, "core-v{text}");
+    }
+    // A missing part reads as 0. A reader with no template needs all three
+    // parts behind a prefix: without one it cannot tell a version from a
+    // name that ends in a number (`build-42`).
+    for (text, parts) in [
+        ("1.2", (1, 2, 0)),
+        ("1", (1, 0, 0)),
+        ("2024.01", (2024, 1, 0)),
+    ] {
+        for spelled in [text.to_string(), format!("v{text}")] {
+            let sv = parse_semver(&spelled).unwrap_or_else(|e| panic!("{spelled}: {e}"));
+            assert_eq!((sv.major, sv.minor, sv.patch), parts, "{spelled}");
+            assert_eq!(sv.version_string(), text, "{spelled}");
+        }
+        assert!(
+            parse_semver_tag(&format!("core-v{text}")).is_err(),
+            "core-v{text}"
+        );
     }
     for text in [
-        "1.2",
-        "01.2",
+        "1.3.0-rc.01",
+        "1.3.0-rc.01+build.05",
+        "1.3.0-01a.002",
+        "1.2.3-01",
         "1.2.3-",
         "1.2.3+b+c",
         "1.2.3-rc_1",
+        "1.2.3.4",
         "vv1.2.3",
+        "99999999999999999999.0.0",
     ] {
         assert!(parse_semver(text).is_err(), "{text}");
         assert!(parse_semver(&format!("v{text}")).is_err(), "v{text}");
@@ -93,13 +117,35 @@ fn parse_semver_and_parse_semver_tag_refuse_what_semver_refuses() {
             "core-v{text}"
         );
     }
-    for text in ["1.2.3-RC.1", "1.2.3+build.05", "1.2.3-0a", "1.2.3-rc.1+b.2"] {
+    for text in [
+        "1.2.3-RC.1",
+        "1.2.3+build.05",
+        "1.2.3-0a",
+        "1.2.3-rc.1+b.2",
+        "1.2.3-0",
+    ] {
         assert!(parse_semver(text).is_ok(), "{text}");
         assert!(
             parse_semver_tag(&format!("core-v{text}")).is_ok(),
             "core-v{text}"
         );
     }
+}
+
+/// `v1.2` orders as `1.2.0`: above `v1.1.9`, below `v1.2.1`, and level with
+/// `v1.2.0`, where the tie-break ranks the longer name higher.
+#[test]
+fn a_two_part_version_orders_as_its_zero_patch() {
+    use super::semver::cmp_tag_versions;
+    use std::cmp::Ordering;
+    let two = parse_semver("v1.2").unwrap();
+    assert!(two > parse_semver("v1.1.9").unwrap());
+    assert!(two < parse_semver("v1.2.1").unwrap());
+    assert_eq!(two, parse_semver("v1.2.0").unwrap());
+    assert_eq!(
+        cmp_tag_versions((&two, "v1.2"), (&parse_semver("v1.2.0").unwrap(), "v1.2.0")),
+        Ordering::Less
+    );
 }
 
 /// The tie-break every newest-tag reader shares: precedence, then the tag
@@ -166,6 +212,11 @@ fn test_version_from_tag_extracts_across_tag_families() {
     assert_eq!(
         version_from_tag("v0.4.0-beta.1"),
         Some("0.4.0-beta.1".to_string())
+    );
+    assert_eq!(
+        version_from_tag("v2024.01.15"),
+        Some("2024.1.15".to_string()),
+        "the version written into manifests is normalized"
     );
     assert_eq!(version_from_tag(""), None);
     assert_eq!(version_from_tag("nightly"), None);

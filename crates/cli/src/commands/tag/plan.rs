@@ -74,6 +74,7 @@ pub(crate) fn planned_version(
                 patch: 0,
                 prerelease: None,
                 build_metadata: None,
+                text: None,
             });
         (base.major, base.minor, base.patch, "")
     };

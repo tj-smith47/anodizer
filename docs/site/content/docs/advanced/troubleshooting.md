@@ -108,6 +108,20 @@ git status --porcelain
 git config --global --add safe.directory /work
 ```
 
+### Tag does not point at HEAD
+
+A real release stops when HEAD carries no tag of the crate's family, naming
+the family's newest tag and the commit HEAD is on:
+
+```text
+$ anodizer release --crate demo
+       Error tag v0.1.0 does not point at HEAD (841dd40). Check out the tag or use --snapshot to skip this check.
+```
+
+Tag the commit (`anodizer tag`), check out the tag, or run `--snapshot`. A
+`--dry-run` warns `a real release would stop here.` at the start and again at
+the end of its Summary. See [the tag at HEAD](@/docs/general/release-workflow.md#the-tag-at-head).
+
 ### Background processes that outlive their command
 
 When a command anodizer runs (a hook, a build or sign tool) starts a process of its own that keeps its stdout, stderr or stdin open (`tool &`, a daemon it launched), anodizer stops reading those pipes 5 seconds after the command itself exits. The command's own exit status and the output read until then are kept, a last line without a trailing newline included, and the step carries on. Under `--verbose` the cut-off is printed:

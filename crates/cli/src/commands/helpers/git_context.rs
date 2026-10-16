@@ -123,25 +123,56 @@ fn repo_family_template(config: &Config) -> String {
     git::prefix_tag_template(config.repo_tag_prefix())
 }
 
-/// The tag of the family `tag_template` that HEAD carries, the highest by
-/// [`git::cmp_tag_versions`] when it carries several, or `None`. A release of
-/// a checked-out older tag stamps that tag, not the family's newest.
+/// The tag of the family `tag_template` that HEAD carries, or `None`. When
+/// HEAD carries several, `git.tag_sort` and `git.prerelease_suffix` pick one
+/// by the rule the family's latest-tag search uses
+/// ([`git::find_family_tag_at_head_in`]). A release of a checked-out older
+/// tag stamps that tag, not the family's newest.
 pub fn family_tag_at_head(
     ctx: &Context,
     config: &Config,
     tag_template: &str,
     monorepo_prefix: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-    let head_tags = git::get_tags_at_head()?;
-    let kept = git::filter_ignored_tags(&head_tags, config.git.as_ref(), Some(ctx.template_vars()));
-    let siblings = config.sibling_tag_families_of(tag_template);
-    Ok(kept
+    git::find_family_tag_at_head_in(
+        &std::env::current_dir()?,
+        tag_template,
+        config.git.as_ref(),
+        Some(ctx.template_vars()),
+        monorepo_prefix,
+        &config.sibling_tag_families_of(tag_template),
+    )
+}
+
+/// Record on `ctx.head_family_tags` the tag HEAD carries for every tag family
+/// the config releases (each crate's, or the repository's own family for a
+/// config with no crate), read by [`family_tag_at_head`]. A family whose
+/// HEAD tags cannot be read is left out with a warning, so its release falls
+/// back to the family's newest tag.
+pub fn record_head_family_tags(ctx: &mut Context, config: &Config, log: &StageLogger) {
+    let mut families: Vec<String> = config
+        .crate_universe()
         .into_iter()
-        .filter_map(|t| {
-            git::family_tag_version(&t, tag_template, monorepo_prefix, &siblings).map(|v| (v, t))
-        })
-        .max_by(|a, b| git::cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)))
-        .map(|(_, t)| t))
+        .map(|c| c.tag_family_template())
+        .collect();
+    if families.is_empty() {
+        families.push(repo_family_template(config));
+    }
+    let monorepo_prefix = config.monorepo_tag_prefix();
+    let mut found = std::collections::BTreeMap::new();
+    for family in families {
+        if found.contains_key(&family) {
+            continue;
+        }
+        match family_tag_at_head(ctx, config, &family, monorepo_prefix) {
+            Ok(Some(tag)) => {
+                found.insert(family, tag);
+            }
+            Ok(None) => {}
+            Err(e) => log.warn(&format!("error finding tags matching template: {e:#}")),
+        }
+    }
+    ctx.head_family_tags = found;
 }
 
 /// Resolve tag and populate git variables on the context.
@@ -211,11 +242,14 @@ pub fn resolve_git_context(
     // published?" answer differently for the two, so the distinction
     // travels on the resolved `GitInfo` instead of being re-derived from
     // the environment at each such gate.
-    let tag_source = if tag_override.is_some() {
+    let mut tag_source = if tag_override.is_some() {
         git::TagSource::Declared
     } else {
         git::TagSource::Inferred
     };
+    if !ctx.is_snapshot() && !ctx.is_nightly() {
+        record_head_family_tags(ctx, config, log);
+    }
     let tag = if let Some(ref override_tag) = tag_override {
         log.verbose(&format!(
             "using ANODIZER_CURRENT_TAG override '{}'",
@@ -239,16 +273,18 @@ pub fn resolve_git_context(
                 tag
             })
         } else {
-            let at_head = family_tag_at_head(ctx, config, &crate_tag_template, monorepo_prefix)
-                .and_then(|at_head| match at_head {
-                    Some(tag) => Ok(Some(tag)),
-                    None => git::find_latest_tag_matching_with_prefix(
-                        &crate_tag_template,
-                        config.git.as_ref(),
-                        Some(ctx.template_vars()),
-                        monorepo_prefix,
-                    ),
-                });
+            let at_head = match ctx.head_family_tags.get(&crate_tag_template) {
+                Some(tag) => {
+                    tag_source = git::TagSource::Head;
+                    Ok(Some(tag.clone()))
+                }
+                None => git::find_latest_tag_matching_with_prefix(
+                    &crate_tag_template,
+                    config.git.as_ref(),
+                    Some(ctx.template_vars()),
+                    monorepo_prefix,
+                ),
+            };
             match at_head {
                 Ok(found) => found,
                 Err(e) => {
@@ -307,9 +343,11 @@ pub fn resolve_git_context(
         // falls back to v0.0.0 above), so a tag elsewhere is reported the
         // way a dirty tree is, and the run goes on.
         if ctx.options.dry_run {
-            log.warn(&format!(
+            let stop = format!(
                 "tag {tag} does not point at HEAD ({head}); a real release would stop here."
-            ));
+            );
+            log.warn(&stop);
+            ctx.release_stops.push(stop);
         } else {
             anyhow::bail!(
                 "tag {} does not point at HEAD ({}). Check out the tag or use --snapshot to skip this check.",
@@ -333,7 +371,10 @@ pub fn resolve_git_context(
                 && !ctx.options.notify
             {
                 if ctx.options.dry_run {
-                    log.warn("git is in a dirty state; run `git status` to see what changed.");
+                    let stop = "git is in a dirty state; run `git status` to see what changed; \
+                                a real release would stop here.";
+                    log.warn(stop);
+                    ctx.release_stops.push(stop.to_string());
                 } else {
                     anyhow::bail!(
                         "git is in a dirty state; run `git status` to see what changed. \
@@ -412,6 +453,7 @@ pub fn resolve_git_context(
                         patch: 0,
                         prerelease: None,
                         build_metadata: None,
+                        text: None,
                     },
                     commit_date: String::new(),
                     commit_timestamp: String::new(),

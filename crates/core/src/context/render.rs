@@ -10,6 +10,13 @@ impl Context {
         &mut self.template_vars
     }
 
+    /// Set `Tag` and every var derived from the version (`Version`,
+    /// `RawVersion`, `Base`, `Major`, `Minor`, `Patch`, `Prerelease`,
+    /// `BuildMetadata`) from one existing tag and the version it spells.
+    pub fn set_tag_version_vars(&mut self, semver: &crate::git::SemVer, tag: &str) {
+        set_version_vars(&mut self.template_vars, semver, tag);
+    }
+
     pub fn render_template(&self, template: &str) -> anyhow::Result<String> {
         crate::template::render(template, &self.template_vars)
     }

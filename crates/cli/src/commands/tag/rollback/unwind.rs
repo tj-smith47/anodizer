@@ -177,11 +177,9 @@ fn unwind_context(
         },
     );
     crate::commands::helpers::resolve_scm_token_type(&mut ctx, &config)?;
-    ctx.template_vars_mut().set("Tag", &target.tag);
-    if let Some((_, version)) = anodizer_core::git::split_tag_family(&target.tag) {
-        let version = version.version_string();
-        ctx.template_vars_mut().set("Version", &version);
-        ctx.template_vars_mut().set("RawVersion", &version);
+    match anodizer_core::git::split_tag_family(&target.tag) {
+        Some((_, version)) => ctx.set_tag_version_vars(&version, &target.tag),
+        None => ctx.template_vars_mut().set("Tag", &target.tag),
     }
     ctx.populate_time_vars()?;
     Ok(ctx)

@@ -63,8 +63,9 @@ fn resolve_milestone_for_close(
 
 /// The milestone names a run renders from `template`. When the selected
 /// crates release in more than one tag family, the run's `Tag` names only the
-/// first family's release, so each family whose tag HEAD carries gets its own
-/// name, rendered with that tag and its version. Otherwise the run's `Tag`
+/// first family's release, so each family whose tag HEAD carries
+/// (`Context::head_family_tags`) gets its own name, rendered with that tag as
+/// written and the version text it spells. Otherwise the run's `Tag`
 /// and `Version` render the one name.
 fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
     let config = &ctx.config;
@@ -79,10 +80,8 @@ fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
     let mut head_tags = Vec::new();
     if families.len() > 1 {
         for family in &families {
-            if let Some(tag) =
-                crate::commands::helpers::family_tag_at_head(ctx, config, family, monorepo_prefix)?
-            {
-                head_tags.push((family, tag));
+            if let Some(tag) = ctx.head_family_tags.get(family) {
+                head_tags.push((family, tag.clone()));
             }
         }
     }
@@ -1056,6 +1055,9 @@ mod tests {
                 },
             );
             ctx.template_vars_mut().set("Tag", run_tag);
+            let log = ctx.logger("milestone");
+            let config = ctx.config.clone();
+            crate::commands::helpers::record_head_family_tags(&mut ctx, &config, &log);
             let names = milestone_names("{{ Tag }}", &ctx).expect("names render");
             assert_eq!(names, expected, "{mode}");
         }

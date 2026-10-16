@@ -58,6 +58,25 @@ the tag immediately below it in that crate's semver-sorted list — so you get
 exactly that release's entries. A tag that is the earliest in its series has no
 predecessor, so it falls back to full history up to that tag.
 
+A repository released as one unit (a config with no `crates:`, a Cargo
+lockstep workspace, or a flat list of crates sharing one tag family) renders
+one entry for a tag of that family, named after the unit:
+
+```bash
+$ anodizer changelog v0.29.0 --format json
+[
+  {
+    "crate": "anodizer",
+    "from": "v0.28.1",
+    "to": "v0.29.0",
+    "groups": []
+  }
+]
+```
+
+A tag outside the unit's family still fails:
+`no crate in the config matches tag 'foo-v1.0.0'`.
+
 ### `--format keep-a-changelog` (default) — `[Unreleased]` refresh
 
 Regenerates the `## [Unreleased]` section of the configured `CHANGELOG.md` in

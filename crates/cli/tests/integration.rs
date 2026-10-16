@@ -6854,3 +6854,174 @@ fn a_github_token_held_only_in_a_token_file_is_the_run_token() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A crate of [`dry_run_tagged_as_written`]: its name, tag template, the tag
+/// HEAD carries, and the `Version` and `RawVersion` that tag gives.
+type TaggedCrate<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+/// One dry run over a repository whose HEAD carries each crate's tag.
+fn dry_run_tagged_as_written(
+    mode: &str,
+    crates: &[TaggedCrate<'_>],
+    cargo_version: &str,
+) -> String {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let members: Vec<String> = crates
+        .iter()
+        .map(|(name, ..)| format!("\"crates/{name}\""))
+        .collect();
+    let mut manifest = format!(
+        "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+        members.join(", ")
+    );
+    if mode == "lockstep" {
+        manifest.push_str(&format!(
+            "[workspace.package]\nversion = \"{cargo_version}\"\n"
+        ));
+    }
+    fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+    let mut yaml = String::from("project_name: demo\ncrates:\n");
+    for (name, template, ..) in crates {
+        fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/src/main.rs")),
+            "fn main() {}\n",
+        )
+        .unwrap();
+        let version = if mode == "lockstep" {
+            "version.workspace = true".to_string()
+        } else {
+            format!("version = \"{cargo_version}\"")
+        };
+        fs::write(
+            dir.join(format!("crates/{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        yaml.push_str(&format!(
+            "  - name: {name}\n    path: crates/{name}\n    tag_template: \"{template}\"\n    release:\n      github: {{ owner: o, name: demo }}\n      name_template: \"T={{{{ Tag }}}} V={{{{ Version }}}} RV={{{{ RawVersion }}}}\"\n"
+        ));
+    }
+    yaml.push_str(
+        "milestones:\n  - name_template: \"M={{ Tag }}/{{ Version }}\"\n    close: true\n    repo: { owner: o, name: demo }\n",
+    );
+    fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
+    anodizer_core::test_helpers::git_test_ok(
+        dir,
+        &["remote", "add", "origin", "https://github.com/o/demo.git"],
+    );
+    anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
+    anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "init"]);
+    let mut tags: Vec<&str> = crates.iter().map(|(_, _, tag, ..)| *tag).collect();
+    tags.dedup();
+    for tag in tags {
+        anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        .args([
+            "release",
+            "--dry-run",
+            "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
+            // The seeded download URLs are reported at `-v`.
+            "--verbose",
+        ])
+        .env("GITHUB_TOKEN", "x")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
+    stderr
+}
+
+/// A tag is released under its own name: the release, its download URLs,
+/// the milestone and the `Tag` / `Version` vars carry `v2024.01.15` as
+/// written, from the start of the run to its end, in a single crate, a
+/// lockstep workspace and a per-crate workspace. `RawVersion` is the parsed
+/// version, which orders the tags.
+#[test]
+fn a_zero_padded_tag_is_released_under_its_own_name_in_every_config_mode() {
+    const V: &str = "v{{ Version }}";
+    let single: &[TaggedCrate] = &[("app", V, "v2024.01.15", "2024.01.15", "2024.1.15")];
+    let lockstep: &[TaggedCrate] = &[
+        (
+            "core",
+            V,
+            "v2024.01.15-rc.1",
+            "2024.01.15-rc.1",
+            "2024.1.15",
+        ),
+        ("app", V, "v2024.01.15-rc.1", "2024.01.15-rc.1", "2024.1.15"),
+    ];
+    let per_crate: &[TaggedCrate] = &[
+        (
+            "core",
+            "core-v{{ Version }}",
+            "core-v2024.01.15",
+            "2024.01.15",
+            "2024.1.15",
+        ),
+        (
+            "app",
+            "app-v{{ Version }}",
+            "app-v2024.02.03",
+            "2024.02.03",
+            "2024.2.3",
+        ),
+    ];
+    for (mode, crates, cargo_version) in [
+        ("single", single, "2024.1.15"),
+        ("lockstep", lockstep, "2024.1.15-rc.1"),
+        ("per-crate", per_crate, "2024.1.15"),
+    ] {
+        let out = dry_run_tagged_as_written(mode, crates, cargo_version);
+        let several_families = mode == "per-crate";
+        for (name, _, tag, version, raw) in crates {
+            let release =
+                format!("would create GitHub Release 'T={tag} V={version} RV={raw}' (tag={tag},");
+            assert!(
+                out.contains(&release),
+                "{mode}/{name}: no `{release}` in:\n{out}"
+            );
+            let url = format!("https://github.com/o/demo/releases/download/{tag}/");
+            assert!(out.contains(&url), "{mode}/{name}: no `{url}` in:\n{out}");
+            if several_families || *name == crates[0].0 {
+                for line in ["will close milestone", "(dry-run) would close milestone"] {
+                    let milestone = format!("{line} 'M={tag}/{version}'");
+                    assert!(
+                        out.contains(&milestone),
+                        "{mode}/{name}: no `{milestone}` in:\n{out}"
+                    );
+                }
+            }
+        }
+        // Each crate's changelog range starts before its own tag, not before
+        // another family's tag at the same commit.
+        assert!(
+            !out.contains("is EMPTY"),
+            "{mode}: an empty changelog in:\n{out}"
+        );
+        for normalized in ["v2024.1.15", "v2024.2.3"] {
+            assert!(
+                !out.contains(normalized),
+                "{mode}: `{normalized}` in:\n{out}"
+            );
+        }
+    }
+}
+
+/// A prerelease part with a leading zero is no version, as GoReleaser's
+/// semver reads it, so `v1.3.0-rc.01` is never released as `v1.3.0-rc.1`.
+#[test]
+fn a_zero_padded_prerelease_part_is_never_released_under_another_name() {
+    let out = dry_run_tagged_as_written(
+        "single",
+        &[("app", "v{{ Version }}", "v1.3.0-rc.01", "", "")],
+        "1.3.0-rc.1",
+    );
+    assert!(!out.contains("v1.3.0-rc.1"), "{out}");
+    assert!(!out.contains("tag=v1.3.0-rc.01"), "{out}");
+}

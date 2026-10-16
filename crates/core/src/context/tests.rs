@@ -241,6 +241,7 @@ fn make_git_info(dirty: bool, prerelease: Option<&str>) -> GitInfo {
             patch: 3,
             prerelease: prerelease.map(|s| s.to_string()),
             build_metadata: None,
+            text: None,
         },
         commit_date: "2026-03-25T10:30:00+00:00".to_string(),
         commit_timestamp: "1774463400".to_string(),
@@ -487,6 +488,7 @@ fn test_populate_git_vars_monorepo_prefixed_tag() {
         patch: 2,
         prerelease: None,
         build_metadata: None,
+        text: None,
     };
     ctx.git_info = Some(info);
     ctx.populate_git_vars();
@@ -512,6 +514,7 @@ fn test_populate_git_vars_monorepo_prefixed_tag_with_prerelease() {
         patch: 0,
         prerelease: Some("rc.1".to_string()),
         build_metadata: None,
+        text: None,
     };
     ctx.git_info = Some(info);
     ctx.populate_git_vars();
@@ -1714,6 +1717,7 @@ fn test_monorepo_version_matches_shared_semver_helper() {
         patch: 0,
         prerelease: Some("rc.1".to_string()),
         build_metadata: Some("build.7".to_string()),
+        text: None,
     };
     let mut info = make_git_info(false, None);
     info.tag = "core/v2.1.0-rc.1+build.7".to_string();
@@ -1955,6 +1959,7 @@ fn test_monorepo_full_flow_all_vars() {
         patch: 0,
         prerelease: None,
         build_metadata: None,
+        text: None,
     };
     ctx.git_info = Some(info);
     ctx.populate_git_vars();

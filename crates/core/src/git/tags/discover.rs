@@ -95,6 +95,71 @@ pub fn find_latest_tag_matching_with_prefix_in(
     template_vars: Option<&TemplateVars>,
     monorepo_prefix: Option<&str>,
 ) -> Result<Option<String>> {
+    newest_family_tag_in(
+        cwd,
+        &FamilyTagQuery {
+            tag_template,
+            git_config,
+            template_vars,
+            monorepo_prefix,
+            sibling_templates: &[],
+        },
+        false,
+    )
+}
+
+/// The tag of the family `tag_template` that HEAD carries, picked from HEAD's
+/// tags by the same rule [`find_latest_tag_matching_with_prefix_in`] picks the
+/// family's newest by: `git.tag_sort` and `git.prerelease_suffix` decide the
+/// order exactly as they do there, the way GoReleaser reads
+/// `git tag --points-at HEAD --sort=<tag_sort>`, so the two readers never name
+/// different tags of one commit. A tag of a narrower family in
+/// `sibling_templates` is not this family's. `None` when HEAD carries no tag
+/// of the family.
+pub fn find_family_tag_at_head_in(
+    cwd: &Path,
+    tag_template: &str,
+    git_config: Option<&GitConfig>,
+    template_vars: Option<&TemplateVars>,
+    monorepo_prefix: Option<&str>,
+    sibling_templates: &[String],
+) -> Result<Option<String>> {
+    newest_family_tag_in(
+        cwd,
+        &FamilyTagQuery {
+            tag_template,
+            git_config,
+            template_vars,
+            monorepo_prefix,
+            sibling_templates,
+        },
+        true,
+    )
+}
+
+/// What [`newest_family_tag_in`] reads a tag listing by.
+struct FamilyTagQuery<'a> {
+    tag_template: &'a str,
+    git_config: Option<&'a GitConfig>,
+    template_vars: Option<&'a TemplateVars>,
+    monorepo_prefix: Option<&'a str>,
+    sibling_templates: &'a [String],
+}
+
+/// The newest tag of a family among every tag, or among HEAD's tags when
+/// `at_head` is set.
+fn newest_family_tag_in(
+    cwd: &Path,
+    q: &FamilyTagQuery<'_>,
+    at_head: bool,
+) -> Result<Option<String>> {
+    let FamilyTagQuery {
+        tag_template,
+        git_config,
+        template_vars,
+        monorepo_prefix,
+        sibling_templates,
+    } = *q;
     let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
 
     // Use the shared helper to render ignore_tags and ignore_tag_prefixes
@@ -128,8 +193,14 @@ pub fn find_latest_tag_matching_with_prefix_in(
             suffix_cfg = format!("versionsort.suffix={}", suffix);
             args.extend_from_slice(&["-c", &suffix_cfg]);
         }
-        args.extend_from_slice(&["tag", "--sort", tag_sort, "--list"]);
+        args.extend_from_slice(&["tag", "--sort", tag_sort]);
+        if at_head {
+            args.extend_from_slice(&["--points-at", "HEAD"]);
+        }
+        args.push("--list");
         git_output_in(cwd, &args)?
+    } else if at_head {
+        git_output_in(cwd, &["tag", "--points-at", "HEAD", "--list"])?
     } else {
         git_output_in(cwd, &["tag", "--list"])?
     };
@@ -151,6 +222,16 @@ pub fn find_latest_tag_matching_with_prefix_in(
         false,
         Some(&matcher),
     );
+    if !sibling_templates.is_empty() {
+        matching.retain(|(_, t)| {
+            super::family::tag_in_family_excluding_siblings(
+                t,
+                tag_template,
+                monorepo_prefix,
+                sibling_templates,
+            )
+        });
+    }
 
     if use_git_sort {
         // Git's order decides the newest, but git ranks `v1.2.3+b` (and,

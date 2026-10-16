@@ -9,6 +9,11 @@ pub struct SemVer {
     pub patch: u64,
     pub prerelease: Option<String>,
     pub build_metadata: Option<String>,
+    /// The version as the tag spells it, without its leading `v`
+    /// (`2024.01.15`, `1.2`), or `None` for a version made from its parts.
+    /// It is the `Version` a release of that tag carries; the numeric parts
+    /// above order the tag.
+    pub text: Option<String>,
 }
 
 impl SemVer {
@@ -22,12 +27,25 @@ impl SemVer {
         format!("{}.{}.{}", self.major, self.minor, self.patch)
     }
 
-    /// Canonical `Version` string: `major.minor.patch` plus the optional
-    /// `-prerelease` and `+build-metadata` suffixes. This is the single source
-    /// of truth for deriving the `Version` template var from a parsed tag, used
-    /// by both [`Context::populate_git_vars`](crate::context::Context::populate_git_vars)
+    /// The `Version` template var of a release of this version: the text the
+    /// tag spells ([`Self::text`]), as GoReleaser takes the tag with its `v`
+    /// trimmed, so `v2024.01.15` releases as `2024.01.15` under its own tag.
+    /// A version made from its parts gives [`Self::normalized_version_string`].
+    /// This is the single source of truth for deriving the `Version` template
+    /// var from a parsed tag, used by both
+    /// [`Context::populate_git_vars`](crate::context::Context::populate_git_vars)
     /// and the build stage's per-crate re-scoping so the two never drift.
     pub fn version_string(&self) -> String {
+        match &self.text {
+            Some(text) => text.clone(),
+            None => self.normalized_version_string(),
+        }
+    }
+
+    /// `major.minor.patch` plus the optional `-prerelease` and
+    /// `+build-metadata` suffixes, each numeric part without leading zeros:
+    /// the form a Cargo manifest and a tag `anodizer tag` creates carry.
+    pub fn normalized_version_string(&self) -> String {
         let mut version = self.raw_version_string();
         if let Some(ref pre) = self.prerelease {
             version.push('-');
@@ -101,60 +119,51 @@ pub(super) fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
     a_ids.len().cmp(&b_ids.len())
 }
 
-/// Parse a SemVer 2.0.0 version from a string like "v1.2.3", "1.2.3",
-/// "v1.0.0-rc.1", "v1.0.0+build.42", or "v1.0.0-rc.1+build.42".
+/// Parse a version from a string like "v1.2.3", "1.2.3", "v1.0.0-rc.1",
+/// "v1.0.0+build.42", "v2024.01.15" or "v1.2".
 ///
-/// The string is an optional `v` followed by a version the `semver` crate
-/// accepts once each numeric part is read without its leading zeros:
-/// `2024.01.15` is `2024.1.15` and `1.3.0-rc.01` is `1.3.0-rc.1`, as
-/// GoReleaser's parser reads a CalVer tag. A missing part (`1.2`), an empty
-/// identifier (`1.2.3-`) or any other text that is not a version is refused.
-/// The parsed value carries the normalized version; a caller that needs the
-/// tag as written keeps the tag name. This is the one version parser in the
-/// workspace; every tag reader hands it the version text.
+/// The string is an optional `v` followed by a version read as GoReleaser's
+/// parser (Masterminds semver v3.5.0, `NewVersion` with its default
+/// `CoerceNewVersion`) reads it: one to three numeric parts, a missing part
+/// read as `0` (`1.2` is `1.2.0`) and a part written with leading zeros read
+/// without them (`2024.01.15` is `2024.1.15`), then an optional prerelease
+/// and build metadata. A numeric prerelease identifier with a leading zero
+/// (`1.3.0-rc.01`), an empty identifier (`1.2.3-`) or any other text that
+/// is not a version is refused. The numeric parts order the version; its
+/// [`text`](SemVer::text) keeps the version as written, which is the
+/// `Version` a release of the tag carries. This is the one version parser in
+/// the workspace; every tag reader hands it the version text.
 ///
 /// For prefixed tags like "cfgd-core-v2.1.0", use [`parse_semver_tag`] instead.
 pub fn parse_semver(tag: &str) -> Result<SemVer> {
+    static VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+        crate::util::static_regex(
+            r"^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$",
+        )
+    });
+    let invalid = || anyhow::anyhow!("not a valid semver tag: {}", tag);
     let text = tag.strip_prefix('v').unwrap_or(tag);
-    let v = semver::Version::parse(text)
-        .or_else(|_| semver::Version::parse(&without_leading_zeros(text)))
-        .map_err(|_| anyhow::anyhow!("not a valid semver tag: {}", tag))?;
-    let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    Ok(SemVer {
-        major: v.major,
-        minor: v.minor,
-        patch: v.patch,
-        prerelease: non_empty(v.pre.as_str()),
-        build_metadata: non_empty(v.build.as_str()),
-    })
-}
-
-/// `text` with the leading zeros of every numeric identifier of its
-/// `major.minor.patch` and prerelease taken off (`01` → `1`, `00` → `0`).
-/// Build metadata is left as written: SemVer allows a leading zero there.
-fn without_leading_zeros(text: &str) -> String {
-    let (head, build) = match text.split_once('+') {
-        Some((head, build)) => (head, Some(build)),
-        None => (text, None),
+    let caps = VERSION_RE.captures(text).ok_or_else(invalid)?;
+    let part = |i: usize| -> Result<u64> {
+        caps.get(i)
+            .map_or(Ok(0), |m| m.as_str().parse::<u64>())
+            .map_err(|_| invalid())
     };
-    let trim = |id: &str| -> String {
-        if id.len() > 1 && id.bytes().all(|b| b.is_ascii_digit()) {
-            let t = id.trim_start_matches('0');
-            if t.is_empty() { "0" } else { t }.to_string()
-        } else {
-            id.to_string()
-        }
-    };
-    let dotted = |s: &str| s.split('.').map(trim).collect::<Vec<_>>().join(".");
-    let mut out = match head.split_once('-') {
-        Some((core, pre)) => format!("{}-{}", dotted(core), dotted(pre)),
-        None => dotted(head),
-    };
-    if let Some(build) = build {
-        out.push('+');
-        out.push_str(build);
+    let prerelease = caps.get(4).map(|m| m.as_str().to_string());
+    if prerelease.as_deref().is_some_and(|pre| {
+        pre.split('.')
+            .any(|id| id.len() > 1 && id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        return Err(invalid());
     }
-    out
+    Ok(SemVer {
+        major: part(1)?,
+        minor: part(2)?,
+        patch: part(3)?,
+        prerelease,
+        build_metadata: caps.get(5).map(|m| m.as_str().to_string()),
+        text: Some(text.to_string()),
+    })
 }
 
 /// The order of two tags of one family by the versions they carry: SemVer
@@ -173,8 +182,9 @@ pub fn cmp_tag_versions(a: (&SemVer, &str), b: (&SemVer, &str)) -> std::cmp::Ord
         .then_with(|| a.1.cmp(b.1))
 }
 
-/// Canonical `Version` string a release tag stamps, whatever its family
-/// prefix (`v1.2.3`, `crd-v1.2.3`, `sub/v1.2.3` → `1.2.3`). `None` for an
+/// The normalized version a release tag stamps, whatever its family
+/// prefix (`v1.2.3`, `crd-v1.2.3`, `sub/v1.2.3` → `1.2.3`,
+/// `v2024.01.15` → `2024.1.15`). `None` for an
 /// empty tag (no previous release) or a tag that does not parse as a
 /// semver tag. This is the one tag→version derivation shared by every
 /// consumer (version rewrites, burn-evidence filtering) so their
@@ -183,7 +193,11 @@ pub fn version_from_tag(tag: &str) -> Option<String> {
     if tag.is_empty() {
         return None;
     }
-    parse_semver_tag(tag).ok().map(|sv| sv.version_string())
+    // Normalized: the version is written into Cargo manifests and
+    // version files, which refuse a zero-padded part.
+    parse_semver_tag(tag)
+        .ok()
+        .map(|sv| sv.normalized_version_string())
 }
 
 /// Split a release tag into its family prefix and the parsed version it

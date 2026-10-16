@@ -79,6 +79,17 @@ pub struct Context {
     /// that reads a crate's version from its manifest or its latest tag
     /// probes the version the release will carry after the tag writeback.
     pub planned_crate_versions: std::collections::HashMap<String, String>,
+    /// The tag each tag family's `tag_template` names at HEAD, keyed by the
+    /// template, for every family the config releases. Filled once by the
+    /// git-context resolution on a run that releases a real tag (empty under
+    /// `--snapshot` and nightly, whose tag is made up). A release of a family
+    /// found here is created on that tag as written, and a tag template is
+    /// never rendered again to recover it.
+    pub head_family_tags: std::collections::BTreeMap<String, String>,
+    /// What would stop a real release that this dry run went past (a tag
+    /// behind HEAD, a dirty tree), in the words of the warning printed when it
+    /// was found. The end-of-run summary prints each one again.
+    pub release_stops: Vec<String>,
     /// Verify-release verdict, set by `VerifyReleaseStage::run` immediately
     /// before it returns (clean pass OR `bail!`). `None` until the gate runs
     /// its checks — it stays `None` on the disabled / skipped / dry-run /
@@ -267,6 +278,8 @@ impl Context {
             publish_report: None,
             publish_attempted: false,
             planned_crate_versions: std::collections::HashMap::new(),
+            head_family_tags: std::collections::BTreeMap::new(),
+            release_stops: Vec::new(),
             verify_release: None,
             verify_gate: None,
             determinism: None,
@@ -452,8 +465,8 @@ impl Context {
 fn set_version_vars(vars: &mut TemplateVars, semver: &crate::git::SemVer, tag: &str) {
     // RawVersion: major.minor.patch only, no prerelease / build metadata.
     let raw_version = semver.raw_version_string();
-    // Version: clean semver derived from the parsed struct (handles every
-    // tag_template prefix, e.g. monorepo `core-v0.3.2`).
+    // Version: the version text the tag spells, without its family prefix
+    // (monorepo `core-v0.3.2` gives `0.3.2`, `v2024.01.15` gives `2024.01.15`).
     let version = semver.version_string();
 
     vars.set("Tag", tag);

@@ -26,10 +26,11 @@ mod tests;
 pub(crate) use crate::git::{git_output_in, has_remote_in};
 
 pub use discover::{
-    family_tag_versions_in, find_latest_tag_matching, find_latest_tag_matching_in,
-    find_latest_tag_matching_with_prefix, find_latest_tag_matching_with_prefix_in,
-    get_all_semver_tags, get_all_semver_tags_in, get_branch_semver_tags, get_branch_semver_tags_in,
-    list_remote_tag_names_in, list_tags_with_prefix,
+    family_tag_versions_in, find_family_tag_at_head_in, find_latest_tag_matching,
+    find_latest_tag_matching_in, find_latest_tag_matching_with_prefix,
+    find_latest_tag_matching_with_prefix_in, get_all_semver_tags, get_all_semver_tags_in,
+    get_branch_semver_tags, get_branch_semver_tags_in, list_remote_tag_names_in,
+    list_tags_with_prefix,
 };
 pub use family::{
     compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, family_tag_version,

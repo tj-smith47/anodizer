@@ -40,7 +40,6 @@ toml_edit.workspace = true
 glob.workspace = true
 object.workspace = true
 regex.workspace = true
-semver.workspace = true
 tera.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
