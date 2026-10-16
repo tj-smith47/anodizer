@@ -198,12 +198,32 @@ fn resolve_range(
     }
     // Single tag: resolve the owning crate + predecessor. No predecessor means
     // `<tag>` is the earliest tag, so the range is full history up to it.
-    let (owning_crate, prefix) = resolve_tag_owner(config, spec)?;
+    // A repository that releases as one unit (a single crate with no crate
+    // block, a lockstep or flat-aggregate workspace) renders its one
+    // whole-release target, the target the pending window renders, so the tag
+    // selects every crate rather than its first declared one.
+    let workspace = load_workspace(workspace_root)?;
+    let one_unit = crate::commands::tag::shared_root_aggregate_name(
+        workspace_root,
+        config,
+        workspace.as_ref(),
+    )
+    .is_some();
+    let (owning_crate, prefix) = if config.crate_universe().is_empty() {
+        let prefix = config.repo_tag_prefix().to_string();
+        if git::family_tag_version(spec, &git::prefix_tag_template(&prefix), None, &[]).is_none() {
+            bail!("no crate in the config matches tag '{}'", spec);
+        }
+        (config.project_name.clone(), prefix)
+    } else {
+        resolve_tag_owner(config, spec)?
+    };
+    let pinned_crate = (!one_unit).then_some(owning_crate);
     let predecessor = predecessor_tag(workspace_root, &prefix, spec)?;
     Ok(ResolvedRange {
         start: predecessor.map_or(RangeStart::FullHistory, RangeStart::Ref),
         to: Some(spec.to_string()),
-        pinned_crate: Some(owning_crate),
+        pinned_crate,
     })
 }
 

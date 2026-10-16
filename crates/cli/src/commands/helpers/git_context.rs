@@ -69,12 +69,18 @@ fn newest_tag_across_crates(
     log: &StageLogger,
 ) -> Option<(String, String)> {
     let selected = &ctx.options.selected_crates;
-    let covered = config.selected_crates(selected);
+    let mut templates: Vec<String> = config
+        .selected_crates(selected)
+        .into_iter()
+        .map(|c| c.tag_family_template())
+        .collect();
+    if templates.is_empty() {
+        templates.push(repo_family_template(config));
+    }
 
     let mut seen_templates: Vec<String> = Vec::new();
     let mut best: Option<(git::SemVer, String, String)> = None;
-    for crate_cfg in covered {
-        let template = crate_cfg.tag_family_template();
+    for template in templates {
         if seen_templates.contains(&template) {
             continue;
         }
@@ -108,6 +114,34 @@ fn newest_tag_across_crates(
         ));
     }
     best.map(|(_, tag, template)| (tag, template))
+}
+
+/// The tag family of a config that declares no crate: the repository's tag
+/// prefix (`tag.tag_prefix`, else `v`) before the version, the family
+/// `anodizer tag` creates for it.
+fn repo_family_template(config: &Config) -> String {
+    git::prefix_tag_template(config.repo_tag_prefix())
+}
+
+/// The tag of the family `tag_template` that HEAD carries, the highest by
+/// [`git::cmp_tag_versions`] when it carries several, or `None`. A release of
+/// a checked-out older tag stamps that tag, not the family's newest.
+pub fn family_tag_at_head(
+    ctx: &Context,
+    config: &Config,
+    tag_template: &str,
+    monorepo_prefix: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let head_tags = git::get_tags_at_head()?;
+    let kept = git::filter_ignored_tags(&head_tags, config.git.as_ref(), Some(ctx.template_vars()));
+    let siblings = config.sibling_tag_families_of(tag_template);
+    Ok(kept
+        .into_iter()
+        .filter_map(|t| {
+            git::family_tag_version(&t, tag_template, monorepo_prefix, &siblings).map(|v| (v, t))
+        })
+        .max_by(|a, b| git::cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)))
+        .map(|(_, t)| t))
 }
 
 /// Resolve tag and populate git variables on the context.
@@ -162,224 +196,238 @@ pub fn resolve_git_context(
     let first_crate =
         first_covered_crate(ctx, config).or_else(|| config.crate_universe().into_iter().next());
 
-    if let Some(crate_cfg) = first_crate {
-        // The crate's own tag family, resolved once. A nightly / snapshot base
-        // may come from a SIBLING family instead (see below), in which case
-        // that sibling family bounds the previous-tag look-back.
-        let crate_tag_template = crate_cfg.tag_family_template();
-        let mut base_tag_template = crate_tag_template.clone();
-        // An override is the operator NAMING the version this run targets;
-        // everything else is an inference from what the repository happens to
-        // hold. Gates that ask "is the resolved version the one being
-        // published?" answer differently for the two, so the distinction
-        // travels on the resolved `GitInfo` instead of being re-derived from
-        // the environment at each such gate.
-        let tag_source = if tag_override.is_some() {
-            git::TagSource::Declared
+    // The crate's own tag family, resolved once; a config with no crate
+    // releases the repository as one unit, in the family `anodizer tag`
+    // creates for it. A nightly / snapshot base
+    // may come from a SIBLING family instead (see below), in which case
+    // that sibling family bounds the previous-tag look-back.
+    let crate_tag_template = first_crate
+        .map(|c| c.tag_family_template())
+        .unwrap_or_else(|| repo_family_template(config));
+    let mut base_tag_template = crate_tag_template.clone();
+    // An override is the operator NAMING the version this run targets;
+    // everything else is an inference from what the repository happens to
+    // hold. Gates that ask "is the resolved version the one being
+    // published?" answer differently for the two, so the distinction
+    // travels on the resolved `GitInfo` instead of being re-derived from
+    // the environment at each such gate.
+    let tag_source = if tag_override.is_some() {
+        git::TagSource::Declared
+    } else {
+        git::TagSource::Inferred
+    };
+    let tag = if let Some(ref override_tag) = tag_override {
+        log.verbose(&format!(
+            "using ANODIZER_CURRENT_TAG override '{}'",
+            override_tag
+        ));
+        override_tag.clone()
+    } else {
+        let monorepo_prefix = config.monorepo_tag_prefix();
+        // A synthesized version (`--nightly` / `--snapshot`) is issued FROM
+        // a base rather than read off a tag at HEAD, so the base must not
+        // depend on which crate is declared first: a multi-track workspace
+        // whose first crate lags its siblings would stamp every track with
+        // the laggard's version. Take the newest tag across the covered
+        // crates' families instead — order-independent, and never older
+        // than any track's own last release. A single-crate or lockstep
+        // workspace has one family, so the answer is unchanged. The
+        // standalone preflight plans its version from the same base.
+        let latest_tag = if ctx.is_nightly() || ctx.is_snapshot() || ctx.options.observe {
+            newest_tag_across_crates(ctx, config, monorepo_prefix, log).map(|(tag, tmpl)| {
+                base_tag_template = tmpl;
+                tag
+            })
         } else {
-            git::TagSource::Inferred
-        };
-        let tag = if let Some(ref override_tag) = tag_override {
-            log.verbose(&format!(
-                "using ANODIZER_CURRENT_TAG override '{}'",
-                override_tag
-            ));
-            override_tag.clone()
-        } else {
-            let monorepo_prefix = config.monorepo_tag_prefix();
-            // A synthesized version (`--nightly` / `--snapshot`) is issued FROM
-            // a base rather than read off a tag at HEAD, so the base must not
-            // depend on which crate is declared first: a multi-track workspace
-            // whose first crate lags its siblings would stamp every track with
-            // the laggard's version. Take the newest tag across the covered
-            // crates' families instead — order-independent, and never older
-            // than any track's own last release. A single-crate or lockstep
-            // workspace has one family, so the answer is unchanged. The
-            // standalone preflight plans its version from the same base.
-            let latest_tag = if ctx.is_nightly() || ctx.is_snapshot() || ctx.options.observe {
-                newest_tag_across_crates(ctx, config, monorepo_prefix, log).map(|(tag, tmpl)| {
-                    base_tag_template = tmpl;
-                    tag
-                })
-            } else {
-                match git::find_latest_tag_matching_with_prefix(
-                    &crate_tag_template,
-                    config.git.as_ref(),
-                    Some(ctx.template_vars()),
-                    monorepo_prefix,
-                ) {
-                    Ok(found) => found,
-                    Err(e) => {
-                        log.warn(&format!("error finding tags matching template: {e:#}"));
-                        None
-                    }
-                }
-            };
-            match latest_tag {
-                Some(t) => t,
-                None => {
-                    if ctx.options.snapshot || ctx.options.nightly {
-                        let mode = if ctx.options.nightly {
-                            "nightly"
-                        } else {
-                            "snapshot"
-                        };
-                        log.warn(&format!(
-                            "no git tags found, defaulting to v0.0.0 ({mode} mode)."
-                        ));
-                        "v0.0.0".to_string()
-                    } else if ctx.options.dry_run {
-                        log.warn("no git tags found, defaulting to v0.0.0 (dry-run mode).");
-                        "v0.0.0".to_string()
-                    } else if ctx.options.observe {
-                        log.verbose("no git tags found; the report targets the first version");
-                        "v0.0.0".to_string()
-                    } else if ctx.options.notify {
-                        // A notification must not be blocked by the absence of a
-                        // tag; the synthetic v0.0.0 lets any `{{ Tag }}` ref render
-                        // (raw on_error messages skip rendering entirely).
-                        "v0.0.0".to_string()
-                    } else {
-                        anyhow::bail!("no git tag found; create a tag or use --snapshot");
-                    }
+            let at_head = family_tag_at_head(ctx, config, &crate_tag_template, monorepo_prefix)
+                .and_then(|at_head| match at_head {
+                    Some(tag) => Ok(Some(tag)),
+                    None => git::find_latest_tag_matching_with_prefix(
+                        &crate_tag_template,
+                        config.git.as_ref(),
+                        Some(ctx.template_vars()),
+                        monorepo_prefix,
+                    ),
+                });
+            match at_head {
+                Ok(found) => found,
+                Err(e) => {
+                    log.warn(&format!("error finding tags matching template: {e:#}"));
+                    None
                 }
             }
         };
+        match latest_tag {
+            Some(t) => t,
+            None => {
+                if ctx.options.snapshot || ctx.options.nightly {
+                    let mode = if ctx.options.nightly {
+                        "nightly"
+                    } else {
+                        "snapshot"
+                    };
+                    log.warn(&format!(
+                        "no git tags found, defaulting to v0.0.0 ({mode} mode)."
+                    ));
+                    "v0.0.0".to_string()
+                } else if ctx.options.dry_run {
+                    log.warn("no git tags found, defaulting to v0.0.0 (dry-run mode).");
+                    "v0.0.0".to_string()
+                } else if ctx.options.observe {
+                    log.verbose("no git tags found; the report targets the first version");
+                    "v0.0.0".to_string()
+                } else if ctx.options.notify {
+                    // A notification must not be blocked by the absence of a
+                    // tag; the synthetic v0.0.0 lets any `{{ Tag }}` ref render
+                    // (raw on_error messages skip rendering entirely).
+                    "v0.0.0".to_string()
+                } else {
+                    anyhow::bail!("no git tag found; create a tag or use --snapshot");
+                }
+            }
+        }
+    };
 
-        // Validate HEAD points at the tag.
-        // Skip this check for the synthetic v0.0.0 tag since it doesn't exist in git.
-        // The standalone `changelog` preview also skips it: an inspection tool
-        // must render a tag's window without requiring the operator to check
-        // that tag out (the release pipeline never sets `changelog_preview`).
-        let is_synthetic_tag = tag == "v0.0.0" && tag_override.is_none();
-        if !is_synthetic_tag
-            && let Ok(false) = git::tag_points_at_head(&tag)
-            && !ctx.options.snapshot
-            && !ctx.options.nightly
-            && !ctx.options.changelog_preview
-            && !ctx.options.observe
-            && !ctx.options.notify
-        {
-            let head = git::get_short_commit().unwrap_or_else(|_| "unknown".to_string());
+    // Validate HEAD points at the tag.
+    // Skip this check for the synthetic v0.0.0 tag since it doesn't exist in git.
+    // The standalone `changelog` preview also skips it: an inspection tool
+    // must render a tag's window without requiring the operator to check
+    // that tag out (the release pipeline never sets `changelog_preview`).
+    let is_synthetic_tag = tag == "v0.0.0" && tag_override.is_none();
+    if !is_synthetic_tag
+        && let Ok(false) = git::tag_points_at_head(&tag)
+        && !ctx.options.snapshot
+        && !ctx.options.nightly
+        && !ctx.options.changelog_preview
+        && !ctx.options.observe
+        && !ctx.options.notify
+    {
+        let head = git::get_short_commit().unwrap_or_else(|_| "unknown".to_string());
+        // A dry run builds without a tag at HEAD (an untagged repository
+        // falls back to v0.0.0 above), so a tag elsewhere is reported the
+        // way a dirty tree is, and the run goes on.
+        if ctx.options.dry_run {
+            log.warn(&format!(
+                "tag {tag} does not point at HEAD ({head}); a real release would stop here."
+            ));
+        } else {
             anyhow::bail!(
                 "tag {} does not point at HEAD ({}). Check out the tag or use --snapshot to skip this check.",
                 tag,
                 head
             );
         }
+    }
 
-        match git::detect_git_info(&tag, ctx.skip_validate()) {
-            Ok(mut git_info) => {
-                git_info.tag_source = tag_source;
-                // Validate dirty working tree: error in non-snapshot/non-dry-run mode,
-                // a dirty-tree check. The standalone `changelog` preview skips
-                // it too — a local inspection must not require a clean tree.
-                if git_info.dirty
-                    && !ctx.options.snapshot
-                    && !ctx.options.nightly
-                    && !ctx.options.changelog_preview
-                    && !ctx.options.observe
-                    && !ctx.options.notify
-                {
-                    if ctx.options.dry_run {
-                        log.warn("git is in a dirty state; run `git status` to see what changed.");
-                    } else {
-                        anyhow::bail!(
-                            "git is in a dirty state; run `git status` to see what changed. \
+    match git::detect_git_info(&tag, ctx.skip_validate()) {
+        Ok(mut git_info) => {
+            git_info.tag_source = tag_source;
+            // Validate dirty working tree: error in non-snapshot/non-dry-run mode,
+            // a dirty-tree check. The standalone `changelog` preview skips
+            // it too — a local inspection must not require a clean tree.
+            if git_info.dirty
+                && !ctx.options.snapshot
+                && !ctx.options.nightly
+                && !ctx.options.changelog_preview
+                && !ctx.options.observe
+                && !ctx.options.notify
+            {
+                if ctx.options.dry_run {
+                    log.warn("git is in a dirty state; run `git status` to see what changed.");
+                } else {
+                    anyhow::bail!(
+                        "git is in a dirty state; run `git status` to see what changed. \
                              Use --snapshot to force."
-                        );
-                    }
+                    );
                 }
-
-                // Allow ANODIZER_PREVIOUS_TAG (or the compat
-                // GORELEASER_PREVIOUS_TAG) env override for the previous tag.
-                let prev_override = ctx
-                    .env_var("ANODIZER_PREVIOUS_TAG")
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        ctx.env_var("GORELEASER_PREVIOUS_TAG")
-                            .filter(|s| !s.is_empty())
-                    });
-                if let Some(prev_override) = prev_override {
-                    log.verbose(&format!(
-                        "using ANODIZER_PREVIOUS_TAG override '{}'",
-                        prev_override
-                    ));
-                    git_info.previous_tag = Some(prev_override);
-                } else {
-                    // Scope the look-back to the family the resolved tag
-                    // actually belongs to (e.g. `v` for cfgd, `csi-v` for
-                    // cfgd-csi) so monorepo-style workspaces don't bleed prior
-                    // tags across crates. Without this, `git describe --tags`
-                    // returns the most recent tag of ANY crate — e.g. `cfgd:
-                    // csi-v0.3.4 -> 0.3.5` ends up in the nix/homebrew commit
-                    // message because csi was the most recently tagged sibling.
-                    git_info.previous_tag = git::find_previous_tag_in_family(
-                        &tag,
-                        &base_tag_template,
-                        config.git.as_ref(),
-                        Some(ctx.template_vars()),
-                        config.monorepo_tag_prefix(),
-                        &config.sibling_tag_families_of(&base_tag_template),
-                    )
-                    .ok()
-                    .flatten();
-                }
-                ctx.git_info = Some(git_info);
-                ctx.populate_git_vars();
             }
-            Err(e) => {
-                // snapshot/nightly tolerate a tagless or HEADless repo (defaults
-                // stand in); notify joins them — a notification side-channel must
-                // not fail because git info can't be detected (e.g. a release that
-                // never reached a commit, or an on_error hook in a fresh repo).
-                let lenient_mode = if ctx.options.nightly {
-                    Some("nightly")
-                } else if ctx.options.snapshot {
-                    Some("snapshot")
-                } else if ctx.options.notify {
-                    Some("notify")
-                } else if ctx.options.observe {
-                    Some("preflight")
-                } else {
-                    None
-                };
-                if let Some(mode) = lenient_mode {
-                    log.warn(&format!(
-                        "could not detect git info in {mode} mode, using defaults: {e:#}"
-                    ));
-                    ctx.git_info = Some(git::GitInfo {
-                        tag: tag.clone(),
-                        tag_source,
-                        commit: "none".to_string(),
-                        short_commit: "none".to_string(),
-                        branch: "none".to_string(),
-                        dirty: true,
-                        semver: git::SemVer {
-                            major: 0,
-                            minor: 0,
-                            patch: 0,
-                            prerelease: None,
-                            build_metadata: None,
-                        },
-                        commit_date: String::new(),
-                        commit_timestamp: String::new(),
-                        previous_tag: None,
-                        remote_url: String::new(),
-                        summary: mode.to_string(),
-                        tag_subject: String::new(),
-                        tag_contents: String::new(),
-                        tag_body: String::new(),
-                        first_commit: None,
-                    });
-                    ctx.populate_git_vars();
-                } else {
-                    return Err(anyhow::anyhow!("could not detect git info: {e:#}"));
-                }
+
+            // Allow ANODIZER_PREVIOUS_TAG (or the compat
+            // GORELEASER_PREVIOUS_TAG) env override for the previous tag.
+            let prev_override = ctx
+                .env_var("ANODIZER_PREVIOUS_TAG")
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    ctx.env_var("GORELEASER_PREVIOUS_TAG")
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(prev_override) = prev_override {
+                log.verbose(&format!(
+                    "using ANODIZER_PREVIOUS_TAG override '{}'",
+                    prev_override
+                ));
+                git_info.previous_tag = Some(prev_override);
+            } else {
+                // Scope the look-back to the family the resolved tag
+                // actually belongs to (e.g. `v` for cfgd, `csi-v` for
+                // cfgd-csi) so monorepo-style workspaces don't bleed prior
+                // tags across crates. Without this, `git describe --tags`
+                // returns the most recent tag of ANY crate — e.g. `cfgd:
+                // csi-v0.3.4 -> 0.3.5` ends up in the nix/homebrew commit
+                // message because csi was the most recently tagged sibling.
+                git_info.previous_tag = git::find_previous_tag_in_family(
+                    &tag,
+                    &base_tag_template,
+                    config.git.as_ref(),
+                    Some(ctx.template_vars()),
+                    config.monorepo_tag_prefix(),
+                    &config.sibling_tag_families_of(&base_tag_template),
+                )
+                .ok()
+                .flatten();
+            }
+            ctx.git_info = Some(git_info);
+            ctx.populate_git_vars();
+        }
+        Err(e) => {
+            // snapshot/nightly tolerate a tagless or HEADless repo (defaults
+            // stand in); notify joins them — a notification side-channel must
+            // not fail because git info can't be detected (e.g. a release that
+            // never reached a commit, or an on_error hook in a fresh repo).
+            let lenient_mode = if ctx.options.nightly {
+                Some("nightly")
+            } else if ctx.options.snapshot {
+                Some("snapshot")
+            } else if ctx.options.notify {
+                Some("notify")
+            } else if ctx.options.observe {
+                Some("preflight")
+            } else {
+                None
+            };
+            if let Some(mode) = lenient_mode {
+                log.warn(&format!(
+                    "could not detect git info in {mode} mode, using defaults: {e:#}"
+                ));
+                ctx.git_info = Some(git::GitInfo {
+                    tag: tag.clone(),
+                    tag_source,
+                    commit: "none".to_string(),
+                    short_commit: "none".to_string(),
+                    branch: "none".to_string(),
+                    dirty: true,
+                    semver: git::SemVer {
+                        major: 0,
+                        minor: 0,
+                        patch: 0,
+                        prerelease: None,
+                        build_metadata: None,
+                    },
+                    commit_date: String::new(),
+                    commit_timestamp: String::new(),
+                    previous_tag: None,
+                    remote_url: String::new(),
+                    summary: mode.to_string(),
+                    tag_subject: String::new(),
+                    tag_contents: String::new(),
+                    tag_body: String::new(),
+                    first_commit: None,
+                });
+                ctx.populate_git_vars();
+            } else {
+                return Err(anyhow::anyhow!("could not detect git info: {e:#}"));
             }
         }
-    } else {
-        ctx.populate_git_vars();
     }
     Ok(())
 }

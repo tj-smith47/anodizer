@@ -12,11 +12,11 @@ struct MilestoneTarget {
     repo_name: String,
 }
 
-/// Resolve a milestone for closing: gate on `close: true`, render the name
-/// template, then resolve the repo owner/name. Returns `Ok(None)` when the
-/// milestone is gated off (close=false) or a `strict_guard`-permitted skip
-/// applies in normal mode; returns `Err` only when `--strict` mode promotes
-/// a config-resolution failure to an error.
+/// Resolve the milestones a config closes: gate on `close: true`, render the
+/// name template, then resolve the repo owner/name. Empty when the milestone
+/// is gated off (close=false) or a `strict_guard`-permitted skip applies in
+/// normal mode; returns `Err` only when `--strict` mode promotes a
+/// config-resolution failure to an error.
 ///
 /// Shared by [`preflight_milestones`] (validate-time pre-flight) and
 /// [`close_milestones`] (post-pipeline publish) so both honour the same
@@ -25,36 +25,85 @@ fn resolve_milestone_for_close(
     milestone_cfg: &anodizer_core::config::MilestoneConfig,
     ctx: &Context,
     log: &StageLogger,
-) -> Result<Option<MilestoneTarget>> {
+) -> Result<Vec<MilestoneTarget>> {
     if !milestone_cfg.resolved_close() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let name_template = milestone_cfg.resolved_name_template();
-    let milestone_name = ctx
-        .render_template(name_template)
-        .context("milestone: render name_template")?;
-    if milestone_name.is_empty() {
-        ctx.strict_guard(
-            log,
-            "skipped milestone close — name_template rendered to empty",
-        )?;
-        return Ok(None);
-    }
+    let names = milestone_names(milestone_cfg.resolved_name_template(), ctx)?;
     // Prefer `ctx.token_type` when choosing among mixed-provider configs so
     // a GitLab release run doesn't accidentally pick up a crate's GitHub block.
     let (owner, repo_name) = resolve_milestone_repo(milestone_cfg, &ctx.config, ctx.token_type);
-    if owner.is_empty() || repo_name.is_empty() {
-        ctx.strict_guard(
-            log,
-            "skipped milestone close — repo owner/name not resolvable",
-        )?;
-        return Ok(None);
+    let mut targets = Vec::new();
+    for name in names {
+        if name.is_empty() {
+            ctx.strict_guard(
+                log,
+                "skipped milestone close — name_template rendered to empty",
+            )?;
+            continue;
+        }
+        if owner.is_empty() || repo_name.is_empty() {
+            ctx.strict_guard(
+                log,
+                "skipped milestone close — repo owner/name not resolvable",
+            )?;
+            return Ok(targets);
+        }
+        if targets.iter().any(|t: &MilestoneTarget| t.name == name) {
+            continue;
+        }
+        targets.push(MilestoneTarget {
+            name,
+            owner: owner.clone(),
+            repo_name: repo_name.clone(),
+        });
     }
-    Ok(Some(MilestoneTarget {
-        name: milestone_name,
-        owner,
-        repo_name,
-    }))
+    Ok(targets)
+}
+
+/// The milestone names a run renders from `template`. When the selected
+/// crates release in more than one tag family, the run's `Tag` names only the
+/// first family's release, so each family whose tag HEAD carries gets its own
+/// name, rendered with that tag and its version. Otherwise the run's `Tag`
+/// and `Version` render the one name.
+fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
+    let config = &ctx.config;
+    let monorepo_prefix = config.monorepo_tag_prefix();
+    let mut families: Vec<String> = Vec::new();
+    for krate in config.selected_crates(&ctx.options.selected_crates) {
+        let family = krate.tag_family_template();
+        if !families.contains(&family) {
+            families.push(family);
+        }
+    }
+    let mut head_tags = Vec::new();
+    if families.len() > 1 {
+        for family in &families {
+            if let Some(tag) =
+                crate::commands::helpers::family_tag_at_head(ctx, config, family, monorepo_prefix)?
+            {
+                head_tags.push((family, tag));
+            }
+        }
+    }
+    if head_tags.is_empty() {
+        let name = ctx
+            .render_template(template)
+            .context("milestone: render name_template")?;
+        return Ok(vec![name]);
+    }
+    head_tags
+        .into_iter()
+        .map(|(family, tag)| {
+            let siblings = config.sibling_tag_families_of(family);
+            let version =
+                anodizer_core::git::family_tag_version(&tag, family, monorepo_prefix, &siblings)
+                    .map(|v| v.version_string())
+                    .unwrap_or_default();
+            ctx.render_template_for_version(template, &version, &tag)
+                .with_context(|| format!("milestone: render name_template for tag '{tag}'"))
+        })
+        .collect()
 }
 
 /// Pre-flight milestone resolution at validate time.
@@ -69,7 +118,7 @@ pub(super) fn preflight_milestones(
     log: &StageLogger,
 ) -> Result<()> {
     for milestone_cfg in milestones {
-        if let Some(target) = resolve_milestone_for_close(milestone_cfg, ctx, log)? {
+        for target in resolve_milestone_for_close(milestone_cfg, ctx, log)? {
             log.status(&format!(
                 "will close milestone '{}' on {}/{}",
                 target.name, target.owner, target.repo_name
@@ -132,108 +181,107 @@ fn close_milestones_with(
     let deadline = ctx.retry_deadline();
 
     for milestone_cfg in milestones {
-        let Some(target) = resolve_milestone_for_close(milestone_cfg, ctx, log)? else {
-            continue;
-        };
-        let MilestoneTarget {
-            name: milestone_name,
-            owner,
-            repo_name,
-        } = target;
+        for target in resolve_milestone_for_close(milestone_cfg, ctx, log)? {
+            let MilestoneTarget {
+                name: milestone_name,
+                owner,
+                repo_name,
+            } = target;
 
-        if dry_run {
+            if dry_run {
+                log.status(&format!(
+                    "(dry-run) would close milestone '{}' on {}/{}",
+                    milestone_name, owner, repo_name
+                ));
+                continue;
+            }
+
             log.status(&format!(
-                "(dry-run) would close milestone '{}' on {}/{}",
+                "closing milestone '{}' on {}/{}",
                 milestone_name, owner, repo_name
             ));
-            continue;
-        }
 
-        log.status(&format!(
-            "closing milestone '{}' on {}/{}",
-            milestone_name, owner, repo_name
-        ));
-
-        // Prefer the effective SCM provider for this run (ctx.token_type) over
-        // a best-guess scan of crate configs. A mixed-provider config where the
-        // first crate's release block is GitHub but the user is running a
-        // GitLab release would otherwise misroute the milestone close.
-        let api_url = resolve_milestone_api_url(milestone_cfg, &ctx.config);
-        let close_result = match milestone_transport(&mut transport, build_client) {
-            Err(e) => Err(e),
-            Ok((rt, client)) => match ctx.token_type {
-                ScmTokenType::GitHub => {
-                    // Resolve the REST base the release itself targets:
-                    // `github_urls.api` on GHES, else the shared resolver — a
-                    // hardcoded github.com would close (or 404 on) the wrong
-                    // host's milestone.
-                    let api_base = anodizer_core::http::github_api_base_with_config(
-                        ctx.config.github_urls.as_ref(),
-                        ctx.env_source(),
-                    );
-                    close_milestone_github(
+            // Prefer the effective SCM provider for this run (ctx.token_type) over
+            // a best-guess scan of crate configs. A mixed-provider config where the
+            // first crate's release block is GitHub but the user is running a
+            // GitLab release would otherwise misroute the milestone close.
+            let api_url = resolve_milestone_api_url(milestone_cfg, &ctx.config);
+            let close_result = match milestone_transport(&mut transport, build_client) {
+                Err(e) => Err(e),
+                Ok((rt, client)) => match ctx.token_type {
+                    ScmTokenType::GitHub => {
+                        // Resolve the REST base the release itself targets:
+                        // `github_urls.api` on GHES, else the shared resolver — a
+                        // hardcoded github.com would close (or 404 on) the wrong
+                        // host's milestone.
+                        let api_base = anodizer_core::http::github_api_base_with_config(
+                            ctx.config.github_urls.as_ref(),
+                            ctx.env_source(),
+                        );
+                        close_milestone_github(
+                            rt,
+                            client,
+                            &token,
+                            &owner,
+                            &repo_name,
+                            &milestone_name,
+                            &policy,
+                            deadline,
+                            log,
+                            &api_base,
+                        )
+                    }
+                    ScmTokenType::GitLab => close_milestone_gitlab(
                         rt,
                         client,
                         &token,
                         &owner,
                         &repo_name,
                         &milestone_name,
+                        api_url.as_deref(),
                         &policy,
                         deadline,
                         log,
-                        &api_base,
-                    )
+                    ),
+                    ScmTokenType::Gitea => close_milestone_gitea(
+                        rt,
+                        client,
+                        &token,
+                        &owner,
+                        &repo_name,
+                        &milestone_name,
+                        api_url.as_deref(),
+                        &policy,
+                        deadline,
+                        log,
+                    ),
+                },
+            };
+            match close_result {
+                Ok(MilestoneCloseOutcome::Closed) => {
+                    log.status(&format!("milestone '{}' closed", milestone_name));
                 }
-                ScmTokenType::GitLab => close_milestone_gitlab(
-                    rt,
-                    client,
-                    &token,
-                    &owner,
-                    &repo_name,
-                    &milestone_name,
-                    api_url.as_deref(),
-                    &policy,
-                    deadline,
-                    log,
-                ),
-                ScmTokenType::Gitea => close_milestone_gitea(
-                    rt,
-                    client,
-                    &token,
-                    &owner,
-                    &repo_name,
-                    &milestone_name,
-                    api_url.as_deref(),
-                    &policy,
-                    deadline,
-                    log,
-                ),
-            },
-        };
-        match close_result {
-            Ok(MilestoneCloseOutcome::Closed) => {
-                log.status(&format!("milestone '{}' closed", milestone_name));
-            }
-            Ok(MilestoneCloseOutcome::NotFound) => {
-                // Milestones are closed by name lookup, so a
-                // re-run after a successful close finds nothing. Log it
-                // verbosely so the user understands the no-op instead of
-                // wondering whether a previous close actually happened.
-                log.verbose(&format!(
-                    "milestone '{}' not found on {}/{} (likely already closed)",
-                    milestone_name, owner, repo_name
-                ));
-            }
-            Err(e) => {
-                if milestone_cfg.resolved_fail_on_error() {
-                    return Err(
-                        e.context(format!("milestone: failed to close '{}'", milestone_name))
-                    );
+                Ok(MilestoneCloseOutcome::NotFound) => {
+                    // Milestones are closed by name lookup, so a
+                    // re-run after a successful close finds nothing. Log it
+                    // verbosely so the user understands the no-op instead of
+                    // wondering whether a previous close actually happened.
+                    log.verbose(&format!(
+                        "milestone '{}' not found on {}/{} (likely already closed)",
+                        milestone_name, owner, repo_name
+                    ));
                 }
-                log.warn(&format!(
-                    "could not close milestone '{}': {:#}",
-                    milestone_name, e
-                ));
+                Err(e) => {
+                    if milestone_cfg.resolved_fail_on_error() {
+                        return Err(
+                            e.context(format!("milestone: failed to close '{}'", milestone_name))
+                        );
+                    }
+                    log.warn(&format!(
+                        "could not close milestone '{}': {:#}",
+                        milestone_name, e
+                    ));
+                }
             }
         }
     }
@@ -908,12 +956,109 @@ mod tests {
             name_template: Some("{{ Tag }}".into()),
             ..Default::default()
         };
-        let target = resolve_milestone_for_close(&milestone_cfg, &ctx, &log)
-            .expect("resolution must succeed")
-            .expect("close: true + resolvable repo must return Some(target)");
+        let targets = resolve_milestone_for_close(&milestone_cfg, &ctx, &log)
+            .expect("resolution must succeed");
+        assert_eq!(
+            targets.len(),
+            1,
+            "close: true + resolvable repo is one target"
+        );
+        let target = &targets[0];
         assert_eq!(target.name, "v1.0.0");
         assert_eq!(target.owner, "toss45");
         assert_eq!(target.repo_name, "anodizer");
+    }
+
+    /// The milestone is named by the release tag of every tag family the run
+    /// releases. HEAD carries `<family>0.2.0` (and an older `<family>0.1.0`
+    /// sits one commit back): a single crate and a lockstep workspace render
+    /// the run's `Tag` once; a per-crate run releasing two families at HEAD
+    /// renders each family's tag, and one selected crate renders the run's tag.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn a_milestone_is_named_by_each_tag_family_the_run_releases() {
+        let krate = |name: &str, template: &str| CrateConfig {
+            name: name.to_string(),
+            path: ".".to_string(),
+            tag_template: Some(template.to_string()),
+            ..Default::default()
+        };
+        let config_of = |crates: Vec<CrateConfig>| Config {
+            project_name: "p".to_string(),
+            crates,
+            ..Default::default()
+        };
+        // (mode, config, crates selected, tag at HEAD, milestones expected)
+        type Mode<'a> = (&'a str, Config, Vec<String>, &'a str, Vec<&'a str>);
+        let modes: [Mode; 4] = [
+            (
+                "single crate",
+                config_of(vec![krate("x", "v{{ Version }}")]),
+                vec![],
+                "v0.2.0",
+                vec!["v0.2.0"],
+            ),
+            (
+                "lockstep",
+                config_of(vec![
+                    krate("core", "v{{ Version }}"),
+                    krate("cli", "v{{ Version }}"),
+                ]),
+                vec![],
+                "v0.2.0",
+                vec!["v0.2.0"],
+            ),
+            (
+                "per-crate, two families",
+                config_of(vec![
+                    krate("core", "core-v{{ Version }}"),
+                    krate("operator", "operator-v{{ Version }}"),
+                ]),
+                vec!["core".to_string(), "operator".to_string()],
+                "core-v0.2.0",
+                vec!["core-v0.2.0", "operator-v0.2.0"],
+            ),
+            (
+                "per-crate, one crate selected",
+                config_of(vec![
+                    krate("core", "core-v{{ Version }}"),
+                    krate("operator", "operator-v{{ Version }}"),
+                ]),
+                vec!["operator".to_string()],
+                "operator-v0.2.0",
+                vec!["operator-v0.2.0"],
+            ),
+        ];
+        for (mode, config, selected, run_tag, expected) in modes {
+            let repo = tempfile::tempdir().unwrap();
+            let git = |args: &[&str]| anodizer_core::test_helpers::git_test_ok(repo.path(), args);
+            git(&["init", "-q"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+            let families: std::collections::BTreeSet<String> = config
+                .crates
+                .iter()
+                .map(|c| c.tag_family_template().replace("{{ Version }}", ""))
+                .collect();
+            for prefix in &families {
+                git(&["tag", &format!("{prefix}0.1.0")]);
+            }
+            git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+            for prefix in &families {
+                git(&["tag", &format!("{prefix}0.2.0")]);
+            }
+            let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+            let mut ctx = Context::new(
+                config,
+                ContextOptions {
+                    selected_crates: selected,
+                    ..Default::default()
+                },
+            );
+            ctx.template_vars_mut().set("Tag", run_tag);
+            let names = milestone_names("{{ Tag }}", &ctx).expect("names render");
+            assert_eq!(names, expected, "{mode}");
+        }
     }
 
     #[test]

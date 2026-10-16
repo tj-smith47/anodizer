@@ -57,14 +57,30 @@ fn test_parse_semver_rejects_prefix() {
 }
 
 /// One parser decides what a version is, for a bare version and a tag alike:
-/// a leading zero, a missing part, an empty or doubled identifier is refused.
+/// a missing part, an empty or doubled identifier is refused, and a
+/// zero-padded numeric part is read without its zeros, as GoReleaser reads a
+/// CalVer tag.
 #[test]
 fn parse_semver_and_parse_semver_tag_refuse_what_semver_refuses() {
+    for (text, normalized) in [
+        ("01.2.3", "1.2.3"),
+        ("1.02.3", "1.2.3"),
+        ("2024.01.15", "2024.1.15"),
+        ("1.2.00", "1.2.0"),
+        ("1.3.0-rc.01", "1.3.0-rc.1"),
+        ("1.3.0-rc.01+build.05", "1.3.0-rc.1+build.05"),
+        ("1.3.0-01a.002", "1.3.0-01a.2"),
+    ] {
+        for spelled in [text.to_string(), format!("v{text}")] {
+            let sv = parse_semver(&spelled).unwrap_or_else(|e| panic!("{spelled}: {e}"));
+            assert_eq!(sv.version_string(), normalized, "{spelled}");
+        }
+        let sv = parse_semver_tag(&format!("core-v{text}")).unwrap();
+        assert_eq!(sv.version_string(), normalized, "core-v{text}");
+    }
     for text in [
-        "01.2.3",
-        "1.02.3",
-        "1.2.3-rc.01",
         "1.2",
+        "01.2",
         "1.2.3-",
         "1.2.3+b+c",
         "1.2.3-rc_1",

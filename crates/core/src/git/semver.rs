@@ -105,15 +105,19 @@ pub(super) fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
 /// "v1.0.0-rc.1", "v1.0.0+build.42", or "v1.0.0-rc.1+build.42".
 ///
 /// The string is an optional `v` followed by a version the `semver` crate
-/// accepts, so a leading zero (`01.2.3`, `1.2.3-rc.01`), a missing part
-/// (`1.2`) or an empty identifier (`1.2.3-`) is refused: two spellings of one
-/// version would otherwise name one release twice. This is the one version
-/// parser in the workspace; every tag reader hands it the version text.
+/// accepts once each numeric part is read without its leading zeros:
+/// `2024.01.15` is `2024.1.15` and `1.3.0-rc.01` is `1.3.0-rc.1`, as
+/// GoReleaser's parser reads a CalVer tag. A missing part (`1.2`), an empty
+/// identifier (`1.2.3-`) or any other text that is not a version is refused.
+/// The parsed value carries the normalized version; a caller that needs the
+/// tag as written keeps the tag name. This is the one version parser in the
+/// workspace; every tag reader hands it the version text.
 ///
 /// For prefixed tags like "cfgd-core-v2.1.0", use [`parse_semver_tag`] instead.
 pub fn parse_semver(tag: &str) -> Result<SemVer> {
     let text = tag.strip_prefix('v').unwrap_or(tag);
     let v = semver::Version::parse(text)
+        .or_else(|_| semver::Version::parse(&without_leading_zeros(text)))
         .map_err(|_| anyhow::anyhow!("not a valid semver tag: {}", tag))?;
     let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
     Ok(SemVer {
@@ -123,6 +127,34 @@ pub fn parse_semver(tag: &str) -> Result<SemVer> {
         prerelease: non_empty(v.pre.as_str()),
         build_metadata: non_empty(v.build.as_str()),
     })
+}
+
+/// `text` with the leading zeros of every numeric identifier of its
+/// `major.minor.patch` and prerelease taken off (`01` → `1`, `00` → `0`).
+/// Build metadata is left as written: SemVer allows a leading zero there.
+fn without_leading_zeros(text: &str) -> String {
+    let (head, build) = match text.split_once('+') {
+        Some((head, build)) => (head, Some(build)),
+        None => (text, None),
+    };
+    let trim = |id: &str| -> String {
+        if id.len() > 1 && id.bytes().all(|b| b.is_ascii_digit()) {
+            let t = id.trim_start_matches('0');
+            if t.is_empty() { "0" } else { t }.to_string()
+        } else {
+            id.to_string()
+        }
+    };
+    let dotted = |s: &str| s.split('.').map(trim).collect::<Vec<_>>().join(".");
+    let mut out = match head.split_once('-') {
+        Some((core, pre)) => format!("{}-{}", dotted(core), dotted(pre)),
+        None => dotted(head),
+    };
+    if let Some(build) = build {
+        out.push('+');
+        out.push_str(build);
+    }
+    out
 }
 
 /// The order of two tags of one family by the versions they carry: SemVer

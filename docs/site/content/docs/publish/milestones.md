@@ -64,6 +64,17 @@ milestones:
     name_template: "v{{ Version }}"
 ```
 
+## Several tag families in one run
+
+A workspace whose crates release under different tag families closes one
+milestone per family whose tag HEAD carries. Each name is rendered with that
+family's tag and version. With `name_template: "{{ Tag }}"` and HEAD tagged
+`core-v0.11.1` and `operator-v0.11.0`, a release run closes the milestones
+`core-v0.11.1` and `operator-v0.11.0`.
+
+A single crate, a lockstep workspace, and a run of one selected crate render
+the name once, from the run's own `Tag` and `Version`.
+
 ## Full example
 
 ```yaml

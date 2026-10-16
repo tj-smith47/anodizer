@@ -286,6 +286,24 @@ version is strictly greater than the bumped version. In that case the higher
 pre-bumps (e.g., `version = "2.0.0"` committed in advance of a major release)
 from being downgraded to `v1.1.0`.
 
+### Which tags count as versions
+
+A tag is read as its family's prefix followed by a version. A numeric part
+written with leading zeros is read without them, as GoReleaser reads a CalVer
+tag, and the new tag is written in the normalized form:
+
+| Tag | Read as | After a `patch` bump |
+|-----|---------|----------------------|
+| `v2024.02.03` | `2024.2.3` | `v2024.2.4` |
+| `v1.3.0-rc.01` | `1.3.0-rc.1` | ranks above `v1.2.0` |
+| `v1.2` | not a version (a part is missing) | ignored |
+| `vendor-v9.0.0` | not a tag of the `v` family | ignored |
+
+Two tags of one version that differ only in build metadata (`v1.2.3` and
+`v1.2.3+b`) are ranked the same way by every command: the tag without build
+metadata is the newest, whatever `git.tag_sort` or `git.prerelease_suffix`
+says.
+
 ## Workspace-aware tagging
 
 Tag individual crates in a workspace:

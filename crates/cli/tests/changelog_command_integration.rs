@@ -465,6 +465,81 @@ fn single_tag_resolves_owning_crate_and_predecessor() {
     assert_eq!(arr[0]["to"], "core-v0.3.0");
 }
 
+/// `changelog <tag>` on a repository released as one unit selects that unit:
+/// a single crate, a lockstep workspace with no `crates:`, and a flat
+/// aggregate whose crates share `v{{ .Version }}` each give one entry from the
+/// previous tag to the named one. A per-crate tag selects its owning crate
+/// (`single_tag_resolves_owning_crate_and_predecessor`). A tag outside the
+/// lockstep family names no crate.
+#[test]
+fn single_tag_selects_the_unit_in_every_config_mode() {
+    let lockstep = || {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/core\", \"crates/cli\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        for name in ["core", "cli"] {
+            fs::create_dir_all(root.join(format!("crates/{name}/src"))).unwrap();
+            fs::write(
+                root.join(format!("crates/{name}/Cargo.toml")),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion.workspace = true\nedition = \"2024\"\n"
+                ),
+            )
+            .unwrap();
+            fs::write(root.join(format!("crates/{name}/src/lib.rs")), "").unwrap();
+        }
+        fs::write(
+            root.join(".anodizer.yaml"),
+            "project_name: lockstep\nchangelog: {}\n",
+        )
+        .unwrap();
+        git_init(root);
+        git_add_commit(root, "initial");
+        run_git(root, &["tag", "v0.1.0"]);
+        fs::write(root.join("crates/core/src/lib.rs"), "// touched\n").unwrap();
+        git_add_commit(root, "feat: lockstep change");
+        tmp
+    };
+    let modes: [(&str, TempDir, &str, &str); 3] = [
+        ("single crate", single_crate_repo(), "app", "add a thing"),
+        ("lockstep", lockstep(), "lockstep", "lockstep change"),
+        (
+            "flat aggregate",
+            same_prefix_shared_root_repo(),
+            "aggregate",
+            "aggregate change in cli",
+        ),
+    ];
+    for (mode, tmp, unit, summary) in modes {
+        let root = tmp.path();
+        run_git(root, &["tag", "v0.2.0"]);
+        let r = changelog(root, &["-q", "v0.2.0", "--format", "json"]);
+        assert!(r.success, "{mode}: {}\n{}", r.stdout, r.stderr);
+        let v: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "{mode}: one unit: {}", r.stdout);
+        assert_eq!(arr[0]["crate"], unit, "{mode}: {}", r.stdout);
+        assert_eq!(arr[0]["from"], "v0.1.0", "{mode}: {}", r.stdout);
+        assert_eq!(arr[0]["to"], "v0.2.0", "{mode}: {}", r.stdout);
+        assert!(r.stdout.contains(summary), "{mode}: {}", r.stdout);
+        if mode == "lockstep" {
+            run_git(root, &["tag", "other-v0.2.0"]);
+            let r = changelog(root, &["-q", "other-v0.2.0", "--format", "json"]);
+            assert!(!r.success, "{mode}: a foreign tag must fail: {}", r.stdout);
+            assert!(
+                r.stderr
+                    .contains("no crate in the config matches tag 'other-v0.2.0'"),
+                "{mode}: {}",
+                r.stderr
+            );
+        }
+    }
+}
+
 // release-notes format (regression: grouped-bullet body)
 
 #[test]

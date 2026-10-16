@@ -537,15 +537,31 @@ mod family_tag_version_tests {
         assert_eq!(version("v1.2.0-linux", t, Some("sub/")), None);
     }
 
-    /// The version text is read by the strict parser, which refuses a leading
-    /// zero, so no two tags of one family name one version.
+    /// The version text is read by the one parser: a zero-padded numeric
+    /// part is read without its zeros, and text that is not a version is no
+    /// tag of the family.
     #[test]
-    fn the_version_text_is_strict_semver() {
-        for tag in ["v01.2.3", "vv1.2.3", "v1.2", "v1.02.3", "v1.2.3-01"] {
+    fn the_version_text_is_read_by_the_one_parser() {
+        for tag in ["vv1.2.3", "v1.2", "v1.2.3-", "v1.2.3-rc_1"] {
             assert_eq!(version(tag, "v{{ Version }}", None), None, "{tag}");
         }
+        for (tag, read) in [
+            ("v01.2.3", "1.2.3"),
+            ("v1.02.3", "1.2.3"),
+            ("v1.2.3-01", "1.2.3-1"),
+            ("v2024.01.15", "2024.1.15"),
+        ] {
+            assert_eq!(
+                version(tag, "v{{ Version }}", None).as_deref(),
+                Some(read),
+                "{tag}"
+            );
+        }
         assert_eq!(version("app-v1.2.3", "app-{{ Version }}", None), None);
-        assert_eq!(version("01.2.3", "{{ Version }}", None), None);
+        assert_eq!(
+            version("01.2.3", "{{ Version }}", None).as_deref(),
+            Some("1.2.3")
+        );
         assert_eq!(
             version("v1.2.3+build.5", "v{{ Version }}", None).as_deref(),
             Some("1.2.3+build.5")
@@ -569,7 +585,7 @@ mod family_tag_version_tests {
             "v1.2.0-linux",
             "v2.0.0",
             "v1.9.0-darwin",
-            "v01.3.0-linux",
+            "v1.3-linux",
         ] {
             crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
         }
@@ -619,6 +635,58 @@ mod family_tag_version_tests {
                 }
                 let newest = format!("{prefix}{newest}");
                 let base = get_all_semver_tags_in(repo.path(), prefix, None, None).unwrap();
+                assert_eq!(base.first(), Some(&newest), "{prefix} {versions:?}");
+                // The default Rust-side sort, and a prerelease suffix, which
+                // hands the order to git's version sort.
+                for gc in [
+                    None,
+                    Some(crate::config::GitConfig {
+                        prerelease_suffix: Some("-".to_string()),
+                        ..Default::default()
+                    }),
+                ] {
+                    let latest = find_latest_tag_matching_with_prefix_in(
+                        repo.path(),
+                        &crate::git::prefix_tag_template(prefix),
+                        gc.as_ref(),
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        latest.as_ref(),
+                        Some(&newest),
+                        "{prefix} {versions:?} {gc:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A zero-padded part is read without its zeros by every reader: the
+    /// base listing and the latest-tag search name `v2024.02.03` the newest
+    /// of the CalVer family, and `v1.3.0-rc.01` ranks above `v1.2.0`, for the
+    /// family of a single crate or a lockstep workspace (`v`) and one crate's
+    /// family in a per-crate workspace (`core-v`).
+    #[test]
+    fn a_zero_padded_tag_is_listed_and_ranked_by_its_normalized_version() {
+        use crate::git::{find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in};
+        for prefix in ["v", "core-v"] {
+            for (versions, newest) in [
+                (&["2024.01.15", "2024.02.03"][..], "2024.02.03"),
+                (&["1.2.0", "1.3.0-rc.01"][..], "1.3.0-rc.01"),
+            ] {
+                let repo = tempfile::tempdir().unwrap();
+                crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+                for v in versions {
+                    crate::test_helpers::git_test_ok(
+                        repo.path(),
+                        &["tag", &format!("{prefix}{v}")],
+                    );
+                }
+                let newest = format!("{prefix}{newest}");
+                let base = get_all_semver_tags_in(repo.path(), prefix, None, None).unwrap();
+                assert_eq!(base.first(), Some(&newest), "{prefix} {versions:?}");
                 let latest = find_latest_tag_matching_with_prefix_in(
                     repo.path(),
                     &crate::git::prefix_tag_template(prefix),
@@ -627,9 +695,58 @@ mod family_tag_version_tests {
                     None,
                 )
                 .unwrap();
-                assert_eq!(base.first(), Some(&newest), "{prefix} {versions:?}");
                 assert_eq!(latest.as_ref(), Some(&newest), "{prefix} {versions:?}");
             }
+        }
+    }
+
+    /// Under the creation-date sort git names the newest-created tag first;
+    /// when a tag of equal precedence was created later (`v1.2.3+b` after
+    /// `v1.2.3`) the shared tie-break still picks the tag the base listing
+    /// picks.
+    #[test]
+    fn the_creation_date_sort_breaks_a_build_metadata_tie_like_the_base_listing() {
+        use crate::git::{find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in};
+        let tag_at = |dir: &std::path::Path, tag: &str, date: &str| {
+            let out = crate::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = crate::git::git_command();
+                    cmd.args(["tag", "-a", tag, "-m", tag])
+                        .current_dir(dir)
+                        .env("GIT_COMMITTER_DATE", date);
+                    cmd
+                },
+                "git",
+            );
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let gc = crate::config::GitConfig {
+            tag_sort: Some("-version:creatordate".to_string()),
+            ..Default::default()
+        };
+        for prefix in ["v", "core-v"] {
+            let repo = tempfile::tempdir().unwrap();
+            crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", "-d", "v0.1.0"]);
+            tag_at(repo.path(), &format!("{prefix}1.2.2"), "1700000000 +0000");
+            tag_at(repo.path(), &format!("{prefix}1.2.3"), "1700000100 +0000");
+            tag_at(repo.path(), &format!("{prefix}1.2.3+b"), "1700000200 +0000");
+            let newest = format!("{prefix}1.2.3");
+            let base = get_all_semver_tags_in(repo.path(), prefix, Some(&gc), None).unwrap();
+            let latest = find_latest_tag_matching_with_prefix_in(
+                repo.path(),
+                &crate::git::prefix_tag_template(prefix),
+                Some(&gc),
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(base.first(), Some(&newest), "{prefix}");
+            assert_eq!(latest.as_ref(), Some(&newest), "{prefix}");
         }
     }
 
@@ -641,7 +758,7 @@ mod family_tag_version_tests {
         use crate::git::get_all_semver_tags_in;
         let repo = tempfile::tempdir().unwrap();
         crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
-        for t in ["v1.0.0", "vendor-v9.0.0", "v01.5.0", "2.0.0", "core-v3.0.0"] {
+        for t in ["v1.0.0", "vendor-v9.0.0", "v1.5", "2.0.0", "core-v3.0.0"] {
             crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
         }
         assert_eq!(

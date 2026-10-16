@@ -346,8 +346,9 @@ pub fn tag_in_family_excluding_siblings(
 /// placeholder and the text after it, with the same [`TagTemplateMatcher`]
 /// the latest tag a release reads is found with, so `v1.2.0-linux` under
 /// `v{{ Version }}-linux` is the stable `1.2.0`. The version text between
-/// them is read by [`parse_semver`](crate::git::parse_semver), which refuses a
-/// leading zero, so `v01.2.3` is no tag of `v{{ Version }}`. A tag that merely
+/// them is read by [`parse_semver`](crate::git::parse_semver), which reads a
+/// zero-padded part without its zeros (`v2024.01.15` is `2024.1.15`) and
+/// refuses text that is not a version (`v1.2`). A tag that merely
 /// starts with the prefix (`vendor-v1.0.0` under
 /// `v`) or ends in a version (`legacy-tool-9.0.0`) is no tag of the family.
 ///
@@ -359,7 +360,8 @@ pub fn tag_in_family_excluding_siblings(
 /// assert!(!linux.is_prerelease());
 /// assert!(family_tag_version("legacy-tool-9.0.0", "v{{ Version }}", None, &[]).is_none());
 /// assert!(family_tag_version("vendor-v1.0.0", "v{{ Version }}", None, &[]).is_none());
-/// assert!(family_tag_version("v01.2.3", "v{{ Version }}", None, &[]).is_none());
+/// let calver = family_tag_version("v2024.01.15", "v{{ Version }}", None, &[]).unwrap();
+/// assert_eq!(calver.version_string(), "2024.1.15");
 /// assert!(family_tag_version("vv1.2.3", "v{{ Version }}", None, &[]).is_none());
 /// assert!(family_tag_version("v1.2", "v{{ Version }}", None, &[]).is_none());
 /// ```

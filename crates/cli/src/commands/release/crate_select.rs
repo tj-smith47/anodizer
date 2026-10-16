@@ -62,7 +62,10 @@ pub(crate) fn map_head_tags_to_crates(
 ) -> Result<Vec<String>> {
     let head_tags = git::get_tags_at_head().with_context(|| "failed to read tags at HEAD")?;
     if head_tags.is_empty() {
-        log.verbose("no tags at HEAD — release no-op");
+        // A dry run, snapshot or other tagless mode goes on over every crate,
+        // so this line names only what the tags selected; the no-op line is
+        // the caller's, printed when the run does stop.
+        log.verbose("no tags at HEAD; no crate is selected by a tag");
         return Ok(Vec::new());
     }
     log.verbose(&format!("tags at HEAD = {}", head_tags.join(", ")));

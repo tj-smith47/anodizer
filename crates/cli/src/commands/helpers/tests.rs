@@ -2107,26 +2107,152 @@ fn resolve_git_context_workspace_only_snapshot_defaults_version() {
     });
 }
 
-/// No crates and no workspaces: `first_crate` is None, so resolve_git_context
-/// takes the bare `populate_git_vars` branch and returns Ok without touching
-/// tag discovery. The `Tag` var stays unset (never populated from a crate).
+/// No crates and no workspaces: the repository is released in the `v`
+/// family `anodizer tag` creates for it, so an untagged repository is held
+/// to the same rule as a crate config (a tag, or `--snapshot`), a snapshot
+/// stamps `0.0.0`, and a tagged HEAD sets `Tag` and `Version`.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(cwd)]
-fn resolve_git_context_no_crates_populates_vars_and_ok() {
+fn resolve_git_context_without_crates_reads_the_repository_family() {
+    let config = Config {
+        project_name: "empty".to_string(),
+        ..Default::default()
+    };
     with_empty_git_repo_cwd(|| {
-        let config = Config {
-            project_name: "empty".to_string(),
+        let mut ctx = empty_env_ctx(&config, ContextOptions::default());
+        let err = resolve_git_context(&mut ctx, &config, &quiet_log())
+            .expect_err("an untagged repository needs a tag or --snapshot");
+        assert!(err.to_string().contains("no git tag found"), "{err}");
+        let opts = ContextOptions {
+            snapshot: true,
             ..Default::default()
         };
-        let mut ctx = empty_env_ctx(&config, ContextOptions::default());
-        resolve_git_context(&mut ctx, &config, &quiet_log())
-            .expect("no-crate config must resolve cleanly");
-        assert!(
-            ctx.template_vars().get("Tag").is_none(),
-            "no crate means no tag-derived Tag var"
+        let mut ctx = empty_env_ctx(&config, opts);
+        resolve_git_context(&mut ctx, &config, &quiet_log()).expect("snapshot resolves");
+        assert_eq!(
+            ctx.template_vars().get("Version").map(String::as_str),
+            Some("0.0.0")
         );
     });
+    with_two_tagged_commits_repo_cwd("v0.1.0", "v0.2.0", || {
+        let mut ctx = empty_env_ctx(&config, ContextOptions::default());
+        resolve_git_context(&mut ctx, &config, &quiet_log()).expect("tagged HEAD resolves");
+        assert_eq!(
+            ctx.template_vars().get("Tag").map(String::as_str),
+            Some("v0.2.0")
+        );
+        assert_eq!(
+            ctx.template_vars().get("Version").map(String::as_str),
+            Some("0.2.0")
+        );
+    });
+}
+
+/// One config per mode, with the tag prefix of the family its first crate
+/// releases in: no crates, a single crate, a lockstep workspace, and a
+/// per-crate workspace whose first track (`crd-v`) has sibling families.
+#[cfg(unix)]
+fn config_modes() -> Vec<(&'static str, Config, &'static str)> {
+    let krate = |name: &str, template: &str| CrateConfig {
+        name: name.to_string(),
+        path: ".".to_string(),
+        tag_template: Some(template.to_string()),
+        ..Default::default()
+    };
+    let config_of = |crates: Vec<CrateConfig>| Config {
+        project_name: "p".to_string(),
+        crates,
+        ..Default::default()
+    };
+    vec![
+        ("no crates", config_of(vec![]), "v"),
+        (
+            "single crate",
+            config_of(vec![krate("x", "v{{ Version }}")]),
+            "v",
+        ),
+        (
+            "lockstep",
+            config_of(vec![
+                krate("core", "v{{ Version }}"),
+                krate("cli", "v{{ Version }}"),
+            ]),
+            "v",
+        ),
+        ("per-crate", multi_family_config(), "crd-v"),
+    ]
+}
+
+/// A dry run builds without a tag at HEAD: the family's tag on an earlier
+/// commit is read with a warning, and a real run still stops on it.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(cwd)]
+fn resolve_git_context_dry_run_reads_a_tag_behind_head() {
+    for (mode, config, prefix) in config_modes() {
+        let tag = format!("{prefix}0.1.0");
+        with_tagged_commits_repo_cwd(&[&[&tag], &[]], || {
+            let opts = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = empty_env_ctx(&config, opts);
+            resolve_git_context(&mut ctx, &config, &quiet_log())
+                .unwrap_or_else(|e| panic!("{mode}: a dry run goes on: {e:#}"));
+            assert_eq!(
+                ctx.template_vars().get("Tag").map(String::as_str),
+                Some(tag.as_str()),
+                "{mode}"
+            );
+            let mut ctx = empty_env_ctx(&config, ContextOptions::default());
+            let err = resolve_git_context(&mut ctx, &config, &quiet_log())
+                .expect_err("a real run stops on a tag behind HEAD");
+            assert!(
+                err.to_string().contains("does not point at HEAD"),
+                "{mode}: {err}"
+            );
+        });
+    }
+}
+
+/// A release of a checked-out older tag stamps that tag: HEAD carries
+/// `<family>0.1.0` while the family's newest is `<family>0.2.0`, and the run
+/// resolves `Tag` and `Version` from HEAD in every config mode (no crates, a
+/// single crate, a lockstep workspace, and one track of a per-crate
+/// workspace beside a newer sibling family).
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(cwd)]
+fn resolve_git_context_reads_the_family_tag_at_head_not_the_newest() {
+    for (mode, config, prefix) in config_modes() {
+        let older = format!("{prefix}0.1.0");
+        let newer = format!("{prefix}0.2.0");
+        with_tagged_commits_repo_cwd(&[&[&older], &[&newer, "v9.0.0"]], || {
+            let out = anodizer_core::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = std::process::Command::new("git");
+                    cmd.args(["checkout", "-q", &older]);
+                    cmd
+                },
+                "git",
+            );
+            assert!(out.status.success(), "{mode}: checkout {older}");
+            let mut ctx = empty_env_ctx(&config, ContextOptions::default());
+            resolve_git_context(&mut ctx, &config, &quiet_log())
+                .unwrap_or_else(|e| panic!("{mode}: a release at {older} resolves: {e:#}"));
+            assert_eq!(
+                ctx.template_vars().get("Tag").map(String::as_str),
+                Some(older.as_str()),
+                "{mode}"
+            );
+            assert_eq!(
+                ctx.template_vars().get("Version").map(String::as_str),
+                Some("0.1.0"),
+                "{mode}"
+            );
+        });
+    }
 }
 
 /// Non-snapshot, non-dry-run, no tags, with a selectable crate must be a

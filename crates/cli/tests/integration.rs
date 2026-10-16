@@ -1412,6 +1412,46 @@ fn test_e2e_dry_run_no_side_effects() {
     );
 }
 
+/// A config that declares no crate (`crates:` absent) releases the
+/// repository in the `v` family `anodizer tag` creates for it, so `Version`
+/// is set for a snapshot of an untagged or a tagged repository and for a
+/// dry run at a tag, and a template that reads it renders.
+#[test]
+fn a_config_without_crates_sets_the_version_for_a_dry_run() {
+    let cases: [(&[&str], bool, &str); 3] = [
+        (&["--dry-run", "--snapshot"], false, "0.0.0-SNAPSHOT-"),
+        (&["--dry-run", "--snapshot"], true, "0.1.0-SNAPSHOT-"),
+        (&["--dry-run"], true, "would write ./dist/metadata.json"),
+    ];
+    for (flags, tagged, expected) in cases {
+        let tmp = TempDir::new().unwrap();
+        create_config(tmp.path(), "project_name: demo\n");
+        if tagged {
+            init_git_repo(tmp.path());
+        } else {
+            anodizer_core::test_helpers::git_test_ok(tmp.path(), &["init"]);
+            anodizer_core::test_helpers::git_test_ok(tmp.path(), &["add", "-A"]);
+            anodizer_core::test_helpers::git_test_ok(tmp.path(), &["commit", "-m", "initial"]);
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+            .arg("release")
+            .args(flags)
+            .arg("--verbose")
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "release {flags:?} (tagged: {tagged}) must succeed.\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expected),
+            "release {flags:?} (tagged: {tagged}) must print {expected:?}.\nstderr:\n{stderr}"
+        );
+    }
+}
+
 /// E2E: `anodizer check` validates a comprehensive config that exercises many fields.
 #[test]
 fn test_e2e_check_comprehensive_config() {

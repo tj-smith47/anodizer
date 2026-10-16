@@ -1551,3 +1551,98 @@ fn repo_level_tag_uses_the_crate_tag_family() {
         out.stdout
     );
 }
+
+/// A zero-padded tag (`v2024.02.03`) is read as `2024.2.3`, as GoReleaser
+/// reads a CalVer tag: it stays the bump base and a `fix:` plans
+/// `v2024.2.4`, in every config mode. A base that dropped it would fall back
+/// to the first version and cut a tag below the existing ones.
+#[test]
+fn a_zero_padded_tag_is_the_bump_base_in_every_config_mode() {
+    let write_crate = |root: &Path, dir: &str, name: &str, version: &str| {
+        fs::create_dir_all(root.join(dir).join("src")).unwrap();
+        let version_line = if version.is_empty() {
+            "version.workspace = true".to_string()
+        } else {
+            format!("version = \"{version}\"")
+        };
+        fs::write(
+            root.join(dir).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{version_line}\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        fs::write(root.join(dir).join("src/lib.rs"), "").unwrap();
+    };
+    // (mode, the family prefix, the path the fix changes)
+    for (mode, prefix, touched) in [
+        ("single-crate", "v", "src/lib.rs"),
+        ("lockstep", "v", "crates/a/src/lib.rs"),
+        ("per-crate", "core-v", "crates/core/src/lib.rs"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        match mode {
+            "single-crate" => {
+                write_crate(root, ".", "demo", "2024.2.3");
+                fs::write(root.join(".anodizer.yaml"), "project_name: demo\n").unwrap();
+            }
+            "lockstep" => {
+                fs::write(
+                    root.join("Cargo.toml"),
+                    "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"2024.2.3\"\n",
+                )
+                .unwrap();
+                write_crate(root, "crates/a", "a", "");
+                write_crate(root, "crates/b", "b", "");
+                fs::write(root.join(".anodizer.yaml"), "project_name: demo\n").unwrap();
+            }
+            _ => {
+                fs::write(
+                    root.join("Cargo.toml"),
+                    "[workspace]\nmembers = [\"crates/core\", \"crates/cli\"]\nresolver = \"2\"\n",
+                )
+                .unwrap();
+                write_crate(root, "crates/core", "core", "2024.2.3");
+                write_crate(root, "crates/cli", "cli", "2024.2.3");
+                fs::write(
+                    root.join(".anodizer.yaml"),
+                    "project_name: demo\ncrates:\n  - name: core\n    path: crates/core\n    tag_template: \"core-v{{ .Version }}\"\n  - name: cli\n    path: crates/cli\n    tag_template: \"cli-v{{ .Version }}\"\n",
+                )
+                .unwrap();
+            }
+        }
+        git_init(root);
+        git_add_commit(root, "chore: initial");
+        run_git(root, &["tag", &format!("{prefix}2024.01.15")]);
+        run_git(root, &["tag", "cli-v2024.01.15"]);
+        fs::write(root.join("marker"), "1").unwrap();
+        git_add_commit(root, "chore: second");
+        run_git(root, &["tag", &format!("{prefix}2024.02.03")]);
+        run_git(root, &["tag", "cli-v2024.02.03"]);
+        fs::write(root.join(touched), "// fixed\n").unwrap();
+        git_add_commit(root, "fix: a bug");
+
+        let out = anodizer()
+            .current_dir(root)
+            .args(["tag", "--dry-run", "--no-push"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{mode}: {stdout}\n{stderr}");
+        if mode == "per-crate" {
+            assert!(
+                stdout.contains("anodizer-output versions={\"core\":\"2024.2.4\"}"),
+                "{mode}: {stdout}\n{stderr}"
+            );
+            assert!(
+                stderr.contains("(dry-run) would create local tag core-v2024.2.4"),
+                "{mode}: {stderr}"
+            );
+        } else {
+            assert!(
+                stdout.contains("new_tag=v2024.2.4"),
+                "{mode}: {stdout}\n{stderr}"
+            );
+        }
+    }
+}

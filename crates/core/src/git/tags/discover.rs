@@ -153,9 +153,18 @@ pub fn find_latest_tag_matching_with_prefix_in(
     );
 
     if use_git_sort {
-        // Git already sorted; the first entry in --sort=-version:* output is
-        // the newest, so take the first after filtering.
-        Ok(matching.into_iter().next().map(|(_, tag)| tag))
+        // Git's order decides the newest, but git ranks `v1.2.3+b` (and,
+        // by creation date, any later tag of equal precedence) above
+        // `v1.2.3`; among the tags of the first one's precedence the shared
+        // tie-break picks, so the base listing and this search agree.
+        let Some(first) = matching.first().map(|(v, _)| v.clone()) else {
+            return Ok(None);
+        };
+        Ok(matching
+            .into_iter()
+            .filter(|(v, _)| *v == first)
+            .max_by(|a, b| cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)))
+            .map(|(_, tag)| tag))
     } else {
         // Rust-side SemVer sort (ascending), pick the last (highest).
         matching.sort_by(|a, b| cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)));
@@ -234,10 +243,15 @@ pub fn get_all_semver_tags_in(
     collect_semver_tags_in(cwd, &["tag", "--list"], prefix, git_config, template_vars)
 }
 
-/// Get semver tags reachable from HEAD, sorted descending by version.
-/// Prerelease tags sort after release tags of the same major.minor.patch.
+/// Get every tag of the family `<prefix><version>` reachable from HEAD,
+/// sorted descending by version as [`cmp_tag_versions`] orders them: a
+/// prerelease sorts after the release of the same major.minor.patch, and of
+/// `v1.2.3` and `v1.2.3+b` the tag without build metadata comes first. A tag
+/// that only starts with the prefix (`vendor-v1.0.0` under `v`) is not
+/// listed.
 ///
-/// Same filtering semantics as [`get_all_semver_tags`].
+/// Applies the same `ignore_tags` / `ignore_tag_prefixes` filters as
+/// [`get_all_semver_tags`].
 pub fn get_branch_semver_tags(
     prefix: &str,
     git_config: Option<&GitConfig>,
@@ -319,7 +333,7 @@ pub fn list_tags_with_prefix(
 /// Every local tag of the family `tag_template` creates, with its version,
 /// as [`family_tag_version`](super::family::family_tag_version) reads it:
 /// the tags of any narrower family in `sibling_templates`, nightly tags and
-/// tags whose version is not strict SemVer are left out. Empty when the checkout
+/// tags whose version text is not a version are left out. Empty when the checkout
 /// holds no tag of the family.
 pub fn family_tag_versions_in(
     cwd: &Path,
