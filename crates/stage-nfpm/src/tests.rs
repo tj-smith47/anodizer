@@ -1433,6 +1433,58 @@ fn test_id_metadata_set_on_created_artifacts() {
     );
     // format should still be present
     assert_eq!(pkgs[0].metadata.get("format"), Some(&"deb".to_string()),);
+    assert_eq!(
+        pkgs[0].metadata.get("package_name"),
+        Some(&"myapp".to_string()),
+        "the name written into the package is recorded for the publishers"
+    );
+}
+
+/// The package name a package is registered under is the one written into
+/// it: the configured `package_name`, else the project name, else, for
+/// crates tagged separately, each crate's own name.
+#[test]
+fn the_recorded_package_name_is_the_name_written_in_every_config_mode() {
+    use anodizer_core::config::{Config, CrateConfig};
+    use anodizer_core::context::{Context, ContextOptions};
+
+    let ctx_for = |tags: &[Option<&str>]| {
+        let config = Config {
+            project_name: "proj".to_string(),
+            crates: tags
+                .iter()
+                .zip(["alpha", "beta"])
+                .map(|(tag, name)| CrateConfig {
+                    name: name.to_string(),
+                    path: name.to_string(),
+                    tag_template: tag.map(str::to_string),
+                    nfpms: Some(vec![NfpmConfig::default()]),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        Context::new(config, ContextOptions::default())
+    };
+    let named = NfpmConfig {
+        package_name: Some("myapp".to_string()),
+        ..Default::default()
+    };
+    let unnamed = NfpmConfig::default();
+    let resolve = crate::run::resolve_pkg_name;
+
+    let single = ctx_for(&[Some("v{{ .Version }}")]);
+    assert_eq!(resolve(&named, &single, "alpha"), "myapp");
+    assert_eq!(resolve(&unnamed, &single, "alpha"), "proj");
+
+    let lockstep = ctx_for(&[Some("v{{ .Version }}"), Some("v{{ .Version }}")]);
+    assert_eq!(resolve(&unnamed, &lockstep, "alpha"), "proj");
+    assert_eq!(resolve(&unnamed, &lockstep, "beta"), "proj");
+
+    let per_crate = ctx_for(&[Some("alpha-v{{ .Version }}"), Some("beta-v{{ .Version }}")]);
+    assert_eq!(resolve(&unnamed, &per_crate, "alpha"), "alpha");
+    assert_eq!(resolve(&unnamed, &per_crate, "beta"), "beta");
+    assert_eq!(resolve(&named, &per_crate, "beta"), "myapp");
 }
 
 #[test]

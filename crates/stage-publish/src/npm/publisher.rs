@@ -91,6 +91,24 @@ fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::NpmConfig> {
         .collect()
 }
 
+/// The `npm <verb> <package>@<version>` an operator runs by hand, naming the
+/// registry when it is not npm's default one, by its display form.
+fn npm_hint(
+    verb: &str,
+    package: &str,
+    version: &str,
+    registry: &anodizer_core::http::RenderedUrl,
+) -> String {
+    if registry.as_str().trim_end_matches('/') == super::manifest::DEFAULT_REGISTRY {
+        format!("npm {verb} {package}@{version}")
+    } else {
+        format!(
+            "npm {verb} {package}@{version} --registry {}",
+            registry.display()
+        )
+    }
+}
+
 impl anodizer_core::Publisher for NpmPublisher {
     fn name(&self) -> &str {
         Self::PUBLISHER_NAME
@@ -462,8 +480,11 @@ impl anodizer_core::Publisher for NpmPublisher {
             if token.is_empty() {
                 log.warn(&format!(
                     "npm rollback of '{}@{}' skipped — env var ${} is unset or blank; \
-                     manually run `npm unpublish {}@{}` within 72h",
-                    t.package, t.version, t.token_env_var, t.package, t.version
+                     manually run `{}` within 72h",
+                    t.package,
+                    t.version,
+                    t.token_env_var,
+                    npm_hint("unpublish", &t.package, &t.version, &registry)
                 ));
                 outcome.left_in_place(format!("{}@{}", t.package, t.version));
                 continue;
@@ -510,8 +531,10 @@ impl anodizer_core::Publisher for NpmPublisher {
                 Ok(super::publish::Unpublish::Refused(why)) => {
                     log.warn(&format!(
                         "npm refuses to unpublish '{}@{}' ({why}); deprecate it with \
-                         `npm deprecate {}@{} \"<message>\"`",
-                        t.package, t.version, t.package, t.version
+                         `{} \"<message>\"`",
+                        t.package,
+                        t.version,
+                        npm_hint("deprecate", &t.package, &t.version, &registry)
                     ));
                     outcome.left_by_design(format!("{}@{}", t.package, t.version));
                 }
@@ -524,9 +547,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 }
                 Err(e) => {
                     log.warn(&format!(
-                        "failed to unpublish '{}@{}' ({:#}); \
-                         after 72h npm no longer permits unpublish — manual \
-                         deprecation may be the only remediation",
+                        "failed to unpublish '{}@{}': {:#}",
                         t.package, t.version, e
                     ));
                     outcome.left_in_place(format!("{}@{}", t.package, t.version));

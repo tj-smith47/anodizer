@@ -83,6 +83,10 @@ pub(super) fn run_with_logger(
         return Ok(());
     }
 
+    if opts.all_tags {
+        extend_with_run_siblings(&cwd, &mut deletable, &log)?;
+    }
+
     // Published-state guard, BEFORE any mutation (including dry-run,
     // so the preview reports the same refusal the real run would).
     // A one-way-door (Submitter) publisher that published for one of these
@@ -342,6 +346,41 @@ pub(super) fn run_with_logger(
         git::push_branch_in(&cwd, &branch)?;
         log.status(&format!("pushed revert to origin/{branch}"));
         delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+    }
+    Ok(())
+}
+
+/// `--all-tags`: add to `deletable` every other tag a release run that cut
+/// one of `deletable` also cut (its `summary.json` `tags`), when the tag
+/// still exists, so the whole run is withdrawn at once.
+pub(super) fn extend_with_run_siblings(
+    cwd: &std::path::Path,
+    deletable: &mut Vec<String>,
+    log: &StageLogger,
+) -> Result<()> {
+    let config = crate::pipeline::load_repo_config(cwd)
+        .map_err(|e| anyhow::anyhow!("--all-tags reads the release runs' summaries through the anodizer config, which could not be loaded: {e:#}"))?;
+    let dist = super::guard::resolve_dist_dir(cwd, &config);
+    let mut siblings: Vec<String> = Vec::new();
+    for summary in super::registry_probe::collect_run_summaries(&dist, log) {
+        if !deletable.iter().any(|t| summary.covers_tag(t)) {
+            continue;
+        }
+        for tag in &summary.tags {
+            if !deletable.contains(tag)
+                && !siblings.contains(tag)
+                && git::rev_parse_in(cwd, &format!("refs/tags/{tag}")).is_ok()
+            {
+                siblings.push(tag.clone());
+            }
+        }
+    }
+    if !siblings.is_empty() {
+        log.status(&format!(
+            "also rolling back {} the same release run cut (--all-tags)",
+            siblings.join(", ")
+        ));
+        deletable.extend(siblings);
     }
     Ok(())
 }

@@ -1101,3 +1101,109 @@ fn the_per_crate_pages_state_the_variables_a_crate_scope_sets() {
         .collect();
     assert_eq!(calling, PAGES);
 }
+
+#[test]
+fn a_publish_pass_runs_per_separately_tagged_crate_and_restores_the_run() {
+    use crate::test_helpers::tag_families::SCOPE_MODES;
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            ContextOptions::default(),
+        );
+        for (krate, file) in [("core", "c.tar.gz"), ("app", "a.tar.gz"), ("", "x.txt")] {
+            ctx.artifacts.add(crate::artifact::Artifact {
+                kind: crate::artifact::ArtifactKind::Archive,
+                path: std::path::PathBuf::from(file),
+                name: file.to_string(),
+                target: None,
+                crate_name: krate.to_string(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        // (pass crate, selected crates, run selection, artifact names)
+        type Pass = (Option<String>, Vec<String>, Vec<String>, Vec<String>);
+        let mut passes: Vec<Pass> = Vec::new();
+        for_each_publish_pass(&mut ctx, |ctx| {
+            passes.push((
+                publish_pass_crate(ctx),
+                ctx.options.selected_crates.clone(),
+                run_selection(ctx).to_vec(),
+                ctx.artifacts.all().iter().map(|a| a.name.clone()).collect(),
+            ));
+            Ok(())
+        })
+        .expect("passes");
+        if mode == "per-crate" {
+            assert_eq!(
+                passes,
+                vec![
+                    (
+                        Some("app".to_string()),
+                        vec!["app".to_string()],
+                        vec![],
+                        vec!["a.tar.gz".to_string(), "x.txt".to_string()],
+                    ),
+                    (
+                        Some("core".to_string()),
+                        vec!["core".to_string()],
+                        vec![],
+                        vec!["c.tar.gz".to_string()],
+                    ),
+                ],
+                "an artifact of no crate goes with the first pass alone"
+            );
+        } else {
+            assert_eq!(passes.len(), 1, "{mode}: {passes:?}");
+            assert_eq!(passes[0].0, None, "{mode}");
+            assert_eq!(passes[0].3.len(), 3, "{mode}");
+        }
+        assert!(ctx.publish_pass.is_none(), "{mode}");
+        assert!(ctx.options.selected_crates.is_empty(), "{mode}");
+        let names: Vec<&str> = ctx
+            .artifacts
+            .all()
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["c.tar.gz", "a.tar.gz", "x.txt"], "{mode}");
+
+        let mut calls = 0;
+        let err = for_each_publish_pass(&mut ctx, |_| {
+            calls += 1;
+            anyhow::bail!("boom")
+        })
+        .expect_err("the first error ends the loop");
+        assert_eq!(format!("{err:#}"), "boom", "{mode}");
+        assert_eq!(calls, 1, "{mode}");
+        assert!(
+            ctx.publish_pass.is_none(),
+            "{mode}: restored after an error"
+        );
+        assert_eq!(ctx.artifacts.all().len(), 3, "{mode}");
+    }
+}
+
+#[test]
+fn a_publish_pass_is_not_split_again_and_needs_two_tagged_crates() {
+    let repo = two_family_repo();
+    let mut ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("per-crate", |_| {}),
+        ContextOptions::default(),
+    );
+    ctx.options.selected_crates = vec!["core".to_string()];
+    assert!(
+        publish_pass_crates(&ctx).is_empty(),
+        "one selected crate runs once"
+    );
+    ctx.options.selected_crates.clear();
+    assert_eq!(publish_pass_crates(&ctx), vec!["app", "core"]);
+    ctx.publish_pass = Some(PublishPass {
+        crate_name: "core".to_string(),
+        run_selection: vec![],
+    });
+    assert!(publish_pass_crates(&ctx).is_empty(), "inside a pass");
+}

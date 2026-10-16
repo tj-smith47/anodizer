@@ -199,6 +199,7 @@ fn submitter_gate_records_skipped_gated() {
         outcome: PublisherOutcome::Failed("simulated upload failure".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 
@@ -240,6 +241,7 @@ fn submitter_gate_fires_on_required_cargo_submitter_failure() {
         outcome: PublisherOutcome::Failed("crate-b failed after crate-a published".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 
@@ -276,6 +278,7 @@ fn submitter_gate_stays_open_on_optional_upstream_failure() {
         outcome: PublisherOutcome::Failed("optional blob boom".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 
@@ -605,6 +608,7 @@ fn record_snapcraft_result_failed_entry_announce_gate_visibility() {
         outcome: PublisherOutcome::Succeeded,
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 

@@ -399,7 +399,7 @@ pipeline), so the manifest's download URLs resolve by the time the PR merges.
 
 ### Rollback semantics
 
-`pr-direct` mode rolls back by closing the PR anodizer opened. `bot-webhook`
+`pr-direct` mode rolls back by closing the PR anodizer opened, also when the krew row succeeded. A PR already merged cannot be closed back out of the index: the row is `left-in-place-by-design`, recorded with the merged PR's URL. `bot-webhook`
 mode has nothing for anodizer to roll back — the krew-release-bot server owns
 the krew-index PR, so no rollback evidence is recorded for that flow.
 

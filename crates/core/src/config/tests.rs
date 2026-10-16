@@ -11454,7 +11454,7 @@ fn the_rollback_policy_error_quoted_in_the_resilience_docs_is_what_validation_pr
         .expect_err("the removed policy is refused at config load");
 
     assert_eq!(quoted[1], produced, "the page's second Error line");
-    assert_eq!(quoted.len(), 6, "the errors the page quotes");
+    assert_eq!(quoted.len(), 7, "the errors the page quotes");
 }
 
 /// The repository-level artifacts are owned by the first crate carrying a

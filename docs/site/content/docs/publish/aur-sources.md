@@ -20,7 +20,7 @@ Anodizer can generate and publish source-based AUR packages that build your proj
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Submitter | false | none: the push is `left-in-place-by-design` | `AUR_SSH_KEY write` |
+| Submitter | false | none: the push is `left-in-place-by-design` | n/a |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

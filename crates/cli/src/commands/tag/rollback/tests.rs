@@ -122,19 +122,61 @@ fn revert_message_uses_lockstep_as_subject() {
         ],
         false,
     );
-    assert!(msg.starts_with("chore(release): rollback v1.0.0 [skip ci]"));
+    assert!(
+        msg.starts_with(
+            "chore(release): rollback v1.0.0, mycrate-v1.0.0, other-v1.0.0 [skip ci]\n"
+        ),
+        "{msg}"
+    );
     assert!(msg.contains("Reverts abcdef1."));
     assert!(msg.contains("Tags deleted: mycrate-v1.0.0, v1.0.0, other-v1.0.0"));
 }
 
 #[test]
-fn revert_message_falls_back_to_first_when_no_lockstep() {
+fn revert_message_names_every_tag_in_the_order_given_when_no_lockstep() {
     let msg = build_revert_message(
         "abcdef1234567890",
         &["mycrate-v1.0.0".into(), "other-v1.0.0".into()],
         false,
     );
-    assert!(msg.starts_with("chore(release): rollback mycrate-v1.0.0 [skip ci]"));
+    assert!(
+        msg.starts_with("chore(release): rollback mycrate-v1.0.0, other-v1.0.0 [skip ci]\n"),
+        "{msg}"
+    );
+}
+
+/// A subject naming every tag past 72 characters names the first and how
+/// many more; the body still lists each.
+#[test]
+fn revert_message_names_the_first_tag_and_how_many_more_past_the_subject_limit() {
+    let tags: Vec<String> = [
+        "alpha-v1.0.0",
+        "bravo-v2.0.0",
+        "charlie-v3.0.0",
+        "delta-v4.0.0",
+    ]
+    .map(String::from)
+    .to_vec();
+    let msg = build_revert_message("abcdef1234567890", &tags, false);
+    let subject = msg.lines().next().unwrap();
+    assert_eq!(
+        subject,
+        "chore(release): rollback alpha-v1.0.0 and 3 more [skip ci]"
+    );
+    assert!(
+        msg.contains("Tags deleted: alpha-v1.0.0, bravo-v2.0.0, charlie-v3.0.0, delta-v4.0.0"),
+        "{msg}"
+    );
+    let one = build_revert_message("abcdef1234567890", &["core-v1.0.0".into()], false);
+    assert!(
+        one.starts_with("chore(release): rollback core-v1.0.0 [skip ci]\n"),
+        "{one}"
+    );
+    let none = build_revert_message("abcdef1234567890", &[], false);
+    assert!(
+        none.starts_with("chore(release): rollback release [skip ci]\n"),
+        "{none}"
+    );
 }
 
 #[test]
@@ -271,6 +313,7 @@ fn opts_for(dir: &Path, sha: Option<String>) -> RollbackOpts {
         dry_run: false,
         no_push: true,
         force: false,
+        all_tags: false,
         scope: Scope::All,
         mode: Mode::Revert,
         branch: None,
@@ -395,6 +438,7 @@ fn no_push_skips_remote_ops_but_does_local_revert() {
         dry_run: false,
         no_push: true,
         force: false,
+        all_tags: false,
         scope: Scope::All,
         mode: Mode::Revert,
         branch: None,
@@ -437,6 +481,7 @@ fn skips_tags_not_matching_anodizer_shape() {
         dry_run: false,
         no_push: true,
         force: false,
+        all_tags: false,
         scope: Scope::All,
         mode: Mode::Revert,
         branch: None,
@@ -1092,27 +1137,94 @@ fn release_cleanup_deletes_release_matched_by_tag() {
     );
 }
 
+/// A gh stub whose tag lookup answers `HTTP 404` and whose releases
+/// listing runs `listing`; it records every call to `record`.
+#[cfg(unix)]
+fn write_lookup_404_gh_stub(dir: &Path, record: &Path, listing: &str) -> std::path::PathBuf {
+    write_gh_stub(
+        dir,
+        &format!(
+            "echo \"$@\" >> {record}\n\
+                 case \"$*\" in *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
+                 *releases\\?per_page*) {listing};; *) exit 0;; esac",
+            record = record.display()
+        ),
+    )
+}
+
 #[test]
 #[cfg(unix)]
 fn release_cleanup_noop_when_no_release_exists() {
     let tmp = tempfile::tempdir().unwrap();
     init_github_origin_repo(tmp.path());
     let record = tmp.path().join("gh-calls.log");
-    let gh = write_gh_stub(
+    let gh = write_lookup_404_gh_stub(
         tmp.path(),
-        &format!(
-            "echo \"$@\" >> {}\necho 'gh: HTTP 404: Not Found' >&2; exit 1",
-            record.display()
-        ),
+        &record,
+        r#"echo '[{"id": 3, "tag_name": "v0.9.0"}]'"#,
     );
 
-    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
 
+    assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
+    assert!(
+        calls.contains("/repos/o/r/releases?per_page=100"),
+        "a 404 is read as absent only beside a listing: {calls}"
+    );
     assert!(
         !calls.contains("DELETE"),
         "no release means no DELETE call: {calls}"
     );
+}
+
+/// A lookup 404 the same credential cannot back with a releases listing,
+/// or one the listing contradicts, keeps the tag of an attributed rollback.
+#[test]
+#[cfg(unix)]
+fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
+    for (listing, why) in [
+        (
+            "echo 'gh: Not Found (HTTP 404)' >&2; exit 1",
+            "cannot tell an absent target from one this credential cannot see: listing the \
+             releases of o/r answered: gh api GET /repos/o/r/releases?per_page=100 failed: gh: \
+             Not Found (HTTP 404)",
+        ),
+        (
+            "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
+            "cannot tell an absent target from one this credential cannot see",
+        ),
+        (
+            "echo 'gh: Forbidden (HTTP 403)' >&2; exit 1",
+            "cannot tell an absent target from one this credential cannot see",
+        ),
+        (
+            r#"echo '[{"id": 7, "tag_name": "v1.0.0"}]'"#,
+            "yet the releases of o/r still list v1.0.0",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        init_github_origin_repo(tmp.path());
+        let record = tmp.path().join("gh-calls.log");
+        let gh = write_lookup_404_gh_stub(tmp.path(), &record, listing);
+        let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+
+        let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
+
+        assert!(matches!(outcome, ReleaseCleanup::Retained), "{listing}");
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines.iter().any(|m| m.contains(why)),
+            "{listing}: {lines:#?}"
+        );
+        let unattributed = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, &quiet_log());
+        assert!(
+            matches!(unattributed, ReleaseCleanup::Cleared),
+            "an unattributed tag's release is never this rollback's to keep the tag for"
+        );
+        let calls = std::fs::read_to_string(&record).unwrap();
+        assert!(!calls.contains("DELETE"), "{calls}");
+    }
 }
 
 #[test]
@@ -1262,6 +1374,7 @@ fn summary_result(
         status: status.to_string(),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     }
 }
 
@@ -2830,6 +2943,7 @@ fn write_uploads_report(repo: &Path, rel: &str, url: &str) {
             outcome: anodizer_core::PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         }],
         ..Default::default()
     };
@@ -3048,11 +3162,7 @@ fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prin
     let err = run_with_logger(opts_for(dir, None), &gh, log)
         .expect_err("a target left in place refuses the tag delete");
 
-    assert_eq!(
-        quoted[3],
-        format!("{err:#}"),
-        "the page's fourth Error line"
-    );
+    assert_eq!(quoted[4], format!("{err:#}"), "the page's fifth Error line");
     let closing = capture
         .all_messages()
         .into_iter()
@@ -3060,10 +3170,10 @@ fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prin
         .map(|(_, line)| line)
         .expect("the unwind prints its closing line");
     assert!(
-        page.contains(&format!("   • {closing}\n       Error {}", quoted[3])),
+        page.contains(&format!("   • {closing}\n       Error {}", quoted[4])),
         "the page must quote the closing line above the refusal: {closing}"
     );
-    assert_eq!(quoted.len(), 6, "the errors the page quotes");
+    assert_eq!(quoted.len(), 7, "the errors the page quotes");
 }
 
 #[test]
@@ -3356,7 +3466,7 @@ fn the_rollback_refusal_quoted_in_the_resilience_docs_is_what_the_guard_produces
         page.contains(tail),
         "the page must quote the rest of the refusal:\n{tail}"
     );
-    assert_eq!(quoted.len(), 6, "the errors the page quotes");
+    assert_eq!(quoted.len(), 7, "the errors the page quotes");
 }
 
 /// A literal npm registry or PyPI index carrying userinfo or a token query

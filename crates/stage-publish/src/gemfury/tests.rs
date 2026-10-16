@@ -445,6 +445,7 @@ fn gemfury_evidence_carries_no_token_value() {
                 format: "deb".into(),
                 push_token_env_var: "FURY_PUSH_TOKEN".into(),
                 api_token_env_var: "FURY_API_TOKEN".into(),
+                package_named: false,
             }],
         },
     );
@@ -493,6 +494,7 @@ fn gemfury_rollback_without_api_token_falls_back_to_warn() {
                 format: "deb".into(),
                 push_token_env_var: "FURY_PUSH_TOKEN".into(),
                 api_token_env_var: "FURY_API_TOKEN".into(),
+                package_named: false,
             }],
         },
     );
@@ -518,6 +520,7 @@ impl From<GemFuryTarget> for anodizer_core::publish_evidence::GemFuryTargetSnaps
             format: t.format,
             push_token_env_var: t.push_token_env_var,
             api_token_env_var: t.api_token_env_var,
+            package_named: t.package_named,
         }
     }
 }
@@ -892,6 +895,71 @@ fn gemfury_recorded_rollback_target_uses_derived_package_name() {
     );
     assert_eq!(pushed[0].version, "1.2.3");
     assert_eq!(pushed[0].account, "acme");
+    assert!(!pushed[0].package_named);
+}
+
+/// A package whose build recorded the name written into it is probed,
+/// pushed and recorded under that name, whatever its file is called, and the
+/// record says the name is known.
+#[test]
+fn gemfury_records_the_package_name_the_build_wrote_over_the_file_name() {
+    use anodizer_core::log::{StageLogger, Verbosity};
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let art_path = tmp.path().join("app_1.2.3_amd64.deb");
+    std::fs::write(&art_path, b"fake-deb").unwrap();
+    let (api_addr, probes) = spawn_scripted_responder(vec![]);
+    let (push_addr, _pushes) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "POST",
+        path_pattern: "/acme",
+        response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        times: None,
+    }]);
+
+    let mut ctx = TestContextBuilder::new()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .build();
+    ctx.config = Config {
+        project_name: "demo".to_string(),
+        gemfury: Some(vec![GemFuryConfig {
+            account: Some("acme".into()),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    ctx.set_env_source(
+        anodizer_core::MapEnvSource::new()
+            .with("FURY_PUSH_TOKEN", "fake-token")
+            .with("ANODIZE_GEMFURY_API_BASE", format!("http://{api_addr}"))
+            .with("ANODIZE_GEMFURY_PUSH_BASE", format!("http://{push_addr}")),
+    );
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::LinuxPackage,
+        path: art_path,
+        name: "app_1.2.3_amd64.deb".to_string(),
+        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        crate_name: "demo".to_string(),
+        metadata: std::collections::HashMap::from([(
+            "package_name".to_string(),
+            "demo".to_string(),
+        )]),
+        size: None,
+    });
+
+    let pushed = run_publish(&mut ctx, &StageLogger::new("gemfury", Verbosity::Quiet))
+        .expect("the push succeeds");
+    assert_eq!(pushed.len(), 1, "{pushed:?}");
+    assert_eq!(pushed[0].package, "demo");
+    assert!(pushed[0].package_named);
+    assert_eq!(
+        probes.lock().unwrap()[0].path,
+        "/acme/packages/demo/versions/1.2.3",
+        "the idempotency probe reads the name written into the package"
+    );
 }
 
 /// The idempotent retry minimum must keep a Fury push alive across a transient
@@ -1270,6 +1338,7 @@ fn gemfury_evidence_for(account: &str, package: &str, version: &str) -> PublishE
                 format: "deb".into(),
                 push_token_env_var: "FURY_PUSH_TOKEN".into(),
                 api_token_env_var: "FURY_API_TOKEN".into(),
+                package_named: true,
             }],
         },
     );
@@ -1389,56 +1458,243 @@ fn gemfury_rollback_delete_http_error_is_warned_not_raised() {
     );
 }
 
+fn gemfury_response(status: &str, body: &str) -> &'static str {
+    Box::leak(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_boxed_str(),
+    )
+}
+
+/// One answer set for a rollback DELETE of `<package>@<version>`: the
+/// DELETE, the package's versions read, the account's packages read (each
+/// `None` when the route is absent, which the responder answers 404), and
+/// whether the row converges.
+struct FuryAnswer {
+    case: &'static str,
+    named: bool,
+    delete: &'static str,
+    versions: Option<(&'static str, &'static str)>,
+    packages: Option<(&'static str, &'static str)>,
+    absent: bool,
+    reads: usize,
+}
+
 /// A rollback run again after an earlier pass deleted the version gets 404 or
-/// 410 from the Fury API: the version is already gone, so the row converges to
-/// rolled back instead of failing on every retry.
+/// 410 from the Fury API. The version is gone only for a name the build
+/// wrote into the package and only when the same API token then reads the
+/// package's versions without it, or the account's packages without the
+/// package; every other answer leaves the row failed.
 #[test]
-fn gemfury_rollback_of_an_already_deleted_version_converges() {
+fn a_gemfury_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
     use anodizer_core::log::LogCapture;
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
-
-    for (status, response) in [
-        ("404", "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
-        ("410", "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n"),
-    ] {
-        let (api_addr, del_log) = spawn_scripted_responder(vec![ScriptedRoute {
-            method: "DELETE",
-            path_pattern: "/acme/packages/demo/versions/1.2.3",
-            response,
-            times: None,
-        }]);
-        let capture = LogCapture::new();
-        let mut ctx = TestContextBuilder::new().build();
-        ctx.set_env_source(
-            anodizer_core::MapEnvSource::new()
-                .with("FURY_API_TOKEN", "api-secret")
-                .with("ANODIZE_GEMFURY_API_BASE", format!("http://{api_addr}")),
-        );
-        ctx.with_log_capture(capture.clone());
-        ctx.config.retry = Some(fast_retry());
-
-        GemFuryPublisher::new()
-            .rollback(&mut ctx, &gemfury_evidence_for("acme", "demo", "1.2.3"))
-            .unwrap_or_else(|e| panic!("{status}: an absent version converges: {e:#}"));
-        assert_eq!(
-            del_log.lock().unwrap().len(),
-            1,
-            "{status}: one DELETE, no retry"
-        );
-        let all = capture.all_messages();
-        assert!(
-            all.iter()
-                .any(|(_, m)| m.contains("gemfury package 'acme/demo@1.2.3' already absent")),
-            "{status}: {all:?}"
-        );
-        assert!(
-            all.iter().any(
-                |(_, m)| m.contains("0 versions deleted, 1 version already absent, 0 failures")
-            ),
-            "{status}: {all:?}"
-        );
+    const NOT_FOUND: &str = "404 Not Found";
+    let answers = [
+        FuryAnswer {
+            case: "404, versions read without it",
+            named: true,
+            delete: NOT_FOUND,
+            versions: Some(("200 OK", r#"[{"version":"0.9.0"}]"#)),
+            packages: None,
+            absent: true,
+            reads: 1,
+        },
+        FuryAnswer {
+            case: "410, versions read empty",
+            named: true,
+            delete: "410 Gone",
+            versions: Some(("200 OK", "[]")),
+            packages: None,
+            absent: true,
+            reads: 1,
+        },
+        FuryAnswer {
+            case: "404, package gone from the account's packages",
+            named: true,
+            delete: NOT_FOUND,
+            versions: None,
+            packages: Some(("200 OK", r#"[{"name":"other"}]"#)),
+            absent: true,
+            reads: 2,
+        },
+        FuryAnswer {
+            case: "404, versions still list it",
+            named: true,
+            delete: NOT_FOUND,
+            versions: Some(("200 OK", r#"[{"version":"VERSION"}]"#)),
+            packages: None,
+            absent: false,
+            reads: 1,
+        },
+        FuryAnswer {
+            case: "404, versions 404 while the account lists the package",
+            named: true,
+            delete: NOT_FOUND,
+            versions: None,
+            packages: Some(("200 OK", r#"[{"name":"PACKAGE"}]"#)),
+            absent: false,
+            reads: 2,
+        },
+        FuryAnswer {
+            case: "404, versions 401",
+            named: true,
+            delete: NOT_FOUND,
+            versions: Some(("401 Unauthorized", "")),
+            packages: None,
+            absent: false,
+            reads: 1,
+        },
+        FuryAnswer {
+            case: "404, versions 403",
+            named: true,
+            delete: NOT_FOUND,
+            versions: Some(("403 Forbidden", "")),
+            packages: None,
+            absent: false,
+            reads: 1,
+        },
+        FuryAnswer {
+            case: "404, versions and packages 404",
+            named: true,
+            delete: NOT_FOUND,
+            versions: None,
+            packages: None,
+            absent: false,
+            reads: 2,
+        },
+        FuryAnswer {
+            case: "404 on a name derived from the file name",
+            named: false,
+            delete: NOT_FOUND,
+            versions: Some(("200 OK", "[]")),
+            packages: None,
+            absent: false,
+            reads: 0,
+        },
+        FuryAnswer {
+            case: "delete 401",
+            named: true,
+            delete: "401 Unauthorized",
+            versions: Some(("200 OK", "[]")),
+            packages: None,
+            absent: false,
+            reads: 0,
+        },
+        FuryAnswer {
+            case: "delete 403",
+            named: true,
+            delete: "403 Forbidden",
+            versions: Some(("200 OK", "[]")),
+            packages: None,
+            absent: false,
+            reads: 0,
+        },
+    ];
+    // A single crate and a lockstep workspace record one package; crates
+    // tagged separately record one per crate, each at its own version.
+    let records: [(&str, &[(&str, &str)]); 3] = [
+        ("single", &[("demo", "1.2.3")]),
+        ("lockstep", &[("demo", "1.2.3")]),
+        ("per-crate", &[("core", "1.2.3"), ("app", "2.0.0")]),
+    ];
+    for (mode, record) in records {
+        for answer in &answers {
+            let case = format!("{mode}: {}", answer.case);
+            let mut routes = Vec::new();
+            for (package, version) in record {
+                let fill =
+                    |body: &str| body.replace("VERSION", version).replace("PACKAGE", package);
+                routes.push(ScriptedRoute {
+                    method: "DELETE",
+                    path_pattern: Box::leak(
+                        format!("/acme/packages/{package}/versions/{version}").into_boxed_str(),
+                    ),
+                    response: gemfury_response(answer.delete, ""),
+                    times: None,
+                });
+                if let Some((status, body)) = answer.versions {
+                    routes.push(ScriptedRoute {
+                        method: "GET",
+                        path_pattern: Box::leak(
+                            format!("/acme/packages/{package}/versions").into_boxed_str(),
+                        ),
+                        response: gemfury_response(status, &fill(body)),
+                        times: None,
+                    });
+                }
+                if let Some((status, body)) = answer.packages {
+                    routes.push(ScriptedRoute {
+                        method: "GET",
+                        path_pattern: "/acme/packages",
+                        response: gemfury_response(status, &fill(body)),
+                        times: Some(1),
+                    });
+                }
+            }
+            let (api_addr, requests) = spawn_scripted_responder(routes);
+            let capture = LogCapture::new();
+            let mut ctx = TestContextBuilder::new().build();
+            ctx.set_env_source(
+                anodizer_core::MapEnvSource::new()
+                    .with("FURY_API_TOKEN", "api-secret")
+                    .with("ANODIZE_GEMFURY_API_BASE", format!("http://{api_addr}")),
+            );
+            ctx.with_log_capture(capture.clone());
+            ctx.config.retry = Some(fast_retry());
+            let mut evidence = PublishEvidence::new("gemfury");
+            evidence.extra = anodizer_core::PublishEvidenceExtra::GemFury(
+                anodizer_core::publish_evidence::GemFuryExtra {
+                    gemfury_targets: record
+                        .iter()
+                        .map(|(package, version)| {
+                            anodizer_core::publish_evidence::GemFuryTargetSnapshot {
+                                target: format!("acme/{package}"),
+                                account: "acme".into(),
+                                package: (*package).into(),
+                                version: (*version).into(),
+                                format: "deb".into(),
+                                push_token_env_var: "FURY_PUSH_TOKEN".into(),
+                                api_token_env_var: "FURY_API_TOKEN".into(),
+                                package_named: answer.named,
+                            }
+                        })
+                        .collect(),
+                },
+            );
+            let result = GemFuryPublisher::new().rollback(&mut ctx, &evidence);
+            if answer.absent {
+                result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+            } else {
+                let err = format!("{:#}", result.expect_err(&case));
+                for (package, version) in record {
+                    assert!(
+                        err.contains(&format!("acme/{package}@{version}")),
+                        "{case}: {err}"
+                    );
+                }
+                if answer.delete == NOT_FOUND {
+                    let warns = capture.warn_messages();
+                    assert!(
+                        warns.iter().any(|m| m.contains(
+                            "cannot tell an absent target from one this credential cannot see"
+                        )),
+                        "{case}: {warns:?}"
+                    );
+                }
+            }
+            let reads = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "GET")
+                .count();
+            assert_eq!(reads, answer.reads * record.len(), "{case}");
+        }
     }
 }
 
@@ -1534,6 +1790,7 @@ fn a_package_push_outlasts_the_api_request_limit() {
         path: &path,
         art_name: "demo_1.2.3_amd64.deb".to_string(),
         format: "deb".to_string(),
+        package: None,
     };
     let outcome = super::publish::push_one_artifact(
         &client,
@@ -1696,6 +1953,7 @@ fn a_package_landed_at_the_normalized_version_is_found_for_a_zero_padded_tag() {
         path: &path,
         art_name: "demo_2024.01.15_amd64.deb".to_string(),
         format: "deb".to_string(),
+        package: None,
     };
     let outcome = super::publish::push_one_artifact(
         &client,

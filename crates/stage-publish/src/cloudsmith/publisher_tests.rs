@@ -407,8 +407,9 @@ fn retain_on_rollback_defaults_false_and_honours_override() {
 }
 
 /// One Cloudsmith API key authenticates the upload and the delete, so the
-/// publish token satisfies the rollback scope; `CLOUDSMITH_API_KEY` still
-/// wins when set, and a differently named `secret_name` is honored.
+/// publish token satisfies the rollback scope; with no package named,
+/// `CLOUDSMITH_API_KEY` is read first, and a differently named `secret_name`
+/// is honored.
 #[test]
 fn the_publish_token_satisfies_the_rollback_scope() {
     let p = CloudsmithPublisher::new();
@@ -418,6 +419,7 @@ fn the_publish_token_satisfies_the_rollback_scope() {
         secret_name: secret_name.map(str::to_string),
         ..Default::default()
     };
+    let key = |ctx: &Context| resolve_rollback_token(ctx, None).unwrap().map(|k| k.key);
     let mut ctx = TestContextBuilder::new().build();
     ctx.config.cloudsmiths = Some(vec![entry(None)]);
 
@@ -426,43 +428,96 @@ fn the_publish_token_satisfies_the_rollback_scope() {
         p.missing_rollback_scope(&ctx),
         Some("CLOUDSMITH_TOKEN package_delete")
     );
-    assert_eq!(resolve_rollback_token(&ctx, None).unwrap(), None);
+    assert_eq!(key(&ctx), None);
 
     ctx.set_env_source(anodizer_core::MapEnvSource::new().with("CLOUDSMITH_TOKEN", "pub"));
     assert_eq!(p.missing_rollback_scope(&ctx), None);
-    assert_eq!(
-        resolve_rollback_token(&ctx, None).unwrap().as_deref(),
-        Some("pub")
-    );
+    assert_eq!(key(&ctx).as_deref(), Some("pub"));
 
     ctx.set_env_source(
         anodizer_core::MapEnvSource::new()
             .with("CLOUDSMITH_TOKEN", "pub")
             .with("CLOUDSMITH_API_KEY", "explicit"),
     );
-    assert_eq!(
-        resolve_rollback_token(&ctx, None).unwrap().as_deref(),
-        Some("explicit")
-    );
+    assert_eq!(key(&ctx).as_deref(), Some("explicit"));
 
     ctx.config.cloudsmiths = Some(vec![entry(Some("CS_PUSH"))]);
     ctx.set_env_source(anodizer_core::MapEnvSource::new().with("CS_PUSH", "named"));
-    assert_eq!(
-        resolve_rollback_token(&ctx, None).unwrap().as_deref(),
-        Some("named")
-    );
+    assert_eq!(key(&ctx).as_deref(), Some("named"));
     assert_eq!(p.missing_rollback_scope(&ctx), None);
 }
 
-/// The rollback DELETE sends `CLOUDSMITH_API_KEY` without the whitespace
-/// around it, and a key that is only whitespace falls through to the publish
-/// token of the entry that uploaded the package.
+/// The key for a package is read in the publish order: the uploading
+/// entry's own token, then `CLOUDSMITH_API_KEY`, then another entry's token,
+/// and only the first is the credential the upload used.
+#[test]
+fn the_rollback_key_for_a_package_is_read_in_the_publish_order() {
+    let entry = |org: &str, secret_name: &str| CloudSmithConfig {
+        organization: Some(org.to_string()),
+        repository: Some("widget".to_string()),
+        secret_name: Some(secret_name.to_string()),
+        ..Default::default()
+    };
+    let mut ctx = TestContextBuilder::new().build();
+    ctx.config.cloudsmiths = Some(vec![entry("org-b", "B_TOKEN"), entry("org-a", "A_TOKEN")]);
+    let resolve = |ctx: &Context| {
+        resolve_rollback_token(ctx, Some(("org-a", "widget")))
+            .unwrap()
+            .map(|k| (k.key, k.publish_identity))
+    };
+    let env = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .fold(anodizer_core::MapEnvSource::new(), |e, (k, v)| {
+                e.with(*k, *v)
+            })
+    };
+
+    ctx.set_env_source(env(&[
+        ("A_TOKEN", "own"),
+        ("CLOUDSMITH_API_KEY", "api"),
+        ("B_TOKEN", "other"),
+    ]));
+    assert_eq!(resolve(&ctx), Some(("own".to_string(), true)));
+    ctx.set_env_source(env(&[("CLOUDSMITH_API_KEY", "api"), ("B_TOKEN", "other")]));
+    assert_eq!(resolve(&ctx), Some(("api".to_string(), false)));
+    ctx.set_env_source(env(&[("B_TOKEN", "other")]));
+    assert_eq!(resolve(&ctx), Some(("other".to_string(), false)));
+    ctx.set_env_source(env(&[]));
+    assert_eq!(resolve(&ctx), None);
+}
+
+/// The Cloudsmith page lists the rollback key order the resolver reads.
+#[test]
+fn the_cloudsmith_page_states_the_rollback_key_order() {
+    let text = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/cloudsmith.md");
+    let listed: Vec<String> = text
+        .lines()
+        .skip_while(|l| !l.contains("The rollback reads the API key for a package in this order"))
+        .skip(1)
+        .skip_while(|l| l.trim().is_empty())
+        .take_while(|l| !l.trim().is_empty())
+        .map(|l| {
+            l.split_once(". ")
+                .map(|(_, item)| item.to_string())
+                .unwrap_or_else(|| panic!("a numbered item: {l}"))
+        })
+        .collect();
+    let expected: Vec<String> = ROLLBACK_TOKEN_ORDER
+        .iter()
+        .map(|item| format!("{item}."))
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+/// The rollback DELETE sends a key without the whitespace around it, and a
+/// key that is only whitespace falls through to the next key in the order.
 #[test]
 fn rollback_sends_the_env_key_trimmed() {
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
-    let authorization_for = |api_key: &str| -> Option<String> {
+    let authorization_for = |own: &str, api_key: &str| -> Option<String> {
         let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "DELETE",
             path_pattern: "/packages/acme/widget/slug-1/",
@@ -479,7 +534,7 @@ fn rollback_sends_the_env_key_trimmed() {
             anodizer_core::MapEnvSource::new()
                 .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
                 .with("CLOUDSMITH_API_KEY", api_key)
-                .with("CLOUDSMITH_TOKEN", "pub"),
+                .with("CLOUDSMITH_TOKEN", own),
         );
         let target = CloudsmithTarget {
             org: "acme".to_string(),
@@ -499,34 +554,93 @@ fn rollback_sends_the_env_key_trimmed() {
             .map(str::to_string)
     };
 
-    assert_eq!(authorization_for("  key \n").as_deref(), Some("token key"));
-    assert_eq!(authorization_for(" \t\n").as_deref(), Some("token pub"));
+    assert_eq!(
+        authorization_for(" pub\n", "key").as_deref(),
+        Some("token pub")
+    );
+    assert_eq!(
+        authorization_for(" \t\n", "  key \n").as_deref(),
+        Some("token key")
+    );
 }
 
 /// A rollback run again after an earlier pass deleted the package gets 404
-/// or 410: the package is already gone, so the row converges instead of
-/// failing on every retry.
+/// or 410. Answered to the key the upload used, the package is gone; answered
+/// to another key, it is gone only when that key reads the repository; a 401
+/// or 403 on the DELETE, and a 404 the other key cannot back, fail the row.
 #[test]
-fn rollback_of_an_already_deleted_package_converges() {
+fn a_cloudsmith_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
-    for response in [
-        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-        "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n",
-    ] {
-        let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
+    let response = |status: &str| -> &'static str {
+        Box::leak(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").into_boxed_str())
+    };
+    // (case, the upload's own token set, DELETE answer, repository read, absent)
+    let answers: [(&str, bool, &str, Option<&str>, bool); 8] = [
+        ("own key, 404", true, "404 Not Found", None, true),
+        ("own key, 410", true, "410 Gone", None, true),
+        (
+            "other key, 404, repository read",
+            false,
+            "404 Not Found",
+            Some("200 OK"),
+            true,
+        ),
+        (
+            "other key, 404, repository 404",
+            false,
+            "404 Not Found",
+            None,
+            false,
+        ),
+        (
+            "other key, 404, repository 403",
+            false,
+            "404 Not Found",
+            Some("403 Forbidden"),
+            false,
+        ),
+        (
+            "other key, 404, repository 401",
+            false,
+            "404 Not Found",
+            Some("401 Unauthorized"),
+            false,
+        ),
+        ("own key, 401", true, "401 Unauthorized", None, false),
+        ("own key, 403", true, "403 Forbidden", None, false),
+    ];
+    for (case, own, delete, repo, absent) in answers {
+        let mut routes = vec![ScriptedRoute {
             method: "DELETE",
             path_pattern: "/packages/acme/widget/slug-1/",
-            response,
+            response: response(delete),
             times: None,
-        }]);
+        }];
+        if let Some(status) = repo {
+            routes.push(ScriptedRoute {
+                method: "GET",
+                path_pattern: "/packages/acme/widget/?page_size=1",
+                response: response(status),
+                times: None,
+            });
+        }
+        let (addr, requests) = spawn_scripted_responder(routes);
         let mut ctx = TestContextBuilder::new().build();
-        ctx.set_env_source(
-            anodizer_core::MapEnvSource::new()
-                .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
-                .with("CLOUDSMITH_API_KEY", "key"),
-        );
+        ctx.config.cloudsmiths = Some(vec![CloudSmithConfig {
+            organization: Some("acme".to_string()),
+            repository: Some("widget".to_string()),
+            ..Default::default()
+        }]);
+        let env = anodizer_core::MapEnvSource::new()
+            .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
+            .with("CLOUDSMITH_API_KEY", "other");
+        ctx.set_env_source(if own {
+            env.with("CLOUDSMITH_TOKEN", "own")
+        } else {
+            env
+        });
         let capture = anodizer_core::log::LogCapture::new();
         ctx.with_log_capture(capture.clone());
         let mut evidence = PublishEvidence::new("cloudsmith");
@@ -536,15 +650,28 @@ fn rollback_of_an_already_deleted_package_converges() {
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: Some("slug-1".to_string()),
         }]);
-        CloudsmithPublisher::new()
-            .rollback(&mut ctx, &evidence)
-            .unwrap_or_else(|e| panic!("{response}: an absent package converges: {e:#}"));
-        assert!(
-            capture.all_messages().iter().any(|(_, m)| m
-                == "cloudsmith rollback complete — 0 packages deleted, 1 package already absent, \
-                    0 packages left in place by design (slug unavailable), 0 failures"),
-            "{:?}",
-            capture.all_messages()
-        );
+        let result = CloudsmithPublisher::new().rollback(&mut ctx, &evidence);
+        if absent {
+            result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+        } else {
+            let err = format!("{:#}", result.expect_err(case));
+            assert!(err.contains("widget_1.0.0_amd64.deb"), "{case}: {err}");
+        }
+        let reads = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "GET")
+            .count();
+        let proves = !own && matches!(delete, "404 Not Found" | "410 Gone");
+        assert_eq!(reads > 0, proves, "{case}: {reads} reads");
+        if proves && !absent {
+            assert!(
+                capture.warn_messages().iter().any(|m| m
+                    .contains("cannot tell an absent target from one this credential cannot see")),
+                "{case}: {:?}",
+                capture.warn_messages()
+            );
+        }
     }
 }

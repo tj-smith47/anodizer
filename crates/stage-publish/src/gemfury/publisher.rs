@@ -62,6 +62,7 @@ fn encode_gemfury_targets(targets: &[GemFuryTarget]) -> anodizer_core::PublishEv
             format: t.format.clone(),
             push_token_env_var: t.push_token_env_var.clone(),
             api_token_env_var: t.api_token_env_var.clone(),
+            package_named: t.package_named,
         })
         .collect();
     anodizer_core::PublishEvidenceExtra::GemFury(anodizer_core::publish_evidence::GemFuryExtra {
@@ -150,6 +151,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
             &client,
             &t.account,
             &t.package,
+            t.package_named,
             &t.version,
             &token,
             &policy,
@@ -166,7 +168,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
             }
             Ok(false) => {
                 log.status(&format!(
-                    "gemfury package '{}/{}@{}' already absent (404/410)",
+                    "gemfury package '{}/{}@{}' already absent",
                     t.account, t.package, t.version
                 ));
                 absent += 1;
@@ -321,6 +323,7 @@ impl anodizer_core::Publisher for GemFuryPublisher {
                 format: s.format.clone(),
                 push_token_env_var: s.push_token_env_var.clone(),
                 api_token_env_var: s.api_token_env_var.clone(),
+                package_named: s.package_named,
             })
             .collect();
         let mut outcome = anodizer_core::RollbackOutcome::new("gemfury");

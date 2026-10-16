@@ -1733,6 +1733,7 @@ before_publish:
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         ctx.publish_report = Some(report);
 

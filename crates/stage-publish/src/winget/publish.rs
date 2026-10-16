@@ -784,7 +784,7 @@ impl anodizer_core::Publisher for WingetPublisher {
                              open a PR removing the manifest from {upstream}",
                             merged.join(", ")
                         ));
-                        outcome.left_by_design(label);
+                        outcome.left_by_design(format!("{label} ({})", merged.join(", ")));
                     }
                     Err(e) => {
                         log.warn(&format!(

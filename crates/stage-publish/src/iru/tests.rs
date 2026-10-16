@@ -1833,6 +1833,7 @@ fn the_lines_quoted_in_the_iru_docs_are_what_the_publisher_prints() {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         }],
         ..Default::default()
     };

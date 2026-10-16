@@ -163,6 +163,10 @@ pub struct RunSummaryResult {
     /// published some entries keeps its published status here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_skips: Vec<String>,
+    /// The summary-side copy of
+    /// [`anodizer_core::publish_report::PublisherResult::crate_name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crate_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +233,7 @@ impl RunSummary {
                         status: outcome_to_status_string(&res.outcome),
                         evidence: res.evidence.clone(),
                         entry_skips: res.entry_skips.clone(),
+                        crate_name: res.crate_name.clone(),
                     })
                     .collect()
             })
@@ -321,7 +326,7 @@ fn crate_tags(ctx: &Context) -> Vec<String> {
     }
     let mut tags: Vec<String> = ctx
         .config
-        .selected_crates(&ctx.options.selected_crates)
+        .selected_crates(anodizer_core::crate_scope::run_selection(ctx))
         .into_iter()
         .filter_map(|c| anodizer_core::release_tag::known_tag_for_crate(ctx, c))
         .collect();
@@ -352,6 +357,32 @@ impl RunSummary {
             .iter()
             .filter(|r| r.group == PublisherGroup::Submitter && status_landed(r))
             .map(|r| r.name.clone())
+            .collect()
+    }
+
+    /// Whether every row names the crate it published for: the run tagged
+    /// its crates separately and published each in a pass of its own, so a
+    /// question about one crate's tag reads that crate's rows alone.
+    pub fn rows_carry_crates(&self) -> bool {
+        !self.results.is_empty() && self.results.iter().all(|r| r.crate_name.is_some())
+    }
+
+    /// [`burned_submitter_names`](Self::burned_submitter_names) of the rows
+    /// that published for one of `crates`, each named with its crate; every
+    /// burned row when the rows do not carry their crate.
+    pub fn burned_submitter_names_for(&self, crates: &[String]) -> Vec<String> {
+        if !self.rows_carry_crates() {
+            return self.burned_submitter_names();
+        }
+        self.results
+            .iter()
+            .filter(|r| r.group == PublisherGroup::Submitter && status_landed(r))
+            .filter_map(|r| {
+                let krate = r.crate_name.as_ref()?;
+                crates
+                    .contains(krate)
+                    .then(|| format!("{} ({krate})", r.name))
+            })
             .collect()
     }
 }
@@ -567,7 +598,11 @@ pub(crate) fn mark_withdrawn_in_summary(
         });
     let mut changed = false;
     for row in withdrawn {
-        for summary_row in summary.results.iter_mut().filter(|s| s.name == row.name) {
+        for summary_row in summary
+            .results
+            .iter_mut()
+            .filter(|s| s.name == row.name && s.crate_name == row.crate_name)
+        {
             let status = outcome_to_status_string(&row.outcome);
             if summary_row.status != status {
                 summary_row.status = status;
@@ -730,8 +765,12 @@ pub fn status_table_rows(
                 1 => "  (1 entry skipped)".to_string(),
                 n => format!("  ({n} entries skipped)"),
             };
+            let name = match &r.crate_name {
+                Some(krate) => format!("{} ({krate})", r.name),
+                None => r.name.clone(),
+            };
             rows.push((
-                truncate_name(&r.name),
+                truncate_name(&name),
                 format!(
                     "{:<group_width$}  {requirement}  {}{skips}",
                     format!("{:?}", r.group),
@@ -876,6 +915,7 @@ mod tests {
                         extra: anodizer_core::PublishEvidenceExtra::Empty,
                     }),
                     entry_skips: Vec::new(),
+                    crate_name: None,
                 },
                 RunSummaryResult {
                     name: "cargo".to_string(),
@@ -884,6 +924,7 @@ mod tests {
                     status: "skipped-submitter-gated".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: None,
                 },
             ],
             determinism_allowlist: DeterminismAllowlist {
@@ -1205,6 +1246,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: vec![],
+                    crate_name: None,
                 },
                 RunSummaryResult {
                     name: "homebrew".to_string(),
@@ -1213,6 +1255,7 @@ mod tests {
                     status: "failed".to_string(),
                     evidence: None,
                     entry_skips: vec!["one".to_string(), "two".to_string()],
+                    crate_name: None,
                 },
                 RunSummaryResult {
                     name: "cargo".to_string(),
@@ -1221,6 +1264,7 @@ mod tests {
                     status: "skipped-submitter-gated".to_string(),
                     evidence: None,
                     entry_skips: vec![],
+                    crate_name: None,
                 },
             ],
             ..populated_summary()
@@ -1338,6 +1382,7 @@ mod tests {
             outcome,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
@@ -1469,6 +1514,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: vec!["entry is missing required 'target' URL".to_string()],
+                    crate_name: None,
                 },
                 RunSummaryResult {
                     name: "winget".to_string(),
@@ -1477,6 +1523,7 @@ mod tests {
                     status: "skipped-entries-skipped".to_string(),
                     evidence: None,
                     entry_skips: vec!["repository.name is not set".to_string()],
+                    crate_name: None,
                 },
             ],
             ..populated_summary()
@@ -1643,6 +1690,7 @@ mod tests {
                 outcome: PublisherOutcome::Failed("boom".to_string()),
                 evidence: None,
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
         };
         ctx.publish_report = Some(report);
@@ -2045,6 +2093,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: None,
                 },
                 RunSummaryResult {
                     name: "gh".to_string(),
@@ -2053,6 +2102,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: None,
                 },
             ],
             determinism_allowlist: DeterminismAllowlist::default(),
@@ -2099,6 +2149,7 @@ mod tests {
                 status: "succeeded".to_string(),
                 evidence: None,
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
             determinism_allowlist: DeterminismAllowlist::default(),
         };

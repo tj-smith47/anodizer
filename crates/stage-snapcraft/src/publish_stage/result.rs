@@ -45,6 +45,7 @@ pub(crate) fn record_snapcraft_result(
     outcome: PublisherOutcome,
     required: bool,
 ) {
+    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }
@@ -59,6 +60,7 @@ pub(crate) fn record_snapcraft_result(
         outcome,
         evidence,
         entry_skips: Vec::new(),
+        crate_name,
     });
 }
 

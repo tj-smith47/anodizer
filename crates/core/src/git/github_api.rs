@@ -57,10 +57,87 @@ pub fn gh_api_get_with_binary_with_env(
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let raw = format!("gh api GET {} failed: {}", endpoint, stderr_raw.trim());
-        bail!("{}", redact_gh_stderr_with_env(&raw, token, env));
+        return Err(gh_failure(
+            redact_gh_stderr_with_env(&raw, token, env),
+            &stderr_raw,
+        ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str(&stdout).context("failed to parse gh api response")
+}
+
+/// An HTTP status GitHub answered a request with.
+///
+/// A client attaches it to the error of a failed request, so a caller reads
+/// the status with [`github_http_status`] instead of matching a number in
+/// the error text, where a URL, a repository name or a cause could carry it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubHttpStatus {
+    /// The HTTP status code.
+    pub status: u16,
+    /// The message the error prints.
+    pub message: String,
+}
+
+impl std::fmt::Display for GitHubHttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for GitHubHttpStatus {}
+
+/// The HTTP status a [`GitHubHttpStatus`] anywhere in `err`'s chain carries.
+pub fn github_http_status(err: &anyhow::Error) -> Option<u16> {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<GitHubHttpStatus>())
+        .map(|s| s.status)
+}
+
+/// The status gh names on its own last stderr line (`gh: Not Found (HTTP 404)`).
+pub fn gh_stderr_status(stderr: &str) -> Option<u16> {
+    let last = stderr.lines().rev().find(|l| !l.trim().is_empty())?;
+    let rest = &last[last.rfind("(HTTP ")? + "(HTTP ".len()..];
+    let code = rest.get(..3)?;
+    if rest[3..].starts_with(')') && code.bytes().all(|b| b.is_ascii_digit()) {
+        code.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// The error for a gh call that ran and failed: the status gh named, when
+/// it named one, travels as a [`GitHubHttpStatus`].
+fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
+    match gh_stderr_status(stderr) {
+        Some(status) => anyhow::Error::new(GitHubHttpStatus { status, message }),
+        None => anyhow::anyhow!("{message}"),
+    }
+}
+
+/// The releases of `owner/repo` the credential gh holds can read (the first
+/// page), as `(id, tag)` pairs. A listing that answers proves the
+/// credential sees the repository's releases, drafts included when it has
+/// push access, so a 404 on one of them is read as absent only beside it.
+pub fn gh_list_releases_with_binary(
+    gh_binary: &Path,
+    owner: &str,
+    repo: &str,
+) -> Result<Vec<(u64, String)>> {
+    let endpoint = format!("/repos/{owner}/{repo}/releases?per_page=100");
+    let listed = gh_api_get_with_binary(gh_binary, &endpoint, None)?;
+    let Some(items) = listed.as_array() else {
+        bail!("gh api GET {endpoint} did not answer a list");
+    };
+    Ok(items
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.get("id")?.as_u64()?,
+                r.get("tag_name")?.as_str()?.to_string(),
+            ))
+        })
+        .collect())
 }
 
 /// DELETE a GitHub API endpoint via `gh_binary`.
@@ -87,7 +164,7 @@ pub fn gh_api_delete_with_binary(
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let raw = format!("gh api DELETE {} failed: {}", endpoint, stderr_raw.trim());
-        bail!("{}", redact_gh_stderr(&raw, token));
+        return Err(gh_failure(redact_gh_stderr(&raw, token), &stderr_raw));
     }
     Ok(())
 }
@@ -334,7 +411,7 @@ pub fn gh_api_get_paginated_with_binary(
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let raw = format!("gh api GET {} failed: {}", endpoint, stderr_raw.trim());
-        bail!("{}", redact_gh_stderr(&raw, token));
+        return Err(gh_failure(redact_gh_stderr(&raw, token), &stderr_raw));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -911,5 +988,63 @@ mod tests {
             result.is_ok(),
             "gh-missing dry-run + sign must preview the local fallback: {result:?}"
         );
+    }
+
+    #[test]
+    fn a_failed_gh_call_carries_the_status_gh_named_and_nothing_else() {
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        let gh = dir.tool_path("gh");
+        for (stderr, status) in [
+            ("gh: Not Found (HTTP 404)\n", Some(404)),
+            ("gh: Gone (HTTP 410)\n", Some(410)),
+            ("gh: Forbidden (HTTP 403)\n", Some(403)),
+            (
+                "could not resolve host api.github.com (HTTP 404 mirror)\n",
+                None,
+            ),
+            ("error connecting to api.github.com\n", None),
+        ] {
+            dir.tool("gh").stderr(stderr).exit(1).install();
+            let get =
+                gh_api_get_with_binary(&gh, "/repos/acme/widget-404/releases", None).unwrap_err();
+            assert_eq!(github_http_status(&get), status, "GET, stderr {stderr:?}");
+            let delete = gh_api_delete_with_binary(&gh, "/repos/acme/widget-404/releases/1", None)
+                .unwrap_err();
+            assert_eq!(
+                github_http_status(&delete),
+                status,
+                "DELETE, stderr {stderr:?}"
+            );
+            let page =
+                gh_api_get_paginated_with_binary(&gh, "/repos/acme/widget-404/releases", None)
+                    .unwrap_err();
+            assert_eq!(
+                github_http_status(&page),
+                status,
+                "paginated, stderr {stderr:?}"
+            );
+        }
+        assert_eq!(gh_stderr_status("gh: Not Found (HTTP 404)"), Some(404));
+        assert_eq!(gh_stderr_status("(HTTP 404)\nnetwork down"), None);
+        assert_eq!(gh_stderr_status("gh: x (HTTP 4040)"), None);
+    }
+
+    #[test]
+    fn the_release_listing_reads_each_release_id_and_tag() {
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        dir.tool("gh")
+            .stdout(r#"[{"id":7,"tag_name":"v1.0.0"},{"id":8,"tag_name":"v1.1.0"}]"#)
+            .install();
+        let listed = gh_list_releases_with_binary(&dir.tool_path("gh"), "acme", "widget").unwrap();
+        assert_eq!(
+            listed,
+            vec![(7, "v1.0.0".to_string()), (8, "v1.1.0".to_string())]
+        );
+        dir.tool("gh")
+            .stderr("gh: Not Found (HTTP 404)\n")
+            .exit(1)
+            .install();
+        let err = gh_list_releases_with_binary(&dir.tool_path("gh"), "acme", "widget").unwrap_err();
+        assert_eq!(github_http_status(&err), Some(404));
     }
 }

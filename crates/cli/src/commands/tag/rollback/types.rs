@@ -98,6 +98,9 @@ pub struct RollbackOpts {
     /// closed) — or, when no summary exists, when the tag's GitHub
     /// release is published (non-draft).
     pub force: bool,
+    /// `--all-tags`: also roll back every other tag the release run of the
+    /// tags at the target cut, and unwind that whole run.
+    pub all_tags: bool,
     pub scope: Scope,
     pub mode: Mode,
     /// Branch to push the revert commit to. `None` triggers

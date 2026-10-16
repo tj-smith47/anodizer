@@ -808,6 +808,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
 
         assert_eq!(
@@ -1105,6 +1106,7 @@ mod tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence,
                 entry_skips: Vec::new(),
+                crate_name: None,
             }
         }
 
@@ -1620,6 +1622,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
 
         let (addr, calls) = spawn_oneshot_http_responder(vec![

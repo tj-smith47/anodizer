@@ -11,7 +11,7 @@ Anodizer can upload deb, rpm, and apk packages to [Cloudsmith](https://cloudsmit
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token; `CLOUDSMITH_API_KEY` overrides it) |
+| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent when answered to the uploading entry's token, or when another key also reads the repository); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`; see [Authentication](#authentication)) |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
@@ -88,6 +88,20 @@ warning so a typo'd glob is never a silent empty upload.
 | Variable | Description |
 |----------|-------------|
 | `CLOUDSMITH_TOKEN` | Cloudsmith API key (or custom name via `secret_name`) |
+| `CLOUDSMITH_API_KEY` | Optional rollback key, read when the uploading entry's own token is not set |
+
+The rollback reads the API key for a package in this order:
+
+1. the publish token of the entry that uploaded the package (its `secret_name` variable, default `CLOUDSMITH_TOKEN`).
+2. `CLOUDSMITH_API_KEY`.
+3. the publish token of the first other active entry whose variable is set.
+
+Cloudsmith answers 404 as well to a key that cannot see the package. A 404
+or 410 answered to the uploading entry's own token counts as already absent;
+one answered to any other key counts as absent only when the same key reads
+the repository (`GET /packages/<org>/<repo>/`). Otherwise the row is
+`rollback-failed` (`cannot tell an absent target from one this credential
+cannot see`) and the tags are kept.
 
 ## Time limits
 

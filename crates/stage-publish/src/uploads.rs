@@ -652,25 +652,6 @@ impl anodizer_core::Publisher for UploadsPublisher {
         for p in &evidence.artifact_paths {
             let url = p.display().to_string();
             let recorded = structured.iter().find(|t| t.url == url);
-            let basic_auth = match recorded.map(|t| (t.entry.as_str(), t.auth_used)) {
-                Some((_, Some(false))) => None,
-                Some((entry, _)) => resolve_rollback_credentials(ctx, entry)
-                    .filter(|(u, pw)| !u.is_empty() && !pw.is_empty()),
-                None => None,
-            };
-            if basic_auth.is_none()
-                && let Some(t) = recorded.filter(|t| t.auth_used == Some(true))
-            {
-                let shown = t.shown_url();
-                log.warn(&format!(
-                    "uploads rollback could not delete {shown}: the upload authenticated and no \
-                     credential for entry '{}' resolves (UPLOAD_<NAME>_USERNAME / \
-                     UPLOAD_<NAME>_SECRET or the entry's username/password)",
-                    t.entry
-                ));
-                outcome.left_in_place(shown);
-                continue;
-            }
             let rendered = match crate::artifactory::recorded_url(
                 &structured,
                 &url,
@@ -686,38 +667,40 @@ impl anodizer_core::Publisher for UploadsPublisher {
                     continue;
                 }
             };
-            let shown = rendered.display();
-            log.verbose(&format!("DELETE {}", shown));
-            let mut req = client.delete(rendered.as_str());
-            if let Some((ref u, ref pw)) = basic_auth {
-                req = req.basic_auth(u, Some(pw));
-            }
-            match req.send() {
-                Ok(resp) => {
-                    let status = resp.status();
-                    match crate::artifactory::classify_delete_status(status) {
-                        crate::artifactory::DeleteOutcome::Deleted => deleted += 1,
-                        crate::artifactory::DeleteOutcome::AlreadyAbsent => {
-                            already_absent += 1;
-                            log.status(&format!(
-                                "DELETE {} returned HTTP {} (already absent)",
-                                shown, status
-                            ));
-                        }
-                        crate::artifactory::DeleteOutcome::Failed(_) => {
-                            log.warn(&format!(
-                                "DELETE {} returned HTTP {} (manual cleanup may be required)",
-                                shown, status
-                            ));
-                            outcome.left_in_place(shown);
-                        }
-                    }
-                }
-                Err(e) => {
+            let job = match crate::artifactory::plan_delete(
+                rendered,
+                recorded,
+                |entry| resolve_rollback_credentials(ctx, entry),
+                None,
+            ) {
+                crate::artifactory::PlannedDelete::Send(job) => job,
+                crate::artifactory::PlannedDelete::NoCredential => {
+                    let shown = recorded.map_or_else(
+                        || anodizer_core::http::RenderedUrl::display_recorded(&url, true),
+                        anodizer_core::publish_evidence::ArtifactoryTargetSnapshot::shown_url,
+                    );
                     log.warn(&format!(
-                        "DELETE {} transport error: {:#} (manual cleanup may be required)",
-                        shown,
-                        anodizer_core::http::redacted(e)
+                        "uploads rollback could not delete {shown}: the upload authenticated and no \
+                         credential for entry '{}' resolves (UPLOAD_<NAME>_USERNAME / \
+                         UPLOAD_<NAME>_SECRET or the entry's username/password)",
+                        recorded.map_or("", |t| t.entry.as_str())
+                    ));
+                    outcome.left_in_place(shown);
+                    continue;
+                }
+            };
+            let shown = job.url.display();
+            log.verbose(&format!("DELETE {}", shown));
+            let (result, said) = crate::artifactory::delete_one(&client, &job);
+            match result {
+                crate::artifactory::DeleteOutcome::Deleted => deleted += 1,
+                crate::artifactory::DeleteOutcome::AlreadyAbsent => {
+                    already_absent += 1;
+                    log.status(&format!("DELETE {shown} {said} (already absent)"));
+                }
+                crate::artifactory::DeleteOutcome::Failed(why) => {
+                    log.warn(&format!(
+                        "DELETE {shown} {why} (manual cleanup may be required)"
                     ));
                     outcome.left_in_place(shown);
                 }
@@ -854,7 +837,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
 
     /// The scope is missing when some recorded upload sent a credential and
     /// its entry resolves none now. A record written before the uploads
-    /// recorded that is deleted with whatever resolves, and requires none.
+    /// recorded that is deleted with whatever resolves and requires none,
+    /// and a 404 to its DELETE counts as already absent only when a GET of
+    /// the file's directory with the same credential succeeds.
     fn missing_rollback_scope_for(
         &self,
         ctx: &Context,
@@ -863,18 +848,11 @@ impl anodizer_core::Publisher for UploadsPublisher {
         if self.retain_on_rollback() {
             return None;
         }
-        let every_authenticated_entry_resolves =
-            crate::artifactory::decode_artifactory_targets(&evidence.extra)
-                .iter()
-                .filter(|t| t.auth_used == Some(true))
-                .all(|t| {
-                    resolve_rollback_credentials(ctx, &t.entry)
-                        .is_some_and(|(u, pw)| !u.is_empty() && !pw.is_empty())
-                });
-        if every_authenticated_entry_resolves {
-            return None;
-        }
-        Self::ROLLBACK_SCOPE
+        crate::artifactory::an_authenticated_upload_lacks_its_credential(evidence, |entry| {
+            resolve_rollback_credentials(ctx, entry)
+        })
+        .then_some(Self::ROLLBACK_SCOPE)
+        .flatten()
     }
 }
 
@@ -2515,13 +2493,24 @@ mod live_http_tests {
             std::path::PathBuf::from(&url_b),
             std::path::PathBuf::from(&url_c),
         ];
-        // Only url_a maps to a config entry, so only its DELETE is authenticated.
-        evidence.extra = crate::artifactory::encode_artifactory_targets(&[ArtifactoryTarget {
-            entry: "jarvispro".to_string(),
-            url: url_a.clone(),
-            url_carries_secret: false,
-            auth_used: None,
-        }]);
+        // url_a's record does not say whether the upload authenticated, so it
+        // is deleted with the entry's credential; url_b was uploaded
+        // anonymously, so its anonymous DELETE's 404 means it is gone; url_c
+        // has no structured target.
+        evidence.extra = crate::artifactory::encode_artifactory_targets(&[
+            ArtifactoryTarget {
+                entry: "jarvispro".to_string(),
+                url: url_a.clone(),
+                url_carries_secret: false,
+                auth_used: None,
+            },
+            ArtifactoryTarget {
+                entry: "jarvispro".to_string(),
+                url: url_b.clone(),
+                url_carries_secret: false,
+                auth_used: Some(false),
+            },
+        ]);
 
         let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)

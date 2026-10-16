@@ -20,7 +20,8 @@ pub struct ArtifactoryTargetSnapshot {
     /// Whether the upload sent credentials. The rollback's DELETE sends
     /// them, and needs them, only when the upload did. `None` on a record
     /// written before the field existed: the DELETE then sends whatever
-    /// credential resolves and requires none.
+    /// credential resolves, and a 404 to it counts as already absent only
+    /// when a GET of the file's directory with that credential succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_used: Option<bool>,
 }

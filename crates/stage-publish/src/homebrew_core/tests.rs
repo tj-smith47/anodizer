@@ -1904,21 +1904,38 @@ fn rollback_writes_back_the_formula_a_direct_commit_replaced() {
     );
 }
 
-/// A file already back at its earlier blob, or gone, is already undone: a
-/// retried rollback converges and commits nothing.
+fn contents_route(status: &'static str) -> ScriptedRoute {
+    ScriptedRoute {
+        method: "GET",
+        path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb?ref=main",
+        response: leak_resp(status, "{}"),
+        times: None,
+    }
+}
+
+fn repo_route(status: &'static str) -> ScriptedRoute {
+    ScriptedRoute {
+        method: "GET",
+        path_pattern: "/repos/myorg/tap",
+        response: leak_resp(
+            status,
+            r#"{"default_branch":"main","permissions":{"push":true}}"#,
+        ),
+        times: None,
+    }
+}
+
+/// A file already back at its earlier blob, or gone while the same token
+/// reads the repository, is already undone: a retried rollback converges and
+/// commits nothing.
 #[test]
 fn rollback_of_an_already_reverted_direct_commit_converges() {
-    for route in [
-        file_at("prev111"),
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb?ref=main",
-            response: leak_resp("404 Not Found", "{}"),
-            times: None,
-        },
+    for routes in [
+        vec![file_at("prev111")],
+        vec![contents_route("404 Not Found"), repo_route("200 OK")],
     ] {
         let (cap, reqs) = run_hbc_rollback(
-            vec![route],
+            routes,
             vec![direct_target()],
             Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
             Expect::Converged,
@@ -1931,6 +1948,47 @@ fn rollback_of_an_already_reverted_direct_commit_converges() {
             "{:?}",
             cap.all_messages()
         );
+    }
+}
+
+/// A 404 on the formula is read as undone only when the same token reads the
+/// repository; a 404, 401 or 403 on the repository read leaves the commit in
+/// place as a failure, and a 401 or 403 on the formula read is a failure
+/// without any repository read.
+#[test]
+fn a_direct_commit_404_the_token_cannot_back_with_a_repository_read_stays_failed() {
+    for (contents, repo, reads_repo) in [
+        ("404 Not Found", Some("404 Not Found"), true),
+        ("404 Not Found", Some("401 Unauthorized"), true),
+        ("404 Not Found", Some("403 Forbidden"), true),
+        ("401 Unauthorized", None, false),
+        ("403 Forbidden", None, false),
+    ] {
+        let mut routes = vec![contents_route(contents)];
+        routes.extend(repo.map(repo_route));
+        let (cap, reqs) = run_hbc_rollback(
+            routes,
+            vec![direct_target()],
+            Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+            Expect::Left("my-tool"),
+        );
+        let case = format!("contents {contents}, repository {repo:?}");
+        assert!(!reqs.iter().any(|r| r.method == "PUT"), "{case}: {reqs:?}");
+        assert_eq!(
+            reqs.iter().any(|r| r.path == "/repos/myorg/tap"),
+            reads_repo,
+            "{case}: {reqs:?}"
+        );
+        if reads_repo {
+            assert!(
+                cap.warn_messages().iter().any(|m| m.contains(
+                    "answered HTTP 404; cannot tell an absent target from one this credential \
+                     cannot see: reading myorg/tap failed"
+                )),
+                "{case}: {:?}",
+                cap.warn_messages()
+            );
+        }
     }
 }
 
@@ -2098,7 +2156,7 @@ fn rollback_of_a_merged_pr_is_left_by_design() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        Expect::ByDesign("my-tool"),
+        Expect::ByDesign("my-tool (https://github.com/Homebrew/homebrew-core/pull/42)"),
     );
     assert!(
         cap.warn_messages().iter().any(|m| m

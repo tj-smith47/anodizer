@@ -210,6 +210,13 @@ pub struct PublisherResult {
     /// (and absent from the JSON) for a run that skipped no entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entry_skips: Vec<String>,
+    /// The crate this row published for, in a run whose crates tag
+    /// separately and that released more than one crate: each publisher runs
+    /// once per crate there, so `tag rollback` of one crate's tag unwinds
+    /// only that crate's rows. `None` for every other run, and for a record
+    /// written before rows carried their crate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crate_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +491,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         };
         let json = serde_json::to_string(&result).expect("serialize");
         assert_eq!(
@@ -525,6 +533,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "required-pub".to_string(),
@@ -533,6 +542,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert_eq!(r.required_failures(), 1);
     }
@@ -550,6 +560,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "required-pub".to_string(),
@@ -558,6 +569,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "required-rollback-failed".to_string(),
@@ -566,6 +578,7 @@ mod tests {
             outcome: PublisherOutcome::RollbackFailed("cleanup".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert_eq!(
             r.required_failure_names(),
@@ -588,6 +601,7 @@ mod tests {
             outcome: PublisherOutcome::RollbackFailed("manual cleanup needed".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert_eq!(r.required_failures(), 1);
     }
@@ -648,6 +662,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "optional-mgr".to_string(),
@@ -656,6 +671,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert!(r.any_failed(PublisherGroup::Manager, true));
 
@@ -667,6 +683,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert!(!r.any_failed(PublisherGroup::Manager, true));
         assert!(r.any_failed(PublisherGroup::Manager, false));
@@ -680,6 +697,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
@@ -733,6 +751,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert!(!r.submitter_gate_closed());
     }
@@ -763,6 +782,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert!(!r.verify_gate_blocked);
         assert!(r.one_way_door_gate_closed());
@@ -786,6 +806,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::VerifyGateBlocked),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "chocolatey".to_string(),
@@ -794,6 +815,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::VerifyGateBlocked),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         r.results.push(PublisherResult {
             name: "npm".to_string(),
@@ -802,6 +824,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::Deselected),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         assert_eq!(r.required_gate_blocked_names(), vec!["cargo"]);
     }

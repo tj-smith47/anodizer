@@ -403,7 +403,13 @@ fn process_nfpm_format(
             .with_context(|| format!("create nfpm output dir: {}", output_dir.display()))?;
     }
 
-    let mut pkg_metadata = HashMap::from([("format".to_string(), format.to_string())]);
+    // The name written into the package's control data is the name a
+    // repository such as Gemfury lists it under, which the file name need not
+    // carry, so a publisher that addresses the package reads it from here.
+    let mut pkg_metadata = HashMap::from([
+        ("format".to_string(), format.to_string()),
+        ("package_name".to_string(), pkg_name.to_string()),
+    ]);
     // The generic extension parser reads `.pkg.tar.zst` as `.tar.zst`, so the
     // extension the file was named with is recorded for `{{ ArtifactExt }}`.
     if !ext.is_empty() {

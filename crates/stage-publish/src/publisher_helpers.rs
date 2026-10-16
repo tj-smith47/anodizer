@@ -1864,9 +1864,9 @@ mod tests {
         Some(&rest[..end])
     }
 
-    /// The text of each brace block that opens right after a match of
-    /// `opener`, braces included.
-    fn blocks_after<'a>(text: &'a str, opener: &regex::Regex) -> Vec<&'a str> {
+    /// Each match of `opener` with the text of the brace block that opens
+    /// right after it, braces included.
+    fn blocks_after<'a>(text: &'a str, opener: &regex::Regex) -> Vec<(&'a str, &'a str)> {
         let mut blocks = Vec::new();
         for m in opener.find_iter(text) {
             let start = m.end() - 1;
@@ -1877,7 +1877,7 @@ mod tests {
                     '}' => {
                         depth -= 1;
                         if depth == 0 {
-                            blocks.push(&text[start..=start + i]);
+                            blocks.push((m.as_str(), &text[start..=start + i]));
                             break;
                         }
                     }
@@ -1888,123 +1888,265 @@ mod tests {
         blocks
     }
 
-    /// The rollback paths of one source that lose a target they left in
-    /// place. A rollback path is a `fn rollback(` body, or any body that
-    /// builds a `RollbackOutcome`, with every function of the same source it
-    /// calls (one level). It is reported when:
+    /// The crate a source path belongs to: the text before `/src/`, or the
+    /// whole path for a source outside a crate.
+    fn crate_of(path: &str) -> &str {
+        path.split_once("/src/").map_or(path, |(c, _)| c)
+    }
+
+    /// The function bodies a rollback body reaches, itself first, each with
+    /// the index of its source. A call `name(`, `self.name(`, `Self::name(`
+    /// or `path::name(` is followed into a function of that name in the
+    /// same source; when the source has none, into the one function of that
+    /// name in the same crate, then in the workspace; when several carry the
+    /// name, into those whose path holds a segment the call is qualified
+    /// with (`super::rollback::parallel_delete(` reaches
+    /// `artifactory/rollback.rs`). Calls are followed at any depth.
+    fn rollback_path<'a>(
+        sources: &'a [(&'a str, &'a [String])],
+        index: &std::collections::HashMap<&'a str, Vec<(usize, usize)>>,
+        root: (usize, usize),
+    ) -> Vec<(usize, &'a str)> {
+        use anodizer_core::test_helpers::test_sources::cached_regex;
+        let call = cached_regex(r"(?:^|[^\w.]|self\.)((?:\w+::)*)(\w+)\s*\(");
+        let mut seen = std::collections::HashSet::from([root]);
+        let mut queue = vec![root];
+        let mut path = Vec::new();
+        while let Some((s, b)) = queue.pop() {
+            let (shown, bodies) = sources[s];
+            let body = bodies[b].as_str();
+            path.push((s, body));
+            let inner = body.split_once('{').map_or("", |(_, rest)| rest);
+            for c in call.captures_iter(inner) {
+                let name = &c[2];
+                let Some(all) = index.get(name) else {
+                    continue;
+                };
+                let qualifiers: Vec<&str> = c[1]
+                    .split("::")
+                    .filter(|q| !q.is_empty() && !matches!(*q, "crate" | "super" | "self" | "Self"))
+                    .collect();
+                let same_file: Vec<_> = all.iter().filter(|(fs, _)| *fs == s).collect();
+                let same_crate: Vec<_> = all
+                    .iter()
+                    .filter(|(fs, _)| crate_of(sources[*fs].0) == crate_of(shown))
+                    .collect();
+                let qualified = |set: &[&(usize, usize)]| -> Vec<(usize, usize)> {
+                    set.iter()
+                        .filter(|(fs, _)| {
+                            qualifiers.iter().any(|q| {
+                                sources[*fs].0.contains(&format!("/{q}/"))
+                                    || sources[*fs].0.contains(&format!("/{q}.rs"))
+                            })
+                        })
+                        .map(|t| **t)
+                        .collect()
+                };
+                let reached: Vec<(usize, usize)> = if !same_file.is_empty() && qualifiers.is_empty()
+                {
+                    same_file.into_iter().copied().collect()
+                } else if same_crate.len() == 1 {
+                    vec![*same_crate[0]]
+                } else if same_crate.len() > 1 {
+                    qualified(&same_crate)
+                } else if all.len() == 1 {
+                    vec![all[0]]
+                } else {
+                    qualified(&all.iter().collect::<Vec<_>>())
+                };
+                for r in reached {
+                    if seen.insert(r) {
+                        queue.push(r);
+                    }
+                }
+            }
+        }
+        path
+    }
+
+    /// The rollback paths that lose a target they left in place. A rollback
+    /// path is a `fn rollback(` body, or any body that builds a
+    /// `RollbackOutcome`, with every production function it reaches
+    /// ([`rollback_path`]), in any source of the workspace. Each finding
+    /// names the source and the function the shape sits in, and the
+    /// rollback body it was reached from. A path is reported when:
     ///
     /// - it counts failures without turning the count into an error
     ///   (`RollbackOutcome`, or `if failed > 0 { bail!(…) }`);
     /// - a body that builds a `RollbackOutcome` does not return its
-    ///   `.into_result()`, or drops it (`drop(outcome); Ok(())` hands back
-    ///   success);
+    ///   `.into_result()`: it drops it (`drop(outcome)`, `let _ = outcome`,
+    ///   `let _result = outcome.into_result()`, a bare
+    ///   `outcome.into_result();`) or never calls it;
     /// - an `Err(…)` arm returns `Ok(())`;
-    /// - an `Err(…)` arm, a `Failed(…)` arm or an `if !….is_success()`
-    ///   branch warns, or moves to the next target, without recording the
-    ///   target (`left_in_place`, `left_by_design`, a `left`, failure,
-    ///   unresolved or unrecorded list or count, a `Failed(…)` value) or
-    ///   returning an error or the targets left.
+    /// - a failure branch (an `Err(…)` or `Failed(…)` arm, an
+    ///   `if let Err(…) =` or `if ….is_err()` block, an
+    ///   `if !….is_success()` or `if !….success()` block, an `else` block, a `let … else`) warns,
+    ///   or moves to the next target, without recording the target
+    ///   (`left_in_place`, a `left`, failure, unresolved or unrecorded list
+    ///   or count, a `Failed(…)` value) or returning an error, the targets
+    ///   left or `true` for a failure its caller counts;
+    /// - an error branch (every failure branch but `else`) records its
+    ///   target with `left_by_design` alone: a target a request failed on is
+    ///   one a later run can remove;
+    /// - an error is turned into a warning by `.map_err(|e| log.warn(…))`;
     /// - a `fn rollback(` warns inside a loop over its targets and builds no
     ///   `RollbackOutcome`, so a target it cannot undo reads as rolled back.
-    fn rollback_paths_that_lose_a_target(shown: &str, bodies: &[String]) -> Vec<String> {
+    fn rollback_paths_that_lose_a_target(sources: &[(&str, &[String])]) -> Vec<String> {
         use anodizer_core::test_helpers::test_sources::cached_regex;
         let counter =
             cached_regex(r"\b\w*fail\w*\s*\+=|let\s+mut\s+\w*fail\w*\s*(?::\s*usize\s*)?=\s*0\b");
         let count_to_error = cached_regex(r"if\s+\w*fail\w*\s*>\s*0\s*\{\s*(?:anyhow::)?bail!");
         let err_arm = cached_regex(r"Err\([^)]*\)\s*=>\s*\{");
         let failure_branch = cached_regex(
-            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.is_success\(\)\s*\{",
+            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+Err\([^)]*\)\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{|\belse\s*\{",
+        );
+        let error_branch = cached_regex(
+            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+Err\([^)]*\)\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{",
         );
         let bare_warn_arm =
             cached_regex(r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*log\.warn\(");
         let records = cached_regex(
-            r"\bleft\w*(?:\s*\.push)?\(|\w*fail\w*\s*\+=|\w*(?:fail|unresolved|unrecorded)\w*\s*\.push\(|\.\d+\s*\.push\(|\.\d+\s*\+=|return\s+Err\(|return\s+[a-z_]\w*|bail!|\bErr\(|\bFailed\(",
+            r"\bleft_in_place\(|\bleft(?:_\w+)?(?:\s*\.push)?\(|\w*fail\w*\s*\+=|\w*(?:fail|unresolved|unrecorded)\w*\s*\.push\(|\.\d+\s*\.push\(|\.\d+\s*\+=|return\s+Err\(|return\s+[a-z_]\w*|bail!|\bErr\(|\bFailed\(|(?m)^\s*true\s*$",
         );
-        let outcome_dropped = cached_regex(r"drop\(\s*\w*outcome\b|let\s+_\s*=\s*\w*outcome\b");
+        let by_design_only = |block: &str| {
+            block.contains("left_by_design(")
+                && !block.contains("left_in_place(")
+                && !block.contains("return Err(")
+                && !block.contains("bail!")
+        };
+        let warning_for_error = cached_regex(r"map_err\(\s*\|[^|]*\|\s*\{?\s*log\.warn\(");
+        let outcome_dropped = cached_regex(
+            r"drop\(\s*\w*outcome\b|let\s+_\w*\s*=\s*\w*outcome\b|(?m)^\s*\w*outcome\s*\.into_result\(\)\s*;",
+        );
         let for_loop = cached_regex(r"\bfor\s+[^{;]*\{");
         let builds_outcome = |b: &str| b.contains("RollbackOutcome::new(");
+        let mut index: std::collections::HashMap<&str, Vec<(usize, usize)>> =
+            std::collections::HashMap::new();
+        for (s, (_, bodies)) in sources.iter().enumerate() {
+            for (b, body) in bodies.iter().enumerate() {
+                if let Some(name) = declared_fn_name(body)
+                    && name != "rollback"
+                {
+                    index.entry(name).or_default().push((s, b));
+                }
+            }
+        }
         let mut findings = Vec::new();
-        for body in bodies {
-            let Some((header, _)) = body.split_once('{') else {
-                continue;
-            };
-            if header.contains(';') {
-                continue;
-            }
-            let is_rollback = header.trim_start().starts_with("fn rollback(");
-            if !is_rollback && !builds_outcome(body) {
-                continue;
-            }
-            let mut path = vec![body.as_str()];
-            for other in bodies {
-                let Some(name) = declared_fn_name(other) else {
+        for (s, (root_shown, bodies)) in sources.iter().enumerate() {
+            for (b, body) in bodies.iter().enumerate() {
+                let Some((header, _)) = body.split_once('{') else {
                     continue;
                 };
-                if name != "rollback"
-                    && !std::ptr::eq(other.as_str(), body.as_str())
-                    && cached_regex(format!(r"(?:^|[^\w.]|self\.){name}\s*\(")).is_match(body)
-                {
-                    path.push(other.as_str());
-                }
-            }
-            let joined = path.join("\n");
-            if counter.is_match(&joined)
-                && !joined.contains("RollbackOutcome")
-                && !count_to_error.is_match(&joined)
-            {
-                findings.push(format!(
-                    "{shown}: counts rollback failures without returning them as an error"
-                ));
-            }
-            if builds_outcome(body)
-                && (!body.contains(".into_result()") || outcome_dropped.is_match(body))
-            {
-                findings.push(format!(
-                    "{shown}: `{}` builds a RollbackOutcome and does not return its `.into_result()`",
-                    declared_fn_name(body).unwrap_or("?")
-                ));
-            }
-            for block in blocks_after(&joined, err_arm) {
-                if block.contains("return Ok(())") {
-                    findings.push(format!(
-                        "{shown}: an `Err` arm returns `Ok(())`: {}",
-                        block.lines().next().unwrap_or_default().trim()
-                    ));
-                }
-            }
-            for block in blocks_after(&joined, failure_branch) {
-                if block.contains("return Ok(())") {
+                if header.contains(';') {
                     continue;
                 }
-                if (block.contains("continue;") || block.contains("log.warn("))
-                    && !records.is_match(block)
+                let is_rollback = header.trim_start().starts_with("fn rollback(");
+                if !is_rollback && !builds_outcome(body) {
+                    continue;
+                }
+                let root_name = declared_fn_name(body).unwrap_or("?");
+                let path = rollback_path(sources, &index, (s, b));
+                let joined = path.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n");
+                let at = |ps: usize, text: &str| {
+                    let name = declared_fn_name(text).unwrap_or("?");
+                    if ps == s && name == root_name {
+                        format!("{}: `{name}`", sources[ps].0)
+                    } else {
+                        format!(
+                            "{}: `{name}` (reached from `{root_name}` in {root_shown})",
+                            sources[ps].0
+                        )
+                    }
+                };
+                if counter.is_match(&joined)
+                    && !joined.contains("RollbackOutcome")
+                    && !count_to_error.is_match(&joined)
                 {
                     findings.push(format!(
-                        "{shown}: a failure branch moves on without recording the target: {}",
-                        block
-                            .lines()
-                            .find(|l| l.contains("warn") || l.contains("continue"))
-                            .unwrap_or_default()
-                            .trim()
+                        "{}: counts rollback failures without returning them as an error",
+                        at(s, body)
                     ));
                 }
-            }
-            if is_rollback
-                && !joined.contains("RollbackOutcome")
-                && blocks_after(&joined, for_loop)
-                    .iter()
-                    .any(|b| b.contains("log.warn("))
-            {
-                findings.push(format!(
-                    "{shown}: warns per target without recording it in a RollbackOutcome \
-                     (`left_by_design` for a target no rollback can undo)"
-                ));
-            }
-            for m in bare_warn_arm.find_iter(&joined) {
-                findings.push(format!(
-                    "{shown}: a failure arm only warns: {}",
-                    m.as_str().trim()
-                ));
+                for &(ps, text) in &path {
+                    let here = at(ps, text);
+                    if builds_outcome(text)
+                        && (!text.contains(".into_result()") || outcome_dropped.is_match(text))
+                    {
+                        findings.push(format!(
+                            "{here}: builds a RollbackOutcome and does not return its `.into_result()`"
+                        ));
+                    }
+                    for (_, block) in blocks_after(text, err_arm) {
+                        if block.contains("return Ok(())") {
+                            findings.push(format!(
+                                "{here}: an `Err` arm returns `Ok(())`: {}",
+                                block.lines().next().unwrap_or_default().trim()
+                            ));
+                        }
+                    }
+                    for (opener, block) in blocks_after(text, failure_branch) {
+                        if block.contains("return Ok(())") {
+                            continue;
+                        }
+                        let moves_on = block.contains("continue;") || block.contains("log.warn(");
+                        let line = || {
+                            block
+                                .lines()
+                                .find(|l| {
+                                    l.contains("warn")
+                                        || l.contains("continue")
+                                        || l.contains("left_by_design")
+                                })
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string()
+                        };
+                        if moves_on && !by_design_only(block) && !records.is_match(block) {
+                            findings.push(format!(
+                                "{here}: a failure branch (`{}`) moves on without recording the target: {}",
+                                opener.split_whitespace().collect::<Vec<_>>().join(" "),
+                                line()
+                            ));
+                        }
+                    }
+                    for (opener, block) in blocks_after(text, error_branch) {
+                        if by_design_only(block) {
+                            findings.push(format!(
+                                "{here}: a failure branch (`{}`) records its target as left by design: {}",
+                                opener.split_whitespace().collect::<Vec<_>>().join(" "),
+                                block
+                                    .lines()
+                                    .find(|l| l.contains("left_by_design"))
+                                    .unwrap_or_default()
+                                    .trim()
+                            ));
+                        }
+                    }
+                    for m in warning_for_error.find_iter(text) {
+                        findings.push(format!(
+                            "{here}: an error is turned into a warning: {}",
+                            m.as_str().trim()
+                        ));
+                    }
+                    for m in bare_warn_arm.find_iter(text) {
+                        findings.push(format!(
+                            "{here}: a failure arm only warns: {}",
+                            m.as_str().trim()
+                        ));
+                    }
+                }
+                if is_rollback
+                    && !joined.contains("RollbackOutcome")
+                    && blocks_after(&joined, for_loop)
+                        .iter()
+                        .any(|(_, b)| b.contains("log.warn("))
+                {
+                    findings.push(format!(
+                        "{}: warns per target without recording it in a RollbackOutcome \
+                         (`left_by_design` for a target no rollback can undo)",
+                        at(s, body)
+                    ));
+                }
             }
         }
         findings.sort();
@@ -2015,17 +2157,73 @@ mod tests {
     #[test]
     fn every_rollback_that_leaves_a_target_in_place_returns_an_error() {
         use anodizer_core::test_helpers::test_sources::production_corpus;
-        let mut rollbacks = 0usize;
-        let mut findings = Vec::new();
-        for source in production_corpus() {
-            let shown = source.path.to_string_lossy().replace('\\', "/");
-            rollbacks += source
-                .bodies
-                .iter()
-                .filter(|b| b.trim_start().starts_with("fn rollback("))
-                .count();
-            findings.extend(rollback_paths_that_lose_a_target(&shown, &source.bodies));
-        }
+        let corpus = production_corpus();
+        let shown: Vec<String> = corpus
+            .iter()
+            .map(|s| s.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let sources: Vec<(&str, &[String])> = corpus
+            .iter()
+            .zip(&shown)
+            .map(|(s, p)| (p.as_str(), s.bodies.as_slice()))
+            .collect();
+        let rollbacks = sources
+            .iter()
+            .flat_map(|(_, b)| b.iter())
+            .filter(|b| b.trim_start().starts_with("fn rollback("))
+            .count();
+        // Functions a rollback reaches that hold no target: their failure
+        // branches are about something else, and each must still be reported
+        // by the scan, so an entry that no longer matches fails.
+        const NOT_A_ROLLBACK_STEP: &[(&str, &str, &str)] = &[
+            (
+                "crates/core/src/env_expand.rs",
+                "expand_with",
+                "expands `${VAR}` in a recorded template; its `continue` steps past a character",
+            ),
+            (
+                "crates/core/src/git/tags/family.rs",
+                "excluded_sibling_prefixes",
+                "lists the tag prefixes of sibling families; its `continue` skips a template with no prefix",
+            ),
+            (
+                "crates/core/src/parallel.rs",
+                "lock_recover",
+                "recovers a mutex a panicked worker poisoned and returns its state, the targets recorded so far included",
+            ),
+            (
+                "crates/core/src/run/exec.rs",
+                "capture_inner",
+                "runs a command; its warning is about ending the child, and the command's own result goes back to the caller",
+            ),
+            (
+                "crates/stage-publish/src/aur/publisher.rs",
+                "resolve_aur_credentials_from_config",
+                "looks for the AUR key among the crates; its `continue` skips a crate with no aur block",
+            ),
+            (
+                "crates/stage-publish/src/cargo/oidc.rs",
+                "revoke_trusted_publishing_token",
+                "revokes the short-lived crates.io token, which expires on its own; no published version is involved",
+            ),
+        ];
+        let mut unused: Vec<&(&str, &str, &str)> = NOT_A_ROLLBACK_STEP.iter().collect();
+        let findings: Vec<String> = rollback_paths_that_lose_a_target(&sources)
+            .into_iter()
+            .filter(|f| {
+                let listed = NOT_A_ROLLBACK_STEP
+                    .iter()
+                    .find(|(file, name, _)| f.contains(&format!("{file}: `{name}`")));
+                if let Some(entry) = listed {
+                    unused.retain(|u| (u.0, u.1) != (entry.0, entry.1));
+                }
+                listed.is_none()
+            })
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "NOT_A_ROLLBACK_STEP entries the scan no longer reports: {unused:?}"
+        );
         assert!(
             rollbacks >= 20,
             "the scan found only {rollbacks} rollback bodies; it no longer reads the publishers"
@@ -2041,12 +2239,19 @@ mod tests {
 
     #[test]
     fn the_rollback_scan_reports_a_lost_target_in_every_spelling() {
-        let scan = |src: &str| {
-            rollback_paths_that_lose_a_target(
-                "f.rs",
-                &anodizer_core::test_helpers::test_sources::function_bodies(src),
-            )
+        let scan_files = |files: &[(&str, &str)]| {
+            let bodies: Vec<Vec<String>> = files
+                .iter()
+                .map(|(_, src)| anodizer_core::test_helpers::test_sources::function_bodies(src))
+                .collect();
+            let sources: Vec<(&str, &[String])> = files
+                .iter()
+                .zip(&bodies)
+                .map(|((path, _), b)| (*path, b.as_slice()))
+                .collect();
+            rollback_paths_that_lose_a_target(&sources)
         };
+        let scan = |src: &str| scan_files(&[("crates/p/src/f.rs", src)]);
         let reported = [
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut failed = 0usize;\n        for t in ts { if del(t).is_err() { failed += 1; } }\n        log.status(&format!(\"{failed} failed\"));\n        Ok(())\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        delete_all(ctx)\n    }\n    fn delete_all(ctx: &Context) -> Result<()> {\n        let mut failures = 0;\n        failures += 1;\n        Ok(())\n    }\n",
@@ -2070,6 +2275,99 @@ mod tests {
         for src in reported {
             assert_eq!(scan(src).len(), 1, "{src}");
         }
+        // Each shape names the source, the function it sits in and the shape.
+        let cargo_like = |branch: &str| {
+            format!(
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {{\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {{\n{branch}        }}\n        outcome.into_result()\n    }}\n"
+            )
+        };
+        let shapes = [
+            (
+                cargo_like(
+                    "            if yanked(t) {\n                log.status(\"yanked\");\n            } else {\n                log.warn(&format!(\"cargo yank of {} failed\", t.name));\n            }\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: a failure branch (`else {`) moves on without recording the target",
+            ),
+            (
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            if yank(t).is_err() {\n                outcome.left_in_place(t.name.clone());\n            }\n        }\n        let _result = outcome.into_result();\n        Ok(())\n    }\n".to_string(),
+                "crates/p/src/f.rs: `rollback`: builds a RollbackOutcome and does not return its `.into_result()`",
+            ),
+            (
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            if yank(t).is_err() {\n                outcome.left_in_place(t.name.clone());\n            }\n        }\n        outcome.into_result();\n        Ok(())\n    }\n".to_string(),
+                "crates/p/src/f.rs: `rollback`: builds a RollbackOutcome and does not return its `.into_result()`",
+            ),
+            (
+                cargo_like(
+                    "            let Ok(output) = command.recorded_output().map_err(|e| {\n                log.warn(&format!(\"cargo yank could not run: {e:#}\"))\n            }) else {\n                continue;\n            };\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: an error is turned into a warning",
+            ),
+            (
+                cargo_like(
+                    "            let output = match command.recorded_output() {\n                Ok(output) => output,\n                Err(e) => {\n                    log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n                    outcome.left_by_design(t.name.clone());\n                    continue;\n                }\n            };\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: a failure branch (`Err(e) => {`) records its target as left by design",
+            ),
+            (
+                cargo_like(
+                    "            let output = command.recorded_output();\n            if let Err(e) = &output {\n                log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n                continue;\n            }\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: a failure branch (`if let Err(e) = &output {`) moves on without recording the target",
+            ),
+            (
+                cargo_like(
+                    "            if command.recorded_output().is_err() {\n                log.warn(\"cargo yank could not run\");\n                continue;\n            }\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: a failure branch (`if command.recorded_output().is_err() {`) moves on without recording the target",
+            ),
+            (
+                cargo_like(
+                    "            let output = command.recorded_output()?;\n            if !output.status.success() {\n                log.warn(\"cargo yank refused\");\n            }\n",
+                ),
+                "crates/p/src/f.rs: `rollback`: a failure branch (`if !output.status.success() {`) moves on without recording the target",
+            ),
+        ];
+        for (src, shape) in &shapes {
+            let found = scan(src);
+            assert!(
+                found.iter().any(|f| f.starts_with(shape)),
+                "{src}\nwant {shape}\ngot {found:?}"
+            );
+        }
+        // A helper in another source, reached through a qualified call, in
+        // the same crate and in another crate.
+        let publisher = "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"artifactory\");\n        let (_, _, failed) = super::rollback::parallel_delete(&client, &jobs, &log);\n        for f in failed {\n            outcome.left_in_place(f);\n        }\n        outcome.into_result()\n    }\n";
+        let lossy_helper = "pub(crate) fn parallel_delete(client: &Client, jobs: &[Job], log: &StageLogger) -> (usize, usize, Vec<String>) {\n    let counts = Mutex::new((0usize, 0usize, Vec::<String>::new()));\n    fan_out(jobs, |job| match delete_one(client, job) {\n        DeleteOutcome::Deleted => {}\n        DeleteOutcome::Failed(why) => {\n            log.warn(&format!(\"DELETE {why}\"));\n        }\n    });\n    take(counts)\n}\n";
+        let recording_helper = "pub(crate) fn parallel_delete(client: &Client, jobs: &[Job], log: &StageLogger) -> (usize, usize, Vec<String>) {\n    let counts = Mutex::new((0usize, 0usize, Vec::<String>::new()));\n    fan_out(jobs, |job| match delete_one(client, job) {\n        DeleteOutcome::Deleted => {}\n        DeleteOutcome::Failed(why) => {\n            log.warn(&format!(\"DELETE {why}\"));\n            lock_recover(&counts, log, \"artifactory\")\n                .2\n                .push(job.url.clone());\n        }\n    });\n    take(counts)\n}\n";
+        let found = scan_files(&[
+            ("crates/p/src/artifactory/publisher.rs", publisher),
+            ("crates/p/src/artifactory/rollback.rs", lossy_helper),
+            ("crates/p/src/uploads.rs", recording_helper),
+        ]);
+        assert_eq!(
+            found,
+            [
+                "crates/p/src/artifactory/rollback.rs: `parallel_delete` (reached from `rollback` in crates/p/src/artifactory/publisher.rs): a failure branch (`Failed(why) => {`) moves on without recording the target: log.warn(&format!(\"DELETE {why}\"));"
+            ],
+        );
+        let found = scan_files(&[
+            ("crates/p/src/artifactory/publisher.rs", publisher),
+            ("crates/q/src/util/fan.rs", lossy_helper),
+        ]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with(
+                "crates/q/src/util/fan.rs: `parallel_delete` (reached from `rollback`"
+            ),
+            "{found:?}"
+        );
+        assert!(
+            scan_files(&[
+                ("crates/p/src/artifactory/publisher.rs", publisher),
+                ("crates/p/src/artifactory/rollback.rs", recording_helper),
+            ])
+            .is_empty()
+        );
         let clean = [
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match del(t) {\n                Err(e) => {\n                    log.warn(\"x\");\n                    outcome.left_in_place(t.name.clone());\n                    continue;\n                }\n                Ok(()) => {}\n            }\n        }\n        outcome.into_result()\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut failed = 0usize;\n        failed += 1;\n        if failed > 0 {\n            anyhow::bail!(\"{failed} failed\");\n        }\n        Ok(())\n    }\n",
@@ -2080,6 +2378,10 @@ mod tests {
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            outcome.left_by_design(t.name.clone());\n            log.warn(&format!(\"cannot undo {}; remove it by hand\", t.name));\n        }\n        outcome.into_result()\n    }\n",
             // A tally field pushed on a line of its own, as rustfmt splits a long chain.
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"k\");\n        for t in ts {\n            if close(t).is_err() {\n                log.warn(\"x\");\n                lock_recover(&counts, &log, \"k\")\n                    .2\n                    .push(t.url.clone());\n            }\n        }\n        tally(&mut outcome, counts);\n        outcome.into_result()\n    }\n",
+            // A target no request can remove, recorded by design outside any failure branch.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"npm\");\n        for t in ts {\n            match unpublish(t) {\n                Ok(Unpublish::Done) => {}\n                Ok(Unpublish::TooLate) => {\n                    log.warn(\"past the window\");\n                    outcome.left_by_design(t.name.clone());\n                }\n                Err(e) => {\n                    log.warn(\"x\");\n                    outcome.left_in_place(t.name.clone());\n                }\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // An `else` branch and a `let … else` that record the target.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            let Some(sha) = t.commit.as_deref() else {\n                log.warn(\"no commit recorded\");\n                outcome.left_in_place(t.repo.clone());\n                continue;\n            };\n            if revert(sha) {\n                log.status(\"reverted\");\n            } else {\n                log.warn(\"revert failed\");\n                outcome.left_in_place(t.repo.clone());\n            }\n        }\n        outcome.into_result()\n    }\n",
             // An `Err` arm that propagates.
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        let r = match query() {\n            Ok(r) => r,\n            Err(e) => {\n                log.warn(\"query failed\");\n                return Err(e);\n            }\n        };\n        outcome.into_result()\n    }\n",
         ];

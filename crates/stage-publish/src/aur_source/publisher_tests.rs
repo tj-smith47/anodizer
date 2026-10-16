@@ -25,7 +25,7 @@ fn aur_source_publisher_classification() {
     assert_eq!(p.name(), "upstream-aur");
     assert_eq!(p.group(), PublisherGroup::Submitter);
     assert!(!p.required());
-    assert_eq!(p.rollback_scope_needed(), Some("AUR_SSH_KEY write"));
+    assert_eq!(p.rollback_scope_needed(), None);
 }
 
 /// `--crate x` selects only the skip:true entry; an active sibling `y`

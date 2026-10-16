@@ -5707,19 +5707,46 @@ fn rollback_unpublishes_recorded_target_with_valid_token() {
     );
 }
 
-/// A rollback run again after an earlier pass unpublished the version gets
-/// npm's `E404`: the version is already gone, so the row converges.
+/// The fake `npm` a rollback answer test runs: `unpublish` exits with
+/// `unpublish_stderr` (or 0 when empty), and `view` prints `view_stdout` and
+/// exits 0, or prints `view_stderr` and exits 1 when `view_stdout` is empty.
 #[cfg(unix)]
-#[test]
-#[serial_test::serial(npm_counter, path_env)]
-fn rollback_of_an_already_unpublished_version_converges() {
+fn npm_answering(
+    bin_dir: &std::path::Path,
+    unpublish_stderr: &str,
+    view_stdout: &str,
+    view_stderr: &str,
+) {
+    let unpublish = if unpublish_stderr.is_empty() {
+        "exit 0".to_string()
+    } else {
+        format!("printf '%s\\n' '{unpublish_stderr}' >&2; exit 1")
+    };
+    let view = if view_stdout.is_empty() {
+        format!("printf '%s\\n' '{view_stderr}' >&2; exit 1")
+    } else {
+        format!("printf '%s\\n' '{view_stdout}'; exit 0")
+    };
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &bin_dir.join("npm"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    unpublish) {unpublish} ;;\n    view) {view} ;;\n  esac\ndone\nexit 2\n"
+        ),
+    );
+}
+
+/// Run the npm rollback of one `demo@1.2.3` target against the fake `npm`
+/// [`npm_answering`] writes, returning the result and every logged line.
+#[cfg(unix)]
+fn npm_rollback_answering(
+    unpublish_stderr: &str,
+    view_stdout: &str,
+    view_stderr: &str,
+) -> (anyhow::Result<()>, Vec<String>) {
     let tmp = tempfile::TempDir::new().expect("tmp");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    anodizer_core::test_helpers::fake_tool::write_executable_script(
-        &bin_dir.join("npm"),
-        "#!/bin/sh\necho 'npm error code E404' >&2\necho 'npm error 404 Not Found - DELETE https://registry.npmjs.org/demo/-rev/1 - Not found' >&2\nexit 1\n",
-    );
+    npm_answering(&bin_dir, unpublish_stderr, view_stdout, view_stderr);
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
@@ -5733,17 +5760,83 @@ fn rollback_of_an_already_unpublished_version_converges() {
         .unwrap_or_else(|e| e.into_inner());
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
+    let res = NpmPublisher::new().rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]));
+    let msgs = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    (res, msgs)
+}
 
-    NpmPublisher::new()
-        .rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]))
-        .expect("an absent version converges");
-    let msgs = capture.all_messages();
+/// A rollback run again after an earlier pass unpublished the version gets
+/// npm's `E404`, and `npm view demo` with the same token lists the package
+/// without that version: the version is gone, so the row converges.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn rollback_of_an_already_unpublished_version_converges() {
+    let (res, msgs) = npm_rollback_answering("npm error code E404", r#"["1.2.2"]"#, "");
+    res.expect("an absent version converges");
     assert!(
-        msgs.iter().any(|(_, m)| m
+        msgs.iter().any(|m| m
             == "npm rollback complete — 0 packages unpublished, 1 package already absent, 0 packages left in place by design, 0 failures"),
         "{msgs:?}"
     );
-    assert_eq!(capture.warn_count(), 0, "{msgs:?}");
+}
+
+/// An `E404` the same token cannot back with a read of the package (a
+/// private package, a token for another account or registry) is no proof
+/// the version is gone: the row fails naming that, and the version is
+/// named left in place.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
+    let (res, msgs) = npm_rollback_answering("npm error code E404", "", "npm error code E404");
+    let err = res.expect_err("an unproven E404 fails the row");
+    assert!(
+        format!("{err:#}").starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
+        "{err:#}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains(
+            "cannot tell an absent target from one this credential cannot see"
+        )),
+        "{msgs:?}"
+    );
+}
+
+/// An `E404` on the unpublish while `npm view` still lists the version is
+/// a contradiction, never an absent version: the row fails.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn an_e404_while_the_package_still_lists_the_version_fails_the_row() {
+    let (res, msgs) = npm_rollback_answering("npm error code E404", r#"["1.2.2","1.2.3"]"#, "");
+    res.expect_err("a listed version is not absent");
+    assert!(
+        msgs.iter().any(|m| m.contains("still lists 1.2.3")),
+        "{msgs:?}"
+    );
+}
+
+/// A token the registry refuses (`E401`, `E403`) fails the row: the
+/// version may still be live.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn a_refused_token_fails_the_row() {
+    for code in ["E401", "E403"] {
+        let (res, msgs) = npm_rollback_answering(&format!("npm error code {code}"), "", "");
+        let err = res.expect_err("a refused token fails the row");
+        assert!(
+            err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+                .is_none(),
+            "{code}: {err:#}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.starts_with("failed to unpublish 'demo@1.2.3': ") && m.contains(code)),
+            "{code}: {msgs:?}"
+        );
+    }
 }
 
 /// Past npm's 72-hour window the registry refuses the unpublish with

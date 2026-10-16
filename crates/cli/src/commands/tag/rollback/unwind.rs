@@ -77,15 +77,21 @@ pub(super) fn unwind_published_state(
         return Ok(());
     }
 
-    let mut left_in_place: Vec<String> = Vec::new();
+    // Every run's scope is decided before any publisher is touched, so a
+    // refusal leaves all of them in place.
+    let mut plans: Vec<(UnwindTarget, Context, Option<Vec<String>>)> = Vec::new();
     for target in targets {
-        let mut ctx = unwind_context(repo_config, &target, opts)?;
+        let ctx = unwind_context(repo_config, &target, opts)?;
         // A test's capture on the command logger also records the lines the
         // publisher unwind logs through the context.
         #[cfg(test)]
-        if let Some(capture) = log.capture_handle() {
-            ctx.with_log_capture(capture);
-        }
+        let ctx = {
+            let mut ctx = ctx;
+            if let Some(capture) = log.capture_handle() {
+                ctx.with_log_capture(capture);
+            }
+            ctx
+        };
         if !anodizer_stage_publish::rollback::prior_state_exists(&ctx, &target.tag) {
             log.warn(&format!(
                 "no publisher report under {} — skipping the publisher unwind for {} \
@@ -95,34 +101,64 @@ pub(super) fn unwind_published_state(
             ));
             continue;
         }
+        let crates = unwind_scope(&ctx, repo_config, &target, tags, opts, log)?;
+        plans.push((target, ctx, crates));
+    }
 
+    let mut left_in_place: Vec<String> = Vec::new();
+    for (target, mut ctx, crates) in plans {
+        let whose = match &crates {
+            Some(crates) => format!(
+                "{} {} in the release run {}",
+                if crates.len() == 1 { "crate" } else { "crates" },
+                crates.join(", "),
+                target.tag
+            ),
+            None => target.tag.clone(),
+        };
         if opts.dry_run {
             let planned =
-                anodizer_stage_publish::rollback::planned_rollback_names(&ctx, &target.tag)
+                anodizer_stage_publish::rollback::planned_rollback_rows(&ctx, &target.tag)
                     .with_context(|| {
                         format!(
                             "could not read the recorded publisher state for {}",
                             target.tag
                         )
                     })?;
+            let planned: Vec<String> = planned
+                .into_iter()
+                .filter(|row| {
+                    crates.as_ref().is_none_or(|crates| {
+                        row.crate_name.as_ref().is_some_and(|c| crates.contains(c))
+                    })
+                })
+                .map(|row| match row.crate_name {
+                    Some(krate) => format!("{} ({krate})", row.name),
+                    None => row.name,
+                })
+                .collect();
             if planned.is_empty() {
                 log.status(&format!(
-                    "(dry-run) no publisher state to withdraw for {}",
-                    target.tag
+                    "(dry-run) no publisher state to withdraw for {whose}"
                 ));
             } else {
                 log.status(&format!(
-                    "(dry-run) would withdraw {} for {}: {}",
+                    "(dry-run) would withdraw {} for {whose}: {}",
                     anodizer_core::text::count_noun(planned.len(), "publisher", "publishers"),
-                    target.tag,
                     planned.join(", ")
                 ));
             }
             continue;
         }
 
-        log.status(&format!("unwinding publishers recorded for {}", target.tag));
-        match anodizer_stage_publish::rollback::run(&mut ctx, &target.tag) {
+        log.status(&format!("unwinding publishers recorded for {whose}"));
+        let pass = match &crates {
+            Some(crates) => {
+                anodizer_stage_publish::rollback::run_for_crates(&mut ctx, &target.tag, crates)
+            }
+            None => anodizer_stage_publish::rollback::run(&mut ctx, &target.tag),
+        };
+        match pass {
             Ok(pass) => left_in_place.extend(
                 pass.left_in_place
                     .into_iter()
@@ -213,6 +249,86 @@ fn discover_unwind_targets(dist_root: &Path, tags: &[String]) -> Vec<UnwindTarge
     out
 }
 
+/// The crates whose rows the unwind of `target` is limited to, or `None`
+/// for the whole run.
+///
+/// A release run of a workspace whose crates tag separately lists every tag
+/// it cut in its `summary.json`. When this rollback keeps some of them, only
+/// the rows of the crates whose tags it deletes are unwound, so a kept tag
+/// keeps its published work. A record whose rows do not name their crate
+/// (written before they did) cannot be split: the rollback refuses, naming
+/// the run and the two ways on, and under `--force` unwinds the whole run.
+fn unwind_scope(
+    ctx: &Context,
+    repo_config: &Config,
+    target: &UnwindTarget,
+    tags: &[String],
+    opts: &RollbackOpts,
+    log: &StageLogger,
+) -> Result<Option<Vec<String>>> {
+    let run_dir = target.dist.join(format!(
+        "{}{}",
+        anodizer_core::dist::RUN_DIR_PREFIX,
+        target.tag
+    ));
+    let run_tags = std::fs::read_to_string(run_dir.join(anodizer_core::dist::SUMMARY_JSON))
+        .ok()
+        .and_then(|text| anodizer_stage_publish::run_summary::parse_run_summary_lenient(&text))
+        .map(|summary| summary.tags)
+        .unwrap_or_default();
+    let kept: Vec<&str> = run_tags
+        .iter()
+        .filter(|t| !tags.contains(t))
+        .map(String::as_str)
+        .collect();
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let mut crates: Vec<String> = run_tags
+        .iter()
+        .filter(|t| tags.contains(t))
+        .flat_map(|t| super::registry_probe::crates_versioned_by_tag(repo_config, t))
+        .map(|(c, _)| c.name.clone())
+        .collect();
+    crates.sort();
+    crates.dedup();
+    // An unreadable record is reported by the unwind itself, which reads it
+    // the same way.
+    let Ok(rows) = anodizer_stage_publish::rollback::planned_rollback_rows(ctx, &target.tag) else {
+        return Ok(None);
+    };
+    let mut unnamed: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.crate_name.is_none())
+        .map(|r| r.name.as_str())
+        .collect();
+    unnamed.sort_unstable();
+    unnamed.dedup();
+    if unnamed.is_empty() {
+        return Ok(Some(crates));
+    }
+    let kept = kept.join(", ");
+    if opts.force {
+        log.warn(&format!(
+            "the release run under {} records {} without the crate each published for, so \
+             the whole run is unwound, the work of {kept} included, whose tags are kept — \
+             --force",
+            run_dir.display(),
+            unnamed.join(", ")
+        ));
+        return Ok(None);
+    }
+    anyhow::bail!(
+        "refusing to roll back — the release run under {} also cut {kept}, which this \
+         rollback keeps, and its record names no crate for {}, so one crate's published \
+         work cannot be told from another's. Roll back every tag of that run with \
+         `anodizer tag rollback --all-tags`, or unwind the whole run and keep {kept} with \
+         `anodizer tag rollback --force`.",
+        run_dir.display(),
+        unnamed.join(", ")
+    )
+}
+
 /// Build the `Context` the unwind engine drives one target with.
 ///
 /// `dist` is re-anchored onto the run dir's parent so the engine reads and
@@ -284,6 +400,7 @@ mod tests {
             dry_run,
             no_push: false,
             force,
+            all_tags: false,
             scope: super::super::types::Scope::All,
             mode: super::super::types::Mode::Revert,
             branch: None,

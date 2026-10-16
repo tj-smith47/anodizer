@@ -535,7 +535,7 @@ impl anodizer_core::Publisher for KrewPublisher {
                             t.upstream_owner,
                             t.upstream_repo
                         ));
-                        outcome.left_by_design(t.target.clone());
+                        outcome.left_by_design(format!("{} ({})", t.target, merged.join(", ")));
                     }
                     Err(e) => {
                         log.warn(&format!(

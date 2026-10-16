@@ -711,6 +711,7 @@ fn run() {
                 dry_run: rb_dry_run,
                 no_push: rb_no_push,
                 force,
+                all_tags,
                 scope,
                 mode,
                 branch,
@@ -752,6 +753,7 @@ fn run() {
                     dry_run: rb_dry_run,
                     no_push: rb_no_push,
                     force,
+                    all_tags,
                     scope,
                     mode,
                     branch,
@@ -1312,6 +1314,7 @@ mod tests {
             "--dry-run",
             "--no-push",
             "--force",
+            "--all-tags",
             "--scope",
             "lockstep",
             "--mode",
@@ -1331,6 +1334,7 @@ mod tests {
                     dry_run,
                     no_push,
                     force,
+                    all_tags,
                     scope,
                     mode,
                     branch,
@@ -1342,6 +1346,7 @@ mod tests {
             assert!(dry_run);
             assert!(no_push);
             assert!(force);
+            assert!(all_tags);
             assert_eq!(scope, "lockstep");
             assert_eq!(mode, "reset");
             assert_eq!(branch.as_deref(), Some("master"));

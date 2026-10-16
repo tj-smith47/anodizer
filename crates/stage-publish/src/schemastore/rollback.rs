@@ -186,7 +186,7 @@ pub(crate) fn rollback_publish(
                         t.fork_owner,
                         t.branch
                     ));
-                    outcome.left_by_design(label.clone());
+                    outcome.left_by_design(format!("{label} ({})", merged.join(", ")));
                 }
                 Err(e) => {
                     log.warn(&format!(
@@ -459,7 +459,10 @@ mod tests {
         let by_design = err
             .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
             .expect("the row is left in place by design");
-        assert_eq!(by_design.targets, ["SchemaStore/schemastore"]);
+        assert_eq!(
+            by_design.targets,
+            ["SchemaStore/schemastore (https://github.com/SchemaStore/schemastore/pull/4)"]
+        );
         assert_eq!(log.lock().unwrap().len(), 2, "no PATCH");
         let warns = capture.warn_messages();
         assert!(

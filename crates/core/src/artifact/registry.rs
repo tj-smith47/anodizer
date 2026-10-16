@@ -137,6 +137,12 @@ pub struct PushedImage {
     pub digest: Option<String>,
 }
 
+/// Artifacts [`ArtifactRegistry::set_aside`] took out, with their positions.
+#[derive(Debug)]
+pub struct SetAside {
+    held: Vec<(usize, Artifact)>,
+}
+
 #[derive(Debug, Default)]
 pub struct ArtifactRegistry {
     artifacts: Vec<Artifact>,
@@ -377,6 +383,32 @@ impl ArtifactRegistry {
                     || !uploadable_paths.contains(a.path.as_path())
             })
             .collect()
+    }
+
+    /// Move every artifact `set_aside` holds out of the registry, keeping
+    /// the rest in order; [`restore`](Self::restore) puts them back where
+    /// they were.
+    pub fn set_aside(&mut self, set_aside: impl Fn(&Artifact) -> bool) -> SetAside {
+        let mut held = Vec::new();
+        let mut kept = Vec::new();
+        for (index, artifact) in std::mem::take(&mut self.artifacts).into_iter().enumerate() {
+            if set_aside(&artifact) {
+                held.push((index, artifact));
+            } else {
+                kept.push(artifact);
+            }
+        }
+        self.artifacts = kept;
+        SetAside { held }
+    }
+
+    /// Put back what [`set_aside`](Self::set_aside) took out, each at its
+    /// old position; an artifact added in between stays after them.
+    pub fn restore(&mut self, aside: SetAside) {
+        for (index, artifact) in aside.held {
+            let at = index.min(self.artifacts.len());
+            self.artifacts.insert(at, artifact);
+        }
     }
 
     pub fn all(&self) -> &[Artifact] {

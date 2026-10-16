@@ -135,6 +135,7 @@ fn ledger_fast_path(
     current_digests: &std::collections::BTreeMap<String, String>,
 ) -> Option<ReconcileState> {
     let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();
+    let pass_crate = anodizer_core::crate_scope::publish_pass_crate(ctx);
     for path in crate::run_summary::collect_run_summary_paths(&ctx.config.dist) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
@@ -145,11 +146,11 @@ fn ledger_fast_path(
         if summary.tag != tag {
             continue;
         }
-        if withdrawn_beside(&path, publisher_name) {
+        if withdrawn_beside(&path, publisher_name, pass_crate.as_deref()) {
             continue;
         }
         for result in &summary.results {
-            if result.name != publisher_name {
+            if result.name != publisher_name || result.crate_name != pass_crate {
                 continue;
             }
             if result.status != "succeeded" && !result.status.starts_with("pending-") {
@@ -179,7 +180,13 @@ fn ledger_fast_path(
 /// of `publisher_name`. The summary row is rewritten at the same time, so
 /// this is the second reading of one fact: a summary written before the
 /// rewrite existed, or a rewrite that failed, still never passes as proof.
-fn withdrawn_beside(summary_path: &std::path::Path, publisher_name: &str) -> bool {
+/// `crate_name` is the publish pass's crate: a withdrawal of the same
+/// publisher for another crate of the run says nothing of this one.
+fn withdrawn_beside(
+    summary_path: &std::path::Path,
+    publisher_name: &str,
+    crate_name: Option<&str>,
+) -> bool {
     let path = summary_path.with_file_name(anodizer_core::dist::ROLLBACK_JSON);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return false;
@@ -194,6 +201,7 @@ fn withdrawn_beside(summary_path: &std::path::Path, publisher_name: &str) -> boo
         .chain(&report.carried_forward)
         .any(|r| {
             r.name == publisher_name
+                && r.crate_name.as_deref() == crate_name
                 && matches!(
                     r.outcome,
                     PublisherOutcome::RolledBack
@@ -270,6 +278,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 report.submitter_gated = true;
                 snapshot(ctx, &report);
@@ -302,6 +311,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::Deselected),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
                 continue;
@@ -326,6 +336,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::ConfigSkipped),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
                 continue;
@@ -349,6 +360,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::Nightly),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
                 continue;
@@ -409,6 +421,7 @@ pub fn dispatch(
                             outcome: PublisherOutcome::Skipped(SkipReason::AlreadyPublished),
                             evidence: None,
                             entry_skips: Vec::new(),
+                            crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                         });
                         snapshot(ctx, &report);
                         continue;
@@ -443,6 +456,7 @@ pub fn dispatch(
                             outcome: PublisherOutcome::Failed(msg),
                             evidence: None,
                             entry_skips: Vec::new(),
+                            crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                         });
                         snapshot(ctx, &report);
                         if opts.fail_fast {
@@ -514,6 +528,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::VerifyGateBlocked),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
                 continue;
@@ -583,6 +598,7 @@ pub fn dispatch(
                 required: p.required(),
                 outcome,
                 evidence,
+                crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
             };
             report.results.push(result);
             snapshot(ctx, &report);
@@ -1128,6 +1144,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("minio upload refused: connection reset".into()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         ctx.publish_report = Some(seeded);
 
@@ -1204,6 +1221,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("minio upload refused: connection reset".into()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         ctx.publish_report = Some(seeded);
 
@@ -2507,6 +2525,7 @@ mod tests {
                 status: status.to_string(),
                 evidence: Some(evidence),
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
             determinism_allowlist: crate::run_summary::DeterminismAllowlist::default(),
         };
@@ -2573,6 +2592,7 @@ mod tests {
             outcome,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         };
         let rollback_report = |rows| anodizer_core::publish_report::PublishReport {
             results: rows,

@@ -15,9 +15,11 @@
 //!
 //! Three kinds of target are reverted:
 //!
-//! - every Assets/Manager publisher that successfully published
-//!   (`PublisherOutcome::Succeeded`) — reverted via its API delete / PR
-//!   close, transitioning the row to `RolledBack`;
+//! - every publisher that successfully published
+//!   (`PublisherOutcome::Succeeded`) — reverted via its API delete, PR
+//!   close, yank or unpublish, transitioning the row to `RolledBack`; a
+//!   Submitter's work no request can withdraw (a merged PR, a PyPI file)
+//!   is recorded as left in place by design;
 //! - an Assets/Manager publisher that FAILED after committing part of its
 //!   work — two of three objects uploaded, one of two taps pushed. Its
 //!   row carries what it committed as evidence, and the same revert moves
@@ -80,7 +82,22 @@ use std::path::PathBuf;
 /// result and do not abort the loop.
 pub fn run(ctx: &mut Context, run_id: &str) -> Result<RollbackPass> {
     let publishers = crate::registry::configured_publishers(ctx);
-    pass_with_publishers(ctx, run_id, &publishers)
+    pass_for_crates(ctx, run_id, &publishers, None)
+}
+
+/// [`run`] limited to the rows that published for one of `crates`: a run
+/// whose crates tag separately records each row's crate
+/// ([`PublisherResult::crate_name`](anodizer_core::PublisherResult::crate_name)),
+/// and a withdrawal of some of its tags unwinds only those crates' work. A
+/// row that names no crate is not touched; the caller refuses such a run
+/// before it gets here.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_for_crates(ctx: &mut Context, run_id: &str, crates: &[String]) -> Result<RollbackPass> {
+    let publishers = crate::registry::configured_publishers(ctx);
+    pass_for_crates(ctx, run_id, &publishers, Some(crates))
 }
 
 /// What one [`run`] pass did: the state it wrote to `rollback.json`, and the
@@ -111,10 +128,27 @@ pub(crate) fn run_with_publishers(
 }
 
 /// [`run`] over an injected publisher set.
+#[cfg(test)]
 pub(crate) fn pass_with_publishers(
     ctx: &mut Context,
     run_id: &str,
     publishers: &[Box<dyn Publisher>],
+) -> Result<RollbackPass> {
+    pass_for_crates(ctx, run_id, publishers, None)
+}
+
+/// Whether `row` is in a pass limited to `crates` (`None`: every row).
+fn in_crates(row: &anodizer_core::PublisherResult, crates: Option<&[String]>) -> bool {
+    crates.is_none_or(|crates| row.crate_name.as_ref().is_some_and(|c| crates.contains(c)))
+}
+
+/// [`run`] over an injected publisher set, limited to the rows of `crates`
+/// ([`run_for_crates`]) when it is `Some`.
+pub(crate) fn pass_for_crates(
+    ctx: &mut Context,
+    run_id: &str,
+    publishers: &[Box<dyn Publisher>],
+    crates: Option<&[String]>,
 ) -> Result<RollbackPass> {
     // Defense-in-depth: an upstream CLI parser may already reject unsafe
     // `run_id` values at parse time, but `run_with_publishers` is
@@ -153,7 +187,8 @@ pub(crate) fn pass_with_publishers(
     let mut carried = std::mem::take(&mut report.carried_forward);
     report.results.append(&mut carried);
 
-    let target_indices = rollback_candidates(&report);
+    let mut target_indices = rollback_candidates(&report);
+    target_indices.retain(|&i| in_crates(&report.results[i], crates));
 
     if target_indices.is_empty() {
         log.warn("no rollback-eligible entries in prior report; nothing to do");
@@ -176,13 +211,18 @@ pub(crate) fn pass_with_publishers(
             (r.clone(), r.evidence.clone())
         };
 
+        // A per-crate run records one row per publisher per crate, so a
+        // row is named with its crate, as the Summary names it.
+        let label = match &row.crate_name {
+            Some(c) => format!("{} ({c})", row.name),
+            None => row.name.clone(),
+        };
         let Some(evidence) = evidence else {
             log.warn(&format!(
-                "skipped rollback for '{}' — no evidence in prior report",
-                row.name,
+                "skipped rollback for '{label}' — no evidence in prior report"
             ));
             failed += 1;
-            left_in_place.push(format!("'{}' (no evidence in prior report)", row.name));
+            left_in_place.push(format!("'{label}' (no evidence in prior report)"));
             report.results[i].outcome =
                 PublisherOutcome::RollbackFailed("no evidence in prior report".into());
             continue;
@@ -206,7 +246,7 @@ pub(crate) fn pass_with_publishers(
             RollbackDisposition::Retained => {}
         }
         if let Some(why) = left_in_place_reason(&disposition) {
-            left_in_place.push(format!("'{}' ({why})", row.name));
+            left_in_place.push(format!("'{label}' ({why})"));
         }
         report.results[i].outcome = outcome;
     }
@@ -283,15 +323,26 @@ pub fn prior_state_exists(ctx: &Context, run_id: &str) -> bool {
 /// Same load contract as [`run`] — errors when the persisted state is
 /// missing or unparseable.
 pub fn planned_rollback_names(ctx: &Context, run_id: &str) -> Result<Vec<String>> {
+    Ok(planned_rollback_rows(ctx, run_id)?
+        .into_iter()
+        .map(|row| row.name)
+        .collect())
+}
+
+/// The rows [`run`] would attempt to withdraw for `run_id`, in report order,
+/// each with the crate it published for, so a caller can tell a run whose
+/// rows carry their crate from one written before they did.
+///
+/// Same load contract as [`run`].
+pub fn planned_rollback_rows(
+    ctx: &Context,
+    run_id: &str,
+) -> Result<Vec<anodizer_core::PublisherResult>> {
     validate_run_id(run_id)?;
     let report = load_prior_state(ctx, run_id, None)?;
     Ok([&report.results, &report.carried_forward]
         .into_iter()
-        .flat_map(|rows| {
-            candidate_rows(rows)
-                .into_iter()
-                .map(|i| rows[i].name.clone())
-        })
+        .flat_map(|rows| candidate_rows(rows).into_iter().map(|i| rows[i].clone()))
         .collect())
 }
 
@@ -446,11 +497,13 @@ pub fn validate_run_id(run_id: &str) -> Result<()> {
 ///   scope env var the operator may since have exported), plus a `Failed`
 ///   row whose evidence names work it committed before failing (two of
 ///   three objects uploaded, one of two taps pushed).
-/// - Submitter: a *failed* Submitter (cargo) that already pushed remote
-///   state still has a real yank to run, plus the same `RollbackFailed` /
-///   `RollbackSkippedNoScope` retry arm. Every other Submitter outcome —
-///   `Succeeded`, `Skipped`, etc. — is not a candidate; Submitter rollback
-///   exists only to undo a partial publish, not to revert a clean one.
+/// - Submitter: `Succeeded` (close an open submission PR, yank, unpublish,
+///   or record what no request can withdraw as left in place by design),
+///   a `Failed` row (a failed cargo run that already pushed crates still
+///   has a real yank to run), plus the same `RollbackFailed` /
+///   `RollbackSkippedNoScope` retry arm. `tag rollback` reaches a
+///   succeeded Submitter row only under `--force`, since its guard refuses
+///   a version a Submitter already accepted.
 ///
 /// `Succeeded` rows without recorded evidence are still candidates —
 /// [`run`]'s loop reports the gap as
@@ -482,7 +535,8 @@ pub(crate) fn candidate_rows(rows: &[anodizer_core::PublisherResult]) -> Vec<usi
                 },
                 PublisherGroup::Submitter => matches!(
                     r.outcome,
-                    PublisherOutcome::Failed(_)
+                    PublisherOutcome::Succeeded
+                        | PublisherOutcome::Failed(_)
                         | PublisherOutcome::RollbackFailed(_)
                         | PublisherOutcome::RollbackSkippedNoScope
                 ),
@@ -506,19 +560,6 @@ pub(crate) enum RollbackDisposition {
     Retained,
 }
 
-/// Roll back ONE recorded publisher result and return its new outcome plus a
-/// disposition for counting.
-///
-/// Resolves the publisher by name across the `publishers` list AND the
-/// stage-owned `aux` list (blob, which owns `BlobStage` rather than a
-/// dispatch entry), honors `retain_on_rollback`, gates on
-/// `rollback_scope_needed`, then invokes [`Publisher::rollback`] and maps
-/// the result. `prefix` labels the scope-unavailable warning. `reason` is
-/// the run-wide rollback trigger cause forwarded to every `on_rollback`
-/// firing as `{{ .Reason }}`; [`run`] always passes empty — the trigger
-/// cause lived in the process that produced the persisted report, not
-/// this one.
-#[allow(clippy::too_many_arguments)]
 /// Rows a publish stage records outside the publisher registry whose work
 /// no rollback can remove, each with the reason. A partial upload such a row
 /// records is left in place by design instead of failing the rollback as an
@@ -529,8 +570,9 @@ const STAGE_ROWS_WITHOUT_ROLLBACK: &[(&str, &str)] = &[(
 )];
 
 /// The uploads a stage row records, each named for the operator: a snap's
-/// package and revision, else the recorded paths.
-fn recorded_uploads(evidence: &anodizer_core::PublishEvidence) -> String {
+/// package and revision, else the recorded paths. `None` when the row
+/// records none.
+fn recorded_uploads(evidence: &anodizer_core::PublishEvidence) -> Option<String> {
     let named: Vec<String> = match &evidence.extra {
         anodizer_core::publish_evidence::PublishEvidenceExtra::Snapcraft(x) => x
             .snapcraft_targets
@@ -549,13 +591,21 @@ fn recorded_uploads(evidence: &anodizer_core::PublishEvidence) -> String {
             .map(|p| p.display().to_string())
             .collect(),
     };
-    if named.is_empty() {
-        "every recorded upload".to_string()
-    } else {
-        named.join(", ")
-    }
+    (!named.is_empty()).then(|| named.join(", "))
 }
 
+/// Roll back ONE recorded publisher result and return its new outcome plus a
+/// disposition for counting.
+///
+/// Resolves the publisher by name across the `publishers` list AND the
+/// stage-owned `aux` list (blob, which owns `BlobStage` rather than a
+/// dispatch entry), honors `retain_on_rollback`, gates on
+/// `rollback_scope_needed`, then invokes [`Publisher::rollback`] and maps
+/// the result. `prefix` labels the scope-unavailable warning. `reason` is
+/// the run-wide rollback trigger cause forwarded to every `on_rollback`
+/// firing as `{{ .Reason }}`; [`run`] always passes empty — the trigger
+/// cause lived in the process that produced the persisted report, not
+/// this one.
 pub(crate) fn execute_rollback_step(
     row: &anodizer_core::PublisherResult,
     evidence: &anodizer_core::PublishEvidence,
@@ -574,7 +624,10 @@ pub(crate) fn execute_rollback_step(
         .find(|p| p.name() == name)
     else {
         if let Some((_, why)) = STAGE_ROWS_WITHOUT_ROLLBACK.iter().find(|(n, _)| *n == name) {
-            let msg = format!("{why}; left in place: {}", recorded_uploads(evidence));
+            let msg = match recorded_uploads(evidence) {
+                Some(uploads) => format!("{why}; left in place: {uploads}"),
+                None => format!("{why}; the record names no upload"),
+            };
             log.warn(&format!("rollback for '{name}': {msg}"));
             crate::failure_hooks::fire_on_rollback(
                 ctx,
@@ -763,6 +816,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(PublishEvidence::new(name)),
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
@@ -775,11 +829,12 @@ mod tests {
             outcome: PublisherOutcome::Failed(msg.into()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
     #[test]
-    fn rollback_runs_for_succeeded_assets_and_manager() {
+    fn rollback_runs_for_a_succeeded_row_of_every_group() {
         let (mut ctx, _tmp) = ctx_with_dist();
         let mut report = PublishReport::default();
         report
@@ -788,7 +843,6 @@ mod tests {
         report
             .results
             .push(succeeded("mgr1", PublisherGroup::Manager, true));
-        // Submitter - even succeeded should NOT be rolled back.
         report
             .results
             .push(succeeded("sub1", PublisherGroup::Submitter, false));
@@ -820,11 +874,9 @@ mod tests {
             updated.results[1].outcome,
             PublisherOutcome::RolledBack
         ));
-        // Submitter entry must remain Succeeded - rollback should not
-        // touch it.
         assert!(matches!(
             updated.results[2].outcome,
-            PublisherOutcome::Succeeded
+            PublisherOutcome::RolledBack
         ));
     }
 
@@ -919,6 +971,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
 
@@ -1156,6 +1209,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
 
@@ -1231,6 +1285,7 @@ mod tests {
             outcome: PublisherOutcome::RollbackFailed("transient failure".into()),
             evidence: Some(PublishEvidence::new("mgr1")),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
 
@@ -1897,6 +1952,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("arm64 upload refused".into()),
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
 
@@ -1914,6 +1970,80 @@ mod tests {
         assert_eq!(
             again.report.results[0].outcome,
             pass.report.results[0].outcome
+        );
+    }
+
+    /// An upstream-aur row is unwound with no AUR key: the rollback sends
+    /// nothing, so an unset `AUR_SSH_KEY` leaves the row in place by design
+    /// instead of failing it and keeping the tags.
+    #[test]
+    fn an_upstream_aur_row_needs_no_key_to_be_left_in_place_by_design() {
+        let (mut ctx, _tmp) = ctx_with_dist();
+        ctx.set_env_source(anodizer_core::MapEnvSource::new());
+        let mut evidence = PublishEvidence::new("upstream-aur");
+        evidence.extra = anodizer_core::PublishEvidenceExtra::AurSource(
+            anodizer_core::publish_evidence::AurSourceExtra {
+                aur_source_targets: vec![
+                    anodizer_core::publish_evidence::AurSourceTargetSnapshot {
+                        target: "aur_source: crate 'demo'".into(),
+                        package: "demo".into(),
+                        tag: "1.2.3".into(),
+                        git_url: "ssh://aur@aur.archlinux.org/demo.git".into(),
+                    },
+                ],
+            },
+        );
+        let mut report = PublishReport::default();
+        report.results.push(PublisherResult {
+            name: "upstream-aur".into(),
+            group: PublisherGroup::Submitter,
+            required: false,
+            outcome: PublisherOutcome::Failed("second push refused".into()),
+            evidence: Some(evidence),
+            entry_skips: Vec::new(),
+            crate_name: None,
+        });
+        write_fixture_report(&ctx, "fixt", &report);
+        let publishers: Vec<Box<dyn Publisher>> =
+            vec![Box::new(crate::aur_source::AurSourcePublisher::new())];
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert!(
+            matches!(
+                &pass.report.results[0].outcome,
+                PublisherOutcome::LeftInPlaceByDesign(msg) if msg.contains("demo at 1.2.3")
+            ),
+            "{:?}",
+            pass.report.results[0].outcome
+        );
+        assert!(pass.left_in_place.is_empty(), "{:?}", pass.left_in_place);
+    }
+
+    /// A snapcraft row that recorded no revision says so instead of naming
+    /// uploads it never recorded.
+    #[test]
+    fn a_snapcraft_row_with_no_recorded_revision_says_none_was_recorded() {
+        let (mut ctx, _tmp) = ctx_with_dist();
+        let mut report = PublishReport::default();
+        report.results.push(PublisherResult {
+            name: "snapcraft".into(),
+            group: PublisherGroup::Submitter,
+            required: true,
+            outcome: PublisherOutcome::Failed("upload refused".into()),
+            evidence: Some(PublishEvidence::new("snapcraft")),
+            entry_skips: Vec::new(),
+            crate_name: None,
+        });
+        write_fixture_report(&ctx, "fixt", &report);
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &[]).expect("rollback");
+        assert_eq!(
+            pass.report.results[0].outcome,
+            PublisherOutcome::LeftInPlaceByDesign(
+                "the Snap Store keeps every uploaded revision, and no request deletes one; \
+                 the record names no upload"
+                    .into()
+            )
         );
     }
 
@@ -2082,6 +2212,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::AlreadyPublished),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         report
             .carried_forward
@@ -2112,5 +2243,174 @@ mod tests {
         assert_eq!(persisted, updated);
         run_with_publishers(&mut ctx, "fixt", &publishers).expect("second pass");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Each production site that records a target as left in place by
+    /// design: the file, the publishers whose rollback reaches it, and a
+    /// phrase of the row the resilience page gives that case. A file holds as
+    /// many sites as it has entries here.
+    const BY_DESIGN_SITES: &[(&str, &[&str], &str)] = &[
+        (
+            "stage-publish/src/pypi/publisher.rs",
+            &["pypi"],
+            "never deletes one",
+        ),
+        (
+            "stage-publish/src/chocolatey/publisher.rs",
+            &["chocolatey"],
+            "never deletes one",
+        ),
+        (
+            "stage-publish/src/aur_source/publisher.rs",
+            &["upstream-aur"],
+            "never deletes one",
+        ),
+        ("stage-publish/src/npm/publisher.rs", &["npm"], "`E405`"),
+        (
+            "stage-blob/src/publisher.rs",
+            &["blob"],
+            "the release overwrote",
+        ),
+        (
+            "stage-blob/src/publisher.rs",
+            &["blob"],
+            "listed for manual cleanup",
+        ),
+        ("stage-publish/src/mcp/publisher.rs", &["mcp"], "`501`"),
+        (
+            "stage-publish/src/cloudsmith/publisher.rs",
+            &["cloudsmith"],
+            "no package slug",
+        ),
+        (
+            "stage-publish/src/dockerhub/mod.rs",
+            &["dockerhub"],
+            "no earlier value",
+        ),
+        (
+            "stage-publish/src/iru/publisher.rs",
+            &["iru"],
+            "was not recorded",
+        ),
+        (
+            "stage-publish/src/util/parallelism.rs",
+            &["homebrew", "scoop", "nix", "aur"],
+            "names no pushed commit",
+        ),
+        (
+            "stage-publish/src/homebrew_core/publisher.rs",
+            &["homebrew-core"],
+            "already merged",
+        ),
+        (
+            "stage-publish/src/homebrew_core/publisher.rs",
+            &["homebrew-core"],
+            "without the formula file",
+        ),
+        (
+            "stage-publish/src/homebrew_core/publisher.rs",
+            &["homebrew-core"],
+            "changed since the bump",
+        ),
+        (
+            "stage-publish/src/winget/publish.rs",
+            &["winget"],
+            "already merged",
+        ),
+        (
+            "stage-publish/src/krew/publisher.rs",
+            &["krew"],
+            "already merged",
+        ),
+        (
+            "stage-publish/src/schemastore/rollback.rs",
+            &["schemastore"],
+            "already merged",
+        ),
+    ];
+
+    /// The fake publisher of the `test-support` feature, which production
+    /// builds leave out.
+    const NOT_A_PRODUCTION_SITE: &str = "stage-publish/src/testing.rs";
+
+    #[test]
+    fn every_left_in_place_by_design_site_has_a_row_in_the_resilience_docs() {
+        use anodizer_core::test_helpers::test_sources::{production_corpus, without_comments};
+        use std::collections::BTreeMap;
+
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            let Some(at) = path.find("crates/") else {
+                continue;
+            };
+            let rel = &path[at + "crates/".len()..];
+            if rel == NOT_A_PRODUCTION_SITE {
+                continue;
+            }
+            let n = without_comments(&source.text)
+                .matches(".left_by_design(")
+                .count();
+            if n > 0 {
+                found.insert(rel.to_string(), n);
+            }
+        }
+        let mut listed: BTreeMap<String, usize> = BTreeMap::new();
+        for (file, _, _) in BY_DESIGN_SITES {
+            *listed.entry((*file).to_string()).or_default() += 1;
+        }
+        assert_eq!(
+            found, listed,
+            "each `.left_by_design(` site needs an entry in BY_DESIGN_SITES and a row on the \
+             resilience page; an entry whose site is gone must go too"
+        );
+
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page(
+            "advanced/release-resilience.md",
+        );
+        let rows: Vec<(Vec<String>, String)> = page
+            .lines()
+            .skip_while(|l| !l.starts_with("| Publisher | Left in place by design |"))
+            .skip(2)
+            .take_while(|l| l.starts_with('|'))
+            .map(|l| {
+                let cells: Vec<&str> = l.trim_matches('|').split(" | ").collect();
+                let names = cells[0].split(',').map(|n| n.trim().to_string()).collect();
+                (names, cells[1].trim().to_string())
+            })
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "the by-design table is missing from the page"
+        );
+
+        let row_for = |publisher: &str, phrase: &str| {
+            rows.iter().position(|(names, text)| {
+                names.iter().any(|n| n == publisher) && text.contains(phrase)
+            })
+        };
+        let mut used = vec![false; rows.len()];
+        for (file, publishers, phrase) in BY_DESIGN_SITES {
+            for publisher in *publishers {
+                let i = row_for(publisher, phrase).unwrap_or_else(|| {
+                    panic!("no by-design row for {publisher} holding {phrase:?} (site in {file})")
+                });
+                used[i] = true;
+            }
+        }
+        for (name, _) in STAGE_ROWS_WITHOUT_ROLLBACK {
+            let i = rows
+                .iter()
+                .position(|(names, _)| names.iter().any(|n| n == name))
+                .unwrap_or_else(|| panic!("no by-design row for the stage row {name}"));
+            used[i] = true;
+        }
+        let stale: Vec<_> = rows
+            .iter()
+            .zip(&used)
+            .filter(|(_, u)| !**u)
+            .map(|(r, _)| r)
+            .collect();
+        assert!(stale.is_empty(), "rows no site produces: {stale:?}");
     }
 }

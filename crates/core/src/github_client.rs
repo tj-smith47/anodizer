@@ -368,6 +368,23 @@ impl Default for MockGitHubClient {
     }
 }
 
+/// The error a configured `Err` answer stands for: one that names
+/// `HTTP <code>` carries that status as a real client's error does.
+#[cfg(feature = "test-helpers")]
+fn mock_error(msg: &str) -> anyhow::Error {
+    let status = msg
+        .find("HTTP ")
+        .and_then(|at| msg.get(at + "HTTP ".len()..at + "HTTP ".len() + 3))
+        .and_then(|code| code.parse::<u16>().ok());
+    match status {
+        Some(status) => anyhow::Error::new(crate::git::GitHubHttpStatus {
+            status,
+            message: msg.to_string(),
+        }),
+        None => anyhow::anyhow!("{msg}"),
+    }
+}
+
 #[cfg(feature = "test-helpers")]
 impl GitHubClient for MockGitHubClient {
     fn create_release(&self, params: &CreateReleaseParams) -> anyhow::Result<ReleaseInfo> {
@@ -383,7 +400,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(info)) => Ok(info.clone()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no create_release response configured"
             )),
@@ -403,7 +420,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(info)) => Ok(info.clone()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no upload_asset response configured"
             )),
@@ -423,7 +440,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(releases)) => Ok(releases.clone()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no list_releases response configured"
             )),
@@ -443,7 +460,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(())) => Ok(()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no delete_release response configured"
             )),
@@ -466,7 +483,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(info)) => Ok(info.clone()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no get_release_by_tag response configured"
             )),
@@ -486,7 +503,7 @@ impl GitHubClient for MockGitHubClient {
             .as_ref()
         {
             Some(Ok(())) => Ok(()),
-            Some(Err(msg)) => Err(anyhow::anyhow!("{}", msg)),
+            Some(Err(msg)) => Err(mock_error(msg)),
             None => Err(anyhow::anyhow!(
                 "MockGitHubClient: no delete_tag response configured"
             )),

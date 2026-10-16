@@ -58,6 +58,11 @@ pub enum TagSub {
         )]
         force: bool,
         #[arg(
+            long = "all-tags",
+            help = "In a workspace whose crates tag separately, also roll back every other tag the release run of the tags at <sha> cut (wherever it points), and unwind that whole run. Without it, a rollback of some of a run's tags unwinds only the publisher work of those tags' crates, and refuses a run recorded before its rows named their crate"
+        )]
+        all_tags: bool,
+        #[arg(
             long,
             default_value = "all",
             help = "Tag-shape filter: all | lockstep | per-crate"

@@ -86,28 +86,43 @@ pub(crate) fn cloudsmith_manual_cleanup_msg(target: &CloudsmithTarget) -> String
     )
 }
 
+/// The order the rollback reads the API key for a package in `target`, the
+/// order the Cloudsmith page lists; a test holds the page to it.
+#[cfg(test)]
+pub(crate) const ROLLBACK_TOKEN_ORDER: [&str; 3] = [
+    "the publish token of the entry that uploaded the package (its `secret_name` variable, default `CLOUDSMITH_TOKEN`)",
+    "`CLOUDSMITH_API_KEY`",
+    "the publish token of the first other active entry whose variable is set",
+];
+
+/// An API key for a rollback DELETE, and whether it is the credential the
+/// upload of that package used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RollbackKey {
+    pub(crate) key: String,
+    pub(crate) publish_identity: bool,
+}
+
 /// The API key the rollback DELETE of a package in `target` (organization,
-/// repository) authenticates with: `CLOUDSMITH_API_KEY` when set, else the
-/// publish token of the entry that uploaded to `target` (its `secret_name`
-/// variable, default `CLOUDSMITH_TOKEN`). Cloudsmith authenticates the upload
-/// and the delete with one API key, so the credential the publish used is
-/// reused, and no second variable is asked for.
+/// repository) authenticates with, in the order `ROLLBACK_TOKEN_ORDER` names: the publish
+/// token of the entry that uploaded to `target`, else `CLOUDSMITH_API_KEY`,
+/// else the publish token of another active entry. Cloudsmith authenticates
+/// the upload and the delete with one API key, so the credential the publish
+/// used is tried first, and a 404 answered to any other key is read as
+/// absent only beside a read of the repository with that key.
 ///
-/// With no `target`, or no entry that names it, the first active entry whose
-/// variable is set supplies the key. A `secret_name` of the matching entry
-/// that does not render is an error.
+/// With no `target`, the first active entry whose variable is set supplies
+/// the key. A `secret_name` of the matching entry that does not render is an
+/// error.
 pub(crate) fn resolve_rollback_token(
     ctx: &Context,
     target: Option<(&str, &str)>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<RollbackKey>> {
     let set = |var: &str| {
         ctx.env_var(var)
             .as_deref()
             .and_then(anodizer_core::git::non_blank_token)
     };
-    if let Some(key) = set("CLOUDSMITH_API_KEY") {
-        return Ok(Some(key));
-    }
     let secret_var = |entry: &anodizer_core::config::CloudSmithConfig| {
         crate::util::resolve_secret_name(
             ctx,
@@ -125,12 +140,22 @@ pub(crate) fn resolve_rollback_token(
                 && rendered(e.repository.as_deref()).as_deref() == Some(repo)
         })
     });
-    match uploader {
-        Some(entry) => Ok(set(&secret_var(entry)?)),
-        None => Ok(entries
-            .iter()
-            .find_map(|entry| secret_var(entry).ok().and_then(|var| set(&var)))),
+    let key = |key: String, publish_identity: bool| RollbackKey {
+        key,
+        publish_identity,
+    };
+    if let Some(entry) = uploader
+        && let Some(own) = set(&secret_var(entry)?)
+    {
+        return Ok(Some(key(own, true)));
     }
+    if let Some(api_key) = set("CLOUDSMITH_API_KEY") {
+        return Ok(Some(key(api_key, target.is_none())));
+    }
+    Ok(entries
+        .iter()
+        .find_map(|entry| secret_var(entry).ok().and_then(|var| set(&var)))
+        .map(|other| key(other, target.is_none())))
 }
 
 /// Top-level `cloudsmiths:` entries whose `skip:`/`if:` evaluates active
@@ -288,11 +313,16 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                     continue;
                 }
             };
-            let Some(tok) = token.as_deref() else {
+            let Some(RollbackKey {
+                key: tok,
+                publish_identity,
+            }) = token
+            else {
                 log.warn(&cloudsmith_manual_cleanup_msg(target));
                 outcome.left_in_place(target.filename.clone());
                 continue;
             };
+            let tok = tok.as_str();
 
             let url = format!(
                 "{}/packages/{}/{}/{}/",
@@ -332,20 +362,57 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                         ));
                     }
                 }
-                Err(err) => {
-                    // 404 / 410 = package already absent (operator deleted
-                    // via the dashboard, or a prior partial rollback ran).
-                    // Detect by substring on the shaped error message.
-                    let msg = format!("{err:#}");
-                    if msg.contains("HTTP 404") || msg.contains("HTTP 410") {
-                        already_absent += 1;
-                        log.status(&format!("DELETE {} already absent (404/410)", url));
+                Err(err) if matches!(anodizer_core::retry::http_status(&err), 404 | 410) => {
+                    // A key other than the one the upload used may answer 404
+                    // for a package it cannot see, so its 404 is read as absent
+                    // only when the same key reads the repository.
+                    let proof = if publish_identity {
+                        Ok(())
                     } else {
-                        outcome.left_in_place(target.filename.clone());
-                        log.warn(&format!(
-                            "DELETE {url} failed ({msg}); manual cleanup may be required"
-                        ));
+                        let repo_url = format!(
+                            "{}/packages/{}/{}/?page_size=1",
+                            cloudsmith_api_base_from(env.as_ref()),
+                            target.org,
+                            target.repo
+                        );
+                        retry_request_best_effort(
+                            "packages/list",
+                            &target.filename,
+                            &policy,
+                            deadline,
+                            &log,
+                            || {
+                                client
+                                    .get(&repo_url)
+                                    .header("Authorization", format!("token {}", tok))
+                                    .header("Accept", "application/json")
+                                    .send()
+                            },
+                        )
+                        .map(|_| ())
+                    };
+                    match proof {
+                        Ok(()) => {
+                            already_absent += 1;
+                            log.status(&format!("DELETE {url} already absent"));
+                        }
+                        Err(why) => {
+                            outcome.left_in_place(target.filename.clone());
+                            log.warn(&format!(
+                                "DELETE {url} failed ({err:#}); cannot tell an absent target \
+                                 from one this credential cannot see: the key is not the upload's \
+                                 own and reading {}/{} with it failed ({why:#}); manual cleanup \
+                                 may be required",
+                                target.org, target.repo
+                            ));
+                        }
                     }
+                }
+                Err(err) => {
+                    outcome.left_in_place(target.filename.clone());
+                    log.warn(&format!(
+                        "DELETE {url} failed ({err:#}); manual cleanup may be required"
+                    ));
                 }
             }
         }

@@ -825,7 +825,7 @@ fn krew_rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
         ScriptedRoute {
             method: "GET",
             path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=closed&head=acme:demo-v1.2.3&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n[{\"number\":8,\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 115\r\n\r\n[{\"number\":8,\"html_url\":\"https://github.com/kubernetes-sigs/krew-index/pull/8\",\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
             times: None,
         },
     ]);
@@ -854,12 +854,14 @@ fn krew_rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
     let by_design = err
         .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
         .expect("the row is left in place by design");
-    assert_eq!(by_design.targets, ["demo"]);
+    assert_eq!(
+        by_design.targets,
+        ["demo (https://github.com/kubernetes-sigs/krew-index/pull/8)"]
+    );
     assert!(
-        capture
-            .warn_messages()
-            .iter()
-            .any(|m| m.contains("krew PR #8 for demo was merged")),
+        capture.warn_messages().iter().any(|m| m.contains(
+            "krew PR https://github.com/kubernetes-sigs/krew-index/pull/8 for demo was merged"
+        )),
         "{:?}",
         capture.warn_messages()
     );

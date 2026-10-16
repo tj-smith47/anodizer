@@ -782,6 +782,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
 
         let targets: Vec<_> =
@@ -1009,6 +1010,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
 
         retag.retag_recorded(&report);

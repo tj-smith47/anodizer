@@ -1088,6 +1088,7 @@ fn ctx_with_report(
         outcome,
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.set_publish_report(report);
     ctx
@@ -1127,6 +1128,7 @@ fn release_exits_zero_when_no_required_failures() {
         outcome: PublisherOutcome::Succeeded,
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     // A *non*-required publisher that failed must NOT trip the gate.
     report.results.push(PublisherResult {
@@ -1136,6 +1138,7 @@ fn release_exits_zero_when_no_required_failures() {
         outcome: PublisherOutcome::Failed("network".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.set_publish_report(report);
 
@@ -2540,7 +2543,7 @@ fn the_required_failure_exit_quoted_in_the_resilience_docs_is_what_the_gate_prod
 
     let quoted = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(quoted[0], format!("{err:#}"), "the page's first Error line");
-    assert_eq!(quoted.len(), 6, "the errors the page quotes");
+    assert_eq!(quoted.len(), 7, "the errors the page quotes");
 }
 
 /// cfgd's release shape: two tag families sharing one GitHub repository,

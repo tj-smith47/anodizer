@@ -399,6 +399,91 @@ pub fn crates_tagged_separately(ctx: &Context) -> bool {
     universe.len() > 1 && families.len() > 1
 }
 
+/// One crate's publish pass: in a run whose crates tag separately and that
+/// releases more than one of them, every publishing stage runs once per crate
+/// ([`for_each_publish_pass`]), so each publisher row records the work of one
+/// crate and `tag rollback` of that crate's tag can unwind it alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishPass {
+    /// The crate this pass publishes.
+    pub crate_name: String,
+    /// The run's crate selection, which the pass narrows to `crate_name`.
+    pub run_selection: Vec<String>,
+}
+
+/// The crates a publishing stage runs a pass for, in dependency order:
+/// every selected crate holding its own release tag, when the crates tag
+/// separately and at least two of them hold one. Empty when the stage runs
+/// once, as it does for a single crate, a lockstep workspace, and inside a
+/// pass already.
+pub fn publish_pass_crates(ctx: &Context) -> Vec<String> {
+    if ctx.publish_pass.is_some() || !crates_tagged_separately(ctx) {
+        return Vec::new();
+    }
+    let items: Vec<(String, Vec<String>)> = ctx
+        .config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| crate::release_tag::known_tag_for_crate(ctx, c).is_some())
+        .map(|c| (c.name.clone(), c.depends_on.clone().unwrap_or_default()))
+        .collect();
+    if items.len() < 2 {
+        return Vec::new();
+    }
+    crate::util::topological_sort(&items)
+}
+
+/// The crate the publish pass in progress publishes, `None` outside a pass.
+pub fn publish_pass_crate(ctx: &Context) -> Option<String> {
+    ctx.publish_pass.as_ref().map(|p| p.crate_name.clone())
+}
+
+/// The run's crate selection, which a publish pass narrows: the record of
+/// the run (its tags, its run directory) names every crate the run
+/// releases, whichever pass writes it.
+pub fn run_selection(ctx: &Context) -> &[String] {
+    ctx.publish_pass
+        .as_ref()
+        .map_or(&ctx.options.selected_crates, |p| &p.run_selection)
+}
+
+/// Run `body` once per crate of [`publish_pass_crates`], each time with the
+/// selection narrowed to that crate and the artifacts to the ones it owns,
+/// or once as it is when there is no pass to run. An artifact owned by no
+/// crate of the passes goes with the first pass, so it is published once.
+/// The selection and the artifacts are restored after every pass, and the
+/// first error ends the loop.
+///
+/// # Errors
+///
+/// The first error `body` returns.
+pub fn for_each_publish_pass(
+    ctx: &mut Context,
+    mut body: impl FnMut(&mut Context) -> Result<()>,
+) -> Result<()> {
+    let crates = publish_pass_crates(ctx);
+    if crates.is_empty() {
+        return body(ctx);
+    }
+    let run_selection = ctx.options.selected_crates.clone();
+    for (index, crate_name) in crates.iter().enumerate() {
+        let aside = ctx.artifacts.set_aside(|a| {
+            a.crate_name != *crate_name && (index > 0 || crates.contains(&a.crate_name))
+        });
+        ctx.options.selected_crates = vec![crate_name.clone()];
+        ctx.publish_pass = Some(PublishPass {
+            crate_name: crate_name.clone(),
+            run_selection: run_selection.clone(),
+        });
+        let result = body(ctx);
+        ctx.artifacts.restore(aside);
+        ctx.options.selected_crates = run_selection.clone();
+        ctx.publish_pass = None;
+        result?;
+    }
+    Ok(())
+}
+
 /// `ctx`'s template variables in `crate_name`'s own scope
 /// ([`crate_template_overrides`]), for a template rendered per artifact from
 /// a `&Context`: a copy of the root variables with `CrateName` set when the

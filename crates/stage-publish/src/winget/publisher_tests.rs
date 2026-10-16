@@ -1411,7 +1411,7 @@ fn winget_rollback_of_a_merged_pr_is_left_by_design() {
         ScriptedRoute {
             method: "GET",
             path_pattern: WINGET_CLOSED_PRS,
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n[{\"number\":5,\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 110\r\n\r\n[{\"number\":5,\"html_url\":\"https://github.com/microsoft/winget-pkgs/pull/5\",\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
             times: None,
         },
     ]);
@@ -1419,13 +1419,18 @@ fn winget_rollback_of_a_merged_pr_is_left_by_design() {
     let by_design = err
         .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
         .expect("the row is left in place by design");
-    assert_eq!(by_design.targets, ["AcmeCo.demo 1.2.3"]);
+    assert_eq!(
+        by_design.targets,
+        ["AcmeCo.demo 1.2.3 (https://github.com/microsoft/winget-pkgs/pull/5)"]
+    );
     assert!(!reqs.iter().any(|r| r.method == "PATCH"), "{reqs:?}");
     assert!(
         capture
             .warn_messages()
             .iter()
-            .any(|m| m.contains("winget PR #5 for 'AcmeCo.demo 1.2.3' was merged")),
+            .any(|m| m.contains(
+                "winget PR https://github.com/microsoft/winget-pkgs/pull/5 for 'AcmeCo.demo 1.2.3' was merged"
+            )),
         "{:?}",
         capture.warn_messages()
     );

@@ -11,7 +11,7 @@ Anodizer can upload release artifacts to JFrog Artifactory repositories.
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | parallel HTTP DELETE per uploaded URL (404/410 treated as already-absent) | `ARTIFACTORY_{NAME}_SECRET` delete |
+| Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only when the DELETE carried the credential the upload used, or a GET of its directory with the same credential answers 2xx) | `ARTIFACTORY_{NAME}_SECRET` delete |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

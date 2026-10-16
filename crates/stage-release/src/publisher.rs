@@ -27,9 +27,11 @@
 //! operator `on_rollback` hooks never observe a half-deleted
 //! release/tag pair.
 //!
-//! A 404 response buckets as `ReleaseDeleteOutcome::AlreadyAbsent`
-//! so re-running `anodizer tag rollback` after a partial success does
-//! not report false failures.
+//! A 404 or 410 counts as `ReleaseDeleteOutcome::AlreadyAbsent` only
+//! when the same client then lists the repository's releases and the
+//! release is not among them, so re-running `anodizer tag rollback` after a
+//! partial success converges, and a token that cannot see the repository
+//! leaves the row failed.
 //!
 //! # ID capture
 //!
@@ -56,7 +58,9 @@ use std::sync::Arc;
 
 use anodizer_core::config::ScmRepoConfig;
 use anodizer_core::context::Context;
-use anodizer_core::github_client::{DeleteReleaseParams, GetReleaseByTagParams, GitHubClient};
+use anodizer_core::github_client::{
+    DeleteReleaseParams, GetReleaseByTagParams, GitHubClient, ListReleasesParams,
+};
 use anodizer_core::scm::ScmTokenType;
 use anodizer_core::stage::Stage;
 
@@ -99,32 +103,44 @@ pub(crate) enum ReleaseDeleteOutcome {
     Failed(String),
 }
 
-/// Classify an `anyhow::Error` from a [`GitHubClient`] delete call into
-/// the three rollback outcome buckets. Substring-matches the lowercased
-/// error message against the shapes GitHub returns when the target is
-/// already gone:
-///
-/// - `404` / `not found` — the canonical "release or tag-ref does not
-///   exist" response.
-/// - `410` / `gone` — GitHub occasionally returns 410 for resources that
-///   were deleted recently (the target was "tombstoned").
-/// - `422` / `unprocessable` — GitHub's "does not exist" edge cases on
-///   recently-mutated resources return 422 Unprocessable Entity.
-///
-/// Every other error message buckets as `Failed` so genuine transport /
-/// auth / 5xx failures still print a manual-cleanup warn.
-fn classify_delete_err(err: &anyhow::Error) -> ReleaseDeleteOutcome {
-    let s = err.to_string().to_ascii_lowercase();
-    let already_absent = s.contains("404")
-        || s.contains("not found")
-        || s.contains("410")
-        || s.contains("gone")
-        || s.contains("422")
-        || s.contains("unprocessable");
-    if already_absent {
-        ReleaseDeleteOutcome::AlreadyAbsent
-    } else {
-        ReleaseDeleteOutcome::Failed(err.to_string())
+/// Whether a failed request answered that its target does not exist, read
+/// from the status the client typed into the error.
+fn answered_absent(err: &anyhow::Error) -> bool {
+    matches!(anodizer_core::git::github_http_status(err), Some(404 | 410))
+}
+
+/// The outcome for a release the delete or the lookup answered absent.
+/// GitHub answers 404 as well to a credential that cannot see the
+/// repository or its draft releases, so the release counts as absent only
+/// when the same client lists the repository's releases and it is not
+/// among them.
+fn confirm_release_absent(
+    client: &dyn GitHubClient,
+    target: &GithubReleaseTarget,
+    id: Option<u64>,
+    said: &str,
+) -> ReleaseDeleteOutcome {
+    let listed = client.list_releases(&ListReleasesParams {
+        owner: target.owner.clone(),
+        repo: target.repo.clone(),
+    });
+    match listed {
+        Ok(releases)
+            if releases
+                .iter()
+                .any(|r| Some(r.id) == id || r.tag_name == target.tag) =>
+        {
+            ReleaseDeleteOutcome::Failed(format!(
+                "{said}, yet the releases of {}/{} still list it",
+                target.owner, target.repo
+            ))
+        }
+        Ok(_) => ReleaseDeleteOutcome::AlreadyAbsent,
+        Err(e) => ReleaseDeleteOutcome::Failed(format!(
+            "{said}; cannot tell an absent target from one this credential cannot see: \
+             listing the releases of {}/{} answered: {e:#}",
+            target.owner, target.repo
+        )),
     }
 }
 
@@ -516,19 +532,21 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                                 };
                                 match client.delete_release(&params) {
                                     Ok(()) => ReleaseDeleteOutcome::Deleted,
-                                    Err(e) => classify_delete_err(&e),
+                                    Err(e) if answered_absent(&e) => confirm_release_absent(
+                                        client.as_ref(),
+                                        target,
+                                        Some(id),
+                                        &format!("the release delete answered: {e:#}"),
+                                    ),
+                                    Err(e) => ReleaseDeleteOutcome::Failed(format!("{e:#}")),
                                 }
                             }
-                            Ok(None) => {
-                                log.status(&format!(
-                                    "{} release {} on {}/{} already absent",
-                                    GithubReleasePublisher::PUBLISHER_NAME,
-                                    target.tag,
-                                    target.owner,
-                                    target.repo,
-                                ));
-                                ReleaseDeleteOutcome::AlreadyAbsent
-                            }
+                            Ok(None) => confirm_release_absent(
+                                client.as_ref(),
+                                target,
+                                None,
+                                "the lookup by tag answered HTTP 404",
+                            ),
                             Err(e) => ReleaseDeleteOutcome::Failed(format!(
                                 "look up the release by tag: {e:#}"
                             )),
@@ -537,6 +555,15 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                         // Print failure warns with the same wording
                         // shape every other publisher uses so an operator
                         // skimming the rollback log can pattern-match.
+                        if release_outcome == ReleaseDeleteOutcome::AlreadyAbsent {
+                            log.status(&format!(
+                                "{} release {} on {}/{} already absent",
+                                GithubReleasePublisher::PUBLISHER_NAME,
+                                target.tag,
+                                target.owner,
+                                target.repo,
+                            ));
+                        }
                         if let ReleaseDeleteOutcome::Failed(err) = &release_outcome {
                             log.warn(&rollback_failure_msg(
                                 "release",
@@ -642,15 +669,10 @@ mod gh_cli_client {
     pub(crate) struct GhCliGitHubClient;
 
     /// The answer of a `gh api` release lookup that failed: `Ok(None)` when
-    /// gh ran and its stderr, which the error's outer text carries, names
-    /// `HTTP 404`; the error otherwise. A gh that could not be started has
-    /// an `io::Error` in the chain and stays an error, whatever its text
-    /// says: Windows words a missing program `program not found`.
+    /// gh named `HTTP 404` on its own stderr line, the error otherwise. A gh
+    /// that could not be started names no status.
     pub(crate) fn absent_on_404<T>(e: anyhow::Error) -> anyhow::Result<Option<T>> {
-        let not_started = e
-            .chain()
-            .any(|cause| cause.downcast_ref::<std::io::Error>().is_some());
-        if !not_started && e.to_string().contains("HTTP 404") {
+        if anodizer_core::git::github_http_status(&e) == Some(404) {
             Ok(None)
         } else {
             Err(e)
@@ -664,8 +686,22 @@ mod gh_cli_client {
         fn upload_asset(&self, _params: &UploadAssetParams) -> anyhow::Result<AssetInfo> {
             anyhow::bail!("GhCliGitHubClient: upload_asset not implemented (use octocrab path)")
         }
-        fn list_releases(&self, _params: &ListReleasesParams) -> anyhow::Result<Vec<ReleaseInfo>> {
-            anyhow::bail!("GhCliGitHubClient: list_releases not implemented (use octocrab path)")
+        fn list_releases(&self, params: &ListReleasesParams) -> anyhow::Result<Vec<ReleaseInfo>> {
+            let listed = anodizer_core::git::gh_list_releases_with_binary(
+                std::path::Path::new("gh"),
+                &params.owner,
+                &params.repo,
+            )?;
+            Ok(listed
+                .into_iter()
+                .map(|(id, tag_name)| ReleaseInfo {
+                    id,
+                    html_url: String::new(),
+                    tag_name,
+                    name: None,
+                    draft: false,
+                })
+                .collect())
         }
 
         fn get_release_by_tag(
@@ -719,22 +755,8 @@ mod gh_cli_client {
         }
     }
 
-    /// `gh api --method DELETE <endpoint>` returning `Ok(())` on 2xx,
-    /// `Err(_)` otherwise. The error string preserves "404 Not Found"
-    /// so the caller can bucket it via substring match.
     fn gh_api_delete(endpoint: &str) -> anyhow::Result<()> {
-        use anodizer_core::run::RecordedCommand as _;
-        use anyhow::Context as _;
-        use std::process::Command;
-        let output = Command::new("gh")
-            .args(["api", "--method", "DELETE", endpoint])
-            .recorded_output()
-            .context("failed to spawn gh CLI")?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        anyhow::bail!("gh api DELETE {} failed: {}", endpoint, stderr.trim())
+        anodizer_core::git::gh_api_delete_with_binary(std::path::Path::new("gh"), endpoint, None)
     }
 }
 
@@ -756,23 +778,26 @@ mod publisher_tests {
             gh_cli_client::absent_on_404::<u8>(spawn).is_err(),
             "a gh that could not be started is an error: {spawn_text}"
         );
-        let not_found = anyhow::anyhow!(
-            "gh api GET /repos/acme/widget/releases/tags/v1.0.0 failed: gh: Not Found (HTTP 404)"
-        );
+        let typed = |status: u16, text: &str| {
+            anyhow::Error::new(anodizer_core::git::GitHubHttpStatus {
+                status,
+                message: format!(
+                    "gh api GET /repos/acme/widget/releases/tags/v1.0.0 failed: gh: {text}"
+                ),
+            })
+        };
         assert!(matches!(
-            gh_cli_client::absent_on_404::<u8>(not_found),
+            gh_cli_client::absent_on_404::<u8>(typed(404, "Not Found (HTTP 404)")),
             Ok(None)
         ));
-        let server = anyhow::anyhow!(
-            "gh api GET /repos/acme/widget/releases/tags/v1.0.0 failed: gh: Server Error (HTTP 500)"
+        assert!(gh_cli_client::absent_on_404::<u8>(typed(500, "Server Error (HTTP 500)")).is_err());
+        let untyped = anyhow::anyhow!(
+            "gh api GET /repos/acme/widget-404/releases/tags/v1.0.0 failed: gh: Not Found (HTTP 404)"
         );
-        assert!(gh_cli_client::absent_on_404::<u8>(server).is_err());
-        let program_not_found = anyhow::Error::new(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "program not found",
-        ))
-        .context("failed to spawn gh CLI (gh) HTTP 404");
-        assert!(gh_cli_client::absent_on_404::<u8>(program_not_found).is_err());
+        assert!(
+            gh_cli_client::absent_on_404::<u8>(untyped).is_err(),
+            "a status read from text alone is not an answer"
+        );
     }
     use anodizer_core::config::{CrateConfig, ReleaseConfig, ScmRepoConfig, StringOrBool};
     use anodizer_core::github_client::MockGitHubClient;
@@ -1131,110 +1156,225 @@ mod publisher_tests {
         assert!(serialized.contains("\"tag\":\"v1.0.0\""), "{serialized}");
     }
 
-    #[test]
-    fn github_release_rollback_treats_404_as_already_absent() {
-        let mock = MockGitHubClient::new();
-        // The release DELETE returns an error whose message contains
-        // "404 Not Found" — the classifier should bucket it as
-        // AlreadyAbsent so the rollback returns Ok and the counter
-        // sums match.
-        mock.set_delete_release_response(Err("HTTP 404 Not Found".to_string()));
-        let mock = Arc::new(mock);
-        let p = GithubReleasePublisher::with_client(mock.clone());
+    /// One answer the release delete (or, with no recorded id, the lookup
+    /// by tag) gives, the answer the releases listing gives, and the result.
+    struct ReleaseAnswer {
+        case: &'static str,
+        release_id: Option<u64>,
+        delete: Result<(), &'static str>,
+        lookup: Result<Option<u64>, &'static str>,
+        listing: Result<&'static [(u64, &'static str)], &'static str>,
+        absent: bool,
+        lists: bool,
+    }
 
-        let target = GithubReleaseTarget {
-            crate_name: "demo".into(),
+    fn release_info(id: u64, tag: &str) -> anodizer_core::github_client::ReleaseInfo {
+        anodizer_core::github_client::ReleaseInfo {
+            id,
+            html_url: String::new(),
+            tag_name: tag.to_string(),
+            name: None,
+            draft: false,
+        }
+    }
+
+    /// The single-crate and lockstep record holds one target; a per-crate
+    /// record holds one per crate, each with its own tag.
+    fn release_record(mode: &str, release_id: Option<u64>) -> Vec<GithubReleaseTarget> {
+        let target = |crate_name: &str, tag: &str| GithubReleaseTarget {
+            crate_name: crate_name.into(),
             owner: "acme".into(),
             repo: "widget".into(),
-            tag: "v1.0.0".into(),
-            release_id: Some(42),
+            tag: tag.into(),
+            release_id,
         };
-        let mut evidence = PublishEvidence::new("github-release");
-        evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
-            anodizer_core::publish_evidence::GithubReleaseExtra {
-                github_release_targets: vec![target.clone()],
+        match mode {
+            "per-crate" => vec![target("core", "core-v1.0.0"), target("app", "app-v2.0.0")],
+            _ => vec![target("demo", "v1.0.0")],
+        }
+    }
+
+    #[test]
+    fn a_release_reads_absent_only_from_an_answer_the_credential_can_see() {
+        let answers = [
+            ReleaseAnswer {
+                case: "delete 404, listing answers without it",
+                release_id: Some(42),
+                delete: Err("gh: Not Found (HTTP 404)"),
+                lookup: Ok(None),
+                listing: Ok(&[(9, "v0.9.0")]),
+                absent: true,
+                lists: true,
             },
-        );
-
-        let mut ctx = TestContextBuilder::new().build();
-        p.rollback(&mut ctx, &evidence)
-            .expect("rollback returns Ok even when the delete 404s");
-
-        // The release delete ran exactly once; classifier bucketed it as
-        // AlreadyAbsent (no panic / fail-fast). The tag ref must never be
-        // touched — tag rollback owns it.
-        assert_eq!(mock.delete_release_call_count(), 1);
-        assert_eq!(mock.delete_tag_call_count(), 0);
-        let rel_calls = mock.delete_release_calls();
-        assert_eq!(rel_calls[0].release_id, 42);
-
-        // Assert the classifier shape directly so a future refactor of
-        // `classify_delete_err` cannot silently widen the "AlreadyAbsent"
-        // bucket.
-        let err = anyhow::anyhow!("HTTP 404 Not Found");
-        assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
-        );
-        let err = anyhow::anyhow!("Repository not found");
-        assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
-        );
+            ReleaseAnswer {
+                case: "delete 410, listing answers without it",
+                release_id: Some(42),
+                delete: Err("gh: Gone (HTTP 410)"),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: true,
+                lists: true,
+            },
+            ReleaseAnswer {
+                case: "lookup 404, listing answers without it",
+                release_id: None,
+                delete: Ok(()),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: true,
+                lists: true,
+            },
+            ReleaseAnswer {
+                case: "delete 404, listing 404",
+                release_id: Some(42),
+                delete: Err("gh: Not Found (HTTP 404)"),
+                lookup: Ok(None),
+                listing: Err("gh: Not Found (HTTP 404)"),
+                absent: false,
+                lists: true,
+            },
+            ReleaseAnswer {
+                case: "lookup 404, listing 403",
+                release_id: None,
+                delete: Ok(()),
+                lookup: Ok(None),
+                listing: Err("gh: Forbidden (HTTP 403)"),
+                absent: false,
+                lists: true,
+            },
+            ReleaseAnswer {
+                case: "delete 404, listing still holds the release",
+                release_id: Some(42),
+                delete: Err("gh: Not Found (HTTP 404)"),
+                lookup: Ok(None),
+                listing: Ok(&[(42, "elsewhere")]),
+                absent: false,
+                lists: true,
+            },
+            ReleaseAnswer {
+                case: "delete 401",
+                release_id: Some(42),
+                delete: Err("gh: Bad credentials (HTTP 401)"),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: false,
+                lists: false,
+            },
+            ReleaseAnswer {
+                case: "delete 403",
+                release_id: Some(42),
+                delete: Err("gh: Forbidden (HTTP 403)"),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: false,
+                lists: false,
+            },
+            ReleaseAnswer {
+                case: "delete 422",
+                release_id: Some(42),
+                delete: Err("gh: Validation Failed (HTTP 422)"),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: false,
+                lists: false,
+            },
+            ReleaseAnswer {
+                case: "delete fails naming 404 only in its text",
+                release_id: Some(42),
+                delete: Err("could not reach api.github.com/repos/acme/widget-404 (not found)"),
+                lookup: Ok(None),
+                listing: Ok(&[]),
+                absent: false,
+                lists: false,
+            },
+            ReleaseAnswer {
+                case: "lookup 503",
+                release_id: None,
+                delete: Ok(()),
+                lookup: Err("gh: Service Unavailable (HTTP 503)"),
+                listing: Ok(&[]),
+                absent: false,
+                lists: false,
+            },
+        ];
+        for mode in ["single", "lockstep", "per-crate"] {
+            for answer in &answers {
+                let mock = MockGitHubClient::new();
+                mock.set_delete_release_response(answer.delete.map_err(str::to_string));
+                mock.set_get_release_by_tag_response(
+                    answer
+                        .lookup
+                        .map(|id| id.map(|id| release_info(id, "v1.0.0")))
+                        .map_err(str::to_string),
+                );
+                mock.set_list_releases_response(
+                    answer
+                        .listing
+                        .map(|listed| {
+                            listed
+                                .iter()
+                                .map(|(id, tag)| release_info(*id, tag))
+                                .collect()
+                        })
+                        .map_err(str::to_string),
+                );
+                let mock = Arc::new(mock);
+                let p = GithubReleasePublisher::with_client(mock.clone());
+                let targets = release_record(mode, answer.release_id);
+                let mut evidence = PublishEvidence::new("github-release");
+                evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
+                    anodizer_core::publish_evidence::GithubReleaseExtra {
+                        github_release_targets: targets.clone(),
+                    },
+                );
+                let mut ctx = TestContextBuilder::new().build();
+                let result = p.rollback(&mut ctx, &evidence);
+                let case = format!("{mode}: {}", answer.case);
+                if answer.absent {
+                    result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                } else {
+                    let err = format!("{:#}", result.expect_err(&case));
+                    for target in &targets {
+                        assert!(
+                            err.contains(&format!("release {} on acme/widget", target.tag)),
+                            "{case}: {err}"
+                        );
+                    }
+                }
+                let listed = mock.list_releases_call_count();
+                assert_eq!(listed > 0, answer.lists, "{case}: {listed} listings");
+                assert_eq!(mock.delete_tag_call_count(), 0, "{case}");
+            }
+        }
     }
 
-    /// GitHub sometimes returns 410 Gone for tag refs that were recently
-    /// deleted (the ref was tombstoned but still appears in the error
-    /// shape). Bucket as `AlreadyAbsent` so re-running
-    /// `anodizer tag rollback` does not print a spurious manual-cleanup warn.
     #[test]
-    fn classify_delete_error_treats_410_gone_as_already_absent() {
-        let err = anyhow::anyhow!("HTTP 410 Gone");
+    fn a_release_the_credential_cannot_list_names_why_it_stays() {
+        let mock = MockGitHubClient::new();
+        mock.set_list_releases_response(Err("gh: Not Found (HTTP 404)".into()));
+        let target = &release_record("single", Some(42))[0];
         assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
+            confirm_release_absent(
+                &mock,
+                target,
+                Some(42),
+                "the release delete answered: gh: Not Found (HTTP 404)"
+            ),
+            ReleaseDeleteOutcome::Failed(
+                "the release delete answered: gh: Not Found (HTTP 404); cannot tell an absent \
+                 target from one this credential cannot see: listing the releases of \
+                 acme/widget answered: gh: Not Found (HTTP 404)"
+                    .into()
+            )
         );
-        // Case-insensitive match — GitHub mixes casing in error payloads.
-        let err = anyhow::anyhow!("Resource has been gone");
+        mock.set_list_releases_response(Ok(vec![release_info(42, "v1.0.0")]));
         assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
+            confirm_release_absent(&mock, target, Some(42), "the lookup by tag answered HTTP 404"),
+            ReleaseDeleteOutcome::Failed(
+                "the lookup by tag answered HTTP 404, yet the releases of acme/widget still list it"
+                    .into()
+            )
         );
-    }
-
-    /// `DELETE /git/refs/tags/<tag>` returns 422 Unprocessable Entity on
-    /// some "reference does not exist" edge cases (e.g., tag ref was
-    /// never created because the release was a draft). Bucket as
-    /// `AlreadyAbsent` for the same reason as 410.
-    #[test]
-    fn classify_delete_error_treats_422_unprocessable_as_already_absent() {
-        let err = anyhow::anyhow!("HTTP 422 Unprocessable Entity");
-        assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
-        );
-        let err = anyhow::anyhow!("422: Reference does not exist");
-        assert_eq!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::AlreadyAbsent
-        );
-    }
-
-    /// 5xx is the canonical Failed bucket — genuine transport / auth
-    /// errors must still print the manual-cleanup warn so operators
-    /// know to revisit.
-    #[test]
-    fn classify_delete_error_treats_500_as_failed() {
-        let err = anyhow::anyhow!("HTTP 500 internal error");
-        assert!(matches!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::Failed(_)
-        ));
-        let err = anyhow::anyhow!("HTTP 503 Service Unavailable");
-        assert!(matches!(
-            classify_delete_err(&err),
-            ReleaseDeleteOutcome::Failed(_)
-        ));
     }
 
     /// Publisher rollback deletes the RELEASE only. The tag ref has a
@@ -1529,6 +1669,7 @@ mod publisher_tests {
             let mock = MockGitHubClient::new();
             mock.set_delete_release_response(Ok(()));
             mock.set_get_release_by_tag_response(lookup);
+            mock.set_list_releases_response(Ok(Vec::new()));
             let mock = Arc::new(mock);
             let p = GithubReleasePublisher::with_client(mock.clone());
             let mut evidence = PublishEvidence::new("github-release");
@@ -1560,7 +1701,9 @@ mod publisher_tests {
         assert_eq!(deletes[0].release_id, 77);
 
         let (result, deletes) = run(Ok(None));
-        result.expect("a release the tag no longer has is already absent");
+        result.expect(
+            "a release the tag no longer has, beside a listing that answers, is already absent",
+        );
         assert!(deletes.is_empty());
 
         let (result, deletes) = run(Err("HTTP 503 Service Unavailable".into()));

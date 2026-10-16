@@ -3878,13 +3878,13 @@ fn the_membership_errors_quoted_in_the_docs_are_what_the_guard_produces() {
 
     let resilience = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(
-        resilience[4..],
+        resilience[5..],
         produced[..],
         "the release-resilience page's last two Error lines"
     );
     assert_eq!(
         resilience.len(),
-        6,
+        7,
         "the errors the release-resilience page quotes"
     );
 }

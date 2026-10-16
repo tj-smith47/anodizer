@@ -150,9 +150,9 @@ where it stopped; withdrawing it is always an explicit operator command (see
 |---|---|---|---|---|
 | github-release | Assets | **true** | delete the release and its uploaded assets (tag refs untouched — `tag rollback` owns them) | `GITHUB_TOKEN contents:write` |
 | dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
-| artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 treated as already-absent) | `ARTIFACTORY_TOKEN delete` |
-| uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 treated as already-absent), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
-| cloudsmith | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` (404/410 already absent); with no API key the row fails with a manual checklist, and a target with no slug is left in place by design | `CLOUDSMITH_TOKEN package_delete` (the publish token; `CLOUDSMITH_API_KEY` overrides it) |
+| artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only when the DELETE carried the credential the upload used, or a GET of its directory with the same credential answers 2xx) | `ARTIFACTORY_TOKEN delete` |
+| uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only when the DELETE carried the credential the upload used, or a GET of its directory with the same credential answers 2xx), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
+| cloudsmith | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` (404/410 already absent when answered to the uploading entry's token, or when another key reads the repository); with no API key the row fails with a manual checklist, and a target with no slug is left in place by design | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`) |
 | blob (s3/gcs/azure) | Assets (own stage) | false | delete each object actually written; an object the release overwrote is left in place by design | provider creds (`AWS_*` / `GOOGLE_APPLICATION_CREDENTIALS` / `AZURE_STORAGE_*`); no single env gate |
 | homebrew (tap + casks) | Manager | false | re-clone, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
 | scoop (bucket) | Manager | false | re-clone, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
@@ -169,7 +169,7 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | homebrew-core | Submitter | false | close the bump PR (a merged PR is left in place by design); write the earlier formula back over a direct-commit bump, unless the formula changed since | `GITHUB_TOKEN pull_request:write` |
 | chocolatey | Submitter | false | none — each package is named with its gallery URL and left in place by design (no programmatic withdraw endpoint) | n/a |
 | winget | Submitter | false | close the open manifest PR; a merged PR is left in place by design | `WINGET_PKGS_TOKEN` / `GITHUB_TOKEN pull_request:write` |
-| upstream-aur (force-push) | Submitter | false | none — each recorded force-push is left in place by design | `AUR_SSH_KEY write` |
+| upstream-aur (force-push) | Submitter | false | none — each recorded force-push is left in place by design | n/a |
 | snapcraft | Submitter (own stage) | derived from config | none — the Snap Store keeps every uploaded revision, so a recorded upload is left in place by design | n/a |
 
 Custom `publishers:` entries are not in this table: they run after the
@@ -834,6 +834,7 @@ anodizer tag rollback --no-push "$GITHUB_SHA"
 | `--scope` | `all` | `all` (lockstep + per-crate) \| `lockstep` (`vX.Y.Z` only) \| `per-crate` (`<crate>-vX.Y.Z` only) |
 | `--mode` | `revert` | `revert` (history-preserving `git revert --no-edit`, default) \| `reset` (history-rewriting `git reset --hard <sha>~1`; requires a force-push) |
 | `--force` | off | Override the published-state guard (below). For operators who are CERTAIN nothing irreversible shipped — e.g. offline recovery of a release that died before publish |
+| `--all-tags` | off | In a workspace whose crates tag separately, also roll back every other tag the release run of the tags at `<SHA>` cut, wherever it points, and unwind that whole run (see [Rolling back some of a run's tags](#rolling-back-some-of-a-run-s-tags)) |
 | `--branch` | auto | Branch to push the revert to. Auto-resolved from `git branch -r --contains <bump_sha>` so the bump SHA itself (not "the default branch right now") drives the lookup — race-immune to default-branch movement. Falls back to `HEAD` resolution for local-only repos. Pass `--branch` to override |
 
 **SHA-derivation:** the bump SHA is the anchor for both the tag lookup AND
@@ -882,9 +883,10 @@ one-way-door publisher, by evidence strength:
    of `--force`. A workspace whose crates tag separately writes one run
    directory per release, named after its first crate's tag, and lists every
    crate tag it cut in that `summary.json` (`tags`), so a rollback of any of
-   those tags finds the run's summary and its recorded state. The run's
-   publisher rows are not split by crate: a one-way door any crate of the
-   run passed refuses every tag the run cut.
+   those tags finds the run's summary and its recorded state. Each row of
+   such a run names the crate it published for, so a one-way door one crate
+   passed refuses that crate's tag alone. A summary written before rows
+   named their crate refuses every tag the run cut.
 
 `--force` overrides the whole guard for genuinely-offline recovery.
 
@@ -917,9 +919,9 @@ published before failing (see
 ```
 github-release  delete release + delete uploaded assets (tag refs untouched)
 dockerhub       PATCH the repo description back to the pre-publish snapshot
-artifactory     parallel HTTP DELETE per uploaded URL (404/410 treated as already-absent)
-uploads         HTTP DELETE per recorded upload URL (404/410 treated as already-absent)
-cloudsmith      DELETE per package slug; with no API key (CLOUDSMITH_API_KEY, else the entry's publish token) each package is left in place and the row fails; no slug: left in place by design
+artifactory     parallel HTTP DELETE per uploaded URL (404/410 already absent only when the DELETE carried the credential the upload used, or a GET of its directory with the same credential answers 2xx)
+uploads         HTTP DELETE per recorded upload URL (404/410 already absent only when the DELETE carried the credential the upload used, or a GET of its directory with the same credential answers 2xx)
+cloudsmith      DELETE per package slug; with no API key (the entry's publish token, else CLOUDSMITH_API_KEY) each package is left in place and the row fails; no slug: left in place by design
 blob            delete each object actually written (post-upload evidence snapshot); an overwritten object is left in place by design
 homebrew/scoop/nix/aur  re-clone, git revert HEAD --no-edit, git push
 krew            list open PRs by head=<fork>:<branch>, PATCH state=closed per match; merged: left in place by design
@@ -982,6 +984,69 @@ name their own run dirs — both layouts are swept, and there is no
 | A publisher's rollback leaves work in place | **Refusal**, after every other publisher has been unwound. The row is `rollback-failed` and the tags and the bump commit are kept, `--force` or not (below) |
 | `--force` | Skips the published-state guard, and downgrades an unreadable-state refusal to a warning. It does not delete the tags while a publisher's rollback left work in place |
 
+#### Rolling back some of a run's tags
+
+A `release --workspace` run whose crates tag separately publishes each crate
+in a pass of its own: every publisher runs once per crate, over that crate's
+artifacts, and each row of `report.json` and `summary.json` names its crate
+(`crate_name`). The Summary labels each row with it:
+
+```text
+     • blob (app)          Assets     optional  succeeded
+     • blob (core)         Assets     optional  succeeded
+     • artifactory (app)   Assets     optional  succeeded
+     • uploads (app)       Assets     optional  succeeded
+     • artifactory (core)  Assets     optional  succeeded
+     • uploads (core)      Assets     optional  succeeded
+```
+
+A rollback of some of the tags the run cut unwinds only the rows of those
+tags' crates and deletes only those tags. The other crates' tags and
+published work stay:
+
+```text
+$ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
+   • unwinding publishers recorded for crate core in the release run core-v1.0.0
+   • dispatching rollback for 3 targets
+   • invoking rollback for 'blob'
+   • blob rollback complete — 3 objects deleted, 0 objects already absent, 0 objects overwritten (left in place by design), 0 failures
+   • invoking rollback for 'artifactory'
+   • artifactory rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
+   • invoking rollback for 'uploads'
+   • uploads rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
+   • rollback complete — 3 rolled back, 0 failed, 0 left in place by design, 0 not found
+```
+
+| Tags rolled back | What is unwound |
+|---|---|
+| every tag the run cut | the whole run |
+| some of them | the rows of those tags' crates |
+| some of them, from a record whose rows name no crate (written by an earlier anodizer) | nothing: **refusal**, naming the run and the tags it keeps |
+| that record, with `--all-tags` | every tag the run cut is rolled back, and the whole run unwound |
+| that record, with `--force` | the whole run is unwound, the kept tags' work included, with a warning; the kept tags stay |
+
+The refusal on an older record:
+
+```text
+       Error refusing to roll back — the release run under /src/proj/dist/run-core-v1.0.0 also cut app-v2.0.0, which this rollback keeps, and its record names no crate for artifactory, blob, uploads, so one crate's published work cannot be told from another's. Roll back every tag of that run with `anodizer tag rollback --all-tags`, or unwind the whole run and keep app-v2.0.0 with `anodizer tag rollback --force`.
+```
+
+`--all-tags` adds every other tag the run's `summary.json` lists and that
+still exists, wherever it points; the revert covers the bump commit at
+`<SHA>` only:
+
+```text
+$ anodizer tag rollback --all-tags --no-push
+   • also rolling back app-v2.0.0 the same release run cut (--all-tags)
+```
+
+A row a rollback leaves in place is named with its crate, as the Summary
+names it: `'uploads (app)' (rollback failed) for core-v1.0.0`.
+
+A publish-only run of one crate (`release --publish-only --crate core`)
+writes its own run directory, `<dist>/core/run-core-v1.0.0/`, so its rows
+need no crate to be unwound alone.
+
 #### A rollback that leaves work in place
 
 A publisher's rollback that cannot remove everything it recorded reports it
@@ -1023,11 +1088,18 @@ either:
 | Publisher | Left in place by design |
 |---|---|
 | pypi, chocolatey, upstream-aur | the uploaded version: the registry never deletes one |
+| npm | a version past npm's unpublish window (`E405`: published more than 72 hours ago, or other packages depend on it); the warning names the `npm deprecate` command to run |
+| snapcraft | an uploaded revision: the Snap Store keeps every revision, and no request deletes one |
 | blob | an object the release overwrote: deleting it would remove the earlier release's copy |
+| blob | each object of a record written before the bucket targets were recorded: it names no bucket to delete from, so each is listed for manual cleanup |
 | mcp | a version the registry answers `501` for (no status change supported) |
 | cloudsmith | a target recorded with no package slug |
 | dockerhub | a description recorded with no earlier value to restore |
-| homebrew-core, winget, krew, schemastore | a pull request already merged, and a homebrew-core direct commit whose formula has changed since |
+| iru | a Custom App the release updated when the file it held before was not recorded |
+| homebrew, scoop, nix, aur | a tap target whose record names no pushed commit |
+| homebrew-core, winget, krew, schemastore | a pull request already merged, recorded with its URL |
+| homebrew-core | a direct commit recorded without the formula file it changed |
+| homebrew-core | a direct commit whose formula has changed since the bump |
 
 Such a row is `left-in-place-by-design`: the closing line counts it on its
 own, its `on_rollback` hook sees `ANODIZER_ROLLBACK_STATUS=left-in-place-by-design`
@@ -1138,6 +1210,13 @@ A `Failed` Submitter row whose evidence names published work — a workspace
 counts as having burned that version: `tag rollback` refuses the same way it
 does for a `Succeeded` row, and the run summary's `irreversibly_published`
 is `true`.
+
+Under `--force` the rollback unwinds every Submitter row the run recorded, a
+`Succeeded` one included, with the action in the classification table above:
+cargo yanks, npm unpublishes, winget and homebrew-core close an open PR (a
+merged PR is `left-in-place-by-design`, recorded with its URL), and pypi,
+chocolatey, upstream-aur and snapcraft record each upload as
+`left-in-place-by-design`.
 
 Most publishers are idempotent on re-run: they detect that the current
 version was already published and record a `skipped-already-published`

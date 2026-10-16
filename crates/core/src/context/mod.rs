@@ -71,6 +71,10 @@ pub struct Context {
     /// — the summary placeholder row uses the pair to distinguish
     /// "publish skipped" from "publish aborted before dispatch".
     pub publish_attempted: bool,
+    /// The publish pass in progress, while a run whose crates tag
+    /// separately publishes each of its crates in a pass of its own
+    /// ([`crate::crate_scope::for_each_publish_pass`]). `None` outside one.
+    pub publish_pass: Option<crate::crate_scope::PublishPass>,
     /// The version each crate would release from this tree, keyed by crate
     /// name, when that differs from what the tree records. Empty on a run
     /// whose HEAD carries the release tag: the manifests and the crate tags
@@ -277,6 +281,7 @@ impl Context {
             emission_skips: crate::pipe_skip::SkipMemento::new(),
             publish_report: None,
             publish_attempted: false,
+            publish_pass: None,
             planned_crate_versions: std::collections::HashMap::new(),
             head_family_tags: std::collections::BTreeMap::new(),
             release_stops: Vec::new(),

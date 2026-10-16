@@ -161,10 +161,13 @@ pub fn load_prior_report(
 ///   published, deselected, failed before committing anything, or absent)
 ///   — the earlier row rides in `carried_forward`.
 ///
+/// A row is matched to this run's rows by its publisher and the crate it
+/// published for, so in a run whose crates are published in passes of
+/// their own each crate's work is joined to that crate's row.
+///
 /// A Submitter row is carried unless this run ran that publisher itself
-/// (succeeded, failed, or skipped it as already published): its rollback
-/// exists to undo a partial submission, and a run that reached the
-/// publisher again decides afresh what that submission is.
+/// (succeeded, failed, or skipped it as already published): a run that
+/// reached the publisher again decides afresh what that submission is.
 pub(crate) fn carry_prior_work(
     report: &mut anodizer_core::publish_report::PublishReport,
     prior: &anodizer_core::publish_report::PublishReport,
@@ -179,6 +182,7 @@ pub(crate) fn carry_prior_work(
             if earlier.group == PublisherGroup::Submitter {
                 let ran_again = report.results.iter().any(|r| {
                     r.name == earlier.name
+                        && r.crate_name == earlier.crate_name
                         && matches!(
                             r.outcome,
                             PublisherOutcome::Succeeded
@@ -193,7 +197,10 @@ pub(crate) fn carry_prior_work(
             }
             let mine = rollback::rollback_candidates(report)
                 .into_iter()
-                .find(|&c| report.results[c].name == earlier.name)
+                .find(|&c| {
+                    report.results[c].name == earlier.name
+                        && report.results[c].crate_name == earlier.crate_name
+                })
                 .and_then(|c| report.results[c].evidence.as_mut())
                 .filter(|e| e.records_published_work());
             let joined = mine.is_some_and(|mine| mine.absorb_prior(earlier_evidence));
@@ -214,7 +221,7 @@ fn carry_row(
     match report
         .carried_forward
         .iter_mut()
-        .find(|r| r.name == earlier.name)
+        .find(|r| r.name == earlier.name && r.crate_name == earlier.crate_name)
     {
         Some(carried) => {
             let joined = carried
@@ -497,6 +504,7 @@ mod tests {
             outcome,
             evidence,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 

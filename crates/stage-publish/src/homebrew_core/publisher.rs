@@ -15,6 +15,7 @@
 //! can find and close the open PR.
 
 use anodizer_core::context::Context;
+use anyhow::Context as _;
 
 use super::api::GithubApi;
 use super::formula::formula_is_current;
@@ -41,7 +42,8 @@ pub(crate) type HomebrewCoreTargetSnapshot =
 
 /// Write back the formula a `direct_commit` bump replaced, while the file on
 /// the base branch is still the blob the bump wrote. A file already back at
-/// its earlier blob, or gone, is already undone; a file changed after the
+/// its earlier blob, or gone while the same token reads the repository, is
+/// already undone; a file changed after the
 /// bump is left in place by design, since writing the old formula over it
 /// would drop that change.
 fn revert_direct_commit(
@@ -57,6 +59,14 @@ fn revert_direct_commit(
     let reverted = (|| -> anyhow::Result<Option<bool>> {
         let api = GithubApi::new(env, token)?;
         let Some(current) = api.get_file(owner, repo, &file.path, &file.branch)? else {
+            // GitHub answers 404 as well to a token that cannot see the
+            // repository, so the file is gone only when the same token reads it.
+            api.repo_info(owner, repo).with_context(|| {
+                format!(
+                    "{at} answered HTTP 404; cannot tell an absent target from one this \
+                     credential cannot see: reading {owner}/{repo} failed"
+                )
+            })?;
             return Ok(Some(false));
         };
         if current.sha == file.previous_sha {
@@ -417,7 +427,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                             t.upstream_owner,
                             t.upstream_repo
                         ));
-                        outcome.left_by_design(t.formula.clone());
+                        outcome.left_by_design(format!("{} ({})", t.formula, merged.join(", ")));
                     }
                     Err(e) => {
                         log.warn(&format!(

@@ -26,7 +26,7 @@ Most projects use a tap. Reach for `homebrew_cores` only once your tool is popul
 |-------|--------------------|----------|--------------|-------|
 | Submitter | `false` | close the opened PR, or write the earlier formula back over a direct commit | **NEVER** | `HOMEBREW_CORE_GITHUB_TOKEN` / `COMMITTER_TOKEN` / `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` |
 
-The bump is **fully reversible** — it opens a pull request, which `anodizer tag rollback`'s publisher-unwind step closes when you deliberately withdraw the release (a PR already merged is `left-in-place-by-design`). Nothing about it consumes a version or crosses a one-way door, so `required` defaults to `false`: a failed bump PR is fixed by hand and must never abort the release. A re-run of the same release also reconciles cleanly — it finds the already-open PR and skips, so no duplicate is opened.
+The bump is **fully reversible** — it opens a pull request, which `anodizer tag rollback`'s publisher-unwind step closes when you deliberately withdraw the release, also when the bump row succeeded (a PR already merged is `left-in-place-by-design`, recorded with the merged PR's URL). A succeeded bump is a Submitter row, so the rollback refuses it without `--force`; with `--force` it closes the open PR. Nothing about it consumes a version or crosses a one-way door, so `required` defaults to `false`: a failed bump PR is fixed by hand and must never abort the release. A re-run of the same release also reconciles cleanly — it finds the already-open PR and skips, so no duplicate is opened.
 
 ## Quick start
 

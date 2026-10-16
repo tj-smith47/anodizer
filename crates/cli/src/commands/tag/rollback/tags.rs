@@ -65,8 +65,9 @@ pub(super) fn scope_includes(scope: Scope, kind: TagKind) -> bool {
     )
 }
 
-/// Build the rollback commit subject line. The tags list goes in the
-/// body so a long per-crate batch doesn't blow past 72 chars. When
+/// Build the rollback commit message. The subject names every deleted
+/// tag, the lockstep tag first, while that fits in 72 characters, and
+/// otherwise the first and how many more; the body lists them all. When
 /// `dry_run` is true, the tag list is prefixed with "WOULD be" to
 /// signal that the preview commit message describes pending (not
 /// actually applied) state — otherwise a `--dry-run` printout reads
@@ -76,25 +77,30 @@ pub(super) fn build_revert_message(
     deleted_tags: &[String],
     dry_run: bool,
 ) -> String {
-    let primary = deleted_tags
-        .iter()
-        .find(|t| LOCKSTEP_TAG_RE.is_match(t))
-        .cloned()
-        .unwrap_or_else(|| {
-            deleted_tags
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "release".to_string())
-        });
+    const SUBJECT_LIMIT: usize = 72;
+    let mut named: Vec<&str> = deleted_tags.iter().map(String::as_str).collect();
+    if let Some(i) = named.iter().position(|t| LOCKSTEP_TAG_RE.is_match(t)) {
+        let lockstep = named.remove(i);
+        named.insert(0, lockstep);
+    }
+    let subject = |tags: &str| format!("{} {tags} [skip ci]", rollback_subject_prefix());
+    let subject = match named.as_slice() {
+        [] => subject("release"),
+        [first, rest @ ..] => {
+            let every = subject(&named.join(", "));
+            if rest.is_empty() || every.len() <= SUBJECT_LIMIT {
+                every
+            } else {
+                subject(&format!("{first} and {} more", rest.len()))
+            }
+        }
+    };
     let short = if target_sha.len() > 7 {
         &target_sha[..7]
     } else {
         target_sha
     };
-    let mut body = format!(
-        "{} {primary} [skip ci]\n\nReverts {short}.",
-        rollback_subject_prefix()
-    );
+    let mut body = format!("{subject}\n\nReverts {short}.");
     if !deleted_tags.is_empty() {
         let label = if dry_run {
             "Tags that WOULD be deleted"

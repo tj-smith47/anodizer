@@ -25,6 +25,7 @@ fn result_with(
         outcome,
         evidence: Some(evidence),
         entry_skips: Vec::new(),
+        crate_name: None,
     }
 }
 

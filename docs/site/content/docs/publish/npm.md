@@ -396,9 +396,22 @@ Scoped packages (`@org/name`) on npmjs.org default to **restricted** access unle
 Within the 72-hour window after publishing, it runs `npm unpublish
 <name>@<version> --force` for each recorded target (every per-platform
 package and the metapackage in `optional-deps` mode). Outside the window,
-npm refuses unpublish requests, and anodizer warns that `npm deprecate` is
-the only remedy left. See [Release
-resilience — Recovering a poisoned tag](../advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback).
+or once the version has dependents, npm refuses with `E405`: the version is
+left in place by design, and the warning names the `npm deprecate` command
+to run, with `--registry <url>` when the entry publishes to another
+registry than npmjs.org.
+
+npm answers `E404` both for a version it does not hold and for a package
+the token cannot see (a private package, a token for another account or
+registry). So an `E404` counts as already unpublished only when `npm view
+<name> versions --json`, run with the same token and registry, lists the
+package without that version. When that read fails too, the row fails with
+`cannot tell an absent target from one this credential cannot see` and the
+tags are kept; a package whose every version was unpublished reads the same
+way: once the registry confirms the version is gone, set
+`retain_on_rollback: true` on the entry and run the rollback again.
+See [Release resilience — Recovering a poisoned
+tag](../advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback).
 
 ## Common gotchas
 

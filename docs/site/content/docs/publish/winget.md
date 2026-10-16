@@ -247,7 +247,7 @@ crates:
 
 - **Non-zip archives**: WinGet only accepts `.zip` format for archive installers. `.tar.gz`, `.7z`, and other formats are rejected with a clear error.
 - **Mixed artifact types**: cannot mix zip archives and portable binaries in the same manifest. Anodizer errors if both types are detected.
-- **Validation pipeline lag**: WinGet PR validation runs in the `microsoft/winget-pkgs` CI pipeline, which can take hours to complete. `anodizer tag rollback` closes the PR while it is open, whatever stage validation is at; once the PR is merged the manifest is in the index, and the row is `left-in-place-by-design`.
+- **Validation pipeline lag**: WinGet PR validation runs in the `microsoft/winget-pkgs` CI pipeline, which can take hours to complete. `anodizer tag rollback` closes the PR while it is open, whatever stage validation is at, also when the winget row succeeded; once the PR is merged the manifest is in the index, and the row is `left-in-place-by-design`, recorded with the merged PR's URL. A succeeded winget row is a Submitter that accepted the version, so the rollback refuses it without `--force`; with `--force` it closes the open PR.
 - **Duplicate PRs**: if a prior run pushed a PR for the same tag, use `update_existing_pr: true` to force-push the updated manifests, so no second PR is opened.
 
 ## Commit author

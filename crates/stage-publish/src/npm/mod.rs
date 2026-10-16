@@ -23,6 +23,7 @@ pub mod publish;
 pub mod publisher;
 mod staging;
 mod stderr;
+mod unpublish;
 
 #[cfg(test)]
 mod tests;

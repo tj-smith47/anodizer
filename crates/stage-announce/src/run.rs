@@ -465,6 +465,7 @@ mod gate_tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
@@ -538,6 +539,7 @@ mod gate_tests {
             outcome,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         }
     }
 
@@ -1186,6 +1188,7 @@ mod summary_tests {
                     ),
                 }),
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
             ..Default::default()
         };
@@ -1242,6 +1245,7 @@ mod summary_tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         let mut ctx = ctx_with(
             tmp.path(),
@@ -1285,6 +1289,7 @@ mod summary_tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         let mut ctx = ctx_with(
             tmp.path(),
@@ -1367,6 +1372,7 @@ mod summary_tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence: Some(evidence),
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
             ..Default::default()
         };
@@ -1495,6 +1501,7 @@ mod summary_tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence: None,
                 entry_skips: Vec::new(),
+                crate_name: None,
             }],
         });
         emit_summary(&mut release_ctx);

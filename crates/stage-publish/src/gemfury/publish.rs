@@ -45,6 +45,9 @@ pub struct GemFuryTarget {
     pub push_token_env_var: String,
     /// Env var NAME the rollback path consults to re-resolve the API token.
     pub api_token_env_var: String,
+    /// `true` when `package` is the name the build wrote into the package,
+    /// `false` when it was derived from the file name.
+    pub package_named: bool,
 }
 
 /// Upper bound on concurrent Fury pushes within one account entry. Each push
@@ -342,6 +345,9 @@ pub(super) struct PushJob<'a> {
     pub(super) path: &'a std::path::Path,
     pub(super) art_name: String,
     pub(super) format: String,
+    /// The package name the build wrote into the package (nfpm's
+    /// `package_name` metadata), which is the name Fury lists it under.
+    pub(super) package: Option<String>,
 }
 
 /// Terminal state of one artifact's push, folded back into the rollback
@@ -385,7 +391,10 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
     // raw filename always 404s. A 404 here just means the push is attempted
     // (which has its own 409/422 conflict-as-success guard for the racing
     // case).
-    let fury_pkg = fury_package_name(art_name, version);
+    let fury_pkg = job
+        .package
+        .clone()
+        .unwrap_or_else(|| fury_package_name(art_name, version));
     // The artifact file is named with the release version as tagged; the
     // package inside carries the version nfpm wrote, without a leading zero
     // (`2024.1.15` for `v2024.01.15`), which is the version Fury lists.
@@ -510,6 +519,7 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
         format: job.format.clone(),
         push_token_env_var: push_token_env.to_string(),
         api_token_env_var: api_token_env.to_string(),
+        package_named: job.package.is_some(),
     }))
 }
 
@@ -699,6 +709,7 @@ pub(crate) fn publish_crate_to_gemfury(
                 path,
                 art_name,
                 format,
+                package: artifact.metadata.get("package_name").cloned(),
             });
         }
 
@@ -800,15 +811,18 @@ pub(crate) fn publish_crate_to_gemfury(
 /// Issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`
 /// against the Fury API — the call `GemFuryPublisher`'s
 /// [`Publisher::rollback`](anodizer_core::Publisher::rollback) issues per target.
-/// Returns `Ok(true)` on 2xx and `Ok(false)` on 404 / 410: the version is
-/// already gone (an earlier rollback deleted it, or it was removed by hand),
-/// so a rollback run again over the same record converges. Bubbles any other
-/// 4xx/5xx error chain with a redacted body.
+/// Returns `Ok(true)` on 2xx and `Ok(false)` when the version is already
+/// gone, so a rollback run again over the same record converges. A 404 or
+/// 410 reads as gone only for a name the build wrote into the package
+/// (`package_named`) and only when the same token then reads the package's
+/// versions without it, or the account's packages without the package; any
+/// other answer, and any 4xx/5xx, is an error with a redacted body.
 #[allow(clippy::too_many_arguments)]
 pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
     account: &str,
     package: &str,
+    package_named: bool,
     version: &str,
     api_token: &str,
     policy: &RetryPolicy,
@@ -843,7 +857,93 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     );
     match sent {
         Ok(_) => Ok(true),
-        Err(e) if matches!(anodizer_core::retry::http_status(&e), 404 | 410) => Ok(false),
+        Err(e) if matches!(anodizer_core::retry::http_status(&e), 404 | 410) => {
+            if !package_named {
+                bail!(
+                    "{e:#}; cannot tell an absent target from one this credential cannot see: \
+                     the package name '{package}' was derived from the file name, and Fury \
+                     answers 404 as well for a name it never used"
+                );
+            }
+            confirm_version_absent(
+                client, account, package, version, api_token, policy, deadline, log, env,
+            )
+            .map_err(|why| {
+                anyhow::anyhow!(
+                    "{e:#}; cannot tell an absent target from one this credential cannot see: \
+                     {why:#}"
+                )
+            })?;
+            Ok(false)
+        }
         Err(e) => Err(e),
+    }
+}
+
+/// Proof that `package@version` is gone, read with the delete's own token:
+/// the package's versions answer without `version`, or, once the last
+/// version took the package with it, the account's packages answer without
+/// `package`. An error names the answer that did not prove it.
+#[allow(clippy::too_many_arguments)]
+fn confirm_version_absent<E: anodizer_core::EnvSource + ?Sized>(
+    client: &reqwest::blocking::Client,
+    account: &str,
+    package: &str,
+    version: &str,
+    api_token: &str,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+    env: &E,
+) -> Result<()> {
+    let read = |url: &str, field: &str| -> Result<Option<Vec<String>>> {
+        let sent = anodizer_core::retry::retry_http_blocking_deadline(
+            RetryLog::new(&format!("gemfury read {url}"), log),
+            policy,
+            deadline,
+            SuccessClass::Strict,
+            |_| client.get(url).basic_auth(api_token, Some("")).send(),
+            |status, body| {
+                format!(
+                    "GET {url} returned HTTP {status}: {}",
+                    redact_bearer_tokens(body.trim())
+                )
+            },
+        );
+        match sent {
+            Ok((_, body)) => {
+                let listed: serde_json::Value = serde_json::from_str(&body)
+                    .with_context(|| format!("GET {url} did not answer JSON"))?;
+                let Some(items) = listed.as_array() else {
+                    bail!("GET {url} did not answer a list");
+                };
+                Ok(Some(
+                    items
+                        .iter()
+                        .filter_map(|item| item.get(field)?.as_str().map(str::to_string))
+                        .collect(),
+                ))
+            }
+            Err(e) if anodizer_core::retry::http_status(&e) == 404 => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    let base = api_base_from(env);
+    let versions_url = format!("{base}/{account}/packages/{package}/versions");
+    match read(&versions_url, "version")? {
+        Some(listed) if listed.iter().any(|v| v == version) => {
+            bail!("GET {versions_url} still lists {version}")
+        }
+        Some(_) => Ok(()),
+        None => {
+            let packages_url = format!("{base}/{account}/packages");
+            match read(&packages_url, "name")? {
+                Some(listed) if !listed.iter().any(|name| name == package) => Ok(()),
+                Some(_) => bail!(
+                    "GET {versions_url} answered HTTP 404 while GET {packages_url} lists {package}"
+                ),
+                None => bail!("GET {packages_url} answered HTTP 404"),
+            }
+        }
     }
 }

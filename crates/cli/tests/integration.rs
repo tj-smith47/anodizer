@@ -7239,11 +7239,26 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
                 ),
                 ("release", false) => {
                     assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
-                    for line in [
+                    // A per-crate run publishes each crate in its own pass, and the
+                    // Summary labels each row with its crate.
+                    let rows: Vec<&str> = if workspace {
+                        vec![
+                            "uploads (app)     Assets     optional  succeeded",
+                            "uploads (core)    Assets     optional  succeeded",
+                            "blob (app)        Assets     optional  failed",
+                            "blob (core)       Assets     optional  failed",
+                        ]
+                    } else {
+                        vec![
+                            "uploads    Assets     optional  succeeded",
+                            "blob       Assets     optional  failed",
+                        ]
+                    };
+                    for line in std::iter::once(
                         "Error performing PUT http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig=<redacted>/b/",
-                        "uploads    Assets     optional  succeeded",
-                        "blob       Assets     optional  failed",
-                    ] {
+                    )
+                    .chain(rows)
+                    {
                         assert!(
                             text.contains(line),
                             "{mode} {args:?}: no `{line}` in:\n{text}"
@@ -7280,7 +7295,9 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
                         text.contains(&refused) && text.contains("returned HTTP 500"),
                         "{mode}: no `{refused}` in:\n{text}"
                     );
-                    let failures = if crates.len() == 1 {
+                    // A per-crate run unwinds one uploads row per crate, each named
+                    // with its crate in the refusal.
+                    let failures = if crates.len() == 1 || workspace {
                         "1 failure"
                     } else {
                         "2 failures"
@@ -7292,6 +7309,12 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
                         text.contains(&summary),
                         "{mode}: no `{summary}` in:\n{text}"
                     );
+                    if workspace {
+                        for krate in ["app", "core"] {
+                            let row = format!("'uploads ({krate})' (rollback failed)");
+                            assert!(text.contains(&row), "{mode}: no `{row}` in:\n{text}");
+                        }
+                    }
                 }
             }
         }

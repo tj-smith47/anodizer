@@ -16,11 +16,11 @@ use crate::publisher_helpers::count_noun;
 // override; the legacy `ARTIFACTORY_TOKEN` bearer is a last-resort
 // fallback when no entry name was threaded through evidence). DELETEs
 // fan out under a fixed concurrency cap (4) so a v0.2.0-sized 143-artifact
-// rollback finishes in minutes, not over an hour. 404 / 410 responses are
-// classified `AlreadyAbsent` (not `Failed`) so a re-run after a partial
-// rollback doesn't print phantom failures. The rollback function returns
-// Ok regardless of per-target outcome — the summary line + per-failure
-// warns carry the operator-facing diagnosis.
+// rollback finishes in minutes, not over an hour. A 404 / 410 counts as
+// `AlreadyAbsent` only when the answer came to the credential the upload
+// used (see `rollback::delete_one`): a server that hides what a credential
+// may not read answers 404 to a wrong one as well. A target left in place
+// fails the rollback, which keeps the tags for a retry.
 simple_publisher!(
     ArtifactoryPublisher,
     "artifactory",
@@ -183,50 +183,49 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             }
         };
 
-        // Build (url, auth) pairs honouring structured evidence first,
-        // falling back to URL-only deletion against the bearer ladder for
-        // legacy / pruned-config rollbacks. An upload that sent no
-        // credential is deleted without one.
+        // A target recorded with `auth_used` is deleted with exactly the
+        // credential its upload sent; a record that does not say which is
+        // deleted with whatever resolves, the bearer ladder last, and a 404
+        // to it must be backed by a read of its directory.
         let mut outcome = anodizer_core::RollbackOutcome::new("artifactory");
-        let jobs: Vec<RollbackJob> = evidence
-            .artifact_paths
-            .iter()
-            .filter_map(|p| {
-                let url = p.display().to_string();
-                let rendered = match super::recorded_url(&structured, &url, ctx.template_vars()) {
-                    Ok(rendered) => rendered,
-                    Err(e) => {
-                        let shown = RenderedUrl::display_recorded(&url, true);
-                        log.warn(&format!(
-                            "artifactory rollback could not delete {shown}: {e:#} (manual cleanup may be required)"
-                        ));
-                        outcome.left_in_place(shown);
-                        return None;
-                    }
-                };
-                let recorded = structured.iter().find(|t| t.url == url);
-                if recorded.is_some_and(|t| t.auth_used == Some(false)) {
-                    return Some(RollbackJob {
-                        url: rendered,
-                        basic_auth: None,
-                        bearer: None,
-                    });
+        let mut jobs: Vec<RollbackJob> = Vec::new();
+        for p in &evidence.artifact_paths {
+            let url = p.display().to_string();
+            let rendered = match super::recorded_url(&structured, &url, ctx.template_vars()) {
+                Ok(rendered) => rendered,
+                Err(e) => {
+                    let shown = RenderedUrl::display_recorded(&url, true);
+                    log.warn(&format!(
+                        "artifactory rollback could not delete {shown}: {e:#} (manual cleanup may be required)"
+                    ));
+                    outcome.left_in_place(shown);
+                    continue;
                 }
-                let basic_auth = recorded
-                    .and_then(|t| resolve_rollback_credentials(ctx, &t.entry))
-                    .filter(|(u, p)| !u.is_empty() && !p.is_empty());
-                let bearer = if basic_auth.is_none() {
-                    token_env.clone()
-                } else {
-                    None
-                };
-                Some(RollbackJob {
-                    url: rendered,
-                    basic_auth,
-                    bearer,
-                })
-            })
-            .collect();
+            };
+            let recorded = structured.iter().find(|t| t.url == url);
+            match super::plan_delete(
+                rendered,
+                recorded,
+                |entry| resolve_rollback_credentials(ctx, entry),
+                token_env.clone(),
+            ) {
+                super::PlannedDelete::Send(job) => jobs.push(job),
+                super::PlannedDelete::NoCredential => {
+                    let shown = recorded.map_or_else(
+                        || RenderedUrl::display_recorded(&url, true),
+                        |t| t.shown_url(),
+                    );
+                    log.warn(&format!(
+                        "artifactory rollback could not delete {shown}: the upload authenticated \
+                         and no credential for entry '{}' resolves \
+                         (ARTIFACTORY_<NAME>_USERNAME / ARTIFACTORY_<NAME>_SECRET or the entry's \
+                         username/password)",
+                        recorded.map_or("", |t| t.entry.as_str())
+                    ));
+                    outcome.left_in_place(shown);
+                }
+            }
+        }
 
         let (deleted, already_absent, failed) = parallel_delete(&client, &jobs, &log);
         for shown in failed {
@@ -383,5 +382,25 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             return None;
         }
         Self::ROLLBACK_SCOPE
+    }
+
+    /// The scope is missing when some recorded upload sent its entry's
+    /// credential and that entry resolves none now: the bearer ladder is
+    /// another identity, so it cannot stand in. A record that does not say
+    /// whether the upload authenticated requires nothing here; its DELETE is
+    /// sent with whatever resolves and a 404 to it must be proven.
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
+        if self.retain_on_rollback() {
+            return None;
+        }
+        super::an_authenticated_upload_lacks_its_credential(evidence, |entry| {
+            resolve_rollback_credentials(ctx, entry)
+        })
+        .then_some(Self::ROLLBACK_SCOPE)
+        .flatten()
     }
 }

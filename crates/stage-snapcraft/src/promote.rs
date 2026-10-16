@@ -585,6 +585,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
 
         assert_eq!(
@@ -956,6 +957,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         let selector = PromoteSelector::FromRun {
             run_id: "r".into(),
@@ -1019,6 +1021,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            crate_name: None,
         });
         let selector = PromoteSelector::FromRun {
             run_id: "r".into(),

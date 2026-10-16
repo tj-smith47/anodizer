@@ -1465,7 +1465,7 @@ mod tests {
         let expected_scopes: &[(&str, Option<&str>)] = &[
             ("chocolatey", None),
             ("winget", Some("GITHUB_TOKEN pull_request:write")),
-            ("upstream-aur", Some("AUR_SSH_KEY write")),
+            ("upstream-aur", None),
         ];
         for (publisher_name, expected_scope) in expected_scopes {
             assert!(

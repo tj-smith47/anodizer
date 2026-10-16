@@ -15,7 +15,7 @@ Anodizer generates Arch Linux `PKGBUILD` and `.SRCINFO` files and pushes them to
 | Package type | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|---|
 | our-AUR-repos (binary / source) | Manager | false | git revert + push | `AUR_SSH_KEY write` |
-| upstream-AUR (force-push) | Submitter | false | none: the push is `left-in-place-by-design` | `AUR_SSH_KEY write` |
+| upstream-AUR (force-push) | Submitter | false | none: the push is `left-in-place-by-design` | n/a |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

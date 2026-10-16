@@ -51,6 +51,8 @@ pub mod winget;
 
 mod poll;
 #[cfg(test)]
+mod publish_pass_tests;
+#[cfg(test)]
 mod registry_versions_tests;
 mod report;
 
@@ -299,33 +301,41 @@ impl PublishStage {
             persist_snapshots: true,
         };
         let report = dispatch::dispatch(publishers, ctx, &opts)?;
+        // In a publish pass the report also holds the earlier passes' rows,
+        // which their own pass already summarized.
+        let pass = anodizer_core::crate_scope::publish_pass_crate(ctx);
+        let rows: Vec<&anodizer_core::PublisherResult> = report
+            .results
+            .iter()
+            .filter(|r| pass.is_none() || r.crate_name == pass)
+            .collect();
 
         // Summary line — operators see succeeded/failed/skipped counts
         // and whether the submitter gate fired without grepping the
         // per-publisher log noise.
-        let succeeded = report
-            .results
+        let succeeded = rows
             .iter()
             .filter(|r| matches!(r.outcome, PublisherOutcome::Succeeded))
             .count();
-        let failed = report
-            .results
+        let failed = rows
             .iter()
             .filter(|r| matches!(r.outcome, PublisherOutcome::Failed(_)))
             .count();
-        let skipped = report
-            .results
+        let skipped = rows
             .iter()
             .filter(|r| matches!(r.outcome, PublisherOutcome::Skipped(_)))
             .count();
+        let label = pass
+            .as_deref()
+            .map_or(String::new(), |c| format!(" for crate '{c}'"));
         log.status(&format!(
-            "publish complete — {} succeeded, {} failed, {} skipped, submitter_gated={}, verify_gate_blocked={}",
+            "publish complete{label} — {} succeeded, {} failed, {} skipped, submitter_gated={}, verify_gate_blocked={}",
             succeeded, failed, skipped, report.submitter_gated, report.verify_gate_blocked,
         ));
         // Per-publisher failure detail — report error strings so
         // operators see which publisher failed without re-reading the
         // dispatcher's interleaved log output.
-        for r in &report.results {
+        for r in &rows {
             if let PublisherOutcome::Failed(msg) = &r.outcome {
                 log.warn(&format!("publisher {} failed: {}", r.name, msg));
             } else if let PublisherOutcome::Skipped(SkipReason::SubmitterGated) = &r.outcome {
@@ -355,7 +365,9 @@ impl PublishStage {
         log: &StageLogger,
         publishers: &[Box<dyn anodizer_core::Publisher>],
     ) -> Result<()> {
-        Self::run_with_publishers(ctx, log, publishers)?;
+        anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| {
+            Self::run_with_publishers(ctx, log, publishers)
+        })?;
 
         // Persist end-of-pipeline state to dist/run-<id>/report.json
         //
@@ -1915,6 +1927,7 @@ mod tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence: None,
                 entry_skips: Vec::new(),
+                crate_name: None,
             });
             r
         }
@@ -2105,6 +2118,7 @@ mod tests {
                 outcome: PublisherOutcome::Failed("tap push rejected".to_string()),
                 evidence: None,
                 entry_skips: Vec::new(),
+                crate_name: None,
             });
             ctx.set_publish_report(report);
 

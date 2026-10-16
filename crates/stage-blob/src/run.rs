@@ -130,103 +130,108 @@ impl Stage for BlobStage {
     }
 
     fn run(&self, ctx: &mut Context) -> Result<()> {
-        // Operator-selection gate. BlobStage performs an external,
-        // irreversible object-store upload but runs as a pipeline stage
-        // OUTSIDE the trait-based dispatch chokepoint, so the uniform
-        // `--skip` / `--publishers` filter that governs every dispatched
-        // publisher does not reach it. Consult `publisher_deselected("blob")`
-        // here — BEFORE the version guard or any upload — so an operator who
-        // ran `--publishers cargo` (or `--skip=blob`) does NOT push blobs to
-        // the store. Recorded as `Skipped(Deselected)` so the run summary
-        // counts it; never silent.
-        if ctx.publisher_deselected("blob") {
-            let line = ctx.deselected_reason("blob");
-            ctx.logger("blob").status(&line);
-            record_blob_deselected(ctx);
-            return Ok(());
-        }
-
-        // Refuse to upload a non-release version (snapshot / dirty /
-        // 0.0.0-sentinel) to an object store. A `--skip=publish` run reaches
-        // BlobStage without the publish guard ever firing, so the same shared
-        // guard runs here too — BEFORE any byte is uploaded. No-op in
-        // dry-run/snapshot; `--allow-snapshot-publish` downgrades to a warning.
-        {
-            let log = ctx.logger("blob");
-            let targets = blob_destinations(ctx);
-            anodizer_core::version::guard_release_version(ctx, &log, "blob", &targets)?;
-        }
-
-        // BlobStage is Assets-group and writes its own outcome into
-        // `ctx.publish_report`. It runs BEFORE PublishStage (and the
-        // SnapcraftPublishStage submitter) so a required-blob failure is
-        // already recorded when the Submitter loop and snapcraft consult
-        // `submitter_gate_closed()` (via `any_failed(Assets,
-        // required_only=true)`) and gate the one-way doors. Because blob is
-        // first, `ctx.publish_report` is normally `None` at entry; the
-        // `record_blob_*` helpers create it on demand. The dispatcher then
-        // SEEDS its report from this blob outcome rather than starting empty.
-        //
-        // Per-target failure becomes `PublisherOutcome::Failed(_)` + Ok(()).
-        // Catastrophic errors (missing required config, malformed
-        // provider, IO impossible at the stage boundary) still bubble up
-        // via the `?` operator in `run_report` -> `prepare_jobs`.
-
-        // Gate check: defends against any required failure already recorded in
-        // `ctx.publish_report` before blob runs (none in the standard pipeline,
-        // where blob is first; non-`None` only if a future earlier Assets stage
-        // records one). Skip the upload when the authoritative gate predicate
-        // has closed — pushing more bytes to an already-broken release just
-        // leaves orphaned assets pointing at a release that will not complete.
-        // Uses the same `submitter_gate_closed` predicate as every other gate
-        // site so the rule has a single source of truth.
-        let gate_submitter = ctx.options.gate_submitter.unwrap_or(true);
-        if gate_submitter
-            && let Some(report) = ctx.publish_report()
-            && report.submitter_gate_closed()
-        {
-            let log = ctx.logger("blob");
-            log.status("blob skipped via submitter-gate");
-            record_blob_gated(ctx);
-            return Ok(());
-        }
-
-        let report = self.run_report(ctx)?;
-        if let Some(exec_result) = report.exec {
-            // Report the real cause at default visibility: a failed upload
-            // otherwise recorded only `blob  Assets  required  failed` with no
-            // reason in the log (the cause lived solely in report.json). A
-            // failure banner stays at `status` per the log register.
-            if let Err(err) = &exec_result {
-                ctx.logger("blob")
-                    .status(&format!("blob upload failed: {err:#}")); // status-ok: failure banner
-            }
-            // Aggregated `required` across every blob config on every
-            // selected crate: when ANY blob config opts in
-            // (`required: true`), the recorded outcome carries
-            // `required = true` so a failed upload trips the submitter
-            // gate (`any_failed(Assets, required_only=true)`) and the
-            // CLI's required-failures exit-code gate. See
-            // `BlobConfig.required` rustdoc for the semantics.
-            let derived_required = derive_blob_required(ctx);
-            // Every object was already present byte-identical and nothing new
-            // was uploaded: an idempotent re-run, recorded as a SKIP.
-            let fully_idempotent_skip =
-                exec_result.is_ok() && report.targets.is_empty() && report.skipped_identical > 0;
-            record_blob_result(
-                ctx,
-                &report.targets,
-                &exec_result,
-                derived_required,
-                fully_idempotent_skip,
-            );
-        }
-        // Per-target upload errors are reported via PublisherResult;
-        // they must NOT bail the pipeline because the same gate that
-        // protects irreversible Submitter publishers depends on
-        // post-blob stages still running (e.g. announce-gating).
-        Ok(())
+        anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| run_blob_pass(self, ctx))
     }
+}
+
+/// One publish pass of the stage ([`anodizer_core::crate_scope::for_each_publish_pass`]).
+fn run_blob_pass(stage: &BlobStage, ctx: &mut Context) -> Result<()> {
+    // Operator-selection gate. BlobStage performs an external,
+    // irreversible object-store upload but runs as a pipeline stage
+    // OUTSIDE the trait-based dispatch chokepoint, so the uniform
+    // `--skip` / `--publishers` filter that governs every dispatched
+    // publisher does not reach it. Consult `publisher_deselected("blob")`
+    // here — BEFORE the version guard or any upload — so an operator who
+    // ran `--publishers cargo` (or `--skip=blob`) does NOT push blobs to
+    // the store. Recorded as `Skipped(Deselected)` so the run summary
+    // counts it; never silent.
+    if ctx.publisher_deselected("blob") {
+        let line = ctx.deselected_reason("blob");
+        ctx.logger("blob").status(&line);
+        record_blob_deselected(ctx);
+        return Ok(());
+    }
+
+    // Refuse to upload a non-release version (snapshot / dirty /
+    // 0.0.0-sentinel) to an object store. A `--skip=publish` run reaches
+    // BlobStage without the publish guard ever firing, so the same shared
+    // guard runs here too — BEFORE any byte is uploaded. No-op in
+    // dry-run/snapshot; `--allow-snapshot-publish` downgrades to a warning.
+    {
+        let log = ctx.logger("blob");
+        let targets = blob_destinations(ctx);
+        anodizer_core::version::guard_release_version(ctx, &log, "blob", &targets)?;
+    }
+
+    // BlobStage is Assets-group and writes its own outcome into
+    // `ctx.publish_report`. It runs BEFORE PublishStage (and the
+    // SnapcraftPublishStage submitter) so a required-blob failure is
+    // already recorded when the Submitter loop and snapcraft consult
+    // `submitter_gate_closed()` (via `any_failed(Assets,
+    // required_only=true)`) and gate the one-way doors. Because blob is
+    // first, `ctx.publish_report` is normally `None` at entry; the
+    // `record_blob_*` helpers create it on demand. The dispatcher then
+    // SEEDS its report from this blob outcome rather than starting empty.
+    //
+    // Per-target failure becomes `PublisherOutcome::Failed(_)` + Ok(()).
+    // Catastrophic errors (missing required config, malformed
+    // provider, IO impossible at the stage boundary) still bubble up
+    // via the `?` operator in `run_report` -> `prepare_jobs`.
+
+    // Gate check: defends against any required failure already recorded in
+    // `ctx.publish_report` before blob runs (none in the standard pipeline,
+    // where blob is first; non-`None` only if a future earlier Assets stage
+    // records one). Skip the upload when the authoritative gate predicate
+    // has closed — pushing more bytes to an already-broken release just
+    // leaves orphaned assets pointing at a release that will not complete.
+    // Uses the same `submitter_gate_closed` predicate as every other gate
+    // site so the rule has a single source of truth.
+    let gate_submitter = ctx.options.gate_submitter.unwrap_or(true);
+    if gate_submitter
+        && let Some(report) = ctx.publish_report()
+        && report.submitter_gate_closed()
+    {
+        let log = ctx.logger("blob");
+        log.status("blob skipped via submitter-gate");
+        record_blob_gated(ctx);
+        return Ok(());
+    }
+
+    let report = stage.run_report(ctx)?;
+    if let Some(exec_result) = report.exec {
+        // Report the real cause at default visibility: a failed upload
+        // otherwise recorded only `blob  Assets  required  failed` with no
+        // reason in the log (the cause lived solely in report.json). A
+        // failure banner stays at `status` per the log register.
+        if let Err(err) = &exec_result {
+            ctx.logger("blob")
+                .status(&format!("blob upload failed: {err:#}")); // status-ok: failure banner
+        }
+        // Aggregated `required` across every blob config on every
+        // selected crate: when ANY blob config opts in
+        // (`required: true`), the recorded outcome carries
+        // `required = true` so a failed upload trips the submitter
+        // gate (`any_failed(Assets, required_only=true)`) and the
+        // CLI's required-failures exit-code gate. See
+        // `BlobConfig.required` rustdoc for the semantics.
+        let derived_required = derive_blob_required(ctx);
+        // Every object was already present byte-identical and nothing new
+        // was uploaded: an idempotent re-run, recorded as a SKIP.
+        let fully_idempotent_skip =
+            exec_result.is_ok() && report.targets.is_empty() && report.skipped_identical > 0;
+        record_blob_result(
+            ctx,
+            &report.targets,
+            &exec_result,
+            derived_required,
+            fully_idempotent_skip,
+        );
+    }
+    // Per-target upload errors are reported via PublisherResult;
+    // they must NOT bail the pipeline because the same gate that
+    // protects irreversible Submitter publishers depends on
+    // post-blob stages still running (e.g. announce-gating).
+    Ok(())
 }
 
 /// Append a `PublisherResult` for the blob stage to `ctx.publish_report`.
@@ -259,6 +264,7 @@ pub(crate) fn record_blob_result(
     // A failed run keeps what it wrote before failing: those objects exist,
     // and the evidence is the only record a rollback has of them.
     let evidence = (!uploaded.is_empty()).then(|| crate::publisher::blob_evidence(uploaded));
+    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }
@@ -273,6 +279,7 @@ pub(crate) fn record_blob_result(
         outcome,
         evidence,
         entry_skips: Vec::new(),
+        crate_name,
     });
 }
 
@@ -286,6 +293,7 @@ pub(crate) fn record_blob_result(
 /// required-failures exit gate, but the flag keeps the report row honest.
 pub(crate) fn record_blob_gated(ctx: &mut Context) {
     let required = derive_blob_required(ctx);
+    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }
@@ -300,6 +308,7 @@ pub(crate) fn record_blob_gated(ctx: &mut Context) {
         outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name,
     });
 }
 
@@ -313,6 +322,7 @@ pub(crate) fn record_blob_gated(ctx: &mut Context) {
 /// required-failures exit gate, but the flag keeps the report row honest.
 pub(crate) fn record_blob_deselected(ctx: &mut Context) {
     let required = derive_blob_required(ctx);
+    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }
@@ -327,6 +337,7 @@ pub(crate) fn record_blob_deselected(ctx: &mut Context) {
         outcome: PublisherOutcome::Skipped(SkipReason::Deselected),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name,
     });
 }
 

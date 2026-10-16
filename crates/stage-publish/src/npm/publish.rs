@@ -65,6 +65,7 @@ pub use super::staging::{
     StagedTarball, assemble_optional_deps_tarball, assemble_postinstall_tarball,
 };
 pub(crate) use super::stderr::*;
+pub(crate) use super::unpublish::{Unpublish, run_npm_unpublish};
 
 /// Outcome of [`publish_to_npm`] for one published package: the coordinates
 /// recorded in evidence so a later `anodizer tag rollback` can attempt
@@ -915,61 +916,6 @@ where
         );
     }
     result
-}
-
-/// What `npm unpublish` did with one version.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Unpublish {
-    /// The registry removed the version.
-    Removed,
-    /// The registry does not hold the version (`E404`), so an earlier
-    /// rollback already removed it.
-    Absent,
-    /// The registry refuses to remove it by policy (`E405`: past the 72-hour
-    /// window, or the version has dependents), which no later run changes.
-    Refused(String),
-}
-
-/// Run `npm unpublish <package>@<version> --force` for a rollback.
-pub(crate) fn run_npm_unpublish(
-    package: &str,
-    version: &str,
-    cfg_dir: &Path,
-    registry: &RenderedUrl,
-    log: &StageLogger,
-) -> Result<Unpublish> {
-    let mut cmd = npm_command(cfg_dir, registry.as_str());
-    cmd.arg("unpublish")
-        .arg(format!("{}@{}", package, version))
-        .arg("--force");
-    log.verbose(&format!(
-        "running npm unpublish {}@{} --registry {}",
-        package,
-        version,
-        registry.display()
-    ));
-    let out = cmd
-        .recorded_output()
-        .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        // npm's own error code for a version the registry does not hold: an
-        // earlier rollback unpublished it, so a rollback run again converges.
-        if stderr.contains("code E404") {
-            return Ok(Unpublish::Absent);
-        }
-        let shown = redacting_registry(log, registry)
-            .redact(&anodizer_core::redact::redact_bearer_tokens(stderr.trim()));
-        if stderr.contains("code E405") {
-            return Ok(Unpublish::Refused(shown));
-        }
-        bail!(
-            "npm: `npm unpublish` exited with status {}: {}",
-            out.status,
-            shown
-        );
-    }
-    Ok(Unpublish::Removed)
 }
 
 #[cfg(test)]

@@ -79,7 +79,8 @@ pub(crate) enum DeleteOutcome {
 /// Classify a DELETE response's status code into the rollback summary
 /// bucket. 2xx → `Deleted`, 404 / 410 → `AlreadyAbsent`, everything else
 /// → `Failed`. Pure helper so the bucket boundary can be unit-tested
-/// without firing an HTTP request.
+/// without firing an HTTP request. A 404 is read as absent only for a
+/// request [`delete_one`] can trust it from.
 pub(crate) fn classify_delete_status(status: reqwest::StatusCode) -> DeleteOutcome {
     if status.is_success() {
         DeleteOutcome::Deleted
@@ -93,17 +94,148 @@ pub(crate) fn classify_delete_status(status: reqwest::StatusCode) -> DeleteOutco
 /// One rollback DELETE job: target URL + the auth to send with it.
 /// `basic_auth` carries (username, password) when the entry tag in
 /// `PublishEvidence::extra` resolved to a configured basic-auth pair;
-/// otherwise `bearer` falls back to `ARTIFACTORY_TOKEN` /
-/// `ARTIFACTORY_SECRET`. Both `None` is acceptable — the DELETE will
-/// report a 401 in the failed bucket.
+/// `bearer` is artifactory's `ARTIFACTORY_TOKEN` / `ARTIFACTORY_SECRET`
+/// fallback for a record that does not say which credential the upload
+/// sent. `publish_identity` is set when the request carries exactly what
+/// the record says the upload sent (its entry's credential, or none for an
+/// anonymous upload), so a 404 to it means the file is gone.
 #[derive(Clone)]
 pub(crate) struct RollbackJob {
     pub(crate) url: RenderedUrl,
     pub(crate) basic_auth: Option<(String, String)>,
     pub(crate) bearer: Option<String>,
+    pub(crate) publish_identity: bool,
 }
 
-anodizer_core::debug_redacted!(RollbackJob { url } redact { basic_auth, bearer });
+anodizer_core::debug_redacted!(RollbackJob { url, publish_identity } redact { basic_auth, bearer });
+
+/// How a recorded upload is deleted: the job to send, or the reason no
+/// request can be sent with the credential the upload used.
+pub(crate) enum PlannedDelete {
+    Send(RollbackJob),
+    /// The upload authenticated and its entry resolves no credential now.
+    NoCredential,
+}
+
+/// Plan the DELETE of one recorded upload. A target recorded with
+/// `auth_used: Some(true)` is deleted only with its entry's own credential
+/// (`resolve`), one recorded `Some(false)` without any, and one whose record
+/// does not say (`None`, or a URL with no target) with whatever resolves,
+/// its entry's credential first, then `fallback`.
+pub(crate) fn plan_delete(
+    url: RenderedUrl,
+    recorded: Option<&ArtifactoryTarget>,
+    resolve: impl Fn(&str) -> Option<(String, String)>,
+    fallback: Option<String>,
+) -> PlannedDelete {
+    let entry_auth =
+        |t: &ArtifactoryTarget| resolve(&t.entry).filter(|(u, pw)| !u.is_empty() && !pw.is_empty());
+    match recorded.map(|t| (t, t.auth_used)) {
+        Some((_, Some(false))) => PlannedDelete::Send(RollbackJob {
+            url,
+            basic_auth: None,
+            bearer: None,
+            publish_identity: true,
+        }),
+        Some((t, Some(true))) => match entry_auth(t) {
+            Some(auth) => PlannedDelete::Send(RollbackJob {
+                url,
+                basic_auth: Some(auth),
+                bearer: None,
+                publish_identity: true,
+            }),
+            None => PlannedDelete::NoCredential,
+        },
+        _ => {
+            let basic_auth = recorded.and_then(entry_auth);
+            let bearer = if basic_auth.is_none() { fallback } else { None };
+            PlannedDelete::Send(RollbackJob {
+                url,
+                basic_auth,
+                bearer,
+                publish_identity: false,
+            })
+        }
+    }
+}
+
+/// Whether some target `evidence` records sent a credential and its entry
+/// resolves none through `resolve` now: the rollback cannot send the DELETE
+/// that upload needs.
+pub(crate) fn an_authenticated_upload_lacks_its_credential(
+    evidence: &anodizer_core::PublishEvidence,
+    resolve: impl Fn(&str) -> Option<(String, String)>,
+) -> bool {
+    decode_artifactory_targets(&evidence.extra)
+        .iter()
+        .filter(|t| t.auth_used == Some(true))
+        .any(|t| !resolve(&t.entry).is_some_and(|(u, pw)| !u.is_empty() && !pw.is_empty()))
+}
+
+/// Send `job`'s DELETE and classify the answer, with the answer as the
+/// warning names it (`returned HTTP 404 Not Found`, `transport error: …`);
+/// a `Failed` carries that text and the reason. A 404 or 410 counts as
+/// already absent only when the request carried the credential the upload
+/// used, or, for a record that does not say which, when a GET of the parent
+/// directory with the same credential answers 2xx: a server that hides what
+/// a credential may not read answers 404 to a wrong or missing one as well.
+pub(crate) fn delete_one(
+    client: &reqwest::blocking::Client,
+    job: &RollbackJob,
+) -> (DeleteOutcome, String) {
+    let authed = |req: reqwest::blocking::RequestBuilder| match (&job.basic_auth, &job.bearer) {
+        (Some((u, pw)), _) => req.basic_auth(u, Some(pw)),
+        (None, Some(tok)) => req.bearer_auth(tok),
+        (None, None) => req,
+    };
+    let status = match authed(client.delete(job.url.as_str())).send() {
+        Ok(resp) => resp.status(),
+        Err(e) => {
+            let said = format!("transport error: {:#}", anodizer_core::http::redacted(e));
+            return (DeleteOutcome::Failed(said.clone()), said);
+        }
+    };
+    let said = format!("returned HTTP {status}");
+    let outcome = match classify_delete_status(status) {
+        DeleteOutcome::AlreadyAbsent if !job.publish_identity => {
+            let unproven = "cannot tell an absent target from one this credential cannot see";
+            if job.basic_auth.is_none() && job.bearer.is_none() {
+                DeleteOutcome::Failed(format!(
+                    "{said}; {unproven}: the record does not say whether the upload \
+                     authenticated, and no credential resolves"
+                ))
+            } else {
+                let parent = job.url.map(parent_dir);
+                match authed(client.get(parent.as_str())).send() {
+                    Ok(resp) if resp.status().is_success() => DeleteOutcome::AlreadyAbsent,
+                    Ok(resp) => DeleteOutcome::Failed(format!(
+                        "{said}; {unproven}: GET {} with the same credential returned HTTP {}",
+                        parent.display(),
+                        resp.status()
+                    )),
+                    Err(e) => DeleteOutcome::Failed(format!(
+                        "{said}; {unproven}: GET {} failed: {:#}",
+                        parent.display(),
+                        anodizer_core::http::redacted(e)
+                    )),
+                }
+            }
+        }
+        DeleteOutcome::Failed(_) => DeleteOutcome::Failed(said.clone()),
+        other => other,
+    };
+    (outcome, said)
+}
+
+/// The directory `url` names a file in, with its trailing `/`, its query
+/// and fragment cut.
+fn parent_dir(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/"),
+        None => path.to_string(),
+    }
+}
 
 /// The URL a record names, rendered again against `vars` with the flag its
 /// target recorded. A URL no target names (a record written before the
@@ -126,9 +258,8 @@ pub(crate) fn recorded_url(
 }
 
 /// Fan out per-URL DELETE requests under [`crate::util::ROLLBACK_PARALLELISM`], applying
-/// the resolved auth per request. Each request's outcome is classified via
-/// [`classify_delete_status`] so 404 / 410 end up in `already_absent` instead
-/// of `failed`. Returns the `deleted` and `already_absent` counts and the
+/// the resolved auth per request. Each request is sent and classified by
+/// [`delete_one`]. Returns the `deleted` and `already_absent` counts and the
 /// displayed URL of each job whose DELETE failed or whose worker panicked.
 pub(crate) fn parallel_delete(
     client: &reqwest::blocking::Client,
@@ -140,42 +271,18 @@ pub(crate) fn parallel_delete(
     let panicked = crate::util::fan_out_rollback_jobs(jobs, log, "artifactory", |job| {
         let shown = job.url.display();
         log.verbose(&format!("DELETE {}", shown));
-        let mut req = client.delete(job.url.as_str());
-        if let Some((ref u, ref p)) = job.basic_auth {
-            req = req.basic_auth(u, Some(p));
-        } else if let Some(ref tok) = job.bearer {
-            req = req.bearer_auth(tok);
-        }
-        match req.send() {
-            Ok(resp) => {
-                let status = resp.status();
-                match classify_delete_status(status) {
-                    DeleteOutcome::Deleted => {
-                        crate::util::lock_recover(&counts, log, "artifactory").0 += 1;
-                    }
-                    DeleteOutcome::AlreadyAbsent => {
-                        log.status(&format!(
-                            "DELETE {} returned HTTP {} (already absent)",
-                            shown, status
-                        ));
-                        crate::util::lock_recover(&counts, log, "artifactory").1 += 1;
-                    }
-                    DeleteOutcome::Failed(_) => {
-                        log.warn(&format!(
-                            "DELETE {} returned HTTP {} (manual cleanup may be required)",
-                            shown, status
-                        ));
-                        crate::util::lock_recover(&counts, log, "artifactory")
-                            .2
-                            .push(shown);
-                    }
-                }
+        let (outcome, said) = delete_one(client, job);
+        match outcome {
+            DeleteOutcome::Deleted => {
+                crate::util::lock_recover(&counts, log, "artifactory").0 += 1;
             }
-            Err(e) => {
+            DeleteOutcome::AlreadyAbsent => {
+                log.status(&format!("DELETE {shown} {said} (already absent)"));
+                crate::util::lock_recover(&counts, log, "artifactory").1 += 1;
+            }
+            DeleteOutcome::Failed(why) => {
                 log.warn(&format!(
-                    "DELETE {} transport error: {:#} (manual cleanup may be required)",
-                    shown,
-                    anodizer_core::http::redacted(e)
+                    "DELETE {shown} {why} (manual cleanup may be required)"
                 ));
                 crate::util::lock_recover(&counts, log, "artifactory")
                     .2

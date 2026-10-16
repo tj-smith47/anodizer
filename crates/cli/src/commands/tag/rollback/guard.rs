@@ -329,16 +329,27 @@ pub(super) fn check_not_irreversibly_published(
             unsummarized.push(tag.clone());
             continue;
         }
+        let tag_crates: Vec<String> =
+            super::registry_probe::crates_versioned_by_tag(repo_config, tag)
+                .into_iter()
+                .map(|(c, _)| c.name.clone())
+                .collect();
         let mut names: Vec<String> = matching
             .iter()
-            .flat_map(|s| s.burned_submitter_names())
+            .flat_map(|s| s.burned_submitter_names_for(&tag_crates))
             .collect();
         names.sort();
         names.dedup();
-        // `irreversibly_published` is the precomputed verdict;
-        // `burned_submitter_names` additionally catches summaries
-        // written before the flag existed.
-        if matching.iter().any(|s| s.irreversibly_published) || !names.is_empty() {
+        // `irreversibly_published` is the precomputed verdict of the whole
+        // run; `burned_submitter_names` additionally catches summaries
+        // written before the flag existed. A run whose rows carry their
+        // crate is read by the rows of this tag's crates alone, so a
+        // sibling crate's burn does not hold this tag.
+        if matching
+            .iter()
+            .any(|s| s.irreversibly_published && !s.rows_carry_crates())
+            || !names.is_empty()
+        {
             burned.push((tag.clone(), names));
         } else {
             log.status(&format!(
@@ -387,10 +398,10 @@ pub(super) fn resolve_dist_dir(
     cwd: &std::path::Path,
     repo_config: &anodizer_core::config::Config,
 ) -> std::path::PathBuf {
-    let dist = repo_config.dist.clone();
-    if dist.is_absolute() {
-        dist
-    } else {
-        cwd.join(dist)
-    }
+    // The default `./dist` would print as `<cwd>/./dist/run-…` in every
+    // message naming a run directory.
+    cwd.join(&repo_config.dist)
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect()
 }

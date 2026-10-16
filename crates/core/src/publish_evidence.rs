@@ -379,6 +379,12 @@ pub struct GemFuryTargetSnapshot {
     /// Env var NAME the rollback path consults to re-resolve the API
     /// (delete) token. NEVER the token VALUE.
     pub api_token_env_var: String,
+    /// `true` when `package` is the name the build wrote into the package
+    /// (nfpm's `package_name`), `false` when it was derived from the file
+    /// name. A delete that answers 404 for a derived name cannot tell an
+    /// absent version from a name Fury never used, so the row stays failed.
+    #[serde(default)]
+    pub package_named: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

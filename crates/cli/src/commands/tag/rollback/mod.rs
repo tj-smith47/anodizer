@@ -35,6 +35,8 @@ pub(crate) use run::run;
 pub use types::{Mode, RollbackOpts, Scope};
 
 #[cfg(test)]
+mod crate_rows_tests;
+#[cfg(test)]
 mod tests;
 
 /// Trim a SHA to the canonical 7-char short form for log output.

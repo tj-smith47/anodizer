@@ -1796,6 +1796,7 @@ fn blob_stage_skips_via_gate_on_required_upstream_failure() {
         outcome: PublisherOutcome::Failed("tap push rejected".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 
@@ -1958,6 +1959,7 @@ fn blob_stage_not_gated_on_optional_upstream_failure() {
         outcome: PublisherOutcome::Failed("optional cargo boom".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        crate_name: None,
     });
     ctx.publish_report = Some(report);
 

@@ -20,8 +20,7 @@ use super::*;
 // CREDENTIAL HANDLING: [`AurSourceTarget`] stores no key material. The
 // SSH private key / `GIT_SSH_COMMAND` resolved at publish time
 // (`cfg.private_key`, `cfg.git_ssh_command`) is irrelevant to a
-// rollback that sends nothing. The env-var scope operators control
-// (`AUR_SSH_KEY write`) is named — never the resolved secret.
+// rollback that sends nothing, so the rollback names no scope.
 
 // Submitter-group `Publisher` for the upstream-AUR force-push
 // source-publishing flow. Wraps both `publish_to_aur_source` (per-crate)
@@ -37,7 +36,9 @@ simple_publisher!(
     "upstream-aur",
     anodizer_core::PublisherGroup::Submitter,
     false,
-    Some("AUR_SSH_KEY write"),
+    // The rollback sends nothing (each force-push is left in place by
+    // design), so a row needs no key to be unwound.
+    None,
 );
 
 /// Serialized shape of a recorded upstream-AUR force-push target.
