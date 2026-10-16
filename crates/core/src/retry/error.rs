@@ -36,7 +36,8 @@ pub struct HttpError {
 
 impl HttpError {
     /// Wrap an error with a status code. `0` denotes a network-level failure
-    /// (no response received).
+    /// (no response received). A `reqwest::Error` keeps only the origin of
+    /// its request URL, as [`redacted`](crate::http::redacted) does.
     pub fn new<E>(source: E, status: u16) -> Self
     where
         E: StdError + Send + Sync + 'static,
@@ -170,7 +171,9 @@ impl Retriable {
     /// Use this when a caller knows a 4xx is transient (e.g. a 422 from an
     /// idempotent registry write losing a race) and wants to override the
     /// usual fast-fail. For `Option<E>` inputs, see [`is_retriable_opt`] —
-    /// this constructor itself is non-nullable.
+    /// this constructor itself is non-nullable. A `reqwest::Error` keeps only
+    /// the origin of its request URL, as [`redacted`](crate::http::redacted)
+    /// does.
     pub fn new<E>(source: E) -> Self
     where
         E: StdError + Send + Sync + 'static,
@@ -179,16 +182,18 @@ impl Retriable {
     }
 }
 
-/// `source` with the request URL left out when it is a `reqwest::Error`.
+/// `source` with the request URL cut to its origin when it is a
+/// `reqwest::Error`.
 ///
 /// reqwest prints the URL with the error ("error sending request for url
 /// (…)"), and a webhook URL or a bot token held in the path would reach every
-/// message that prints the chain. The cause below it is kept.
+/// message that prints the chain. The origin names the host the request went
+/// to, and the cause below it is kept.
 fn without_request_url(
     source: Box<dyn StdError + Send + Sync + 'static>,
 ) -> Box<dyn StdError + Send + Sync + 'static> {
     match source.downcast::<reqwest::Error>() {
-        Ok(e) => Box::new(e.without_url()),
+        Ok(e) => Box::new(crate::http::RequestError::new(*e)),
         Err(other) => other,
     }
 }

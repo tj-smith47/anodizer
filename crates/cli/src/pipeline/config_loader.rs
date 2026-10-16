@@ -608,6 +608,7 @@ fn fetch_url_as_yaml(
     headers: Option<&std::collections::HashMap<String, String>>,
     config_path: &Path,
 ) -> Result<serde_yaml_ng::Value> {
+    let shown = anodizer_core::http::display_url(url);
     let client = anodizer_core::http::blocking_client(Duration::from_secs(30))
         .with_context(|| "failed to build HTTP client for include URL fetch")?;
 
@@ -625,7 +626,7 @@ fn fetch_url_as_yaml(
         .with_context(|| {
             format!(
                 "failed to fetch include URL '{}' (referenced from {})",
-                url,
+                shown,
                 config_path.display()
             )
         })?;
@@ -633,7 +634,7 @@ fn fetch_url_as_yaml(
     if !response.status().is_success() {
         bail!(
             "include URL '{}' returned HTTP {} (referenced from {})",
-            url,
+            shown,
             response.status(),
             config_path.display()
         );
@@ -645,7 +646,7 @@ fn fetch_url_as_yaml(
     {
         bail!(
             "include URL '{}' response too large ({} bytes, max {} bytes) (referenced from {})",
-            url,
+            shown,
             content_length,
             MAX_INCLUDE_BODY_SIZE,
             config_path.display()
@@ -658,7 +659,7 @@ fn fetch_url_as_yaml(
         .with_context(|| {
             format!(
                 "failed to read response body from include URL '{}' (referenced from {})",
-                url,
+                shown,
                 config_path.display()
             )
         })?;
@@ -667,7 +668,7 @@ fn fetch_url_as_yaml(
     if body.len() as u64 > MAX_INCLUDE_BODY_SIZE {
         bail!(
             "include URL '{}' response too large ({} bytes, max {} bytes) (referenced from {})",
-            url,
+            shown,
             body.len(),
             MAX_INCLUDE_BODY_SIZE,
             config_path.display()
@@ -686,14 +687,14 @@ fn fetch_url_as_yaml(
         let toml_val: toml::Value = toml::from_str(&body).with_context(|| {
             format!(
                 "failed to parse TOML from include URL '{}' (referenced from {})",
-                url,
+                shown,
                 config_path.display()
             )
         })?;
         anodizer_core::config::toml_value_to_yaml(&toml_val).with_context(|| {
             format!(
                 "failed to convert TOML to YAML from include URL '{}' (referenced from {})",
-                url,
+                shown,
                 config_path.display()
             )
         })
@@ -701,7 +702,7 @@ fn fetch_url_as_yaml(
         serde_yaml_ng::from_str(&body).with_context(|| {
             format!(
                 "failed to parse YAML from include URL '{}' (referenced from {})",
-                url,
+                shown,
                 config_path.display()
             )
         })
@@ -772,6 +773,7 @@ fn resolve_include_recursive(
     let spec: IncludeSpec = serde_yaml_ng::from_value(entry.clone())
         .with_context(|| format!("includes: invalid entry in {}", config_path.display()))?;
 
+    let is_url = matches!(spec, IncludeSpec::FromUrl { .. });
     // Resolve to (canonical key, raw YAML value, child base_dir, child config_path)
     let (key, mut value, child_base_dir, child_config_path) = match spec {
         IncludeSpec::Path(path_str) => {
@@ -790,7 +792,7 @@ fn resolve_include_recursive(
             // if a URL include carries a relative file include — an
             // unusual mix that gets the same treatment as before.
             let child_base_dir = base_dir.to_path_buf();
-            let child_config_path = PathBuf::from(&url);
+            let child_config_path = PathBuf::from(anodizer_core::http::display_url(&url));
             (url, value, child_base_dir, child_config_path)
         }
     };
@@ -800,12 +802,17 @@ fn resolve_include_recursive(
     // root key pre-inserted into `visited` would silently dedup the
     // include into an empty mapping and the user would see no error for
     // a clearly malformed config.
+    let shown_key = if is_url {
+        anodizer_core::http::display_url(&key)
+    } else {
+        key.clone()
+    };
     if let Some(rk) = root_key
         && key == rk
     {
         bail!(
             "includes: self-cycle detected at '{}' (referenced from {})",
-            key,
+            shown_key,
             config_path.display(),
         );
     }
@@ -820,7 +827,7 @@ fn resolve_include_recursive(
             // an ancestor loaded it; report the cycle.
             bail!(
                 "includes: cycle detected at '{}' (referenced from {})",
-                key,
+                shown_key,
                 config_path.display(),
             );
         }
@@ -1958,6 +1965,34 @@ path = "shared.yaml"
             "",
             "expanding a key with valid var name destroys it — proves keys must not be expanded"
         );
+    }
+
+    /// An include URL can carry a token expanded from the environment in its
+    /// query or userinfo; a failed fetch names the URL with those masked.
+    #[test]
+    fn a_failed_include_fetch_masks_the_query_and_userinfo_of_its_url() {
+        for (url, shown) in [
+            (
+                "http://127.0.0.1:1/api/v4/projects/1/repository/files/a.yaml/raw?ref=main&private_token=glpat-SECRET",
+                "http://127.0.0.1:1/api/v4/projects/1/repository/files/a.yaml/raw?ref=<redacted>&private_token=<redacted>",
+            ),
+            (
+                "http://user:SECRET@127.0.0.1:1/a.yaml",
+                "http://<redacted>@127.0.0.1:1/a.yaml",
+            ),
+        ] {
+            let err = fetch_url_as_yaml(url, None, Path::new("test-config.yaml"))
+                .expect_err("nothing listens on port 1");
+            let msg = format!("{err:#}");
+            assert!(!msg.contains("SECRET"), "{msg}");
+            assert!(
+                msg.starts_with(&format!(
+                    "failed to fetch include URL '{shown}' (referenced from test-config.yaml): \
+                     error sending request (http://127.0.0.1:1): "
+                )),
+                "{msg}"
+            );
+        }
     }
 
     #[test]

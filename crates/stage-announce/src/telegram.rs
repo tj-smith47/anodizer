@@ -438,7 +438,10 @@ mod tests {
         assert!(!err.contains("SECRETBOTTOKEN"), "{err}");
         assert!(!err.contains("987654"), "{err}");
         assert!(
-            err.contains("telegram: failed to send POST request: error sending request"),
+            err.contains(&format!(
+                "telegram: failed to send POST request: error sending request (http://{})",
+                anodizer_core::test_helpers::refusing_addr::refusing_addr()
+            )),
             "{err}"
         );
     }

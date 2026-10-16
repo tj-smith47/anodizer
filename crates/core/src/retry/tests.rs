@@ -1093,11 +1093,12 @@ fn the_retry_helpers_error_names_the_failure_once() {
 
 /// A transport failure that spends the ladder names the call once on every
 /// helper: the transport context opens with the description, so the
-/// exhausted-attempts context does not repeat it.
+/// exhausted-attempts context does not repeat it. The request URL is cut to
+/// its origin, so the userinfo, path and query are printed by none of them.
 #[tokio::test]
 async fn a_spent_transport_ladder_names_the_call_once() {
     let addr = crate::test_helpers::refusing_addr::refusing_addr();
-    let url = format!("http://{addr}/");
+    let url = format!("http://user:PASSWORD@{addr}/hooks/SECRETPATH?token=SECRETQUERY");
     let policy = RetryPolicy {
         max_attempts: 2,
         base_delay: Duration::from_millis(1),
@@ -1143,7 +1144,7 @@ async fn a_spent_transport_ladder_names_the_call_once() {
         let chain = format!("{err:#}");
         let expected_head = format!(
             "exhausted retry attempts: probe: HTTP transport error: error sending request \
-             for url ({url})"
+             (http://{addr}): "
         );
         // What follows the request line is the operating system's connect
         // error, whose wording differs per platform.
@@ -1153,6 +1154,9 @@ async fn a_spent_transport_ladder_names_the_call_once() {
             "{chain}"
         );
         assert_eq!(chain.matches("probe").count(), 1, "{chain}");
+        for secret in ["PASSWORD", "SECRETPATH", "SECRETQUERY", "/hooks"] {
+            assert!(!chain.contains(secret), "{secret}: {chain}");
+        }
         assert_eq!(http_status(&err), 0);
     }
 }

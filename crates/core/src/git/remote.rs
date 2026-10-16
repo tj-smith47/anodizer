@@ -3,7 +3,6 @@ use anyhow::Result;
 use std::path::Path;
 
 use super::git_output_in;
-use crate::redact::redact_url_credentials;
 
 /// Whether `remote` (e.g. `"origin"`) is configured in the git repo at `cwd`.
 ///
@@ -196,9 +195,7 @@ pub(crate) fn parse_github_remote(url: &str) -> Option<(String, String)> {
 pub(crate) fn detect_github_repo_in(cwd: &Path) -> Result<(String, String)> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_github_remote(&url).ok_or_else(|| {
-        // Strip inline `<scheme>://<userinfo>@...` userinfo before showing
-        // the URL in a user-visible error.
-        let safe = redact_url_credentials(&url);
+        let safe = crate::http::display_url(&url);
         anyhow::anyhow!(
             "could not parse GitHub owner/repo from remote URL: {}",
             safe
@@ -273,7 +270,7 @@ pub fn parse_remote_web_base(url: &str) -> Option<String> {
 pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_remote_web_base(&url).ok_or_else(|| {
-        let safe = redact_url_credentials(&url);
+        let safe = crate::http::display_url(&url);
         anyhow::anyhow!("could not parse web base from remote URL: {}", safe)
     })
 }
@@ -286,8 +283,7 @@ pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
 pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_remote_owner_repo(&url).ok_or_else(|| {
-        // Strip inline userinfo before showing the URL.
-        let safe = redact_url_credentials(&url);
+        let safe = crate::http::display_url(&url);
         anyhow::anyhow!("could not parse owner/repo from remote URL: {}", safe)
     })
 }

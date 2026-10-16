@@ -412,14 +412,15 @@ impl TransferClient<reqwest::blocking::Client> {
     /// The answer's headers and each read of the body wait up to the
     /// client's request limit, so a body that stops moving ends there.
     /// [`Download::read_to`] ends a body that moves slower than the
-    /// policy's `min_rate`.
+    /// policy's `min_rate`. A failed send keeps only the origin of the URL,
+    /// as [`redacted`] does.
     pub fn download(
         &self,
         request: reqwest::blocking::RequestBuilder,
-    ) -> reqwest::Result<Download> {
+    ) -> Result<Download, RequestError> {
         let started = Instant::now();
         Ok(Download {
-            response: request.send()?,
+            response: request.send().map_err(RequestError::new)?,
             started,
             request_limit: self.request_limit,
             policy: self.policy,
@@ -553,17 +554,111 @@ pub fn github_api_base_with_config<E: crate::EnvSource + ?Sized>(
         .unwrap_or_else(|| github_api_base(env))
 }
 
-/// A `reqwest::Error` as an [`anyhow::Error`], with the request URL left out.
+/// A `reqwest::Error` as an [`anyhow::Error`], with the request URL cut to
+/// its origin.
 ///
 /// reqwest prints the URL with the error ("error sending request for url
 /// (…)"), so a webhook URL or a bot token held in the path reaches every
-/// message that prints it. The causes below it ("Connection refused", the TLS
-/// reason) are kept, so `{:#}` still names why the request failed. Every
-/// production site that wraps or prints a reqwest error goes through this, or
-/// through [`HttpError::new`](crate::retry::HttpError::new), which leaves the
-/// URL out the same way.
+/// message that prints it. The error keeps `scheme://host[:port]` and drops
+/// the userinfo, path, query and fragment, so a mistyped API host still shows
+/// in the message: `error sending request (https://gitea.example.com):
+/// client error (Connect): dns error: …`. The causes below it are kept, so
+/// `{:#}` still names why the request failed. Every production site that
+/// wraps or prints a reqwest error goes through this, through
+/// [`TransferClient::download`], or through
+/// [`HttpError::new`](crate::retry::HttpError::new), which cut the URL the
+/// same way.
 pub fn redacted(e: reqwest::Error) -> anyhow::Error {
-    anyhow::Error::new(e.without_url())
+    anyhow::Error::new(RequestError::new(e))
+}
+
+/// A `reqwest::Error` whose URL is cut to its origin; see [`redacted`].
+#[derive(Debug)]
+pub struct RequestError {
+    error: reqwest::Error,
+    origin: Option<String>,
+}
+
+impl RequestError {
+    /// Wrap `e`, keeping only the origin of its request URL.
+    pub fn new(e: reqwest::Error) -> Self {
+        let origin = e.url().map(url_origin);
+        Self {
+            error: e.without_url(),
+            origin,
+        }
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.origin {
+            Some(origin) => write!(f, "{} ({origin})", self.error),
+            None => std::fmt::Display::fmt(&self.error, f),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // The Display above printed the reqwest error itself, so the chain
+        // goes on with its cause.
+        std::error::Error::source(&self.error)
+    }
+}
+
+/// `scheme://host[:port]` of `url`, the port only when it is not the
+/// scheme's default.
+fn url_origin(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+/// `url` as it may be printed: scheme, host, port and path as written, the
+/// userinfo replaced with `<redacted>`, each query value replaced with
+/// `<redacted>` (a parameter with no `=` is replaced whole) and a fragment
+/// replaced with `<redacted>`.
+///
+/// For a URL the caller wrote, possibly with `${VAR}` expanded into it,
+/// printed in an error or a log line: the path names the resource, while a
+/// query or the userinfo may hold a token.
+///
+/// ```
+/// use anodizer_core::http::display_url;
+/// assert_eq!(
+///     display_url("https://u:p@gitlab.example.com/api/a.yaml?ref=main&private_token=glpat#x"),
+///     "https://<redacted>@gitlab.example.com/api/a.yaml?ref=<redacted>&private_token=<redacted>#<redacted>"
+/// );
+/// ```
+pub fn display_url(url: &str) -> String {
+    let (rest, fragment) = match url.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (url, None),
+    };
+    let (base, query) = match rest.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (rest, None),
+    };
+    let mut shown = crate::redact::redact_url_credentials(base);
+    if let Some(query) = query {
+        shown.push('?');
+        let pairs: Vec<String> = query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((key, _)) => format!("{key}=<redacted>"),
+                None if pair.is_empty() => String::new(),
+                None => "<redacted>".to_string(),
+            })
+            .collect();
+        shown.push_str(&pairs.join("&"));
+    }
+    if fragment.is_some_and(|f| !f.is_empty()) {
+        shown.push_str("#<redacted>");
+    }
+    shown
 }
 
 /// Format an HTTP body-read failure as a descriptive placeholder string.
@@ -3175,5 +3270,108 @@ mod tests {
         let blob = read_docs_page("publish/blob-storage.md");
         let needle = format!("{} minutes {} seconds", per_part / 60, per_part % 60);
         assert!(blob.contains(&needle), "blob-storage.md says `{needle}`");
+    }
+
+    /// A refused request prints the origin it went to and none of the
+    /// userinfo, path, query or fragment.
+    #[test]
+    fn a_failed_request_keeps_its_origin_and_drops_the_rest_of_the_url() {
+        let addr = crate::test_helpers::refusing_addr::refusing_addr();
+        let url = format!("http://user:PASSWORD@{addr}/api/SECRETPATH?token=SECRETQUERY#FRAG");
+        let err = reqwest::blocking::Client::new()
+            .get(&url)
+            .send()
+            .expect_err("nothing listens on the refusing address");
+        for printed in [
+            format!("{:#}", redacted(err)),
+            format!(
+                "{:#}",
+                anyhow::Error::new(crate::retry::HttpError::new(
+                    reqwest::blocking::Client::new()
+                        .get(&url)
+                        .send()
+                        .expect_err("refused"),
+                    0
+                ))
+            ),
+            format!(
+                "{:#}",
+                anyhow::Error::new(crate::retry::Retriable::new(
+                    reqwest::blocking::Client::new()
+                        .get(&url)
+                        .send()
+                        .expect_err("refused"),
+                ))
+            ),
+        ] {
+            assert!(
+                printed.starts_with(&format!("error sending request (http://{addr}): ")),
+                "{printed}"
+            );
+            for secret in [
+                "user",
+                "PASSWORD",
+                "/api",
+                "SECRETPATH",
+                "SECRETQUERY",
+                "FRAG",
+            ] {
+                assert!(!printed.contains(secret), "{secret}: {printed}");
+            }
+        }
+    }
+
+    /// A mistyped API host is named in the error, so the typo can be found.
+    #[test]
+    fn a_host_that_does_not_resolve_is_named_in_the_error() {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let err = client
+            .get("https://gitea.example.invalid/api/v1/repos/o/r/releases?token=SECRET")
+            .send()
+            .expect_err("the .invalid domain never resolves");
+        let printed = format!("{:#}", redacted(err));
+        assert!(
+            printed.starts_with("error sending request (https://gitea.example.invalid): "),
+            "{printed}"
+        );
+        assert!(!printed.contains("SECRET"), "{printed}");
+        assert!(!printed.contains("/api/v1"), "{printed}");
+    }
+
+    /// A non-default port is part of the origin; a default one is not
+    /// written.
+    #[test]
+    fn the_origin_names_a_port_only_when_it_is_not_the_default() {
+        let origin = |u: &str| url_origin(&reqwest::Url::parse(u).unwrap());
+        assert_eq!(
+            origin("https://h.example:8443/p?q=1"),
+            "https://h.example:8443"
+        );
+        assert_eq!(origin("https://h.example:443/p"), "https://h.example");
+        assert_eq!(origin("http://u:p@[::1]:8080/x"), "http://[::1]:8080");
+    }
+
+    /// A printed URL keeps scheme, host and path, and masks each part that
+    /// can hold a token.
+    #[test]
+    fn a_printed_url_masks_its_userinfo_query_values_and_fragment() {
+        assert_eq!(
+            display_url(
+                "https://gitlab.example.com/api/v4/projects/1/repository/files/a.yaml/raw?ref=main&private_token=glpat-SECRET"
+            ),
+            "https://gitlab.example.com/api/v4/projects/1/repository/files/a.yaml/raw?ref=<redacted>&private_token=<redacted>"
+        );
+        assert_eq!(
+            display_url("https://user:SECRET@host.example/config.yaml"),
+            "https://<redacted>@host.example/config.yaml"
+        );
+        assert_eq!(display_url("https://h/x?SECRET"), "https://h/x?<redacted>");
+        assert_eq!(display_url("https://h/x#SECRET"), "https://h/x#<redacted>");
+        assert_eq!(display_url("https://h/x?"), "https://h/x?");
+        assert_eq!(display_url("https://h/x.yaml"), "https://h/x.yaml");
+        assert_eq!(display_url("not a url?k=SECRET"), "not a url?k=<redacted>");
     }
 }

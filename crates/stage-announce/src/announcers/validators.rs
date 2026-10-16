@@ -28,10 +28,11 @@ pub(super) fn validate_discord_color(rendered: &str) -> Result<Option<u32>> {
 }
 
 /// Validate a rendered webhook `endpoint_url`: parseable, http/https scheme,
-/// and a present host. Embedded userinfo is redacted from error messages so a
-/// `https://user:pass@host` template can't leak credentials into the chain.
+/// and a present host. The URL is printed through
+/// [`display_url`](anodizer_core::http::display_url), so a userinfo, a query
+/// value or a fragment holding a token never reaches the error chain.
 pub(super) fn validate_webhook_endpoint_url(url: &str) -> Result<()> {
-    let safe_url = anodizer_core::redact::redact_url_credentials(url);
+    let safe_url = anodizer_core::http::display_url(url);
     let parsed = reqwest::Url::parse(url).map_err(|e| {
         anyhow::anyhow!("announce.webhook: endpoint_url {safe_url:?} is not a valid URL: {e}")
     })?;

@@ -147,6 +147,20 @@ fn webhook_endpoint_url_redacts_credentials_in_error() {
     assert!(!err.contains("hunter2"), "password leaked: {err}");
 }
 
+/// A mistyped endpoint is printed with its query values and fragment
+/// masked, so a token passed as `?token=` stays out of the error.
+#[test]
+fn webhook_endpoint_url_masks_the_query_in_error() {
+    let err = validate_webhook_endpoint_url("ftp://hooks.example.com/in/abc?token=hunter2#hunter3")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("\"ftp://hooks.example.com/in/abc?token=<redacted>#<redacted>\""),
+        "{err}"
+    );
+    assert!(!err.contains("hunter"), "{err}");
+}
+
 #[test]
 fn webhook_endpoint_url_accepts_plain_https() {
     assert!(validate_webhook_endpoint_url("https://example.com/hook").is_ok());
@@ -2248,7 +2262,8 @@ fn webhook_endpoint_url_and_headers_are_rendered_as_credentials() {
 
 /// A webhook URL carries its secret in the path. A send that cannot connect
 /// fails with reqwest's error, whose text names the request URL, so the
-/// error each channel reports names the cause and leaves the URL out.
+/// error each channel reports names the cause and the host and leaves the
+/// path out.
 #[test]
 fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
     let addr = anodizer_core::test_helpers::refusing_addr::refusing_addr();
@@ -2326,7 +2341,7 @@ fn a_refused_webhook_send_never_prints_the_secret_in_its_url() {
         assert!(!printed.contains(secret), "{name}: {printed}");
         assert!(!printed.contains("/api/webhooks/"), "{name}: {printed}");
         assert!(
-            printed.contains("error sending request"),
+            printed.contains(&format!("error sending request (http://{addr})")),
             "{name}: {printed}"
         );
     }

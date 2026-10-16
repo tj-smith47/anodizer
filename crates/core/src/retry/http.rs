@@ -84,7 +84,7 @@ where
         |resp: &reqwest::blocking::Response| (resp.status(), resp.headers().clone()),
         |resp| {
             resp.text()
-                .map_err(|e| std::io::Error::other(e.without_url()))
+                .map_err(|e| std::io::Error::other(crate::http::RequestError::new(e)))
         },
     )
 }
@@ -195,7 +195,7 @@ where
         |resp| {
             resp.bytes()
                 .map(|b| b.to_vec())
-                .map_err(|e| std::io::Error::other(e.without_url()))
+                .map_err(|e| std::io::Error::other(crate::http::RequestError::new(e)))
         },
     )
 }
@@ -212,7 +212,7 @@ pub fn retry_http_blocking_download_deadline<F, M>(
     error_msg: M,
 ) -> anyhow::Result<(reqwest::StatusCode, Vec<u8>)>
 where
-    F: FnMut(u32) -> Result<crate::http::Download, reqwest::Error>,
+    F: FnMut(u32) -> Result<crate::http::Download, crate::http::RequestError>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
     retry_body(
@@ -231,7 +231,7 @@ where
 /// answer whose status and headers `head` reads and whose body `read`
 /// reads.
 #[allow(clippy::too_many_arguments)]
-fn retry_body<R, B, F, M>(
+fn retry_body<R, B, E, F, M>(
     rlog: RetryLog<'_>,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
@@ -243,7 +243,8 @@ fn retry_body<R, B, F, M>(
 ) -> anyhow::Result<(reqwest::StatusCode, B)>
 where
     B: AsRef<[u8]>,
-    F: FnMut(u32) -> Result<R, reqwest::Error>,
+    E: std::error::Error + Send + Sync + 'static,
+    F: FnMut(u32) -> Result<R, E>,
     M: Fn(reqwest::StatusCode, &str) -> String,
 {
     let desc = rlog.desc().to_owned();
