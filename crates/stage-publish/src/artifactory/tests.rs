@@ -2636,3 +2636,72 @@ fn a_target_carrying_a_rendered_secret_is_named_as_written_in_the_dry_run() {
     );
     assert!(lines.iter().all(|l| !l.contains(SECRET)), "{lines:#?}");
 }
+
+/// The dry-run summary line renders in the scope of the crate whose
+/// artifacts the entry matched, in every config mode; an entry over several
+/// separately tagged crates prints one line per crate, each under its own
+/// tag, and warns about nothing.
+#[test]
+fn the_dry_run_summary_renders_in_each_matched_crates_scope_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.artifactories = Some(vec![ArtifactoryConfig {
+            name: Some("every".to_string()),
+            target: Some("https://art.example.com/{{ .Tag }}/{{ .Major }}/".to_string()),
+            username: Some("u".to_string()),
+            ..Default::default()
+        }]);
+        let options = ContextOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let mut ctx = scope_mode_ctx(repo.path(), config, options);
+        ctx.set_env_source(anodizer_core::MapEnvSource::new());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        for krate in &crates {
+            let file = repo.path().join(format!("{krate}.tar.gz"));
+            std::fs::write(&file, krate.as_bytes()).unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: format!("{krate}.tar.gz"),
+                path: file,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.clone(),
+                metadata: HashMap::new(),
+                size: None,
+            });
+        }
+        let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+            "artifactory",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        publish_to_artifactory(&ctx, &log).unwrap();
+        let logged: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        let summary: Vec<&str> = logged
+            .iter()
+            .filter_map(|m| {
+                m.strip_prefix("(dry-run) would upload artifacts to Artifactory 'every' at ")
+                    .and_then(|rest| rest.split(' ').next())
+            })
+            .collect();
+        let expected: Vec<&str> = match mode {
+            "per-crate" => vec![
+                "https://art.example.com/core-v1.0.0/1/",
+                "https://art.example.com/app-v2.0.0/2/",
+            ],
+            _ => vec!["https://art.example.com/v1.0.0/1/"],
+        };
+        assert_eq!(summary, expected, "{mode}: {logged:?}");
+        assert!(
+            !logged
+                .iter()
+                .any(|m| m.contains("which are tagged separately")),
+            "{mode}: {logged:?}"
+        );
+    }
+}

@@ -8,8 +8,8 @@ pub(crate) struct WingetSubmission {
     pub pr_url: Option<String>,
 }
 
-/// Submit one crate's WinGet manifests, deriving its `publish.winget` block
-/// here. `Ok(false)` when nothing was submitted — the crate's `skip_upload:` /
+/// Submit one crate's WinGet manifests in that crate's own scope, deriving
+/// its `publish.winget` block here. `Ok(false)` when nothing was submitted — the crate's `skip_upload:` /
 /// `if:` gate closed it, or the run is a dry-run.
 ///
 /// A caller that already holds the derived config (the publisher's `run`, which
@@ -17,6 +17,8 @@ pub(crate) struct WingetSubmission {
 /// `publish_to_winget_with_config` instead, so the derive — and the warnings
 /// an unrenderable field emits — happens once per crate.
 pub fn publish_to_winget(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> Result<bool> {
+    let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, crate_name)?;
+    let ctx: &mut Context = &mut scope;
     // Clone the winget config upfront so subsequent helpers do not borrow from
     // `ctx.config`; that frees the `&mut ctx` call site at the end of the
     // function (`ctx.record_publisher_outcome`).
@@ -326,6 +328,23 @@ pub(crate) fn collect_winget_target(
     })
 }
 
+/// The pull request `crate_name`'s `publish.winget` block would open, read
+/// in `scope`, the crate's own scope. `None` when the crate has no block or
+/// its repository does not resolve.
+pub(crate) fn scoped_winget_target(
+    scope: &Context,
+    crate_name: &str,
+    log: &StageLogger,
+) -> Result<Option<WingetTarget>> {
+    let derived = crate::util::find_crate_in_universe(scope, crate_name)
+        .and_then(|c| c.publish.as_ref()?.winget.as_ref())
+        .map(|cfg| crate::winget::derive_winget_config(scope, log, cfg, crate_name))
+        .transpose()?;
+    Ok(derived
+        .as_ref()
+        .and_then(|cfg| collect_winget_target(scope, crate_name, cfg)))
+}
+
 /// Message emitted just before delegating to `publish_to_winget`.
 /// Anchors the winget activity (manifest generation, fork clone, push,
 /// PR submission) to a specific crate in the log so multi-crate
@@ -481,18 +500,15 @@ impl anodizer_core::Publisher for WingetPublisher {
         }
         let mut notes: Vec<String> = Vec::new();
         for crate_name in &crate_names {
-            let derived = crate::util::find_crate_in_universe(ctx, crate_name)
-                .and_then(|c| c.publish.as_ref()?.winget.as_ref())
-                .map(|cfg| crate::winget::derive_winget_config(ctx, &log, cfg, crate_name))
-                .transpose()?;
-            let target = derived
-                .as_ref()
-                .and_then(|cfg| collect_winget_target(ctx, crate_name, cfg));
-            let Some(target) = target else {
+            let Ok(mut scope) = anodizer_core::crate_scope::own_crate_scope(ctx, crate_name) else {
+                return Ok(ReconcileState::Absent);
+            };
+            let Some(target) = scoped_winget_target(&scope, crate_name, &log)? else {
                 // Unresolvable target (no repo owner, …): run() owns the
                 // decision (it no-ops with its own diagnostics).
                 return Ok(ReconcileState::Absent);
             };
+            let ctx: &mut Context = &mut scope;
             match open_pr_for_target(ctx, crate_name, &target, &policy, &log) {
                 Ok(crate::preflight::OpenPrLookup::Found(url)) => {
                     notes.push(format!(

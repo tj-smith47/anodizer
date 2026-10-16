@@ -1267,11 +1267,13 @@ fn run_per_crate_metadata_carries_per_crate_release_url() {
     );
 }
 
-/// `reset_release_url` must rewind `ReleaseURL` to the captured
-/// baseline at every iteration top, and the guard's Drop must restore
-/// it for the caller — otherwise a crate whose release stage never
-/// derives a URL (skipped stage, no resolvable repo) inherits the
-/// prior crate's URL into its metadata.json / announce templates.
+/// `reset_scope_vars` must rewind `ReleaseURL` and every other
+/// crate-scoped var (`Tag`, `ProjectName`, …) to the captured baseline at
+/// every iteration top, and the guard's Drop must restore them for the
+/// caller — otherwise a crate whose release stage never derives a URL
+/// (skipped stage, no resolvable repo) or whose tag does not resolve
+/// inherits the prior crate's values into its metadata.json / announce
+/// templates.
 #[test]
 fn per_crate_overlay_guard_resets_release_url() {
     use anodizer_core::config::Config;
@@ -1285,12 +1287,24 @@ fn per_crate_overlay_guard_resets_release_url() {
         guard
             .ctx_mut()
             .set_release_url("https://github.com/acme/widget/releases/tag/a-v0.0.0");
+        guard.ctx_mut().template_vars_mut().set("Tag", "a-v0.0.0");
+        guard
+            .ctx_mut()
+            .template_vars_mut()
+            .set("PrefixedTag", "a-v0.0.0");
         // Iteration 2's loop-top reset must rewind to the unset baseline.
-        guard.reset_release_url();
-        assert!(
-            guard.ctx_mut().template_vars().get("ReleaseURL").is_none(),
-            "loop-top reset must rewind ReleaseURL to the pre-loop baseline"
-        );
+        guard.reset_scope_vars();
+        for var in ["ReleaseURL", "Tag", "PrefixedTag"] {
+            assert!(
+                guard.ctx_mut().template_vars().get(var).is_none(),
+                "loop-top reset must rewind {var} to the pre-loop baseline"
+            );
+        }
+        guard.ctx_mut().template_vars_mut().set("Tag", "b-v0.0.0");
+        guard
+            .ctx_mut()
+            .template_vars_mut()
+            .set("PrefixedTag", "b-v0.0.0");
         // Iteration 2 sets its own URL; Drop must still restore the baseline.
         guard
             .ctx_mut()
@@ -1688,7 +1702,7 @@ mod per_crate_tag {
     /// re-anchored version and render its tag against the WRONG value.
     ///
     /// Drives the real loop shape: capture the guard, then per crate
-    /// `reset_version_vars()` → `apply_per_crate_version`. Crate 1
+    /// `reset_scope_vars()` → `apply_per_crate_version`. Crate 1
     /// preserves 0.5.1; crate 2 preserves no version and must fall back
     /// to the pre-loop baseline (0.4.0), NOT inherit crate 1's 0.5.1.
     #[test]
@@ -1708,7 +1722,7 @@ mod per_crate_tag {
         let mut guard = PerCrateOverlayGuard::capture(&mut ctx);
 
         // Iteration 1: crate with a preserved version re-anchors to it.
-        guard.reset_version_vars();
+        guard.reset_scope_vars();
         apply_per_crate_version(guard.ctx_mut(), &crate1_dist, "cfgd-core", &quiet_log());
         assert_eq!(
             guard
@@ -1724,7 +1738,7 @@ mod per_crate_tag {
         // per-iteration reset must rewind to the baseline before the
         // early-returning `apply_per_crate_version`, so the vars are the
         // pre-loop 0.4.0 — NOT crate 1's leaked 0.5.1.
-        guard.reset_version_vars();
+        guard.reset_scope_vars();
         apply_per_crate_version(guard.ctx_mut(), &crate2_dist, "cfgd", &quiet_log());
         let vars = guard.ctx_mut();
         assert_eq!(

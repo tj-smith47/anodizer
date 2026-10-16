@@ -922,7 +922,12 @@ impl anodizer_core::Publisher for PypiPublisher {
                 acc = merge(acc, PreflightCheck::Blocker(format!("{e:#}")));
                 continue;
             }
-            let version = match semver_to_pep440(&ctx.version()) {
+            let version = match anodizer_core::crate_scope::crate_artifact_version(
+                ctx,
+                &entry_crate_name(ctx, cfg),
+            )
+            .and_then(|v| semver_to_pep440(&v))
+            {
                 Ok(v) => v,
                 Err(e) => {
                     acc = merge(acc, PreflightCheck::Blocker(format!("{e:#}")));

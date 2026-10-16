@@ -553,7 +553,10 @@ impl anodizer_core::Publisher for NpmPublisher {
             .primary_crate_name()
             .map(str::to_string)
             .unwrap_or_else(|| ctx.config.project_name.clone());
-        let version = ctx.version();
+        let version = match anodizer_core::crate_scope::crate_artifact_version(ctx, &crate_name) {
+            Ok(v) => v,
+            Err(e) => return Ok(PreflightCheck::Blocker(format!("npm: {e:#}"))),
+        };
 
         let mut acc = PreflightCheck::Pass;
         // The OIDC request env is process-wide, not per-entry, and every arm
@@ -897,6 +900,62 @@ mod preflight_tests {
             other => panic!("expected Warning, got {other:?}"),
         }
     }
+
+    /// Preflight probes the version of the crate the packages are built
+    /// from, the primary crate, whichever crate's release the run's root
+    /// scope holds.
+    #[test]
+    fn npm_preflight_probes_the_primary_crates_own_version_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let (addr, _c) = spawn_oneshot_http_responder(vec![
+                canned_http_response("200 OK", r#"{"username":"me"}"#),
+                canned_http_response("200 OK", r#"{"name":"pkg"}"#),
+            ]);
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.npms = Some(vec![NpmConfig {
+                registry: Some(format!("http://{addr}")),
+                token: Some("good-token".to_string()),
+                auth: NpmAuthMode::Token,
+                name: Some("pkg".to_string()),
+                ..Default::default()
+            }]);
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            ctx.set_env_source(anodizer_core::MapEnvSource::new());
+            // The root scope holds the last crate's release, so a read of
+            // the root version would probe that crate's.
+            let last = ctx.config.crates.last().cloned().expect("a crate");
+            let tag = if mode == "per-crate" {
+                "app-v2.0.0"
+            } else {
+                "v1.0.0"
+            };
+            anodizer_core::release_tag::anchor_crate_tag(
+                &mut ctx,
+                &last,
+                tag,
+                anodizer_core::test_helpers::test_logger(),
+            );
+            let primary = ctx
+                .config
+                .primary_crate_name()
+                .expect("primary")
+                .to_string();
+            let want = format!("pkg@{}", scope_mode_version(mode, &primary));
+            match super::NpmPublisher::new()
+                .preflight(&ctx)
+                .expect("preflight ok")
+            {
+                anodizer_core::PreflightCheck::Warning(m) => {
+                    assert!(m.contains(&want), "{mode}: {m}")
+                }
+                other => panic!("{mode}: expected Warning, got {other:?}"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1002,12 +1061,14 @@ mod sealed_env_pin {
 
     /// Whether a body closes its context's env source. `sealed_env()` does it
     /// explicitly, and a `TestContextBuilder` `.env(...)` override does it as a
-    /// side effect (a non-empty override list swaps to a closed map). `.env(`
-    /// on its own proves nothing: `Command::env` spells the same call on a
-    /// subprocess and seals no context.
+    /// side effect (a non-empty override list swaps to a closed map), and
+    /// `set_env_source(MapEnvSource::…)` swaps in a closed map directly.
+    /// `.env(` on its own proves nothing: `Command::env` spells the same call
+    /// on a subprocess and seals no context.
     fn seals(body: &str) -> bool {
         body.contains("sealed_env()")
             || (body.contains("TestContextBuilder") && body.contains(".env("))
+            || (body.contains("set_env_source(") && body.contains("MapEnvSource::"))
     }
 
     /// Whether a body drives a path that reads credentials or runner-detection

@@ -242,22 +242,15 @@ fn with_scoped_vars_fixed(block: &str, vars: &TemplateVars) -> String {
     let names = crate::crate_scope::crate_scoped_var_names();
     let bytes = block.as_bytes();
     let mut out = String::with_capacity(block.len());
-    let mut quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
-            }
-            out.push(b as char);
-            i += 1;
-            continue;
-        }
-        if matches!(b, b'"' | b'\'' | b'`') {
-            quote = Some(b);
-            out.push(b as char);
-            i += 1;
+        // A literal ends where the engine ends it, at the next matching
+        // delimiter: a backslash escapes nothing in this template language.
+        if crate::template_preprocess::string_lit::is_string_delim(b) {
+            let end = crate::template_preprocess::string_lit::raw_string_end(bytes, i);
+            out.push_str(&block[i..end]);
+            i = end;
             continue;
         }
         let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -289,8 +282,9 @@ fn with_scoped_vars_fixed(block: &str, vars: &TemplateVars) -> String {
             i = end;
             continue;
         }
-        out.push(b as char);
-        i += 1;
+        let len = block[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&block[i..i + len]);
+        i += len;
     }
     out
 }

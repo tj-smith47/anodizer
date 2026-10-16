@@ -74,19 +74,17 @@ impl PublisherSchemaValidator for NfpmSchemaValidator {
         // set. Both the build's `run` and the offline renderer resolve crates
         // through the crate universe, so a crate configured only under
         // `workspaces[].crates` is built AND validated by the same scan.
-        // The version that NAMED the produced packages: the global `Version`
-        // var the build's nfpm stage stamped into every crate's `version:`
-        // field (in snapshot, the `<base>-SNAPSHOT-<sha>` synthesized version).
-        // Captured before the per-crate scope below resets it to a bare,
-        // snapshot-label-stripped tag re-derivation.
-        let artifact_version = ctx.version();
-
         let selected =
             crate::publisher_helpers::effective_publish_crates(ctx, is_nfpm_per_crate_configured);
         for crate_name in &selected {
             if !is_nfpm_per_crate_configured(ctx, crate_name) {
                 continue;
             }
+            // The version the nfpm stage stamped into this crate's packages,
+            // read before the validation scope below re-derives a bare,
+            // snapshot-label-stripped version from the crate's tag.
+            let artifact_version =
+                anodizer_core::crate_scope::crate_artifact_version(ctx, crate_name)?;
 
             // Validate under THIS crate's own name/tag scope so per-crate
             // templated name/content fields resolve per crate, but render the
@@ -128,9 +126,11 @@ impl PublisherSchemaValidator for NfpmSchemaValidator {
 
 /// Render `crate_name`'s nfpm configs exactly as the build stage stamped them.
 ///
-/// The build's nfpm stage reads the global `Version` template var ONCE and
-/// feeds it to every crate's package `version:` — in snapshot/dry-run that is
-/// the artifact-naming `<base>-SNAPSHOT-<sha>` version. The surrounding
+/// The build's nfpm stage stamps each crate's package `version:` with
+/// `Version` in that crate's own scope
+/// ([`anodizer_core::crate_scope::crate_artifact_version`]): the crate's tag
+/// version when the crates tag separately, else the run's, which in a
+/// snapshot is the artifact-naming `<base>-SNAPSHOT-<sha>` version. The surrounding
 /// [`super::with_validated_crate_scope`] re-derives a per-crate *bare* tag version
 /// (`resolve_crate_tag` strips the snapshot label and any monorepo prefix), so
 /// rendering straight through it would stamp `0.4.0` while the build stamped
@@ -139,11 +139,11 @@ impl PublisherSchemaValidator for NfpmSchemaValidator {
 /// (keeping the per-crate `Name`/`Tag`/`ProjectName` scope for templated
 /// name/content fields) so the rendered `version:` equals what was built —
 /// single-crate, workspace-lockstep, and per-crate-independent modes alike,
-/// since each mode's build read the same global `Version` this captures. A
+/// since the caller reads the version the way the build did. A
 /// blank `artifact_version` leaves the scope's value untouched. Mirrors the
-/// binstall/nix `scope_artifact_version` cross-check, which solved the same
-/// "render the version that named the artifacts, not a tag re-derivation"
-/// problem.
+/// binstall/nix asset cross-check (`artifact_version_vars`), which solved the
+/// same "render the version that named the artifacts, not a tag
+/// re-derivation" problem.
 fn render_build_matched_nfpm_configs(
     ctx: &mut Context,
     crate_name: &str,
@@ -1412,6 +1412,62 @@ mod tests {
             bad_arch.iter().any(|f| f.field == "rpm:Architecture"),
             "an architecture mismatch must be reported, got: {bad_arch:?}"
         );
+    }
+
+    /// Every crate's built `.deb` is checked against the version that crate's
+    /// packages were stamped with: its own tag's when the crates tag
+    /// separately, the run's otherwise. Built with the real `nfpm`; skipped
+    /// (visible marker) when `nfpm` or `dpkg-deb` is absent.
+    #[test]
+    fn each_crates_built_package_is_checked_against_its_own_version_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
+        let (nfpm_present, nfpm_why) = test_tool_probe("nfpm");
+        let (dpkg_present, dpkg_why) = test_tool_probe("dpkg-deb");
+        if !nfpm_present || !dpkg_present {
+            log.status(&format!(
+                "SKIP each_crates_built_package_is_checked_against_its_own_version: \
+                 {nfpm_why} {dpkg_why} (gated .deb layer unexercised)"
+            ));
+            return;
+        }
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                c.nfpms = Some(vec![NfpmConfig {
+                    package_name: Some(c.name.clone()),
+                    formats: vec!["deb".to_string()],
+                    maintainer: Some("Acme <ops@acme.example>".to_string()),
+                    description: Some("A widget".to_string()),
+                    license: Some("MIT".to_string()),
+                    ..Default::default()
+                }]);
+            });
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            let mut dirs = Vec::new();
+            for name in &names {
+                let version = scope_mode_version(mode, name);
+                let (_yaml, deb, dir) = build_real_package("deb", name, version, "amd64");
+                dirs.push(dir);
+                add_linux_binary(&mut ctx, name, name);
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::LinuxPackage,
+                    name: format!("{name}_{version}_amd64.deb"),
+                    path: deb,
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: name.clone(),
+                    metadata: HashMap::from([("format".to_string(), "deb".to_string())]),
+                    size: None,
+                });
+            }
+            let findings = NfpmSchemaValidator
+                .validate(&mut ctx, &anodizer_core::crate_scope::resolve_crate_tag)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            assert!(findings.is_empty(), "{mode}: {findings:?}");
+        }
     }
 
     fn clone_expected(e: &ExpectedControl) -> ExpectedControl {

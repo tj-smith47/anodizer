@@ -22,7 +22,7 @@ fn basic_cfg() -> GemFuryConfig {
 /// `(Result<()>, partial-vec)` pair back into the `Result<Vec<_>>` shape the
 /// assertions read — on success the published targets, on error the partial set.
 fn run_publish(
-    ctx: &anodizer_core::context::Context,
+    ctx: &mut anodizer_core::context::Context,
     log: &anodizer_core::log::StageLogger,
 ) -> anyhow::Result<Vec<GemFuryTarget>> {
     let mut pushed = Vec::new();
@@ -274,7 +274,7 @@ fn publish_errors_when_token_missing_and_not_dry_run() {
     ctx.set_env_source(anodizer_core::MapEnvSource::new());
     ctx.config.gemfury = Some(vec![basic_cfg()]);
     let log = ctx.logger("publish");
-    let err = run_publish(&ctx, &log).expect_err("missing token must err");
+    let err = run_publish(&mut ctx, &log).expect_err("missing token must err");
     let msg = format!("{err:#}");
     assert!(
         msg.contains("push token is required") && msg.contains("FURY_PUSH_TOKEN"),
@@ -287,7 +287,7 @@ fn publish_errors_when_account_missing() {
     let mut ctx = ctx_with_packages();
     ctx.config.gemfury = Some(vec![GemFuryConfig::default()]);
     let log = ctx.logger("publish");
-    let err = run_publish(&ctx, &log).expect_err("missing account must err");
+    let err = run_publish(&mut ctx, &log).expect_err("missing account must err");
     let msg = format!("{err:#}");
     assert!(
         msg.contains("'account' is required"),
@@ -303,7 +303,7 @@ fn publish_dry_run_returns_no_targets() {
     ctx.options.dry_run = true;
     ctx.config.gemfury = Some(vec![basic_cfg()]);
     let log = ctx.logger("publish");
-    let out = run_publish(&ctx, &log).expect("dry-run");
+    let out = run_publish(&mut ctx, &log).expect("dry-run");
     assert!(out.is_empty(), "dry-run pushes nothing");
 }
 
@@ -317,7 +317,7 @@ fn publish_skip_true_returns_no_targets() {
     };
     ctx.config.gemfury = Some(vec![cfg]);
     let log = ctx.logger("publish");
-    let out = run_publish(&ctx, &log).expect("skip");
+    let out = run_publish(&mut ctx, &log).expect("skip");
     assert!(out.is_empty());
 }
 
@@ -334,7 +334,7 @@ fn publish_disable_alias_true_returns_no_targets() {
     ));
     ctx.config.gemfury = Some(vec![cfg]);
     let log = ctx.logger("publish");
-    let out = run_publish(&ctx, &log).expect("disable alias");
+    let out = run_publish(&mut ctx, &log).expect("disable alias");
     assert!(out.is_empty());
 }
 
@@ -348,7 +348,7 @@ fn publish_if_condition_falsy_returns_no_targets() {
     };
     ctx.config.gemfury = Some(vec![cfg]);
     let log = ctx.logger("publish");
-    let out = run_publish(&ctx, &log).expect("if falsy");
+    let out = run_publish(&mut ctx, &log).expect("if falsy");
     assert!(out.is_empty());
 }
 
@@ -367,7 +367,7 @@ fn multi_format_archive_overlap_errors() {
     ctx.config.crates[0].archives = ArchivesConfig::Configs(vec![archive_cfg]);
     ctx.config.gemfury = Some(vec![basic_cfg()]);
     let log = ctx.logger("publish");
-    let err = run_publish(&ctx, &log).expect_err("multi-format overlap must err");
+    let err = run_publish(&mut ctx, &log).expect_err("multi-format overlap must err");
     let msg = format!("{err:#}");
     assert!(
         msg.contains("multiple package formats"),
@@ -389,7 +389,7 @@ fn multi_format_archive_with_single_overlap_passes() {
     ctx.config.crates[0].archives = ArchivesConfig::Configs(vec![archive_cfg]);
     ctx.config.gemfury = Some(vec![basic_cfg()]);
     let log = ctx.logger("publish");
-    run_publish(&ctx, &log).expect("single-overlap dry-run ok");
+    run_publish(&mut ctx, &log).expect("single-overlap dry-run ok");
 }
 
 // Publisher contract
@@ -759,7 +759,7 @@ fn gemfury_push_conflict_is_idempotent_success() {
     });
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
-    let result = run_publish(&ctx, &log);
+    let result = run_publish(&mut ctx, &log);
 
     let pushed = result.expect("409 conflict must be an idempotent success, not an error");
     assert!(
@@ -819,7 +819,7 @@ fn gemfury_push_genuine_failure_still_errors() {
     });
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
-    let result = run_publish(&ctx, &log);
+    let result = run_publish(&mut ctx, &log);
 
     assert!(
         result.is_err(),
@@ -876,7 +876,7 @@ fn gemfury_recorded_rollback_target_uses_derived_package_name() {
     });
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
-    let result = run_publish(&ctx, &log);
+    let result = run_publish(&mut ctx, &log);
 
     let pushed = result.expect("successful push should return a target");
     assert_eq!(
@@ -958,7 +958,7 @@ fn gemfury_push_transient_503_retries_under_single_attempt_policy() {
     });
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
-    let pushed = run_publish(&ctx, &log).expect("transient 503 must be retried to success");
+    let pushed = run_publish(&mut ctx, &log).expect("transient 503 must be retried to success");
     assert_eq!(pushed.len(), 1, "the retried push must land one target");
     assert_eq!(
         push_calls.load(Ordering::SeqCst),
@@ -1034,7 +1034,7 @@ fn gemfury_partial_push_records_landed_target_on_later_failure() {
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
     // Drive the out-param directly so the partial survives the Err return.
     let mut pushed: Vec<GemFuryTarget> = Vec::new();
-    let result = publish_to_gemfury(&ctx, &log, &mut pushed);
+    let result = publish_to_gemfury(&mut ctx, &log, &mut pushed);
 
     assert!(
         result.is_err(),
@@ -1113,7 +1113,7 @@ fn gemfury_concurrent_push_records_landed_target_despite_sibling_failure() {
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
     let mut pushed: Vec<GemFuryTarget> = Vec::new();
-    let result = publish_to_gemfury(&ctx, &log, &mut pushed);
+    let result = publish_to_gemfury(&mut ctx, &log, &mut pushed);
 
     assert!(result.is_err(), "the 400 push must be returned as an error");
     assert_eq!(
@@ -1201,10 +1201,10 @@ fn gemfury_push_wire_uses_basic_auth_and_account_path() {
         times: None,
     }]);
 
-    let ctx = ctx_one_deb(art_path, api_addr, push_addr);
+    let mut ctx = ctx_one_deb(art_path, api_addr, push_addr);
 
     let log = StageLogger::new("gemfury", Verbosity::Quiet);
-    let result = run_publish(&ctx, &log);
+    let result = run_publish(&mut ctx, &log);
 
     let pushed = result.expect("push should succeed");
     assert_eq!(pushed.len(), 1);

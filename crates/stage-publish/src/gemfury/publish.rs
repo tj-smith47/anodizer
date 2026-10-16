@@ -509,7 +509,8 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
 }
 
 /// Top-level publish entrypoint. Iterates each `gemfury[]` entry and pushes
-/// every matching artifact via `POST push.fury.io/<account>` with HTTP Basic
+/// every matching artifact, each crate's under its own `Version` when the
+/// crates tag separately, via `POST push.fury.io/<account>` with HTTP Basic
 /// auth, appending one [`GemFuryTarget`] to `pushed` per artifact that
 /// actually published.
 ///
@@ -518,11 +519,13 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
 /// DID upload before the failure — those must be rolled back.
 /// A `?` on the previous `Result<Vec<_>>` signature discarded that evidence.
 pub fn publish_to_gemfury(
-    ctx: &Context,
+    ctx: &mut Context,
     log: &StageLogger,
     pushed: &mut Vec<GemFuryTarget>,
 ) -> Result<()> {
-    publish_crate_to_gemfury(ctx, log, pushed, None)
+    anodizer_core::crate_scope::for_each_artifact_crate(ctx, |ctx, only| {
+        publish_crate_to_gemfury(ctx, log, pushed, only)
+    })
 }
 
 /// [`publish_to_gemfury`] limited to the artifacts of `only_crate` when it

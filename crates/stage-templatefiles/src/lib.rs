@@ -42,12 +42,17 @@ impl Stage for TemplateFilesStage {
             return Ok(());
         }
         let dist = ctx.config.dist.clone();
-        std::fs::create_dir_all(&dist).with_context(|| {
-            format!(
-                "templatefiles: failed to create dist dir: {}",
-                dist.display()
-            )
-        })?;
+        let dry_run = ctx.is_dry_run();
+        // A dry run writes nothing into dist: a file left there makes the next
+        // real run refuse the non-empty dist.
+        if !dry_run {
+            std::fs::create_dir_all(&dist).with_context(|| {
+                format!(
+                    "templatefiles: failed to create dist dir: {}",
+                    dist.display()
+                )
+            })?;
+        }
 
         // Engine-derived case tables for a `curl | sh` installer: the
         // `os-arch -> asset` arms plus the uname detection arms, so both the
@@ -76,22 +81,7 @@ impl Stage for TemplateFilesStage {
                 }
             };
 
-            // Write to dist/dst
-            let output_path = dist.join(&render.rendered_dst);
-            if let Some(parent) = output_path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "templatefiles: failed to create parent dir for '{}'",
-                        output_path.display()
-                    )
-                })?;
-            }
-            std::fs::write(&output_path, &render.rendered_contents).with_context(|| {
-                format!("templatefiles: failed to write '{}'", output_path.display())
-            })?;
-
-            // Set file permissions
-            let _mode = match &entry.mode {
+            let mode = match &entry.mode {
                 Some(mode_str) => match parse_octal_mode(mode_str) {
                     Some(m) => m,
                     None => anyhow::bail!(
@@ -102,25 +92,22 @@ impl Stage for TemplateFilesStage {
                 },
                 None => DEFAULT_MODE,
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&output_path, std::fs::Permissions::from_mode(_mode))
-                    .with_context(|| {
-                        format!(
-                            "templatefiles: failed to set permissions on '{}'",
-                            output_path.display()
-                        )
-                    })?;
+            let output_path = dist.join(&render.rendered_dst);
+            if dry_run {
+                log.status(&format!(
+                    "(dry-run) would render '{}' → '{}'",
+                    entry.src,
+                    output_path.display()
+                ));
+            } else {
+                write_rendered(&output_path, &render.rendered_contents, mode)?;
+                log.status(&format!(
+                    "rendered '{}' → '{}'",
+                    entry.src,
+                    output_path.display()
+                ));
             }
 
-            log.status(&format!(
-                "rendered '{}' → '{}'",
-                entry.src,
-                output_path.display()
-            ));
-
-            // Register as an artifact
             ctx.artifacts.add(Artifact {
                 kind: ArtifactKind::UploadableFile,
                 path: output_path,
@@ -134,6 +121,35 @@ impl Stage for TemplateFilesStage {
 
         Ok(())
     }
+}
+
+/// Write one rendered file to `output_path` with permission `mode`.
+fn write_rendered(output_path: &std::path::Path, contents: &str, mode: u32) -> Result<()> {
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "templatefiles: failed to create parent dir for '{}'",
+                output_path.display()
+            )
+        })?;
+    }
+    std::fs::write(output_path, contents)
+        .with_context(|| format!("templatefiles: failed to write '{}'", output_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(output_path, std::fs::Permissions::from_mode(mode)).with_context(
+            || {
+                format!(
+                    "templatefiles: failed to set permissions on '{}'",
+                    output_path.display()
+                )
+            },
+        )?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -886,5 +902,47 @@ mod tests {
             "error should mention path restriction: {}",
             err
         );
+    }
+
+    /// A dry run renders and registers each file without writing it, so the
+    /// dist directory stays absent and the next real run starts clean; the
+    /// file's name renders under the release owner's version in every config
+    /// mode.
+    #[test]
+    fn a_dry_run_writes_no_template_file_in_every_config_mode() {
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let src = repo.path().join("tf.tpl");
+            fs::write(&src, "TF {{ .Tag }}").unwrap();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = repo.path().join("dist");
+            config.template_files = Some(vec![anodizer_core::config::TemplateFileConfig {
+                src: src.to_string_lossy().into_owned(),
+                dst: "tf_{{ .Version }}.txt".to_string(),
+                ..Default::default()
+            }]);
+            let options = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            TemplateFilesStage.run(&mut ctx).unwrap();
+
+            assert!(
+                !repo.path().join("dist").exists(),
+                "{mode}: a dry run created dist"
+            );
+            let names: Vec<String> = ctx
+                .artifacts
+                .by_kind(ArtifactKind::UploadableFile)
+                .iter()
+                .map(|a| a.name.clone())
+                .collect();
+            assert_eq!(names, vec!["tf_1.0.0.txt".to_string()], "{mode}");
+        }
     }
 }

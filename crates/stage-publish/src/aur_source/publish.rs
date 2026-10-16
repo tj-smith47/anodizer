@@ -248,9 +248,10 @@ pub fn publish_top_level_aur_sources(ctx: &mut Context, log: &StageLogger) -> Re
     Ok(pushed_entries)
 }
 
-/// [`publish_top_level_aur_sources`], writing each pushed entry's index into
-/// `pushed_entries` as it is pushed so a failure on a later entry still leaves
-/// the caller the entries pushed before it.
+/// [`publish_top_level_aur_sources`] in the release owner's scope, writing
+/// each pushed entry's index into `pushed_entries` as it is pushed so a
+/// failure on a later entry still leaves the caller the entries pushed before
+/// it.
 pub(crate) fn publish_top_level_aur_sources_into(
     ctx: &mut Context,
     log: &StageLogger,
@@ -260,6 +261,11 @@ pub(crate) fn publish_top_level_aur_sources_into(
         Some(ref v) if !v.is_empty() => v.clone(),
         _ => return Ok(()),
     };
+    // A top-level entry packages the source archive, which the release owner
+    // ships, so it renders under that crate's tag.
+    let owner = ctx.config.release_owner_crate_name().to_string();
+    let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
+    let ctx: &mut Context = &mut scope;
 
     let project_name = ctx
         .template_vars()

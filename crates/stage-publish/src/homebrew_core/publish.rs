@@ -83,7 +83,7 @@ pub(crate) fn publish_to_homebrew_core(
         let formula = resolve_formula_name(ctx, cfg)?;
         let version = ctx.version();
         let (up_owner, up_repo) = resolve_upstream(cfg);
-        let download_url = resolve_download_url(ctx, cfg)?;
+        let download_url = resolve_download_url(ctx, ctx.template_vars(), cfg)?;
         let new_tag = ctx.template_vars().get("Tag").cloned();
         let new_revision = ctx.template_vars().get("FullCommit").cloned();
         let message = resolve_commit_message(ctx, cfg, &formula, &version)?;

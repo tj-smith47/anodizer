@@ -279,8 +279,6 @@ fn run_generate(
         kind,
     } = *out;
     let (dry_run, log) = (aux.dry_run, aux.log);
-    std::fs::create_dir_all(staging)
-        .with_context(|| format!("{kind}: create staging dir {}", staging.display()))?;
     let out_path = staging.join(file_name);
 
     // Bind the mode-A template variables, then render the command. `Shell` and
@@ -309,12 +307,10 @@ fn run_generate(
             "(dry-run) would generate {kind} via `{cmd}` → {}",
             out_path.display()
         ));
-        // Write a placeholder so downstream bundling has a real file in
-        // dry-run mode (the archive stage still skips writing under dry-run).
-        std::fs::write(&out_path, b"")
-            .with_context(|| format!("{kind}: write dry-run placeholder {}", out_path.display()))?;
         return Ok(out_path);
     }
+    std::fs::create_dir_all(staging)
+        .with_context(|| format!("{kind}: create staging dir {}", staging.display()))?;
 
     let mut command = anodizer_core::tool_detect::shell_command(&cmd, None)
         .with_context(|| format!("{kind}: write the generate command's script for cmd.exe"))?;
@@ -354,7 +350,7 @@ fn harvest_from_build_out(
         .with_context(|| format!("{kind}: render from_build_out glob '{glob_tmpl}'"))?;
     let matched = glob_with_braces(&glob)
         .with_context(|| format!("{kind}: expand from_build_out glob '{glob}'"))?;
-    stage_files(&matched, staging, log, kind, &glob)
+    stage_files(&matched, staging, ctx.options.dry_run, log, kind, &glob)
 }
 
 /// Expand any `{a,b,c}` brace alternations in `pattern` into concrete glob
@@ -419,7 +415,7 @@ fn copy_committed(
     };
     let matched =
         glob_with_braces(&glob).with_context(|| format!("{kind}: expand copy glob '{glob}'"))?;
-    stage_files(&matched, staging, log, kind, &glob)
+    stage_files(&matched, staging, ctx.options.dry_run, log, kind, &glob)
 }
 
 /// Copy each matched file into `staging` under its basename, returning the
@@ -428,6 +424,7 @@ fn copy_committed(
 fn stage_files(
     matched: &[PathBuf],
     staging: &Path,
+    dry_run: bool,
     log: &StageLogger,
     kind: &str,
     glob: &str,
@@ -437,6 +434,20 @@ fn stage_files(
             "glob '{glob}' matched no files — no {kind} bundled"
         ));
         return Ok(Vec::new());
+    }
+    if dry_run {
+        // The paths a real run stages, with nothing copied: a populated dist
+        // blocks the next real run.
+        return Ok(matched
+            .iter()
+            .map(|src| {
+                staging.join(
+                    src.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "unknown".to_string()),
+                )
+            })
+            .collect());
     }
     std::fs::create_dir_all(staging)
         .with_context(|| format!("{kind}: create staging dir {}", staging.display()))?;

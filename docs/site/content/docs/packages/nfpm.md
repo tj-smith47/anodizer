@@ -80,11 +80,14 @@ Not applicable — nFPM generates package files locally. Uploading them to a pac
 
 {{ crate_scope_vars(what="each crate's `nfpms:` entries, the package file name and the package version included,") }}
 
-The package name defaults to the project name. When more than one crate declares `nfpms:` entries, it defaults to each crate's own name instead, so `core` and `app` build `core_1.0.0_linux_amd64.deb` and `app_2.0.0_linux_amd64.deb` rather than two packages of one name. An `id` must be unique across every crate's `nfpms:` entries, and a crate may leave `id` unset on one entry only:
+The package name defaults to the project name. When the crates tag their own versions and more than one crate declares `nfpms:` entries, it defaults to each crate's own name instead, so `core-v1.0.0` and `app-v2.0.0` build `core_1.0.0_linux_amd64.deb` and `app_2.0.0_linux_amd64.deb` rather than two packages of one name. A single crate and a lockstep workspace keep the project name for every crate's packages; set `package_name` on each entry when two crates of a lockstep workspace each build a package.
+
+An `id` must be unique across every crate's `nfpms:` entries. A crate may leave `id` unset on one entry only, and that entry's id is `default`, so no entry may name `id: default` beside it:
 
 ```text
 nfpm: duplicate config ID 'deb' (crates 'core' and 'app'); give each nfpm config a distinct `id`
 nfpm: crate 'app' has more than one nfpm config without an `id`; give each a distinct `id`
+nfpm: crate 'core' names an nfpm config id 'default', which crate 'app' gives its config without an `id`; give it another `id`
 ```
 
 ## Republish / update behavior

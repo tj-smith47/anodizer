@@ -105,9 +105,9 @@ When `republish: true`, anodizer opts into the Cloudsmith API's explicit replace
 
 ## Per-crate versions
 
-When the crates tag their own versions (a per-crate `workspaces:` config, or several crates whose `tag_template`s differ), each `cloudsmiths:` entry runs once per crate that built a package, over that crate's packages only, and renders its fields (`organization`, `repository`, `distributions`, `component`, `republish`, `skip`, `if`) under that crate's tag. `core-v1.0.0` and `app-v2.0.0` released together render `component: "{{ .Tag }}"` as `core-v1.0.0` for core's packages and `app-v2.0.0` for app's, and `keep_versions` keeps each crate's own just-published version. A single crate and a lockstep workspace have one tag, and every package renders under it. A snapshot or nightly run renders every crate under the run's one synthesized version, and a dry run renders a crate that has no tag yet under the run's own version, since it sends nothing; a real release stops on a crate with no tag.
+{{ crate_scope_vars(what="each `cloudsmiths:` entry's fields (`organization`, `repository`, `distributions`, `component`, `republish`, `skip`, `if`)") }}
 
-{{ crate_scope_vars(what="each `cloudsmiths:` entry, run once per crate,") }}
+An entry runs once per crate that built a package, over that crate's packages only. `core-v1.0.0` and `app-v2.0.0` released together render `component: "{{ .Tag }}"` as `core-v1.0.0` for core's packages and `app-v2.0.0` for app's, and `keep_versions` keeps each crate's own just-published version.
 
 ## Retention: `keep_versions` {#retention-keep_versions}
 

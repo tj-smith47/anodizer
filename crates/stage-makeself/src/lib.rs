@@ -499,11 +499,6 @@ impl Stage for MakeselfStage {
 
         validate_unique_ids(&configs)?;
 
-        let version = ctx
-            .template_vars()
-            .get("Version")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0".to_string());
         let project_name = ctx.config.project_name.clone();
 
         let mut jobs: Vec<MakeselfJob> = Vec::new();
@@ -521,7 +516,6 @@ impl Stage for MakeselfStage {
                 cfg,
                 entry,
                 &dist,
-                &version,
                 &project_name,
                 dry_run,
                 &mut arch_guard,
@@ -571,7 +565,6 @@ fn collect_makeself_config_jobs(
     cfg: &anodizer_core::config::MakeselfConfig,
     entry: usize,
     dist: &std::path::Path,
-    version: &str,
     project_name: &str,
     dry_run: bool,
     arch_guard: &mut ArchPathGuard,
@@ -649,7 +642,7 @@ fn collect_makeself_config_jobs(
                     .template_vars()
                     .get("Version")
                     .cloned()
-                    .unwrap_or_else(|| version.to_string());
+                    .unwrap_or_else(|| "0.0.0".to_string());
                 build_makeself_platform_job(
                     ctx,
                     log,
@@ -1336,7 +1329,6 @@ crates:
             &cfg,
             0,
             tmp.path(),
-            "1.0.0",
             "myapp",
             false,
             &mut arch_guard,
@@ -1448,7 +1440,6 @@ crates:
             &cfg,
             0,
             tmp.path(),
-            "1.0.0",
             "myapp",
             false,
             &mut arch_guard,

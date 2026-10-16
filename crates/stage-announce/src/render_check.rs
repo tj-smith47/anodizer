@@ -40,13 +40,38 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
     // renders against a stale set.
     ctx.refresh_artifacts_var();
 
-    if !announce_should_run(ctx, &announce)? {
-        log.verbose("announce gated/skipped — no templates to dry-render");
-        return Ok(());
-    }
-
     let mut errors: Vec<String> = vec![];
-    render_all_announcers(ctx, &announce, &mut errors)?;
+    // Separately tagged crates each announce under their own tag, so each
+    // released crate's templates are rendered in its own scope. With no crate
+    // tag resolved yet the root render still runs, so a config-shape error
+    // (a zero `category_id`, an empty SMTP username) fails the guard anyway.
+    let released = if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        crate::run::crates_released_in_this_run(ctx)
+    } else {
+        vec![]
+    };
+    if !released.is_empty() {
+        for crate_name in released {
+            let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
+            let ctx: &mut Context = &mut scope;
+            if !announce_should_run(ctx, &announce)? {
+                continue;
+            }
+            let mut crate_errors = vec![];
+            render_all_announcers(ctx, &announce, &mut crate_errors)?;
+            errors.extend(
+                crate_errors
+                    .into_iter()
+                    .map(|e| format!("{e} (crate '{crate_name}')")),
+            );
+        }
+    } else {
+        if !announce_should_run(ctx, &announce)? {
+            log.verbose("announce gated/skipped — no templates to dry-render");
+            return Ok(());
+        }
+        render_all_announcers(ctx, &announce, &mut errors)?;
+    }
 
     if !errors.is_empty() {
         bail!("announce template render failed:\n{}", errors.join("\n"));
@@ -443,6 +468,53 @@ mod tests {
             let log = ctx.logger("prepublish-guard");
             validate_announce_templates(&mut ctx, &log)
                 .expect("an absent username (env may supply it) must not fail the guard");
+        }
+    }
+
+    /// The pre-publish render renders each separately tagged crate's
+    /// templates under that crate's own tag, so a template that breaks only
+    /// for the second crate fails the guard before anything is published.
+    #[test]
+    fn each_released_crates_templates_are_rendered_under_its_own_tag_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let repo = two_family_repo();
+        for mode in SCOPE_MODES {
+            let mut config = scope_mode_config(mode, |_| {});
+            config.announce = Some(AnnounceConfig {
+                webhook: Some(WebhookConfig {
+                    enabled: enabled(),
+                    endpoint_url: Some("https://hooks.example.com/x".to_string()),
+                    message_template: Some(
+                        "{{ if Tag == \"app-v2.0.0\" }}{{ .Nope }}{{ end }}{{ .Tag }}".to_string(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let log = ctx.logger("prepublish-guard");
+            let result = validate_announce_templates(&mut ctx, &log);
+            if mode == "per-crate" {
+                let msg = format!("{:#}", result.expect_err(mode));
+                assert!(
+                    msg.contains("webhook") && msg.contains("(crate 'app')"),
+                    "{msg}"
+                );
+                assert!(!msg.contains("(crate 'core')"), "{msg}");
+            } else {
+                result.expect(mode);
+            }
+            assert_eq!(
+                ctx.template_vars().get("Tag").map(String::as_str),
+                Some(if mode == "per-crate" {
+                    "core-v1.0.0"
+                } else {
+                    "v1.0.0"
+                }),
+                "{mode}: the root scope is restored"
+            );
         }
     }
 }

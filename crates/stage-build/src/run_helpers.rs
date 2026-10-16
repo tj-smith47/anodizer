@@ -842,6 +842,9 @@ pub(crate) fn process_universal_binaries(
     let mut seen_universal_outputs: HashSet<PathBuf> = HashSet::new();
     for crate_cfg in crates {
         if let Some(ref ub_configs) = crate_cfg.universal_binaries {
+            let mut scope =
+                anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+            let ctx: &mut Context = &mut scope;
             for ub in ub_configs {
                 let projected = project_universal_out_path(crate_cfg.name.as_str(), ub, ctx)?;
                 if let Some(existing) = projected.as_ref()
@@ -2220,6 +2223,63 @@ mod run_helpers_tests {
             toml.contains("version = \"0.0.0\""),
             "noop crate must remain untouched, got:\n{toml}"
         );
+    }
+
+    /// A universal binary's name renders in its own crate's scope, so
+    /// a separately tagged crate's fat binary carries its own name and
+    /// version, and the root scope is restored after.
+    #[test]
+    fn a_universal_binary_renders_under_its_crates_own_tag_in_every_config_mode() {
+        use anodizer_core::artifact::Artifact;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        let repo = two_family_repo();
+        for mode in SCOPE_MODES {
+            let config = scope_mode_config(mode, |c| {
+                c.universal_binaries = Some(vec![UniversalBinaryConfig {
+                    name_template: Some("{{ .ProjectName }}-{{ .Version }}".to_string()),
+                    ids: Some(vec![]),
+                    ..Default::default()
+                }]);
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            ctx.config.dist = repo.path().join(format!("dist-{mode}"));
+            for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Binary,
+                    name: "app".to_string(),
+                    path: repo.path().join(format!("app-{target}")),
+                    target: Some(target.to_string()),
+                    crate_name: "app".to_string(),
+                    metadata: HashMap::from([("binary".to_string(), "app".to_string())]),
+                    size: None,
+                });
+            }
+            let crates = ctx.config.crates.clone();
+            process_universal_binaries(&mut ctx, &crates, true).expect(mode);
+            let names: Vec<String> = ctx
+                .artifacts
+                .by_kind(ArtifactKind::UniversalBinary)
+                .iter()
+                .map(|a| a.name.clone())
+                .collect();
+            let project = if mode == "per-crate" { "app" } else { "demo" };
+            assert_eq!(
+                names,
+                vec![format!("{project}-{}", scope_mode_version(mode, "app"))],
+                "{mode}"
+            );
+            assert_eq!(
+                ctx.template_vars().get("Tag").map(String::as_str),
+                Some(if mode == "per-crate" {
+                    "core-v1.0.0"
+                } else {
+                    "v1.0.0"
+                }),
+                "{mode}: the root scope is restored"
+            );
+        }
     }
 }
 

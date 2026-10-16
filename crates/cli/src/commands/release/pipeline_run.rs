@@ -61,6 +61,7 @@ pub(crate) fn render_release_notes_tmpl(
             )
         })?;
         ctx.options.release_notes_path = Some(rendered_path);
+        ctx.options.release_notes_template = Some(raw_content);
         log.verbose("rendered release notes template");
     }
     Ok(())

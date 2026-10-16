@@ -8482,8 +8482,9 @@ fn test_armv7_termux_arch_is_arm_and_plain_deb_is_armhf() {
 }
 
 /// Each crate's packages are named for its own version in every config
-/// mode, the package name is the crate's own once several crates package,
-/// and the root scope is the first crate's again after the stage.
+/// mode; the package name is the crate's own once several separately tagged
+/// crates package, and the project's name in a single crate and a lockstep
+/// workspace; the root scope is the first crate's again after the stage.
 #[test]
 fn every_crates_package_is_named_for_its_own_version_in_every_config_mode() {
     use anodizer_core::config::NfpmConfig;
@@ -8499,6 +8500,12 @@ fn every_crates_package_is_named_for_its_own_version_in_every_config_mode() {
                 formats: vec!["deb".to_string()],
                 maintainer: Some("Jane Doe <jane@example.com>".to_string()),
                 description: Some("{{ .CrateName }} {{ .Tag }}".to_string()),
+                // A lockstep workspace keeps the project's package name, so
+                // its two crates need the crate in the file name or the
+                // collision guard refuses the overlapping paths.
+                file_name_template: (mode == "lockstep").then(|| {
+                    "{{ .PackageName }}_{{ .Version }}_{{ .CrateName }}_{{ .Arch }}".to_string()
+                }),
                 ..Default::default()
             }]);
         });
@@ -8526,10 +8533,10 @@ fn every_crates_package_is_named_for_its_own_version_in_every_config_mode() {
         let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
         assert_eq!(names.len(), crates.len(), "{mode}: {names:?}");
         for (krate, file) in &names {
-            let pkg = if mode == "single" {
-                "demo"
-            } else {
+            let pkg = if mode == "per-crate" {
                 krate.as_str()
+            } else {
+                "demo"
             };
             let prefix = format!("{pkg}_{}_", scope_mode_version(mode, krate));
             assert!(

@@ -563,22 +563,22 @@ pub(crate) fn publish_to_artifactory_recording(
                 entry.extra_files.as_deref(),
                 log,
             )?;
-            // The summary line renders in the scope of the crate whose
+            // The summary line renders in the scope of each crate whose
             // artifacts the entry uploads.
-            let entry_vars = anodizer_core::crate_scope::artifacts_crate_vars(
+            let entry_scopes = anodizer_core::crate_scope::each_artifact_crate_vars(
                 ctx,
                 artifacts.iter().map(|a| a.crate_name.as_str()),
-                "artifactory",
-                log,
             )?;
-            let target_url = anodizer_core::template::render_url(target_template, &entry_vars)
-                .with_context(|| {
+            for entry_vars in &entry_scopes {
+                let target_url = anodizer_core::template::render_url(target_template, entry_vars)
+                    .with_context(|| {
                     format!("artifactory: failed to render target URL for '{}'", name)
                 })?;
-            log.status(&format!(
-                "(dry-run) would upload artifacts to Artifactory '{}' at {} (mode={}, method={}, user={})",
-                name, log.redact(&target_url.display()), mode, method, username
-            ));
+                log.status(&format!(
+                    "(dry-run) would upload artifacts to Artifactory '{}' at {} (mode={}, method={}, user={})",
+                    name, log.redact(&target_url.display()), mode, method, username
+                ));
+            }
             // A header value can carry a credential, so the preview names the
             // header only; its value renders per artifact below.
             for k in custom_headers.keys() {

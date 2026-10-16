@@ -724,14 +724,14 @@ pub(crate) fn publish_to_cargo_with_guard(
         //
         // When the per-crate manifest was unreadable, crate_version is empty
         // (the skip-decision treats it as "not yet published" to avoid a
-        // false-skip). The yank record falls back to the global release
+        // false-skip). The yank record falls back to the crate's release
         // version so rollback can still attempt a yank. If even that is
         // empty, warn: `cargo yank --version ""` is rejected and a silent
         // under-yank is worse than an explicit manual-cleanup message.
         let yank_version = if !crate_version.is_empty() {
             crate_version.clone()
         } else {
-            ctx.version()
+            anodizer_core::crate_scope::crate_artifact_version(ctx, name).unwrap_or_default()
         };
         if yank_version.is_empty() {
             log.warn(&format!(
@@ -803,14 +803,7 @@ pub(crate) fn first_published_crate(ctx: &Context) -> Option<PublishedCrateRef> 
         .find(|c| !project_name.is_empty() && c.name == project_name && eligible(c))
         .or_else(|| universe.iter().copied().find(eligible))
         .map(|c| c.name.clone())?;
-    let version = {
-        let tag = ctx
-            .git_info
-            .as_ref()
-            .map(|g| g.tag.clone())
-            .unwrap_or_else(|| ctx.version());
-        tag.strip_prefix('v').unwrap_or(&tag).to_string()
-    };
+    let version = anodizer_core::crate_scope::crate_artifact_version(ctx, &name).ok()?;
     if version.is_empty() {
         return None;
     }

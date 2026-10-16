@@ -174,21 +174,15 @@ impl Stage for ChecksumStage {
                     dry_run,
                     &mut combined_files,
                 )?;
-                let shared_crates = combined_artifact
-                    .metadata
-                    .get(COMBINED_CHECKSUM_CRATES)
-                    .cloned();
-                if let Some(shared_crates) = shared_crates {
-                    for earlier in new_artifacts
-                        .iter_mut()
-                        .filter(|a| a.path == combined_artifact.path)
-                    {
-                        earlier
-                            .metadata
-                            .insert(COMBINED_CHECKSUM_CRATES.to_string(), shared_crates.clone());
-                    }
+                // A file several crates share is one artifact, owned by the
+                // first crate, whose crate list names every crate in it.
+                match new_artifacts
+                    .iter_mut()
+                    .find(|a| a.kind == ArtifactKind::Checksum && a.path == combined_artifact.path)
+                {
+                    Some(earlier) => earlier.metadata.extend(combined_artifact.metadata),
+                    None => new_artifacts.push(combined_artifact),
                 }
-                new_artifacts.push(combined_artifact);
             } else {
                 log.skip_line(
                     ctx.options.show_skipped,
@@ -627,20 +621,7 @@ fn hash_and_emit_sidecars(
         }
     }
 
-    // Sort combined lines by filename for deterministic output / reproducible
-    // builds.
-    //
-    // Edge case (using
-    // `strings.Split(a, "  ")[1]`): filenames containing a two-space sequence
-    // will be sorted by the prefix before the *first* double-space, producing
-    // a wrong sort key. Intentional —
-    // `test_combined_sort_doublespace_divergence` will flag a change. In
-    // practice artifact filenames never contain double-spaces.
-    combined_lines.sort_by(|a, b| {
-        let name_a = a.split_once("  ").map(|(_, n)| n).unwrap_or(a);
-        let name_b = b.split_once("  ").map(|(_, n)| n).unwrap_or(b);
-        name_a.cmp(name_b)
-    });
+    sort_checksum_lines(&mut combined_lines);
 
     Ok((combined_lines, new_sidecars, artifact_checksums))
 }
@@ -684,9 +665,7 @@ fn write_combined_file(
     if !shared.crates.iter().any(|c| c == crate_name) {
         shared.crates.push(crate_name.to_string());
     }
-    shared
-        .lines
-        .sort_by(|a, b| checksum_line_name(a).cmp(checksum_line_name(b)));
+    sort_checksum_lines(&mut shared.lines);
 
     // Each line gets "\n" appended, then all are joined
     // with no separator (strings.Join(lines, "")).
@@ -742,6 +721,16 @@ fn write_combined_file(
         metadata,
         size: None,
     })
+}
+
+/// Sort checksum lines (`<hash>  <name>`) by the file name they name, so a
+/// checksum file is the same bytes whatever order its artifacts were hashed in.
+///
+/// The name is the text after the first two-space run, the hash's separator,
+/// so a name holding two spaces of its own sorts whole, and a line with no
+/// separator sorts by the whole line.
+pub(crate) fn sort_checksum_lines(lines: &mut [String]) {
+    lines.sort_by(|a, b| checksum_line_name(a).cmp(checksum_line_name(b)));
 }
 
 /// The file name a checksum line names (`<hash>  <name>`), its sort key.
@@ -860,12 +849,7 @@ pub fn refresh_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()
             lines.push(format_checksum_line(&hash, &fname));
         }
 
-        // Deterministic order (match the original combined-writer).
-        lines.sort_by(|a, b| {
-            let na = a.split_once("  ").map(|(_, n)| n).unwrap_or(a);
-            let nb = b.split_once("  ").map(|(_, n)| n).unwrap_or(b);
-            na.cmp(nb)
-        });
+        sort_checksum_lines(&mut lines);
 
         let content: String = lines.iter().map(|l| format!("{l}\n")).collect();
         if let Some(parent) = checksum_path.parent() {

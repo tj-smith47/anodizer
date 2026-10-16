@@ -150,7 +150,8 @@ pub fn scope_mode_config(mode: &str, with: impl Fn(&mut CrateConfig)) -> Config 
 
 /// A context over `root` for `config` whose root scope is the release of the
 /// first crate, the way the release stage leaves it: `core-v1.0.0` per crate,
-/// `v1.0.0` otherwise.
+/// `v1.0.0` otherwise. Each family's tag at HEAD is recorded as the run's
+/// git-context resolution records it.
 pub fn scope_mode_ctx(
     root: &std::path::Path,
     config: Config,
@@ -170,6 +171,20 @@ pub fn scope_mode_ctx(
         "v1.0.0"
     };
     crate::release_tag::anchor_crate_tag(&mut ctx, &first, tag, super::test_logger());
+    let families: Vec<String> = ctx
+        .config
+        .crate_universe()
+        .iter()
+        .map(|c| c.tag_family_template())
+        .collect();
+    for family in &families {
+        let siblings: Vec<String> = families.iter().filter(|f| *f != family).cloned().collect();
+        if let Ok(Some(tag)) =
+            crate::git::find_family_tag_at_head_in(root, family, None, None, None, &siblings)
+        {
+            ctx.head_family_tags.insert(family.clone(), tag);
+        }
+    }
     ctx
 }
 

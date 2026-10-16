@@ -3415,14 +3415,17 @@ fn test_dry_run_with_templated_extra_files() {
     let stage = ReleaseStage;
     stage.run(&mut ctx).unwrap();
 
-    // Verify the templated file was rendered and written to dist
-    let rendered = dist.join("RELEASE-NOTES.md");
+    // A dry run renders the file and writes nothing into dist.
     assert!(
-        rendered.exists(),
-        "templated extra file should be written to dist"
+        !dist.join("RELEASE-NOTES.md").exists(),
+        "a dry run must not write a templated extra file into dist"
     );
-    let content = std::fs::read_to_string(&rendered).unwrap();
-    assert_eq!(content, "Release myapp 2.0.0");
+    std::fs::write(&tpl_src, "Release {{ .Nope }}").unwrap();
+    let err = stage.run(&mut ctx).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("render templated file"),
+        "a dry run still renders the file: {err:#}"
+    );
 }
 
 // GitHub Enterprise URL support tests
@@ -7228,8 +7231,9 @@ fn a_suffixed_tag_template_keeps_latest_from_moving_backwards_in_a_workspace() {
 }
 
 /// Each crate's release renders its skip decision, its notes and its
-/// `ReleaseURL` under its own tag in every config mode, and the run's root
-/// scope is the first crate's again once the stage is done.
+/// `ReleaseURL` under its own tag in every config mode, with `CrateName` set
+/// and `ProjectName` the crate's name when the crates tag separately, and the
+/// run's root scope is the first crate's again once the stage is done.
 #[test]
 fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
     use anodizer_core::config::ScmRepoConfig;
@@ -7249,7 +7253,8 @@ fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
                         token: None,
                     }),
                     header: Some(anodizer_core::config::ContentSource::Inline(
-                        "notes for {{ .Tag }} at {{ .ReleaseURL }}".to_string(),
+                        "notes for {{ .Tag }} at {{ .ReleaseURL }} of {{ .CrateName }} in {{ .ProjectName }}"
+                            .to_string(),
                     )),
                     skip: skip_app.then(|| {
                         anodizer_core::config::StringOrBool::String(
@@ -7302,8 +7307,9 @@ fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
                     "{mode}: {krate}"
                 );
                 let notes = notes.unwrap_or_else(|| panic!("{mode}: no notes for {krate}"));
+                let project = if mode == "per-crate" { krate } else { "demo" };
                 assert!(
-                    notes.contains(&format!("notes for {tag} at {url}")),
+                    notes.contains(&format!("notes for {tag} at {url} of {krate} in {project}")),
                     "{mode}: {krate}'s notes: {notes}"
                 );
             }

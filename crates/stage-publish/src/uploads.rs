@@ -213,24 +213,26 @@ pub(crate) fn publish_uploads_recording(
                 entry.extra_files.as_deref(),
                 log,
             )?;
-            // The summary line renders in the scope of the crate whose
+            // The summary line renders in the scope of each crate whose
             // artifacts the entry uploads.
-            let entry_vars = anodizer_core::crate_scope::artifacts_crate_vars(
+            let entry_scopes = anodizer_core::crate_scope::each_artifact_crate_vars(
                 ctx,
                 artifacts.iter().map(|a| a.crate_name.as_str()),
-                "uploads",
-                log,
             )?;
-            let target_url = anodizer_core::template::render_url(target_template, &entry_vars)
-                .with_context(|| format!("uploads: failed to render target URL for '{}'", name))?;
-            log.status(&format!(
-                "(dry-run) would upload artifacts to '{}' at {} (mode={}, method={}, user={})",
-                name,
-                log.redact(&target_url.display()),
-                mode,
-                method,
-                username
-            ));
+            for entry_vars in &entry_scopes {
+                let target_url = anodizer_core::template::render_url(target_template, entry_vars)
+                    .with_context(|| {
+                    format!("uploads: failed to render target URL for '{}'", name)
+                })?;
+                log.status(&format!(
+                    "(dry-run) would upload artifacts to '{}' at {} (mode={}, method={}, user={})",
+                    name,
+                    log.redact(&target_url.display()),
+                    mode,
+                    method,
+                    username
+                ));
+            }
             // A header value can carry a credential, so the preview names the
             // header only; its value renders per artifact below.
             for k in custom_headers.keys() {
@@ -1036,9 +1038,9 @@ mod tests {
     }
 
     /// The dry-run summary line renders in the scope of the crate whose
-    /// artifacts the entry matched, in every config mode, and an entry over
-    /// several separately tagged crates renders under the run's tag and warns
-    /// naming them.
+    /// artifacts the entry matched, in every config mode; an entry over
+    /// several separately tagged crates prints one line per crate, each under
+    /// its own tag, and warns about nothing.
     #[test]
     fn the_dry_run_summary_renders_in_the_matched_crates_scope_in_every_config_mode() {
         use anodizer_core::test_helpers::tag_families::{
@@ -1097,23 +1099,26 @@ mod tests {
                 logged.iter().any(|m| m.starts_with(&app)),
                 "{mode}: no `{app}` in {logged:?}"
             );
-            let root_tag = if mode == "per-crate" {
-                "core-v1.0.0"
-            } else {
-                "v1.0.0"
+            let every: Vec<&str> = logged
+                .iter()
+                .filter_map(|m| {
+                    m.strip_prefix("(dry-run) would upload artifacts to 'every' at ")
+                        .and_then(|rest| rest.split(' ').next())
+                })
+                .collect();
+            let expected: Vec<&str> = match mode {
+                "per-crate" => vec![
+                    "https://uploads.example.com/every/core-v1.0.0/1.0.0/",
+                    "https://uploads.example.com/every/app-v2.0.0/2.0.0/",
+                ],
+                _ => vec!["https://uploads.example.com/every/v1.0.0/1.0.0/"],
             };
-            let every = format!(
-                "(dry-run) would upload artifacts to 'every' at https://uploads.example.com/every/{root_tag}/1.0.0/"
-            );
-            assert!(
-                logged.iter().any(|m| m.starts_with(&every)),
-                "{mode}: no `{every}` in {logged:?}"
-            );
-            let warned = logged.iter().any(|m| {
-                m == "uploads handles artifacts of crates app, core, which are tagged separately; \
-                       it renders under the run's own tag core-v1.0.0"
-            });
-            assert_eq!(warned, mode == "per-crate", "{mode}: {logged:?}");
+            assert_eq!(every, expected, "{mode}: {logged:?}");
+            let warned: Vec<&String> = logged
+                .iter()
+                .filter(|m| m.contains("which are tagged separately"))
+                .collect();
+            assert!(warned.is_empty(), "{mode}: {warned:?}");
         }
     }
 

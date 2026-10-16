@@ -1414,6 +1414,110 @@ mod tests {
         );
     }
 
+    /// Each crate's package is polled at the version that crate published,
+    /// and a crate whose version cannot be resolved is reported as not polled
+    /// rather than polled at the run's version, which could return another
+    /// release's moderation verdict. Per crate, `app` has no tag in the
+    /// checkout, so its rows are errors with no version; `core` polls at its
+    /// own `1.0.0`. Single crate and lockstep poll every crate at the run's
+    /// version.
+    #[test]
+    fn a_crate_whose_version_cannot_be_resolved_is_not_polled_in_every_config_mode() {
+        use anodizer_core::config::{ChocolateyConfig, PostPublishPollConfig, WingetConfig};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx,
+        };
+
+        let poll = || {
+            Some(PostPublishPollConfig {
+                enabled: true,
+                ..Default::default()
+            })
+        };
+        for mode in SCOPE_MODES {
+            let root = anodizer_core::test_helpers::tag_families::two_family_repo();
+            if mode == "per-crate" {
+                anodizer_core::test_helpers::git_test_ok(
+                    root.path(),
+                    &["tag", "-d", "app-v1.9.0", "app-v2.0.0"],
+                );
+            }
+            let config = scope_mode_config(mode, |c| {
+                c.publish = Some(PublishConfig {
+                    chocolatey: Some(ChocolateyConfig {
+                        name: Some(format!("{}-pkg", c.name)),
+                        post_publish_poll: poll(),
+                        ..Default::default()
+                    }),
+                    winget: Some(WingetConfig {
+                        publisher: Some("TJSmith".to_string()),
+                        name: Some(c.name.clone()),
+                        post_publish_poll: poll(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            });
+            let mut ctx = scope_mode_ctx(
+                root.path(),
+                config,
+                ContextOptions {
+                    skip_post_publish_poll: true,
+                    ..Default::default()
+                },
+            );
+            let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+            run_post_publish_pollers(&mut ctx, &[], &log);
+
+            let rows: Vec<(String, String, String, String)> = ctx
+                .stage_outputs
+                .post_publish_results
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (
+                        field("publisher"),
+                        field("package"),
+                        field("version"),
+                        r["status"]["kind"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            let row = |p: &str, pkg: &str, v: &str, k: &str| {
+                (p.to_string(), pkg.to_string(), v.to_string(), k.to_string())
+            };
+            let expected = match mode {
+                "single" => vec![
+                    row("chocolatey", "app-pkg", "1.0.0", "not_polled"),
+                    row("winget", "TJSmith.app", "1.0.0", "not_polled"),
+                ],
+                "lockstep" => vec![
+                    row("chocolatey", "core-pkg", "1.0.0", "not_polled"),
+                    row("chocolatey", "app-pkg", "1.0.0", "not_polled"),
+                    row("winget", "TJSmith.core", "1.0.0", "not_polled"),
+                    row("winget", "TJSmith.app", "1.0.0", "not_polled"),
+                ],
+                _ => vec![
+                    row("chocolatey", "core-pkg", "1.0.0", "not_polled"),
+                    row("chocolatey", "app-pkg", "", "error"),
+                    row("winget", "TJSmith.core", "1.0.0", "not_polled"),
+                    row("winget", "app", "", "error"),
+                ],
+            };
+            assert_eq!(rows, expected, "{mode}");
+            if mode == "per-crate" {
+                let reason = ctx.stage_outputs.post_publish_results[1]["status"]["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(
+                    reason.starts_with("not polled: its version could not be resolved: "),
+                    "{reason}"
+                );
+            }
+        }
+    }
+
     /// A publisher deselected via the `--publishers` ALLOWLIST (not via a
     /// stage-skip token) is not polled. The allowlist contains only winget,
     /// so chocolatey — though configured with polling enabled — must be

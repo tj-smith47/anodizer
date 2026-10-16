@@ -2135,3 +2135,66 @@ fn the_source_pkgbuild_renders_the_release_url_in_every_config_mode() {
         );
     }
 }
+
+/// A top-level `aur_sources` entry packages the source archive the release
+/// owner ships, so its templates render under that crate's tag whichever
+/// crate's release the root scope holds.
+#[test]
+fn a_top_level_aur_source_renders_under_the_release_owners_tag_in_every_config_mode() {
+    use anodizer_core::config::AurSourceConfig;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        let owner = config.release_owner_crate_name().to_string();
+        config.aur_sources = Some(vec![AurSourceConfig {
+            description: Some("a thing".to_string()),
+            if_condition: Some(format!(
+                "{{{{ ne .Version \"{}\" }}}}",
+                scope_mode_version(mode, &owner)
+            )),
+            ..Default::default()
+        }]);
+        let options = ContextOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let mut ctx = scope_mode_ctx(repo.path(), config, options);
+        // The root scope holds the last crate's release, so a render in the
+        // root scope reads that crate's version.
+        let last = ctx.config.crates.last().cloned().expect("a crate");
+        let tag = if mode == "per-crate" {
+            "app-v2.0.0"
+        } else {
+            "v1.0.0"
+        };
+        anodizer_core::release_tag::anchor_crate_tag(
+            &mut ctx,
+            &last,
+            tag,
+            anodizer_core::test_helpers::test_logger(),
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let log = ctx.logger("publish");
+        let pushed = publish_top_level_aur_sources(&mut ctx, &log)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        assert!(pushed.is_empty(), "{mode}");
+        assert!(
+            capture
+                .all_messages()
+                .iter()
+                .any(|(_, m)| m == "skipped aur_sources[0] — `if` condition evaluated falsy"),
+            "{mode}: {:?}",
+            capture.all_messages()
+        );
+        assert_eq!(
+            ctx.template_vars().get("Version").map(String::as_str),
+            Some(scope_mode_version(mode, &last.name)),
+            "{mode}"
+        );
+    }
+}

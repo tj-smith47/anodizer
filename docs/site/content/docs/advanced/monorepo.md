@@ -212,7 +212,7 @@ anodizer release --crate my-cli
 
 {{ crate_scope_vars(what="every artifact, package, upload, release and announcement of a crate") }}
 
-A top-level entry that is not declared under a crate (`npms:`, `uploads:`, `artifactories:`, a `makeselfs:` or `appimages:` group, a custom publisher) renders in the scope of the crate whose artifacts it handles; an entry over several separately tagged crates renders under the run's own tag and warns naming the crates. The repository-level artifacts (the source archive, the source RPM, the install script, templated files, SBOMs of the whole project) render under the release owner, the first crate with a `release:` block.
+A top-level entry that is not declared under a crate renders in the scope of the crate whose artifacts it handles. `uploads:`, `artifactories:` and a custom publisher render each artifact under its own crate's tag. An `npms:` entry, or a `makeselfs:` or `appimages:` group, makes one package from its artifacts, so one over several separately tagged crates renders under the run's own tag and warns naming the crates. The repository-level artifacts (the source archive, the source RPM, the install script, templated files, SBOMs of the whole project) render under the release owner, the first crate with a `release:` block.
 
 ### Per-crate vs root changelogs
 

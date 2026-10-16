@@ -2780,6 +2780,38 @@ fn a_recorded_block_reading_a_secret_and_the_tag_keeps_the_crates_tag() {
     );
 }
 
+/// A kept block holding non-ASCII text is recorded with that text as
+/// written, and a string literal in it ends where the engine ends it: a
+/// backslash before a quote escapes nothing, so a scoped variable after the
+/// quote is code and is fixed to its value.
+#[test]
+fn a_recorded_block_keeps_non_ascii_text_and_ends_a_literal_where_the_engine_does() {
+    let mut vars = crate::template::TemplateVars::new();
+    vars.set("Tag", "app-v2.0.0");
+    vars.set_env("ANODIZER_RECORD_UTF8_TOKEN", "SECRETutf8");
+    let rendered = crate::template::render_url(
+        "https://h.example/{{ printf \"%s-café-🚀-%s\" .Env.ANODIZER_RECORD_UTF8_TOKEN .Tag }}",
+        &vars,
+    )
+    .unwrap();
+    assert_eq!(
+        rendered.recorded(),
+        "https://h.example/{{ printf \"%s-café-🚀-%s\" .Env.ANODIZER_RECORD_UTF8_TOKEN \"app-v2.0.0\" }}"
+    );
+
+    // A backslash escapes nothing, so `"%s%s\"` closes at its second quote
+    // and the `.Tag` after it is code.
+    let backslash = crate::template::render_url(
+        "https://h.example/{{ printf \"%s%s\\\" .Env.ANODIZER_RECORD_UTF8_TOKEN .Tag }}",
+        &vars,
+    )
+    .unwrap();
+    assert_eq!(
+        backslash.recorded(),
+        "https://h.example/{{ printf \"%s%s\\\" .Env.ANODIZER_RECORD_UTF8_TOKEN \"app-v2.0.0\" }}"
+    );
+}
+
 /// A URL template that fails to render is quoted with a token written
 /// literally into its userinfo or query masked, in the message and in the
 /// engine's own source excerpt alike; a template that is not a URL is quoted

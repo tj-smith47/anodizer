@@ -434,73 +434,133 @@ fn an_entry_over_several_separately_tagged_crates_warns_and_keeps_the_root() {
     );
 }
 
-/// A read of the release's version or tag, or a render that can read them.
-const RENDERS_A_VERSION: &[&str] = &[
-    "ctx.version()",
-    ".get(\"Tag\")",
-    ".get(\"Version\")",
-    "render_template(",
-    "render_url(",
-];
-
-/// The helpers that put a crate's own version variables in scope.
+/// The helpers this module defines that put a crate's own variables in
+/// scope.
 const SCOPE_HELPERS: &[&str] = &[
     "own_crate_scope",
     "own_crate_scope_if_tagged",
     "crate_scoped_vars",
     "crate_vars_for_tag",
+    "crate_artifact_version",
     "with_own_crate_scope",
     "with_crate_scope",
-    "with_published_crate_scope",
     "for_each_artifact_crate",
     "with_artifacts_crate_scope",
     "artifacts_crate_scope",
-    "artifacts_crate_vars",
+    "each_artifact_crate_vars",
     "CrateScope",
-    "anchor_crate_tag",
 ];
 
-/// Units that render the release's variables and need no crate scope, each
-/// with the reason.
-const ROOT_SCOPE_UNITS: &[(&str, &str)] = &[
+/// Stage functions that run a body inside a crate scope, each defined by a
+/// body that names a [`SCOPE_HELPERS`] entry or a wrapper listed before it.
+const SCOPE_WRAPPERS: &[&str] = &[
+    "with_published_crate_scope",
+    "collect_pr_reconcile_targets",
+    "with_validated_crate_scope",
+    "validate_crate_scoped",
+];
+
+/// Function bodies that read a version variable outside any crate scope,
+/// each as (path suffix, function, reason).
+const ROOT_SCOPE_BODIES: &[(&str, &str, &str)] = &[
     (
-        "stage-notarize",
-        "renders the signing identity and credential fields of each config, never a version",
-    ),
-    ("stage-upx", "renders only each config's `enabled` gate"),
-    (
-        "stage-publish/dispatch",
-        "compares the run's own tag with the tag its run summary recorded",
-    ),
-    (
-        "stage-publish/dockerhub",
-        "pushes a repository's description and readme, which carry no version",
-    ),
-    (
-        "stage-publish/http_upload",
-        "renders the upload credentials, which carry no version",
+        "cli/src/commands/release/split.rs",
+        "run_split",
+        "records the run's own variables in context.json for the merge, which re-enters each crate's scope from its tag",
     ),
     (
-        "stage-publish/preflight",
-        "reads each crate's planned version from `planned_crate_versions` before any tag exists",
+        "cli/src/commands/release/pipeline_run.rs",
+        "render_release_notes_tmpl",
+        "writes the run's one release-notes.md; handle_release_notes_override renders the template again in each separately tagged crate's scope",
     ),
     (
-        "stage-publish/publisher_preflight",
-        "renders repository coordinates and tokens before the release",
+        "cli/src/commands/release/pipeline_run.rs",
+        "apply_nightly_template_vars",
+        "sets the run's synthesized nightly version, which every crate takes: a nightly has no crate tag",
     ),
     (
-        "stage-publish/run_summary",
-        "records the run's own tag in the run summary",
+        "cli/src/commands/release/pipeline_run.rs",
+        "apply_snapshot_template_vars",
+        "sets the run's synthesized snapshot version, which every crate takes: a snapshot has no crate tag",
     ),
     (
-        "stage-publish/util",
-        "renders branches, repository coordinates and tokens, called inside each publisher's crate scope",
+        "stage-announce/src/announcers/mattermost.rs",
+        "send",
+        ANNOUNCER_METHOD,
+    ),
+    (
+        "stage-announce/src/announcers/email.rs",
+        "send",
+        ANNOUNCER_METHOD,
+    ),
+    (
+        "stage-announce/src/announcers/discourse.rs",
+        "send",
+        ANNOUNCER_METHOD,
+    ),
+    (
+        "stage-announce/src/announcers/reddit.rs",
+        "send",
+        ANNOUNCER_METHOD,
+    ),
+    (
+        "stage-announce/src/announcers/bluesky.rs",
+        "send",
+        ANNOUNCER_METHOD,
+    ),
+    (
+        "stage-blob/src/store.rs",
+        "build_s3_store",
+        "renders the bucket region, a connection setting that names no release, in its caller's scope",
+    ),
+    (
+        "stage-docker/src/promote.rs",
+        "resolve_source_tag",
+        "renders for the version the promote command was given",
+    ),
+    (
+        "stage-publish/src/snapshot_validation.rs",
+        "synthesized_version_fallback",
+        "the synthesized snapshot or nightly version, which every crate takes",
+    ),
+    (
+        "stage-publish/src/run_summary.rs",
+        "from_context_with_report",
+        "the run summary is keyed on the run's own tag",
+    ),
+    (
+        "stage-publish/src/dispatch.rs",
+        "ledger_fast_path",
+        "reads a run summary by the run's own tag, the key from_context_with_report writes",
+    ),
+    (
+        "stage-publish/src/schemastore/publish/execute.rs",
+        "run_real",
+        "one pull request carries every schema entry, so its branch is keyed on the run's version; each versioned schema is planned in its own crate's scope",
+    ),
+    (
+        "stage-publish/src/gemfury/publisher.rs",
+        "preflight",
+        "a reachability probe, for which any version serves: a 404 counts as reachable",
+    ),
+    (
+        "stage-publish/src/preflight/checkers.rs",
+        "run_preflight_inner",
+        "runs before the tags exist and reads each crate's version from planned_crate_versions, the run's only for a crate with none planned",
+    ),
+    (
+        "stage-publish/src/preflight/simulation.rs",
+        "run_cargo_publish_simulation_with",
+        "reads each crate's planned version, the run's only for a crate with none planned",
     ),
 ];
 
-/// The number of units that render the release's variables, so a new stage
-/// or publisher is counted and classified.
-const VERSION_RENDERING_UNITS: usize = 57;
+/// The reason for an announcer method that reads a version.
+const ANNOUNCER_METHOD: &str = "an `Announcer` method, which `dispatch_all_announcers` and `render_all_announcers` call inside the crate scope `announce_body` and `validate_announce_templates` open";
+
+/// The number of function bodies in the stages and the release command that
+/// read a version variable, so a new one is counted and classified.
+const VERSION_READING_BODIES: usize = 131;
 
 /// The unit a source belongs to: a stage crate, a module of the publish
 /// stage, or the release command.
@@ -525,104 +585,480 @@ fn scope_unit(path: &std::path::Path) -> Option<String> {
         .then(|| "cli/release".to_string())
 }
 
-/// `None` when the unit's sources render no version, else whether one of
-/// them names a scope helper.
-fn scope_verdict(texts: &[String]) -> Option<bool> {
-    let renders = texts
-        .iter()
-        .any(|t| RENDERS_A_VERSION.iter().any(|r| t.contains(r)));
-    renders.then(|| {
-        texts
-            .iter()
-            .any(|t| SCOPE_HELPERS.iter().any(|h| t.contains(h)))
+/// `word` appears in `text` as a whole identifier.
+fn names_word(text: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(ident)
+            && !text[i + word.len()..].chars().next().is_some_and(ident)
     })
 }
 
-/// Every stage, publisher module and the release command that renders the
-/// release's version variables names a crate-scope helper, or is listed in
-/// [`ROOT_SCOPE_UNITS`] with its reason.
-#[test]
-fn every_unit_that_renders_a_version_names_a_crate_scope_helper_or_its_reason() {
-    use crate::test_helpers::test_sources::{production_corpus, without_comments};
-    let mut units: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for source in production_corpus() {
-        if let Some(unit) = scope_unit(&source.path) {
-            units
-                .entry(unit)
-                .or_default()
-                .push(without_comments(&source.text));
-        }
+/// A body reads a crate-scoped variable
+/// ([`crate_scoped_var_names`]): the run's version or tag, a render for a
+/// given version, a scoped variable read from the vars, the vars rendered
+/// directly, or a string literal that names one inside `{{ }}`.
+fn reads_a_version(text: &str) -> bool {
+    const READS: &[&str] = &["ctx.version()", "ctx.tag()", "render_template_for_version("];
+    if READS.iter().any(|r| text.contains(r)) {
+        return true;
     }
-    let mut rendering = 0usize;
-    let mut bare: Vec<String> = Vec::new();
-    let mut stale: Vec<&str> = Vec::new();
-    for (unit, texts) in &units {
-        let allowed = ROOT_SCOPE_UNITS.iter().any(|(u, _)| u == unit);
-        match scope_verdict(texts) {
-            None => {
-                if allowed {
-                    stale.push(unit);
-                }
-            }
-            Some(scoped) => {
-                rendering += 1;
-                if scoped && allowed {
-                    stale.push(unit);
-                }
-                if !scoped && !allowed {
-                    bare.push(unit.clone());
-                }
-            }
-        }
+    let names = crate_scoped_var_names();
+    let vars_get = crate::test_helpers::test_sources::cached_regex(
+        r#"template_vars\(\)\s*\.get\("([A-Za-z]+)"\)"#,
+    );
+    if vars_get
+        .captures_iter(text)
+        .any(|c| names.contains(&c.get(1).map_or("", |m| m.as_str())))
+    {
+        return true;
     }
-    assert!(
-        bare.is_empty(),
-        "these units render the release's variables without a crate-scope helper \
-         ({}); scope each crate's renders, or list the unit with its reason: {bare:?}",
-        SCOPE_HELPERS.join(", ")
-    );
-    assert!(
-        stale.is_empty(),
-        "these listed units name a scope helper or render no version; remove them: {stale:?}"
-    );
-    assert_eq!(rendering, VERSION_RENDERING_UNITS, "the population moved");
+    if (text.contains("template::render(") || text.contains("render_with_vars("))
+        && text.contains("template_vars()")
+    {
+        return true;
+    }
+    crate::test_helpers::test_sources::literal_spans(text)
+        .into_iter()
+        .map(|span| &text[span])
+        .any(|lit| lit.contains("{{") && names.iter().any(|v| names_variable(lit, v)))
 }
 
-/// The unit scan reads both ways.
+/// `var` appears in template text `lit` as a variable of its own, not as a
+/// field of another value (`.Env.Version`).
+fn names_variable(lit: &str, var: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    lit.match_indices(var).any(|(i, _)| {
+        let before = &lit[..i];
+        let whole = !before.chars().next_back().is_some_and(ident)
+            && !lit[i + var.len()..].chars().next().is_some_and(ident);
+        let field = before
+            .strip_suffix('.')
+            .is_some_and(|b| b.chars().next_back().is_some_and(ident));
+        whole && !field
+    })
+}
+
+/// One function body of the scan.
+struct ScanBody {
+    path: String,
+    krate: String,
+    name: String,
+    unit: Option<String>,
+    reads: bool,
+    scoped: bool,
+    /// Identifiers the body uses after its signature, a field name and a
+    /// nested `fn` name excluded.
+    uses: std::collections::BTreeSet<String>,
+    /// Identifiers written after `::`.
+    qualified: std::collections::BTreeSet<String>,
+}
+
+/// What the scan found: the bodies that read a version with no crate scope
+/// over them (path, function), the stale allow-list entries, and the number
+/// of reading bodies.
+#[derive(Debug, PartialEq)]
+struct ScopeScan {
+    bare: Vec<(String, String)>,
+    stale: Vec<(String, String)>,
+    reading: usize,
+}
+
+/// The functions of `text` whose item carries a test-only `#[cfg(…)]`
+/// ([`is_test_only_cfg`](crate::test_helpers::test_sources::is_test_only_cfg))
+/// in the attribute and comment lines directly above it, so no production
+/// build compiles them.
+fn test_only_fns(text: &str) -> std::collections::BTreeSet<String> {
+    use crate::test_helpers::test_sources::{cached_regex, is_test_only_cfg};
+    let lines: Vec<&str> = text.lines().collect();
+    let item = cached_regex(
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+    );
+    let mut found = std::collections::BTreeSet::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(name) = item.captures(line).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        let gated = lines[..i]
+            .iter()
+            .rev()
+            .map(|l| l.trim_start())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
+            .any(is_test_only_cfg);
+        if gated {
+            found.insert(name);
+        }
+    }
+    found
+}
+
+/// Is body `k` inside a crate scope: it names a helper, or it has callers
+/// and each of them is. A body already on `stack` is part of a cycle, which
+/// adds no caller from outside it; a chain past 16 levels is read as
+/// unscoped.
+fn in_scope(
+    k: usize,
+    bodies: &[ScanBody],
+    callers: &dyn Fn(usize) -> Vec<usize>,
+    stack: &mut Vec<usize>,
+    unscoped: &mut std::collections::BTreeSet<usize>,
+) -> bool {
+    if bodies[k].scoped {
+        return true;
+    }
+    if unscoped.contains(&k) {
+        return false;
+    }
+    if stack.contains(&k) {
+        return true;
+    }
+    if stack.len() > 16 {
+        return false;
+    }
+    let up = callers(k);
+    stack.push(k);
+    let scoped = !up.is_empty()
+        && up
+            .iter()
+            .all(|&c| in_scope(c, bodies, callers, stack, unscoped));
+    stack.pop();
+    if !scoped {
+        unscoped.insert(k);
+    }
+    scoped
+}
+
+/// Scan `sources` (path, production text, function bodies) for a body in a
+/// stage or the release command that reads a crate-scoped variable outside
+/// a crate scope. A body is in scope when it names a scope helper or
+/// wrapper, or when every body that calls it is, at every level up; a call
+/// is a use of its name in the same crate, or in another crate through a
+/// path or an import. A body no one calls is in scope only by naming a
+/// helper.
+fn scope_scan(
+    sources: &[(std::path::PathBuf, String, Vec<String>)],
+    allowed: &[(&str, &str, &str)],
+) -> ScopeScan {
+    use crate::test_helpers::test_sources::{cached_regex, without_comments};
+    use std::collections::{BTreeMap, BTreeSet};
+    let helpers: Vec<&str> = SCOPE_HELPERS
+        .iter()
+        .chain(SCOPE_WRAPPERS)
+        .copied()
+        .collect();
+    let word = cached_regex(r"[A-Za-z_][A-Za-z0-9_]*");
+    let mut bodies: Vec<ScanBody> = Vec::new();
+    let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (path, text, raw_bodies) in sources {
+        let shown = path.to_string_lossy().replace('\\', "/");
+        let Some(start) = shown.rfind("/crates/") else {
+            continue;
+        };
+        let rel = shown[start + "/crates/".len()..].to_string();
+        let krate = rel.split('/').next().unwrap_or_default().to_string();
+        if crate::test_helpers::test_sources::declared_under_test_cfg(path).is_ok() {
+            continue;
+        }
+        let test_only = test_only_fns(text);
+        let text = without_comments(text);
+        let used: BTreeSet<String> = cached_regex(r"(?s)\buse\s[^;]*;")
+            .find_iter(&text)
+            .flat_map(|m| word.find_iter(m.as_str()).map(|w| w.as_str().to_string()))
+            .collect();
+        imports.insert(rel.clone(), used);
+        for raw in raw_bodies {
+            let body = without_comments(raw);
+            let Some(name) = cached_regex(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+                .captures(&body)
+                .map(|c| c[1].to_string())
+            else {
+                continue;
+            };
+            if test_only.contains(&name) {
+                continue;
+            }
+            let after = body.find('{').map_or("", |i| &body[i..]);
+            let mut uses = BTreeSet::new();
+            let mut qualified = BTreeSet::new();
+            for m in word.find_iter(after) {
+                let before = &after[..m.start()];
+                let rest = after[m.end()..].trim_start();
+                let lead = before.trim_end();
+                let after_fn = lead.len() < before.len()
+                    && lead.strip_suffix("fn").is_some_and(|p| {
+                        !p.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    });
+                if after_fn {
+                    continue;
+                }
+                if rest.starts_with(':') && !rest.starts_with("::") {
+                    continue;
+                }
+                if before.ends_with("::") {
+                    qualified.insert(m.as_str().to_string());
+                }
+                uses.insert(m.as_str().to_string());
+            }
+            bodies.push(ScanBody {
+                path: rel.clone(),
+                krate: krate.clone(),
+                unit: scope_unit(path),
+                reads: reads_a_version(&body),
+                scoped: helpers.iter().any(|h| names_word(after, h)),
+                name,
+                uses,
+                qualified,
+            });
+        }
+    }
+    let mut by_use: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, b) in bodies.iter().enumerate() {
+        for u in &b.uses {
+            by_use.entry(u.clone()).or_default().push(i);
+        }
+    }
+    let callers = |k: usize| -> Vec<usize> {
+        let callee = &bodies[k];
+        by_use
+            .get(&callee.name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&c| c != k)
+            .filter(|&c| {
+                let caller = &bodies[c];
+                caller.krate == callee.krate
+                    || caller.qualified.contains(&callee.name)
+                    || imports
+                        .get(&caller.path)
+                        .is_some_and(|i| i.contains(&callee.name))
+            })
+            .collect()
+    };
+    let mut unscoped = BTreeSet::new();
+    let mut reading = 0;
+    let mut bare = Vec::new();
+    let mut matched: BTreeSet<(String, String)> = BTreeSet::new();
+    for (k, body) in bodies.iter().enumerate() {
+        if body.unit.is_none() || !body.reads {
+            continue;
+        }
+        reading += 1;
+        if in_scope(k, &bodies, &callers, &mut Vec::new(), &mut unscoped) {
+            continue;
+        }
+        match allowed
+            .iter()
+            .find(|(suffix, name, _)| body.path.ends_with(suffix) && body.name == *name)
+        {
+            Some((suffix, name, _)) => {
+                matched.insert((suffix.to_string(), name.to_string()));
+            }
+            None => bare.push((body.path.clone(), body.name.clone())),
+        }
+    }
+    let stale = allowed
+        .iter()
+        .map(|(suffix, name, _)| (suffix.to_string(), name.to_string()))
+        .filter(|entry| !matched.contains(entry))
+        .collect();
+    ScopeScan {
+        bare,
+        stale,
+        reading,
+    }
+}
+
+/// Every function body in a stage or the release command that reads a
+/// crate-scoped variable runs inside a crate scope: it names a scope helper,
+/// every body that calls it does, or it is listed in [`ROOT_SCOPE_BODIES`]
+/// with its reason. Each wrapper is defined by a body that names a helper.
 #[test]
-fn the_unit_scan_tells_a_scoped_unit_from_a_bare_one() {
-    let texts = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        scope_verdict(&texts(&["let v = ctx.version();"])),
-        Some(false)
+fn every_body_that_reads_a_version_runs_in_a_crate_scope_or_names_its_reason() {
+    use crate::test_helpers::test_sources::{production_corpus, without_comments};
+    let corpus = production_corpus();
+    let crate_scope_rs = corpus
+        .iter()
+        .find(|s| s.path.ends_with("core/src/crate_scope.rs"))
+        .expect("crate_scope.rs");
+    let defined = without_comments(&crate_scope_rs.text);
+    for helper in SCOPE_HELPERS {
+        assert!(
+            defined.contains(&format!("pub fn {helper}"))
+                || defined.contains(&format!("pub struct {helper}")),
+            "{helper} is no helper of crate_scope.rs"
+        );
+    }
+    for (i, wrapper) in SCOPE_WRAPPERS.iter().enumerate() {
+        let names: Vec<&str> = SCOPE_HELPERS
+            .iter()
+            .chain(&SCOPE_WRAPPERS[..i])
+            .copied()
+            .collect();
+        let defines = corpus.iter().flat_map(|s| &s.bodies).any(|b| {
+            let b = without_comments(b);
+            b.contains(&format!("fn {wrapper}"))
+                && b.split_once('{')
+                    .is_some_and(|(_, after)| names.iter().any(|h| names_word(after, h)))
+        });
+        assert!(
+            defines,
+            "{wrapper} is defined by no body that names a scope helper"
+        );
+    }
+    let sources: Vec<(std::path::PathBuf, String, Vec<String>)> = corpus
+        .iter()
+        .map(|s| (s.path.clone(), s.text.clone(), s.bodies.clone()))
+        .collect();
+    let scan = scope_scan(&sources, ROOT_SCOPE_BODIES);
+    assert!(
+        scan.bare.is_empty(),
+        "these bodies read a crate-scoped variable outside any crate scope; scope \
+         each crate's reads ({}), or list the body with its reason: {:#?}",
+        SCOPE_HELPERS
+            .iter()
+            .chain(SCOPE_WRAPPERS)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", "),
+        scan.bare
+    );
+    assert!(
+        scan.stale.is_empty(),
+        "these listed bodies run in a crate scope or read no version; remove them: {:?}",
+        scan.stale
+    );
+    assert_eq!(scan.reading, VERSION_READING_BODIES, "the population moved");
+}
+
+/// The body scan reads both ways: a bare read in any stage is reported
+/// whatever else its file holds, and a read under a helper, under a wrapper,
+/// or in a body every caller of which is scoped is not.
+#[test]
+fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
+    use crate::test_helpers::test_sources::function_bodies;
+    const PROBE: &str = "pub fn probe_bare(ctx: &anodizer_core::context::Context) -> String { ctx.render_template(\"{{ .Version }}\").unwrap_or_default() }\n";
+    let scan = |files: &[(&str, &str)], allowed: &[(&str, &str, &str)]| {
+        let sources: Vec<(std::path::PathBuf, String, Vec<String>)> = files
+            .iter()
+            .map(|(p, t)| {
+                (
+                    std::path::PathBuf::from(format!("/w/crates/{p}")),
+                    t.to_string(),
+                    function_bodies(t),
+                )
+            })
+            .collect();
+        scope_scan(&sources, allowed)
+    };
+    let bare = |p: &str, n: &str| (p.to_string(), n.to_string());
+
+    // The probe line appended to a stage whose file already scopes a body, a
+    // stage that scopes nothing, and a new stage.
+    let scoped_fn = "fn run(ctx: &mut Context) -> Result<()> {\n    let mut scope = own_crate_scope(ctx, \"a\")?;\n    let v = scope.version();\n    Ok(())\n}\n";
+    for path in [
+        "stage-upx/src/lib.rs",
+        "stage-nfpm/src/builders.rs",
+        "stage-zzz/src/lib.rs",
+    ] {
+        let text = format!("{scoped_fn}{PROBE}");
+        assert_eq!(
+            scan(&[(path, &text)], &[]).bare,
+            vec![bare(path, "probe_bare")],
+            "{path}"
+        );
+    }
+
+    let found = |text: &str| scan(&[("stage-x/src/lib.rs", text)], &[]);
+    for read in [
+        "ctx.version()",
+        "ctx.tag()",
+        "ctx.render_template_for_version(t, v, \"\")",
+        "ctx.template_vars().get(\"PreviousTag\")",
+        "template::render(t, ctx.template_vars())",
+        "ctx.render_template(\"{{ incpatch(v=Version) }}\")",
+        "format!(\"{{{{ ProjectName }}}} {}\", k)",
+    ] {
+        let text = format!("pub fn f(ctx: &Context) {{\n    let _ = {read};\n}}\n");
+        assert_eq!(
+            found(&text).bare,
+            vec![bare("stage-x/src/lib.rs", "f")],
+            "{read}"
+        );
+        assert_eq!(found(&text).reading, 1, "{read}");
+    }
+    for unread in [
+        "ctx.render_template(\"{{ .Env.HOME }}\")",
+        "ctx.template_vars().get(\"Env\")",
+        "\"Version\"",
+        "\"{{ .Env.Version }}\"",
+    ] {
+        let text = format!("pub fn f(ctx: &Context) {{\n    let _ = {unread};\n}}\n");
+        assert_eq!(found(&text).reading, 0, "{unread}");
+    }
+
+    // A read in a body every caller of which is in a scope, by a call or by
+    // passing the function, through a helper or a wrapper, at any depth.
+    let reached = "fn leaf(ctx: &Context) -> String {\n    ctx.version()\n}\n\
+                   fn mid(ctx: &Context) -> String {\n    leaf(ctx)\n}\n\
+                   pub fn top(ctx: &mut Context) -> Result<()> {\n    with_crate_scope(ctx, c, r, |ctx| Ok(mid(ctx)))?;\n    Ok(())\n}\n\
+                   fn passed(ctx: &Context, n: &str) -> String {\n    ctx.version()\n}\n\
+                   pub fn hands(ctx: &mut Context) -> Result<()> {\n    collect_pr_reconcile_targets(ctx, &names, passed)?;\n    Ok(())\n}\n";
+    assert_eq!(found(reached).bare, Vec::<(String, String)>::new());
+    assert_eq!(found(reached).reading, 2);
+
+    // A second caller outside any scope, an anchor that restores nothing, and
+    // a body no one calls are bare.
+    let twice = format!("{reached}pub fn other(ctx: &Context) {{\n    let _ = mid(ctx);\n}}\n");
+    assert_eq!(found(&twice).bare, vec![bare("stage-x/src/lib.rs", "leaf")]);
+    // A function compiled only for tests is no production read; one gated on
+    // another cfg is.
+    let gated = "#[cfg(test)]\nfn f(ctx: &Context) -> String {\n    ctx.version()\n}\n";
+    assert!(found(gated).bare.is_empty());
+    let unix = "#[cfg(unix)]\nfn f(ctx: &Context) -> String {\n    ctx.version()\n}\n";
+    assert_eq!(found(unix).bare, vec![bare("stage-x/src/lib.rs", "f")]);
+    let anchored = "pub fn f(ctx: &mut Context) {\n    anchor_crate_tag(ctx, c, t, log);\n    let _ = ctx.version();\n}\n";
+    assert_eq!(found(anchored).bare, vec![bare("stage-x/src/lib.rs", "f")]);
+
+    // A call from another crate counts through a path or an import; a
+    // same-named function of another crate called bare does not.
+    let callee = (
+        "stage-x/src/lib.rs",
+        "pub fn leaf(ctx: &Context) -> String {\n    ctx.version()\n}\n",
+    );
+    let qualified = (
+        "stage-y/src/lib.rs",
+        "pub fn top(ctx: &mut Context) -> Result<()> {\n    let s = own_crate_scope(ctx, n)?;\n    let _ = anodizer_stage_x::leaf(&s);\n    Ok(())\n}\n",
+    );
+    assert!(scan(&[callee, qualified], &[]).bare.is_empty());
+    let imported = (
+        "stage-y/src/lib.rs",
+        "use anodizer_stage_x::leaf;\n\npub fn top(ctx: &mut Context) -> Result<()> {\n    let s = own_crate_scope(ctx, n)?;\n    let _ = leaf(&s);\n    Ok(())\n}\n",
+    );
+    assert!(scan(&[callee, imported], &[]).bare.is_empty());
+    let unrelated = (
+        "stage-y/src/lib.rs",
+        "pub fn top(ctx: &mut Context) -> Result<()> {\n    let s = own_crate_scope(ctx, n)?;\n    let _ = leaf(&s);\n    Ok(())\n}\n",
     );
     assert_eq!(
-        scope_verdict(&texts(&[
-            "let v = ctx.version();",
-            "let mut scope = own_crate_scope(ctx, name)?;"
-        ])),
-        Some(true)
+        scan(&[callee, unrelated], &[]).bare,
+        vec![bare("stage-x/src/lib.rs", "leaf")]
     );
-    assert_eq!(
-        scope_verdict(&texts(&[
-            "ctx.render_template(t)",
-            "crate_scoped_vars(ctx, n)"
-        ])),
-        Some(true)
-    );
-    assert_eq!(scope_verdict(&texts(&["fn f() {}"])), None);
+
+    // An allow-list entry covers its body and is stale once the body is
+    // scoped or gone.
+    let listed = [("stage-x/src/lib.rs", "probe_bare", "why")];
+    let probe = scan(&[("stage-x/src/lib.rs", PROBE)], &listed);
+    assert!(probe.bare.is_empty() && probe.stale.is_empty());
+    let gone = scan(&[("stage-x/src/lib.rs", "fn f() {}\n")], &listed);
+    assert_eq!(gone.stale, vec![bare("stage-x/src/lib.rs", "probe_bare")]);
+
+    // Only the stages and the release command are read.
+    assert_eq!(scan(&[("core/src/x.rs", PROBE)], &[]).reading, 0);
     let unit = |p: &str| scope_unit(std::path::Path::new(p));
     assert_eq!(
         unit("/w/crates/stage-publish/src/npm/publish.rs").as_deref(),
         Some("stage-publish/npm")
-    );
-    assert_eq!(
-        unit("/w/crates/stage-publish/src/poll.rs").as_deref(),
-        Some("stage-publish/poll")
-    );
-    assert_eq!(
-        unit("/w/crates/stage-nfpm/src/run/job.rs").as_deref(),
-        Some("stage-nfpm")
     );
     assert_eq!(
         unit("/w/crates/cli/src/commands/release/run.rs").as_deref(),

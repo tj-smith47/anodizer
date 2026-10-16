@@ -470,9 +470,23 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
             };
             match locate_formula(ctx, cfg, &api, &up_owner, &up_repo, &base_branch, &formula) {
                 Ok(Some(file)) => {
-                    let version = ctx.version();
-                    let url = resolve_download_url(ctx, cfg).unwrap_or_default();
-                    let tag = ctx.template_vars().get("Tag").cloned();
+                    let entry_crate = super::resolve::entry_crate_name(ctx, cfg);
+                    let vars =
+                        match anodizer_core::crate_scope::crate_scoped_vars(ctx, &entry_crate) {
+                            Ok(vars) => vars,
+                            Err(e) => {
+                                acc = merge(
+                                    acc,
+                                    PreflightCheck::Warning(format!(
+                                        "homebrew-core: formula '{formula}' not checked: {e:#}"
+                                    )),
+                                );
+                                continue;
+                            }
+                        };
+                    let version = vars.get("Version").cloned().unwrap_or_default();
+                    let url = resolve_download_url(ctx, &vars, cfg).unwrap_or_default();
+                    let tag = vars.get("Tag").cloned();
                     if formula_is_current(&file.content, &url, tag.as_deref(), &version) {
                         acc = merge(
                             acc,

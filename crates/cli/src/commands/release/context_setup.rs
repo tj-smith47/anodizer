@@ -560,6 +560,7 @@ pub(crate) fn build_context_options(
         parallelism: opts.parallelism,
         single_target: opts.single_target.clone(),
         release_notes_path: opts.release_notes.clone(),
+        release_notes_template: None,
         fail_fast: opts.fail_fast,
         partial_target: opts
             .targets

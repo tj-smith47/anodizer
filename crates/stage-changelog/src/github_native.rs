@@ -143,7 +143,8 @@ fn github_native_body_is_empty(body: &str) -> bool {
 }
 
 /// Honour `--release-notes <path>`: read the file, fan it out to every
-/// selected crate, and write `dist/CHANGELOG.md`. Returns `true` when the
+/// selected crate (a `--release-notes-tmpl` rendered again in each crate's
+/// own scope when the crates tag separately), and write `dist/CHANGELOG.md`. Returns `true` when the
 /// override path was taken (caller short-circuits the rest of the stage).
 pub(crate) fn handle_release_notes_override(ctx: &mut Context, log: &StageLogger) -> Result<bool> {
     let Some(notes_path) = ctx.options.release_notes_path.clone() else {
@@ -173,10 +174,30 @@ pub(crate) fn handle_release_notes_override(ctx: &mut Context, log: &StageLogger
         .into_iter()
         .cloned()
         .collect();
+    // One rendered file serves a run with one tag; separately tagged crates
+    // each render the template under their own tag.
+    let template = ctx
+        .options
+        .release_notes_template
+        .clone()
+        .filter(|_| anodizer_core::crate_scope::crates_tagged_separately(ctx));
     for crate_cfg in &crates {
+        let body = match &template {
+            Some(tmpl) => {
+                let scope =
+                    anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+                anodizer_core::template::render(tmpl, scope.template_vars()).with_context(|| {
+                    format!(
+                        "changelog: render the release notes template for crate '{}'",
+                        crate_cfg.name
+                    )
+                })?
+            }
+            None => content.clone(),
+        };
         ctx.stage_outputs
             .changelogs
-            .insert(crate_cfg.name.clone(), content.clone());
+            .insert(crate_cfg.name.clone(), body);
     }
 
     let dist = ctx.config.dist.clone();

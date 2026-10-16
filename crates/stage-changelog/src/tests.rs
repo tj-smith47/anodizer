@@ -6225,3 +6225,49 @@ fn a_suffixed_family_window_starts_at_its_release_not_its_rc_in_every_mode() {
         }
     }
 }
+
+/// A `--release-notes-tmpl` gives each separately tagged crate a release body
+/// rendered under its own tag; with one tag for the run every crate takes the
+/// one rendered file.
+#[test]
+fn a_release_notes_template_renders_under_each_crates_own_tag_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            Default::default(),
+        );
+        ctx.config.dist = repo.path().join(format!("dist-{mode}"));
+        let tmpl = "notes for {{ .Tag }} of {{ .CrateName }}";
+        let rendered =
+            anodizer_core::template::render(tmpl, ctx.template_vars()).unwrap_or_default();
+        let notes = repo.path().join(format!("notes-{mode}.md"));
+        std::fs::write(&notes, &rendered).expect("write notes");
+        ctx.options.release_notes_path = Some(notes);
+        ctx.options.release_notes_template = Some(tmpl.to_string());
+        let log = anodizer_core::test_helpers::test_logger();
+        assert!(
+            crate::github_native::handle_release_notes_override(&mut ctx, log).expect(mode),
+            "{mode}"
+        );
+        let expected = if mode == "per-crate" {
+            "notes for app-v2.0.0 of app".to_string()
+        } else {
+            rendered.clone()
+        };
+        assert_eq!(ctx.stage_outputs.changelogs["app"], expected, "{mode}");
+        assert_eq!(
+            ctx.template_vars().get("Tag").map(String::as_str),
+            Some(if mode == "per-crate" {
+                "core-v1.0.0"
+            } else {
+                "v1.0.0"
+            }),
+            "{mode}: the root scope is restored"
+        );
+    }
+}

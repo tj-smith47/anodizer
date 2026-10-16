@@ -223,17 +223,11 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     // Crates tagged separately each announce their own release, under their
     // own tag and version, with a sent-marker keyed by the crate's tag so two
     // crates at the same version do not mark each other sent.
-    let released: Vec<String> = if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
-        ctx.config
-            .selected_crates(&ctx.options.selected_crates)
-            .into_iter()
-            .filter(|c| anodizer_core::crate_scope::resolve_crate_tag(ctx, c).is_some())
-            .map(|c| c.name.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if !released.is_empty() {
+    if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        let released = crates_released_in_this_run(ctx);
+        if released.is_empty() {
+            log.status("skipped announce — no crate was released in this run");
+        }
         for crate_name in released {
             let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
             let ctx: &mut Context = &mut scope;
@@ -254,6 +248,20 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     }
     let marker_key = ctx.version();
     send_announcements(ctx, &announce, &log, &marker_key)
+}
+
+/// The selected crates this run releases: each one whose tag the run knows
+/// (the declared tag, or its family's tag at HEAD) and whose release the
+/// release stage did not skip. A crate whose newest tag sits behind HEAD was
+/// released by an earlier run and is not announced again.
+pub(crate) fn crates_released_in_this_run(ctx: &Context) -> Vec<String> {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| anodizer_core::release_tag::known_tag_for_crate(ctx, c).is_some())
+        .filter(|c| !ctx.stage_outputs.release_skipped_crates.contains(&c.name))
+        .map(|c| c.name.clone())
+        .collect()
 }
 
 /// Evaluate the skip, `if` and `gate_on` decision in the scope `ctx` has,
@@ -1638,6 +1646,71 @@ mod summary_tests {
             };
             assert_eq!(bodies, expected, "{mode}");
             assert_eq!(ctx.template_vars().get("Tag").cloned(), root_tag, "{mode}");
+        }
+    }
+
+    /// A separately tagged crate whose release the release stage skipped, or
+    /// whose newest tag sits behind HEAD, is not announced again; when no
+    /// crate was released nothing is sent. A single crate and a lockstep
+    /// workspace announce once, as the run's tag is theirs.
+    #[test]
+    fn only_the_crates_released_in_this_run_are_announced_in_every_config_mode() {
+        use anodizer_core::config::WebhookConfig;
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+
+        for mode in SCOPE_MODES {
+            for case in ["release skipped", "tag behind HEAD", "nothing released"] {
+                let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/hook",
+                    response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                }]);
+                let repo = two_family_repo();
+                let mut config = scope_mode_config(mode, |_| {});
+                config.dist = repo.path().join("dist");
+                config.announce = Some(AnnounceConfig {
+                    webhook: Some(WebhookConfig {
+                        enabled: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                        endpoint_url: Some(format!("http://{addr}/hook")),
+                        message_template: Some("{{ .ProjectName }} {{ .Tag }}".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+                match case {
+                    "release skipped" => {
+                        ctx.stage_outputs.release_skipped_crates = vec!["app".to_string()];
+                    }
+                    "tag behind HEAD" => {
+                        ctx.head_family_tags.remove("app-v{{ .Version }}");
+                    }
+                    _ => {
+                        ctx.stage_outputs.release_skipped_crates =
+                            vec!["app".to_string(), "core".to_string()];
+                    }
+                }
+                AnnounceStage.run(&mut ctx).unwrap();
+
+                let bodies: Vec<String> = requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.body.clone())
+                    .collect();
+                let expected: Vec<&str> = match (mode, case) {
+                    ("per-crate", "nothing released") => vec![],
+                    ("per-crate", _) => vec!["core core-v1.0.0"],
+                    _ => vec!["demo v1.0.0"],
+                };
+                assert_eq!(bodies, expected, "{mode} {case}");
+            }
         }
     }
 }

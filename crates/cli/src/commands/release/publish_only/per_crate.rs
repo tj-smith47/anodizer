@@ -70,9 +70,10 @@ pub(super) fn run_per_crate_lifecycle_hooks(
 
 /// RAII guard that snapshots the `ctx` fields mutated by
 /// `run_per_crate`'s overlay loop (`config.dist`,
-/// `options.selected_crates`, `options.skip_stages`, the per-crate
-/// `Tag` / `PreviousTag` template vars, and the version-derived
-/// template vars in [`VERSION_TEMPLATE_VARS`]) and restores them in
+/// `options.selected_crates`, `options.skip_stages`, and every
+/// crate-scoped template var
+/// ([`crate_scoped_var_names`](anodizer_core::crate_scope::crate_scoped_var_names)),
+/// which each crate's tag anchor overwrites) and restores them in
 /// `Drop` so an unwind through the loop body still leaves the caller's
 /// `ctx` pointed at its pre-loop shape.
 ///
@@ -86,27 +87,9 @@ pub(super) struct PerCrateOverlayGuard<'a> {
     saved_dist: std::path::PathBuf,
     saved_selected_crates: Vec<String>,
     saved_skip_stages: Vec<String>,
-    saved_tag: Option<String>,
-    saved_previous_tag: Option<String>,
-    saved_release_url: Option<String>,
-    saved_version_vars: Vec<(&'static str, Option<String>)>,
+    saved_scope_vars: Vec<(&'static str, Option<String>)>,
     saved_overlay: OverlayFields,
 }
-
-/// Template vars derived from the resolved `Version`. `run_per_crate`
-/// re-anchors all of them onto each crate's preserved version (see
-/// [`apply_per_crate_version`]); the guard snapshots and restores the
-/// set so a per-iteration override can't leak past the loop.
-pub(super) const VERSION_TEMPLATE_VARS: &[&str] = &[
-    "Version",
-    "RawVersion",
-    "Base",
-    "Major",
-    "Minor",
-    "Patch",
-    "Prerelease",
-    "BuildMetadata",
-];
 
 /// Snapshot of every `config` field `apply_workspace_overlay` mutates.
 ///
@@ -169,12 +152,9 @@ impl<'a> PerCrateOverlayGuard<'a> {
         let saved_dist = ctx.config.dist.clone();
         let saved_selected_crates = ctx.options.selected_crates.clone();
         let saved_skip_stages = ctx.options.skip_stages.clone();
-        let saved_tag = ctx.template_vars().get("Tag").cloned();
-        let saved_previous_tag = ctx.template_vars().get("PreviousTag").cloned();
-        let saved_release_url = ctx.template_vars().get("ReleaseURL").cloned();
-        let saved_version_vars = VERSION_TEMPLATE_VARS
-            .iter()
-            .map(|&k| (k, ctx.template_vars().get(k).cloned()))
+        let saved_scope_vars = anodizer_core::crate_scope::crate_scoped_var_names()
+            .into_iter()
+            .map(|k| (k, ctx.template_vars().get(k).cloned()))
             .collect();
         let saved_overlay = OverlayFields::capture(&ctx.config);
         Self {
@@ -182,10 +162,7 @@ impl<'a> PerCrateOverlayGuard<'a> {
             saved_dist,
             saved_selected_crates,
             saved_skip_stages,
-            saved_tag,
-            saved_previous_tag,
-            saved_release_url,
-            saved_version_vars,
+            saved_scope_vars,
             saved_overlay,
         }
     }
@@ -207,35 +184,18 @@ impl<'a> PerCrateOverlayGuard<'a> {
         &self.saved_skip_stages
     }
 
-    /// Rewind the version-derived template vars to the captured baseline.
-    /// Call at the start of each iteration *before* `apply_per_crate_version`
-    /// so a version re-anchored for a prior crate can't leak into one whose
-    /// preserved manifest records no version (where `apply_per_crate_version`
-    /// early-returns and leaves the vars untouched). Mirrors the
-    /// `baseline_skip_stages` reset; the Drop-restore at loop end still
-    /// returns the caller's pre-loop values.
-    pub(super) fn reset_version_vars(&mut self) {
-        for (key, value) in &self.saved_version_vars {
+    /// Rewind every crate-scoped template var to the captured baseline.
+    /// Call at the start of each iteration, before the crate's version and
+    /// tag are re-anchored: a crate whose preserved manifest records no
+    /// version, whose tag does not resolve, or whose release derives no
+    /// `ReleaseURL` would otherwise render under the prior crate's values.
+    pub(super) fn reset_scope_vars(&mut self) {
+        for (key, value) in &self.saved_scope_vars {
             match value {
                 Some(v) => self.ctx.template_vars_mut().set(key, v),
                 None => {
                     self.ctx.template_vars_mut().unset(key);
                 }
-            }
-        }
-    }
-
-    /// Rewind `ReleaseURL` to the captured baseline. Call at the start of
-    /// each iteration: the release stage sets the var per crate, but only
-    /// on paths that resolve a repo — a crate whose release is skipped or
-    /// has no resolvable repo would otherwise inherit the PRIOR crate's
-    /// URL, and its metadata.json / announce templates would point at a
-    /// foreign crate's release.
-    pub(super) fn reset_release_url(&mut self) {
-        match &self.saved_release_url {
-            Some(v) => self.ctx.template_vars_mut().set("ReleaseURL", v),
-            None => {
-                self.ctx.template_vars_mut().unset("ReleaseURL");
             }
         }
     }
@@ -265,25 +225,7 @@ impl Drop for PerCrateOverlayGuard<'_> {
         self.ctx.config.dist = std::mem::take(&mut self.saved_dist);
         self.ctx.options.selected_crates = std::mem::take(&mut self.saved_selected_crates);
         self.ctx.options.skip_stages = std::mem::take(&mut self.saved_skip_stages);
-        match self.saved_tag.take() {
-            Some(tag) => self.ctx.template_vars_mut().set("Tag", &tag),
-            None => {
-                self.ctx.template_vars_mut().unset("Tag");
-            }
-        }
-        match self.saved_previous_tag.take() {
-            Some(prev) => self.ctx.template_vars_mut().set("PreviousTag", &prev),
-            None => {
-                self.ctx.template_vars_mut().unset("PreviousTag");
-            }
-        }
-        match self.saved_release_url.take() {
-            Some(url) => self.ctx.template_vars_mut().set("ReleaseURL", &url),
-            None => {
-                self.ctx.template_vars_mut().unset("ReleaseURL");
-            }
-        }
-        for (key, value) in std::mem::take(&mut self.saved_version_vars) {
+        for (key, value) in std::mem::take(&mut self.saved_scope_vars) {
             match value {
                 Some(v) => self.ctx.template_vars_mut().set(key, &v),
                 None => {

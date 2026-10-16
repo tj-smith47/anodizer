@@ -18,30 +18,22 @@ use super::hashing::{
     sha3_384_file, sha3_512_file, sha224_file, sha256_file, sha384_file, sha512_file,
     validate_algorithm,
 };
-use super::run::ChecksumStage;
+use super::run::{ChecksumStage, sort_checksum_lines};
 
-/// Divergence test: checks the inherited sort behavior for
-/// filenames that contain a two-space sequence. If this assertion ever
-/// breaks, someone "fixed" the sort and diverged from the canonical order.
-/// Update the source comment if that is intentional.
+/// A checksum line is keyed on everything after its first two-space run,
+/// the hash's separator, so a file name that itself holds two spaces sorts by
+/// its whole name.
 #[test]
-fn test_combined_sort_doublespace_divergence() {
-    // Mirrors the `split_once("  ")` keying used in the combined-line
-    // sort above. A filename containing a double-space splits early,
-    // producing a wrong key — inherited behaviour.
-    let line = "deadbeef  weird  name.tar.gz";
-    let (_hash, rest) = line.split_once("  ").unwrap();
+fn a_file_name_holding_two_spaces_sorts_by_its_whole_name() {
+    let mut lines = vec![
+        "deadbeef  weird  name.tar.gz".to_string(),
+        "cafebabe  weird a.tar.gz".to_string(),
+    ];
+    sort_checksum_lines(&mut lines);
     assert_eq!(
-        rest, "weird  name.tar.gz",
-        "split_once extracts everything after the first double-space"
-    );
-    // And the sort key for a line where the filename itself contains
-    // a double-space picks up only the prefix before the *next*
-    // double-space — the documented divergence point.
-    let key = rest.split_once("  ").map(|(p, _)| p).unwrap_or(rest);
-    assert_eq!(
-        key, "weird",
-        "inherited divergence: the key is not a real filename"
+        lines,
+        ["deadbeef  weird  name.tar.gz", "cafebabe  weird a.tar.gz"],
+        "the key is the whole file name, two spaces included"
     );
 }
 
@@ -68,13 +60,7 @@ fn refresh_sort_tolerates_malformed_lines() {
     .map(|s| (*s).to_string())
     .collect();
 
-    // Mirror the sort closure used by both refresh sites in
-    // `crates/stage-checksum/src/run.rs`.
-    lines.sort_by(|a, b| {
-        let na = a.split_once("  ").map(|(_, n)| n).unwrap_or(a);
-        let nb = b.split_once("  ").map(|(_, n)| n).unwrap_or(b);
-        na.cmp(nb)
-    });
+    sort_checksum_lines(&mut lines);
 
     // Sort key extraction: well-formed lines get the filename, malformed
     // lines fall back to the whole line. No panic — that's the contract.
@@ -2666,8 +2652,8 @@ fn checksum_byte_stable_for_same_inputs() {
 
 /// Two crates' archives get a combined file each, named for each crate's
 /// own version, when the crates are tagged separately; crates sharing one
-/// version share one file holding both. No file is written over by a later
-/// crate in any config mode.
+/// version share one file holding both, registered once with both crates
+/// named. No file is written over by a later crate in any config mode.
 #[test]
 fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_mode() {
     use anodizer_core::context::ContextOptions;
@@ -2732,6 +2718,95 @@ fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_m
             let mut archives: Vec<&str> = archives.iter().map(String::as_str).collect();
             archives.sort();
             assert_eq!(named, archives, "{mode}: {file}");
+            let registered: Vec<&Artifact> = ctx
+                .artifacts
+                .by_kind(ArtifactKind::Checksum)
+                .into_iter()
+                .filter(|a| a.name == *file)
+                .collect();
+            assert_eq!(registered.len(), 1, "{mode}: {file} registered once");
+            let shared = (archives.len() > 1).then(|| crates.join(","));
+            assert_eq!(
+                registered[0]
+                    .metadata
+                    .get(super::run::COMBINED_CHECKSUM_CRATES),
+                shared.as_ref(),
+                "{mode}: {file}"
+            );
+        }
+    }
+}
+
+/// A dry run renders each crate's `templated_extra_files` and writes none of
+/// them into dist, in every config mode; the same config run for real writes
+/// one per crate, so the dry run is reaching the writer.
+#[test]
+fn a_dry_run_writes_no_templated_extra_file_into_dist_in_every_config_mode() {
+    use anodizer_core::config::{ChecksumConfig, TemplatedExtraFile};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        for dry_run in [true, false] {
+            let repo = two_family_repo();
+            let inputs = TempDir::new().unwrap();
+            let tpl = inputs.path().join("NOTES.md.tpl");
+            fs::write(&tpl, "{{ .CrateName }} {{ .Version }}").unwrap();
+            let dist = repo.path().join("dist");
+            let mut config = scope_mode_config(mode, |c| {
+                c.checksum = Some(ChecksumConfig {
+                    templated_extra_files: Some(vec![TemplatedExtraFile {
+                        src: tpl.to_string_lossy().into_owned(),
+                        dst: Some("{{ .CrateName }}-NOTES.md".to_string()),
+                        mode: None,
+                    }]),
+                    ..Default::default()
+                });
+            });
+            config.dist = dist.clone();
+            let options = ContextOptions {
+                dry_run,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+            if !dry_run {
+                fs::create_dir_all(&dist).unwrap();
+            }
+            for krate in &crates {
+                let archive = inputs.path().join(format!("{krate}.tar.gz"));
+                fs::write(&archive, krate.as_bytes()).unwrap();
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Archive,
+                    name: String::new(),
+                    path: archive,
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: krate.clone(),
+                    metadata: Default::default(),
+                    size: None,
+                });
+            }
+            ChecksumStage.run(&mut ctx).expect(mode);
+
+            if dry_run {
+                assert!(
+                    !dist.exists(),
+                    "{mode}: a dry run wrote into {}",
+                    dist.display()
+                );
+            } else {
+                for krate in &crates {
+                    let body = fs::read_to_string(dist.join(format!("{krate}-NOTES.md")))
+                        .unwrap_or_else(|e| panic!("{mode}: {krate}: {e}"));
+                    assert_eq!(
+                        body,
+                        format!("{krate} {}", scope_mode_version(mode, krate)),
+                        "{mode}"
+                    );
+                }
+            }
         }
     }
 }

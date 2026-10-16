@@ -155,13 +155,28 @@ pub(crate) fn validate_unique_config_ids(
     crates: &[anodizer_core::config::CrateConfig],
 ) -> Result<()> {
     // An unset `id` is `default` within its own crate: two crates each with
-    // one unnamed config are two packages, not a collision.
+    // one unnamed config are two packages, not a collision. An explicit id is
+    // unique across every crate, and `default` is taken wherever a config
+    // leaves its id unset.
+    let unnamed_in = crates
+        .iter()
+        .find(|k| k.nfpms.iter().flatten().any(|cfg| cfg.id.is_none()))
+        .map(|k| k.name.as_str());
     let mut explicit: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for krate in crates {
         let mut unnamed = 0usize;
         for cfg in krate.nfpms.iter().flatten() {
             match cfg.id.as_deref() {
                 Some(id) => {
+                    if id == "default"
+                        && let Some(other) = unnamed_in
+                    {
+                        bail!(
+                            "nfpm: crate '{}' names an nfpm config id 'default', which \
+                             crate '{other}' gives its config without an `id`; give it another `id`",
+                            krate.name
+                        );
+                    }
                     if let Some(first) = explicit.insert(id, &krate.name) {
                         if first == krate.name {
                             bail!(

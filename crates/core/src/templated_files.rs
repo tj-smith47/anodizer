@@ -15,13 +15,23 @@ use crate::template::TemplateVars;
 /// Process templated_extra_files: read each src, render contents through
 /// the template engine, write rendered output to `output_dir/dst`.
 /// Returns list of `(output_path, dst_name)` pairs.
+///
+/// On a dry run every file is still read and rendered, so a broken template
+/// fails the same way, and the returned paths are the ones a real run
+/// writes, but nothing is written: a populated dist blocks the next real run.
 pub fn process_templated_extra_files(
     specs: &[TemplatedExtraFile],
     ctx: &Context,
     output_dir: &Path,
     stage_name: &str,
 ) -> anyhow::Result<Vec<(PathBuf, String)>> {
-    process_templated_extra_files_with_vars(specs, ctx.template_vars(), output_dir, stage_name)
+    render_templated_extra_files(
+        specs,
+        ctx.template_vars(),
+        output_dir,
+        stage_name,
+        !ctx.is_dry_run(),
+    )
 }
 
 /// Like [`process_templated_extra_files`] but accepts raw [`TemplateVars`]
@@ -32,6 +42,16 @@ pub fn process_templated_extra_files_with_vars(
     vars: &TemplateVars,
     output_dir: &Path,
     stage_name: &str,
+) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    render_templated_extra_files(specs, vars, output_dir, stage_name, true)
+}
+
+fn render_templated_extra_files(
+    specs: &[TemplatedExtraFile],
+    vars: &TemplateVars,
+    output_dir: &Path,
+    stage_name: &str,
+    write: bool,
 ) -> anyhow::Result<Vec<(PathBuf, String)>> {
     let render_fn = |tmpl: &str| -> anyhow::Result<String> { crate::template::render(tmpl, vars) };
 
@@ -65,8 +85,21 @@ pub fn process_templated_extra_files_with_vars(
             );
         }
 
-        // Write to output directory
         let output_path = output_dir.join(&dst_name);
+        if !write {
+            if let Some(mode_str) = &spec.mode
+                && crate::config::parse_octal_mode(mode_str).is_none()
+            {
+                bail!(
+                    "{}: invalid mode '{}' for templated file '{}'",
+                    stage_name,
+                    mode_str,
+                    spec.src
+                );
+            }
+            results.push((output_path, dst_name));
+            continue;
+        }
         if let Some(parent) = output_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -133,6 +166,41 @@ mod tests {
 
         let content = std::fs::read_to_string(&results[0].0).unwrap();
         assert_eq!(content, "Project: myapp, Version: 1.2.3");
+    }
+
+    #[test]
+    fn a_dry_run_renders_every_file_and_writes_none() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src = tmp.path().join("readme.tpl");
+        std::fs::write(&src, "{{ .ProjectName }} {{ .Version }}").unwrap();
+        let mut ctx = TestContextBuilder::new()
+            .project_name("myapp")
+            .tag("v1.2.3")
+            .build();
+        ctx.options.dry_run = true;
+        let out_dir = tmp.path().join("dist");
+        let specs = vec![TemplatedExtraFile {
+            src: src.to_string_lossy().to_string(),
+            dst: Some("sub/README.txt".to_string()),
+            mode: None,
+        }];
+        let results = process_templated_extra_files(&specs, &ctx, &out_dir, "test").unwrap();
+        assert_eq!(
+            results,
+            vec![(out_dir.join("sub/README.txt"), "sub/README.txt".to_string())]
+        );
+        assert!(
+            !out_dir.exists(),
+            "a dry run wrote into {}",
+            out_dir.display()
+        );
+
+        std::fs::write(&src, "{{ .Nope }}").unwrap();
+        let err = process_templated_extra_files(&specs, &ctx, &out_dir, "test").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("render templated file"),
+            "{err:#}"
+        );
     }
 
     #[test]

@@ -3185,3 +3185,90 @@ mod docs_quoted_skip_lines {
         );
     }
 }
+
+mod crate_scope_modes {
+    use super::super::publish::{publish_to_winget, scoped_winget_target};
+    use anodizer_core::config::{PublishConfig, RepositoryConfig, WingetConfig};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+
+    fn winget_block(if_condition: Option<String>) -> PublishConfig {
+        PublishConfig {
+            winget: Some(WingetConfig {
+                publisher: Some("AcmeCo".to_string()),
+                short_description: Some("Manage widgets".to_string()),
+                license: Some("MIT".to_string()),
+                if_condition,
+                repository: Some(RepositoryConfig {
+                    owner: Some("fork-owner".to_string()),
+                    name: Some("winget-pkgs".to_string()),
+                    token: Some("ghp_test".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// A crate's WinGet submission evaluates its `if:` under its own version.
+    #[test]
+    fn a_winget_submission_renders_under_its_crates_own_tag_in_every_config_mode() {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let version = scope_mode_version(mode, "app");
+            let config = scope_mode_config(mode, |c| {
+                c.publish = Some(winget_block(Some(format!(
+                    "{{{{ eq .Version \"{version}\" }}}}"
+                ))));
+            });
+            let options = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let root_version = ctx.template_vars().get("Version").cloned();
+            let log = ctx.logger("publish");
+            publish_to_winget(&mut ctx, "app", &log).unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            let messages: Vec<String> =
+                capture.all_messages().into_iter().map(|(_, m)| m).collect();
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m.starts_with("(dry-run) would submit WinGet manifest for 'app'")),
+                "{mode}: {messages:?}"
+            );
+            assert_eq!(
+                ctx.template_vars().get("Version").cloned(),
+                root_version,
+                "{mode}"
+            );
+        }
+    }
+
+    /// The pull request reconcile looks for carries the crate's own version.
+    #[test]
+    fn a_reconciled_winget_target_carries_its_crates_own_version_in_every_config_mode() {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| c.publish = Some(winget_block(None)));
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let log = ctx.logger("publish");
+            let scope = anodizer_core::crate_scope::own_crate_scope(&mut ctx, "app")
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            let target = scoped_winget_target(&scope, "app", &log)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"))
+                .unwrap_or_else(|| panic!("{mode}: no target"));
+            assert_eq!(target.version, scope_mode_version(mode, "app"), "{mode}");
+            assert!(
+                target.branch.ends_with(scope_mode_version(mode, "app")),
+                "{mode}: {}",
+                target.branch
+            );
+        }
+    }
+}

@@ -589,6 +589,7 @@ impl TestContextBuilder {
             parallelism: self.parallelism,
             single_target: self.single_target,
             release_notes_path: None,
+            release_notes_template: None,
             fail_fast: false,
             partial_target: None,
             merge: false,

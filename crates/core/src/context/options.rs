@@ -24,6 +24,10 @@ pub struct ContextOptions {
     pub single_target: Option<String>,
     /// Path to a custom release notes file (overrides changelog).
     pub release_notes_path: Option<PathBuf>,
+    /// The `--release-notes-tmpl` text `release_notes_path` was rendered
+    /// from, so each crate's release body renders it under that crate's own
+    /// variables when the crates tag separately.
+    pub release_notes_template: Option<String>,
     /// When true, abort immediately on first error during publishing.
     pub fail_fast: bool,
     /// Partial build target for split/merge mode. When set, the build stage
@@ -223,6 +227,7 @@ impl Default for ContextOptions {
             parallelism: 4,
             single_target: None,
             release_notes_path: None,
+            release_notes_template: None,
             fail_fast: false,
             partial_target: None,
             merge: false,

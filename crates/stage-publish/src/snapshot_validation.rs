@@ -96,16 +96,6 @@ fn validate_emissions_with_resolver(
     log: &StageLogger,
     resolve_tag: &dyn Fn(&Context, &CrateConfig) -> Option<String>,
 ) -> Result<()> {
-    // The version that actually NAMED the produced archives. In snapshot and
-    // nightly it is the synthesized value (set on the global `Version` var by
-    // `apply_snapshot_template_vars` / `apply_nightly_template_vars` before
-    // the pipeline ran); in a real release or its dry-run it is the real
-    // version. The asset cross-check MUST render
-    // binstall `pkg_url` / nix derivation URLs with THIS version so a correct
-    // `{{ .Version }}` resolves to the same stem the archives carry. A
-    // tag-re-derived version would never match the `-SNAPSHOT-<sha>` asset.
-    let artifact_version = ctx.version();
-
     // Baseline for the aggregate RESULT line: only the skips THIS pass
     // records (the memento is Context-lifetime, and the prepublish guard
     // reuses the same validators) count toward its summary.
@@ -153,6 +143,16 @@ fn validate_emissions_with_resolver(
         }
         validated += 1;
 
+        // The version that actually NAMED the crate's produced archives
+        // (`crate_artifact_version`): the synthesized value in snapshot and
+        // nightly, the crate's own tag version when the crates tag
+        // separately, else the run's. The asset cross-check MUST render
+        // binstall `pkg_url` / nix derivation URLs with THIS version so a
+        // correct `{{ .Version }}` resolves to the same stem the archives
+        // carry; a tag-re-derived version would never match the
+        // `-SNAPSHOT-<sha>` asset.
+        let artifact_version =
+            anodizer_core::crate_scope::crate_artifact_version(ctx, &crate_cfg.name)?;
         with_crate_scope(ctx, crate_cfg, resolve_tag, |ctx| {
             // version-sync: the per-crate scope already fail-loud-resolved a
             // parseable version (with_crate_scope errors otherwise), so this
@@ -169,8 +169,12 @@ fn validate_emissions_with_resolver(
             // `ProjectName`/`Name`/`Tag` scope intact for multi-crate configs).
             // A `{{ .Version }}` in a correct pkg_url now renders the same stem
             // the archives carry, killing the snapshot false-positive.
-            let restore_version = scope_artifact_version(ctx, &artifact_version);
-            let asset_check = (|| -> Result<()> {
+            let mut scope = anodizer_core::crate_scope::CrateScope::overriding(
+                ctx,
+                artifact_version_vars(&artifact_version),
+            );
+            let ctx: &mut Context = &mut scope;
+            (|| -> Result<()> {
                 if has_binstall && let Some(bs) = crate_cfg.binstall.as_ref() {
                     validate_binstall(ctx, crate_cfg, bs, log)?;
                 }
@@ -186,9 +190,7 @@ fn validate_emissions_with_resolver(
                     validate_derived_asset_names(ctx, crate_cfg, log)?;
                 }
                 Ok(())
-            })();
-            restore_artifact_version(ctx, restore_version);
-            asset_check
+            })()
         })?;
     }
 
@@ -234,37 +236,18 @@ fn validate_emissions_with_resolver(
     Ok(())
 }
 
-/// Override `Version`/`RawVersion` to the artifact-naming version, returning
-/// the prior `(Version, RawVersion)` so [`restore_artifact_version`] can undo
-/// the swap. A blank `version` is a no-op (no archives to cross-check against).
-fn scope_artifact_version(ctx: &mut Context, version: &str) -> (Option<String>, Option<String>) {
+/// `Version`/`RawVersion` set to the artifact-naming `version`, for a
+/// [`CrateScope::overriding`](anodizer_core::crate_scope::CrateScope::overriding)
+/// scope. A blank `version` sets nothing (no archives to cross-check
+/// against).
+fn artifact_version_vars(version: &str) -> Vec<(&'static str, Option<String>)> {
     if version.trim().is_empty() {
-        return (None, None);
+        return Vec::new();
     }
-    let prior = (
-        ctx.template_vars().get("Version").cloned(),
-        ctx.template_vars().get("RawVersion").cloned(),
-    );
-    ctx.template_vars_mut().set("Version", version);
-    ctx.template_vars_mut().set("RawVersion", version);
-    prior
-}
-
-/// Restore `Version`/`RawVersion` captured by [`scope_artifact_version`].
-fn restore_artifact_version(ctx: &mut Context, prior: (Option<String>, Option<String>)) {
-    let (version, raw) = prior;
-    match version {
-        Some(v) => ctx.template_vars_mut().set("Version", &v),
-        None => {
-            ctx.template_vars_mut().unset("Version");
-        }
-    }
-    match raw {
-        Some(v) => ctx.template_vars_mut().set("RawVersion", &v),
-        None => {
-            ctx.template_vars_mut().unset("RawVersion");
-        }
-    }
+    vec![
+        ("Version", Some(version.to_string())),
+        ("RawVersion", Some(version.to_string())),
+    ]
 }
 
 /// The crate universe the validator scans: every top-level + workspace crate,
@@ -1091,6 +1074,40 @@ mod tests {
             "names the asset: {msg}"
         );
         assert!(!msg.contains("SECRETQUERY"), "the query stays out: {msg}");
+    }
+
+    /// Each crate's binstall `pkg_url` is checked against the archives of
+    /// that crate, named with its own version when the crates tag separately
+    /// and the run's otherwise.
+    #[test]
+    fn each_crates_pkg_url_is_checked_against_its_own_archives_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                c.binstall = Some(BinstallConfig {
+                    enabled: Some(true),
+                    pkg_url: Some(format!(
+                        "https://example.com/{{{{ .Tag }}}}/{}-{{{{ .Version }}}}-{{ target }}.tar.gz",
+                        c.name
+                    )),
+                    ..Default::default()
+                });
+            });
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            ctx.set_env_source(anodizer_core::MapEnvSource::new());
+            for name in &names {
+                let archive = format!(
+                    "{name}-{}-x86_64-unknown-linux-gnu.tar.gz",
+                    scope_mode_version(mode, name)
+                );
+                add_archive(&mut ctx, name, "x86_64-unknown-linux-gnu", &archive);
+            }
+            validate_emissions(&mut ctx, &log()).unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        }
     }
 
     /// Same produced archive, but a correct `pkg_url` whose asset name (after

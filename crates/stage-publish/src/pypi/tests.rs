@@ -3054,3 +3054,46 @@ fn a_pypi_entry_renders_under_its_crates_version_in_every_config_mode() {
         );
     }
 }
+
+/// Preflight probes the index for the version of the crate the entry
+/// publishes, which per crate is that crate's own.
+#[test]
+fn preflight_probes_the_entry_crates_own_version_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let version = scope_mode_version(mode, "app");
+        let body =
+            format!("<a href=\"/x/my_tool-{version}-py3-none-any.whl\">my_tool-{version}</a>");
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
+            method: "GET",
+            path_pattern: "/simple/my-tool/",
+            response,
+            times: None,
+        }]);
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.pypis = Some(vec![PypiConfig {
+            name: Some("my-tool".into()),
+            ids: Some(vec!["app".into()]),
+            index_url: Some(format!("http://{addr}/legacy/")),
+            ..Default::default()
+        }]);
+        let ctx = scope_mode_ctx(repo.path(), config, Default::default());
+        match PypiPublisher::new().preflight(&ctx).expect("preflight") {
+            PreflightCheck::Warning(m) => assert!(
+                m.contains(&format!("my-tool=={version} already appears on the index")),
+                "{mode}: {m}"
+            ),
+            other => panic!("{mode}: expected an already-published Warning, got {other:?}"),
+        }
+    }
+}

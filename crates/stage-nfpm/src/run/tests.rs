@@ -220,4 +220,55 @@ fn a_repeated_nfpm_id_is_refused_within_a_crate_and_across_crates() {
         err(&[krate("core", &[None, None])]),
         "nfpm: crate 'core' has more than one nfpm config without an `id`; give each a distinct `id`"
     );
+    assert_eq!(
+        err(&[krate("core", &[None, Some("default")])]),
+        "nfpm: crate 'core' names an nfpm config id 'default', which crate 'core' gives its \
+         config without an `id`; give it another `id`"
+    );
+    assert_eq!(
+        err(&[krate("core", &[Some("default")]), krate("app", &[None])]),
+        "nfpm: crate 'core' names an nfpm config id 'default', which crate 'app' gives its \
+         config without an `id`; give it another `id`"
+    );
+    validate_unique_config_ids(&[
+        krate("core", &[Some("default")]),
+        krate("app", &[Some("b")]),
+    ])
+    .unwrap();
+}
+
+/// The id errors nfpm.md quotes are the lines the check prints, every one of
+/// them.
+#[test]
+fn the_id_errors_quoted_in_the_nfpm_page_are_what_the_check_prints() {
+    use super::eligibility::validate_unique_config_ids;
+    use anodizer_core::config::{CrateConfig, NfpmConfig};
+    use anodizer_core::test_helpers::docs_pages::read_docs_page;
+
+    let krate = |name: &str, ids: &[Option<&str>]| CrateConfig {
+        name: name.to_string(),
+        nfpms: Some(
+            ids.iter()
+                .map(|id| NfpmConfig {
+                    id: id.map(str::to_string),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let err =
+        |crates: &[CrateConfig]| format!("{:#}", validate_unique_config_ids(crates).unwrap_err());
+    let produced = vec![
+        err(&[krate("core", &[Some("deb")]), krate("app", &[Some("deb")])]),
+        err(&[krate("core", &[None]), krate("app", &[None, None])]),
+        err(&[krate("core", &[Some("default")]), krate("app", &[None])]),
+    ];
+    let page = read_docs_page("packages/nfpm.md");
+    let quoted: Vec<String> = page
+        .lines()
+        .filter(|l| l.starts_with("nfpm: "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(quoted, produced);
 }

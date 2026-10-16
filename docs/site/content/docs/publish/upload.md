@@ -134,7 +134,7 @@ The `target` URL supports artifact-specific template variables:
 
 {{ crate_scope_vars(what="each artifact's `target` URL") }}
 
-An entry is one config over every crate's artifacts, so each artifact renders under its own crate's tag: `core-v1.0.0` and `app-v2.0.0` released together upload under their own paths, and the dry-run summary line renders in the scope of the crate whose artifacts the entry matched (the run's own tag, with a warning, when it matched several separately tagged crates).
+An entry is one config over every crate's artifacts, so each artifact renders under its own crate's tag: `core-v1.0.0` and `app-v2.0.0` released together upload under their own paths, and the dry-run summary line renders in the scope of the crate whose artifacts the entry matched, one line per crate when it matched several separately tagged crates.
 
 When `custom_artifact_name` is `false` (default), the artifact filename is automatically appended to the target URL.
 

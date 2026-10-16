@@ -300,9 +300,10 @@ fn derive_overrides(
     // cargo-binstall's `{ version }` token below. Shared with the `curl | sh`
     // installer's case table via [`crate_archive_asset_names`], so a binstall
     // `pkg_url` and an installer URL for the same target can never disagree.
-    let prior = stamp_sentinel_version(ctx);
-    let assets = crate_archive_asset_names(crate_cfg, default_targets, ctx);
-    crate::crate_scope::restore_var_overrides(ctx, prior);
+    let assets = {
+        let mut scope = crate::crate_scope::CrateScope::overriding(ctx, sentinel_version_vars());
+        crate_archive_asset_names(crate_cfg, default_targets, &mut scope)
+    };
     let Some(assets) = assets? else {
         return Ok(None);
     };
@@ -455,9 +456,9 @@ pub fn crate_archive_asset_names(
     // there whatever the format. Binding it only for `format: binary` here made
     // the derived installer arms and `pkg_url` fail on a template the producer
     // accepts — the same drift class this module exists to close.
-    let prior = vec![("Binary", ctx.template_vars().get("Binary").cloned())];
-    let rendered = render_all(ctx);
-    crate::crate_scope::restore_var_overrides(ctx, prior);
+    let binary = ctx.template_vars().get("Binary").cloned();
+    let mut scope = crate::crate_scope::CrateScope::overriding(ctx, vec![("Binary", binary)]);
+    let rendered = render_all(&mut scope);
     Ok(Some(rendered?))
 }
 
@@ -545,9 +546,8 @@ fn derive_target_list(
 fn render_tag_with_version_token(crate_cfg: &CrateConfig, ctx: &mut Context) -> Result<String> {
     let tag_template = crate::release_tag::release_tag_template(crate_cfg);
 
-    let prior = stamp_sentinel_version(ctx);
-    let rendered = ctx.render_template(&tag_template);
-    crate::crate_scope::restore_var_overrides(ctx, prior);
+    let rendered = crate::crate_scope::CrateScope::overriding(ctx, sentinel_version_vars())
+        .render_template(&tag_template);
     let rendered = rendered
         .with_context(|| format!("failed to render binstall tag template: {tag_template}"))?;
     if rendered.trim().is_empty() {
@@ -563,24 +563,17 @@ fn render_tag_with_version_token(crate_cfg: &CrateConfig, ctx: &mut Context) -> 
     Ok(rendered.replace(VERSION_SENTINEL, "{ version }"))
 }
 
-/// Stamp the version-related template vars (`Version`, `RawVersion`, `Tag`) to
-/// the sentinel and return the prior values for
-/// [`crate::crate_scope::restore_var_overrides`]. Tag is
-/// stamped too so a `name_template` referencing `{{ Tag }}` also picks up the
-/// sentinel.
-fn stamp_sentinel_version(ctx: &mut Context) -> Vec<(&'static str, Option<String>)> {
-    let prior: Vec<(&'static str, Option<String>)> = ["Version", "RawVersion", "Tag"]
-        .iter()
-        .map(|k| (*k, ctx.template_vars().get(k).cloned()))
-        .collect();
-
-    let vars = ctx.template_vars_mut();
-    vars.set("Version", VERSION_SENTINEL);
-    vars.set("RawVersion", VERSION_SENTINEL);
-    // A literal `v<sentinel>` keeps `{{ Tag }}`-based name templates aligned
-    // with the `v{ version }` tag the download URL targets.
-    vars.set("Tag", &format!("v{VERSION_SENTINEL}"));
-    prior
+/// The version-related template vars (`Version`, `RawVersion`, `Tag`) set
+/// to the sentinel, for a [`crate::crate_scope::CrateScope::overriding`]
+/// scope. Tag is stamped too so a `name_template` referencing `{{ Tag }}`
+/// also picks up the sentinel; a literal `v<sentinel>` keeps it aligned with
+/// the `v{ version }` tag the download URL targets.
+fn sentinel_version_vars() -> Vec<(&'static str, Option<String>)> {
+    vec![
+        ("Version", Some(VERSION_SENTINEL.to_string())),
+        ("RawVersion", Some(VERSION_SENTINEL.to_string())),
+        ("Tag", Some(format!("v{VERSION_SENTINEL}"))),
+    ]
 }
 
 #[cfg(test)]

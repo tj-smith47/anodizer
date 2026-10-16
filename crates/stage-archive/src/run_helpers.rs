@@ -243,12 +243,17 @@ pub(crate) fn render_archive_templated_files(
         .join(archive_id)
         .join(target)
         .join(format);
-    fs::create_dir_all(&staging).with_context(|| {
-        format!(
-            "archive: create templated_files staging dir '{}'",
-            staging.display()
-        )
-    })?;
+    // A dry run renders every entry, so a broken template still fails, and
+    // writes none: a populated dist blocks the next real run.
+    let write = !ctx.is_dry_run();
+    if write {
+        fs::create_dir_all(&staging).with_context(|| {
+            format!(
+                "archive: create templated_files staging dir '{}'",
+                staging.display()
+            )
+        })?;
+    }
 
     let mut out: Vec<ArchiveEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -261,6 +266,14 @@ pub(crate) fn render_archive_templated_files(
         };
 
         let out_path = staging.join(&render.rendered_dst);
+        if !write {
+            out.push(ArchiveEntry {
+                src: out_path,
+                archive_name: PathBuf::from(&render.rendered_dst),
+                info: None,
+            });
+            continue;
+        }
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("{label}: create parent dir '{}'", parent.display()))?;

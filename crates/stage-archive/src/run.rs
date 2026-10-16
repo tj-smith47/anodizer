@@ -34,8 +34,10 @@ impl Stage for ArchiveStage {
 
         validate_archive_configs(&work, &log)?;
 
-        fs::create_dir_all(&dist)
-            .with_context(|| format!("create dist dir: {}", dist.display()))?;
+        if !dry_run {
+            fs::create_dir_all(&dist)
+                .with_context(|| format!("create dist dir: {}", dist.display()))?;
+        }
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
         let multi_crate = work.len() > 1;

@@ -154,12 +154,15 @@ fn source_repo_coords(ctx: &Context, cfg: &HomebrewCoreConfig) -> Option<(String
         .map(|s| (s.owner().to_string(), s.name().to_string()))
 }
 
-/// Resolve the templated download URL, defaulting to the GitHub source
-/// tarball for the release tag.
-pub(crate) fn resolve_download_url(ctx: &Context, cfg: &HomebrewCoreConfig) -> Result<String> {
+/// Resolve the templated download URL under `vars` (the entry's crate
+/// scope), defaulting to the GitHub source tarball for the release tag.
+pub(crate) fn resolve_download_url(
+    ctx: &Context,
+    vars: &anodizer_core::template::TemplateVars,
+    cfg: &HomebrewCoreConfig,
+) -> Result<String> {
     if let Some(raw) = cfg.download_url.as_deref().filter(|u| !u.is_empty()) {
-        return ctx
-            .render_template(raw)
+        return anodizer_core::template::render(raw, vars)
             .context("homebrew-core: render download_url template");
     }
     let Some((owner, repo)) = source_repo_coords(ctx, cfg) else {
@@ -169,11 +172,12 @@ pub(crate) fn resolve_download_url(ctx: &Context, cfg: &HomebrewCoreConfig) -> R
              checkout with a github.com remote"
         );
     };
-    let tag = ctx
-        .template_vars()
-        .get("Tag")
-        .cloned()
-        .unwrap_or_else(|| format!("v{}", ctx.version()));
+    let tag = vars.get("Tag").cloned().unwrap_or_else(|| {
+        format!(
+            "v{}",
+            vars.get("Version").map(String::as_str).unwrap_or_default()
+        )
+    });
     Ok(format!(
         "https://github.com/{}/{}/archive/refs/tags/{}.tar.gz",
         owner, repo, tag

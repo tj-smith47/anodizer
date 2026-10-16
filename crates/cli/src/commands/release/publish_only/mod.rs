@@ -256,16 +256,12 @@ pub(super) fn run_per_crate(
         // (appended, not replaced, by the overlay) would accumulate
         // every prior workspace's entries.
         guard.reset_overlay_fields();
-        // Rewind the version-derived template vars to the pre-loop
-        // baseline before re-anchoring this crate's version. Without it,
-        // a crate whose preserved manifest records no version (where
-        // `apply_per_crate_version` early-returns) would inherit the
-        // prior crate's re-anchored version and render its tag / release
-        // title / artifact names against the WRONG version.
-        guard.reset_version_vars();
-        // Rewind `ReleaseURL` so a URL the prior crate's release stage set
-        // can't leak into a crate whose own release never derives one.
-        guard.reset_release_url();
+        // Rewind every crate-scoped template var to the pre-loop baseline
+        // before re-anchoring this crate's version and tag, so a crate whose
+        // manifest records no version, whose tag does not resolve or whose
+        // release derives no URL never renders under the prior crate's
+        // values.
+        guard.reset_scope_vars();
         let ctx = guard.ctx_mut();
         // Reset the artifact registry before each crate so artifacts
         // from a prior crate's pipeline don't leak into the next one's

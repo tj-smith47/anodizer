@@ -91,10 +91,13 @@ pub(crate) fn collect_snapcraft_targets(ctx: &Context) -> Vec<SnapcraftTarget> {
                 // revision, cloning this base's channel/version.
                 arch: None,
                 revision: None,
-                // Empty when the Version template var is unpopulated (e.g. a
-                // bare test context) — an empty string is not a probeable
-                // version, so record the honest absence instead.
-                version: Some(ctx.version()).filter(|v| !v.is_empty()),
+                // The crate's own version; empty when unresolved or when the
+                // Version template var is unpopulated (e.g. a bare test
+                // context) — an empty string is not a probeable version, so
+                // record the honest absence instead.
+                version: anodizer_core::crate_scope::crate_artifact_version(ctx, &krate.name)
+                    .ok()
+                    .filter(|v| !v.is_empty()),
                 held_for_review: false,
             });
         }
@@ -288,5 +291,41 @@ mod tests {
         let ctx = TestContextBuilder::new().crates(vec![krate]).build();
         let targets = collect_snapcraft_targets(&ctx);
         assert!(targets.is_empty(), "publish:false should be filtered out");
+    }
+
+    /// Each planned target records its own crate's version: its tag's when
+    /// the crates tag separately, else the run's.
+    #[test]
+    fn each_planned_snap_target_carries_its_crates_own_version_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        let repo = two_family_repo();
+        for mode in SCOPE_MODES {
+            let config = scope_mode_config(mode, |c| {
+                c.snapcrafts = Some(vec![SnapcraftConfig {
+                    name: Some(format!("{}-snap", c.name)),
+                    publish: Some(true),
+                    ..Default::default()
+                }]);
+            });
+            let ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            let versions: Vec<(String, Option<String>)> = collect_snapcraft_targets(&ctx)
+                .into_iter()
+                .map(|t| (t.crate_name, t.version))
+                .collect();
+            let expected: Vec<(String, Option<String>)> = ctx
+                .config
+                .crates
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.clone(),
+                        Some(scope_mode_version(mode, &c.name).to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(versions, expected, "{mode}");
+        }
     }
 }

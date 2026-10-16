@@ -6520,6 +6520,94 @@ mod archive_name_guard {
         );
     }
 
+    /// A dry run renders every archive's templated files, completions and
+    /// man pages and writes none of them into dist, in every config mode; the
+    /// same config run for real packs all three, so the dry run is reaching
+    /// each writer.
+    #[test]
+    fn a_dry_run_stages_no_archive_aux_file_into_dist_in_every_config_mode() {
+        use anodizer_core::config::{CompletionsConfig, ManpagesConfig, TemplateFileConfig};
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let host = anodizer_core::partial::detect_host_target().unwrap();
+        for mode in SCOPE_MODES {
+            for dry_run in [true, false] {
+                let repo = two_family_repo();
+                let inputs = TempDir::new().unwrap();
+                let readme = inputs.path().join("README.tpl");
+                fs::write(&readme, "{{ .CrateName }} {{ .Version }}").unwrap();
+                fs::write(inputs.path().join("app.bash"), "complete").unwrap();
+                fs::write(inputs.path().join("app.1"), ".TH APP 1").unwrap();
+                let glob = |name: &str| inputs.path().join(name).to_string_lossy().into_owned();
+                let mut config = scope_mode_config(mode, |c| {
+                    c.archives = ArchivesConfig::Configs(vec![ArchiveConfig {
+                        name_template: Some(
+                            "{{ .CrateName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}".to_string(),
+                        ),
+                        formats: Some(vec!["tar.gz".to_string()]),
+                        templated_files: Some(vec![TemplateFileConfig {
+                            src: readme.to_string_lossy().into_owned(),
+                            dst: "README.txt".to_string(),
+                            ..Default::default()
+                        }]),
+                        completions: Some(CompletionsConfig {
+                            copy: Some(glob("*.bash")),
+                            ..Default::default()
+                        }),
+                        manpages: Some(ManpagesConfig {
+                            generate: Some("echo man".to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }]);
+                });
+                let dist = repo.path().join("dist");
+                config.dist = dist.clone();
+                let options = ContextOptions {
+                    dry_run,
+                    ..Default::default()
+                };
+                let mut ctx = scope_mode_ctx(repo.path(), config, options);
+                let crates: Vec<String> =
+                    ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+                let names: Vec<&str> = crates.iter().map(String::as_str).collect();
+                register_crate_binaries(&mut ctx, &inputs, &names, &[host.as_str()]);
+
+                ArchiveStage.run(&mut ctx).expect(mode);
+
+                assert_eq!(
+                    ctx.artifacts.by_kind(ArtifactKind::Archive).len(),
+                    crates.len(),
+                    "{mode}"
+                );
+                if dry_run {
+                    assert!(
+                        !dist.exists(),
+                        "{mode}: a dry run wrote into {}",
+                        dist.display()
+                    );
+                } else {
+                    for archive in ctx.artifacts.by_kind(ArtifactKind::Archive) {
+                        let file = File::open(&archive.path).unwrap();
+                        let entries = super::read_tar_entries(tar::Archive::new(
+                            flate2::read::GzDecoder::new(file),
+                        ));
+                        for packed in ["README.txt", "app.bash", ".1"] {
+                            assert!(
+                                entries.keys().any(|k| k.ends_with(packed)),
+                                "{mode}: {packed} not packed in {}: {:?}",
+                                archive.path.display(),
+                                entries.keys()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn binary_format_cross_crate_collision_bails() {
         // The guard is run-scoped for binary outputs too: two crates sharing a

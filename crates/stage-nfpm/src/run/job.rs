@@ -48,9 +48,12 @@ pub(crate) fn fill_deb_arch_variant(
 }
 
 /// Resolve the package name following this precedence: explicit
-/// `package_name`; the crate's name when more than one crate declares
-/// `nfpms:`, so two crates' packages never share a name; the project-level
-/// `project_name`; the crate name as last-resort fallback.
+/// `package_name`; the crate's name when the crates tag separately
+/// ([`crates_tagged_separately`](anodizer_core::crate_scope::crates_tagged_separately))
+/// and more than one crate declares `nfpms:`, so two separately versioned
+/// crates' packages never share a name; the project-level `project_name`;
+/// the crate name as last-resort fallback. A single crate and a lockstep
+/// workspace keep the project name.
 pub(crate) fn resolve_pkg_name(
     nfpm_cfg: &anodizer_core::config::NfpmConfig,
     ctx: &Context,
@@ -65,7 +68,9 @@ pub(crate) fn resolve_pkg_name(
         .into_iter()
         .filter(|c| c.nfpms.as_ref().is_some_and(|v| !v.is_empty()))
         .count();
-    if packaging_crates <= 1 && !ctx.config.project_name.is_empty() {
+    let per_crate =
+        anodizer_core::crate_scope::crates_tagged_separately(ctx) && packaging_crates > 1;
+    if !per_crate && !ctx.config.project_name.is_empty() {
         ctx.config.project_name.clone()
     } else {
         crate_name.to_string()

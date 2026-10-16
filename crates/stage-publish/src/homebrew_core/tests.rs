@@ -670,7 +670,7 @@ fn resolve_upstream_defaults_to_homebrew_core() {
 fn resolve_download_url_defaults_to_github_source_tarball() {
     let ctx = ctx_with(vec![crate_with_github("core", "acme", "widget")]);
     assert_eq!(
-        resolve_download_url(&ctx, &HomebrewCoreConfig::default()).unwrap(),
+        resolve_download_url(&ctx, ctx.template_vars(), &HomebrewCoreConfig::default()).unwrap(),
         "https://github.com/acme/widget/archive/refs/tags/v1.2.3.tar.gz"
     );
     // Explicit templated override wins.
@@ -679,7 +679,7 @@ fn resolve_download_url_defaults_to_github_source_tarball() {
         ..Default::default()
     };
     assert_eq!(
-        resolve_download_url(&ctx, &cfg).unwrap(),
+        resolve_download_url(&ctx, ctx.template_vars(), &cfg).unwrap(),
         "https://cdn.example.com/1.2.3.tar.gz"
     );
 }
@@ -2358,7 +2358,7 @@ fn config_mode_per_crate_ids_scopes_name_and_download_url() {
     };
     assert_eq!(resolve_formula_name(&ctx, &cfg).unwrap(), "cli");
     assert_eq!(
-        resolve_download_url(&ctx, &cfg).unwrap(),
+        resolve_download_url(&ctx, ctx.template_vars(), &cfg).unwrap(),
         "https://github.com/acme/cli-repo/archive/refs/tags/v1.2.3.tar.gz"
     );
 }
@@ -2870,5 +2870,62 @@ fn a_homebrew_core_entry_renders_under_its_crates_version_in_every_config_mode()
             root_version,
             "{mode}"
         );
+    }
+}
+
+/// Preflight compares the formula with the download URL of the crate the
+/// entry bumps, rendered under that crate's own tag.
+#[test]
+fn preflight_compares_the_formula_with_its_crates_own_release_in_every_config_mode() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let tag = if mode == "per-crate" {
+            "app-v2.0.0"
+        } else {
+            "v1.0.0"
+        };
+        let formula = archive_formula()
+            .replace(OLD_URL, &format!("https://example.com/{tag}.tar.gz"))
+            .replace("version \"1.0.0\"", "version \"0.0.1\"");
+        let routes = vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core",
+                response: repo_resp("master", false),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core/contents/Formula/m/my-tool.rb?ref=master",
+                response: contents_resp(&formula),
+                times: None,
+            },
+        ];
+        let (addr, _log) = spawn_scripted_responder(routes);
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.homebrew_cores = Some(vec![HomebrewCoreConfig {
+            name: Some("my-tool".into()),
+            ids: Some(vec!["app".into()]),
+            download_url: Some("https://example.com/{{ .Tag }}.tar.gz".into()),
+            sha256: Some(new_sha()),
+            ..Default::default()
+        }]);
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
+                .with("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_test"),
+        );
+        match HomebrewCorePublisher::new()
+            .preflight(&ctx)
+            .expect("preflight")
+        {
+            PreflightCheck::Warning(m) => assert!(m.contains("already at"), "{mode}: {m}"),
+            other => panic!("{mode}: expected the already-current Warning, got {other:?}"),
+        }
     }
 }

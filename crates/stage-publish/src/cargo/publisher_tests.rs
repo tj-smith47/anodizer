@@ -307,6 +307,7 @@ fn first_published_crate_prefers_project_name_match() {
 
     let with_cargo = |name: &str| CrateConfig {
         name: name.to_string(),
+        tag_template: Some("v{{ .Version }}".to_string()),
         publish: Some(PublishConfig {
             cargo: Some(CargoPublishConfig::default()),
             ..Default::default()
@@ -319,6 +320,7 @@ fn first_published_crate_prefers_project_name_match() {
     let ctx = TestContextBuilder::new()
         .project_name("anodizer")
         .crates(vec![with_cargo("anodizer-util"), with_cargo("anodizer")])
+        .populate_git_vars(true)
         .build();
 
     let r = first_published_crate(&ctx).expect("eligible crate");
@@ -331,6 +333,7 @@ fn first_published_crate_falls_back_to_first_when_no_project_match() {
 
     let with_cargo = |name: &str| CrateConfig {
         name: name.to_string(),
+        tag_template: Some("v{{ .Version }}".to_string()),
         publish: Some(PublishConfig {
             cargo: Some(CargoPublishConfig::default()),
             ..Default::default()
@@ -342,6 +345,7 @@ fn first_published_crate_falls_back_to_first_when_no_project_match() {
     let ctx = TestContextBuilder::new()
         .project_name("ghost")
         .crates(vec![with_cargo("anodizer-util"), with_cargo("anodizer")])
+        .populate_git_vars(true)
         .build();
 
     let r = first_published_crate(&ctx).expect("eligible crate");
@@ -370,4 +374,31 @@ fn cargo_publisher_emits_visible_work_when_configured() {
         .build();
     let p = CargoPublisher::new();
     assert_publisher_visible_work_contract(&p, &mut ctx);
+}
+
+/// The evidence's primary crate carries that crate's own version: its tag's
+/// version when the crates tag separately, else the run's.
+#[test]
+fn the_primary_published_crate_carries_its_own_version_in_every_config_mode() {
+    use anodizer_core::config::{CargoPublishConfig, PublishConfig};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        let config = scope_mode_config(mode, |c| {
+            c.publish = Some(PublishConfig {
+                cargo: Some(CargoPublishConfig::default()),
+                ..Default::default()
+            });
+        });
+        let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+        ctx.config.project_name = "app".to_string();
+        let r = first_published_crate(&ctx).expect(mode);
+        assert_eq!(
+            (r.name.as_str(), r.version.as_str()),
+            ("app", scope_mode_version(mode, "app")),
+            "{mode}"
+        );
+    }
 }
