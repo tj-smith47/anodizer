@@ -71,7 +71,8 @@ pub use remote::{
     remote_host, remote_identity, remote_names_in,
 };
 pub use semver::{
-    SemVer, cmp_tag_versions, parse_semver, parse_semver_tag, split_tag_family, version_from_tag,
+    SemVer, cmp_tag_versions, normalized_version, parse_semver, parse_semver_tag, split_tag_family,
+    version_from_tag,
 };
 pub use slug::{
     RepoSlug, resolve_github_slug, resolve_github_slug_in, resolve_repo_slug, resolve_repo_slug_in,

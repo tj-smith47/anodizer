@@ -2826,3 +2826,56 @@ fn changelog_unknown_crate_hard_errors_on_every_format() {
         );
     }
 }
+
+/// The one-unit JSON the changelog page quotes for `changelog v0.29.0` is
+/// what the command prints for a repository released as one unit with no
+/// change between its two tags, and the foreign-tag refusal it quotes inline
+/// is the one the command prints.
+#[test]
+fn the_unit_json_quoted_in_the_changelog_docs_is_what_the_command_prints() {
+    use anodizer_core::test_helpers::docs_pages::{fenced_blocks, read_docs_page};
+    let page = read_docs_page("more/changelog.md");
+    let quoted: Vec<_> = fenced_blocks(&page)
+        .into_iter()
+        .filter(|b| {
+            b.body
+                .starts_with("$ anodizer changelog v0.29.0 --format json\n")
+        })
+        .collect();
+    assert_eq!(quoted.len(), 1, "the page quotes the run once");
+    let expected: Vec<&str> = quoted[0].body.lines().skip(1).collect();
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"anodizer\"\nversion = \"0.29.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        root.join(".anodizer.yaml"),
+        "project_name: anodizer\nchangelog: {}\n",
+    )
+    .unwrap();
+    git_init(root);
+    git_add_commit(root, "initial");
+    run_git(root, &["tag", "v0.28.1"]);
+    run_git(root, &["tag", "v0.29.0"]);
+
+    let r = changelog(root, &["v0.29.0", "--format", "json"]);
+    assert!(r.success, "{}\n{}", r.stdout, r.stderr);
+    let printed: Vec<&str> = r.stdout.lines().collect();
+    assert_eq!(printed, expected, "stderr: {}", r.stderr);
+
+    run_git(root, &["tag", "foo-v1.0.0"]);
+    let r = changelog(root, &["foo-v1.0.0", "--format", "json"]);
+    assert!(!r.success, "{}", r.stdout);
+    let refusal = "no crate in the config matches tag 'foo-v1.0.0'";
+    assert!(r.stderr.contains(refusal), "{}", r.stderr);
+    assert!(
+        page.contains(&format!("`{refusal}`")),
+        "the page quotes the refusal"
+    );
+}

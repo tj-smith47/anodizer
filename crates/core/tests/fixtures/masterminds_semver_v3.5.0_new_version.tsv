@@ -1,0 +1,49 @@
+# Vendored from github.com/Masterminds/semver v3.5.0, version_test.go,
+# TestNewVersion "With loose NewVersion" (the parser GoReleaser runs:
+# NewVersion with CoerceNewVersion = true), and TestNewVersionTooLong.
+# One case per line: <version>\t<error|ok>. \n in a version is a newline.
+1.2.3	ok
+1.2.3-alpha.01	error
+1.2.3+test.01	ok
+1.2.3-alpha.-1	ok
+v1.2.3	ok
+1.0	ok
+v1.0	ok
+1	ok
+v1	ok
+1.2.beta	error
+v1.2.beta	error
+foo	error
+1.2-5	ok
+v1.2-5	ok
+1.2-beta.5	ok
+v1.2-beta.5	ok
+\n1.2	error
+\nv1.2	error
+1.2.0-x.Y.0+metadata	ok
+v1.2.0-x.Y.0+metadata	ok
+1.2.0-x.Y.0+metadata-width-hypen	ok
+v1.2.0-x.Y.0+metadata-width-hypen	ok
+1.2.3-rc1-with-hypen	ok
+v1.2.3-rc1-with-hypen	ok
+1.2.3-0abc123	ok
+1.2.3-beta.01	error
+1.2.3.4	error
+v1.2.3.4	error
+1.2.2147483648	ok
+1.2147483648.3	ok
+2147483648.3.0	ok
+12.3.4.1234	error
+12.23.4.1234	error
+12.3.34.1234	error
+20221209-update-renovatejson-v4	ok
+1.1.2+.123	error
+1.0.0-alpha_beta	error
+1.0.0-alpha..	error
+1.0.0-alpha..1	error
+9.8.7+meta+meta	error
+1.2.31----RC-SNAPSHOT.12.09.1--.12+788	error
+01.1.1	ok
+1.01.1	ok
+1.1.01	ok
+1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	error

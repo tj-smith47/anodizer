@@ -386,6 +386,11 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
     // (which has its own 409/422 conflict-as-success guard for the racing
     // case).
     let fury_pkg = fury_package_name(art_name, version);
+    // The artifact file is named with the release version as tagged; the
+    // package inside carries the version nfpm wrote, without a leading zero
+    // (`2024.1.15` for `v2024.01.15`), which is the version Fury lists.
+    let version = anodizer_core::git::normalized_version(version);
+    let version = version.as_str();
     if version_already_published(
         client, account, &fury_pkg, version, push_token, policy, deadline, log, env,
     )? {

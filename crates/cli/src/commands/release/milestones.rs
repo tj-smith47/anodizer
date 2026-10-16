@@ -124,8 +124,15 @@ pub(super) fn preflight_milestones(
     ctx: &mut Context,
     log: &StageLogger,
 ) -> Result<()> {
+    // A run that skips publish closes nothing, but the names still resolve
+    // here so a broken block fails before the build, not in the run that
+    // publishes.
+    let closes = !ctx.should_skip("publish");
     for milestone_cfg in milestones {
         for target in resolve_milestone_for_close(milestone_cfg, ctx, log)? {
+            if !closes {
+                continue;
+            }
             log.status(&format!(
                 "will close milestone '{}' on {}/{}",
                 target.name, target.owner, target.repo_name

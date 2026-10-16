@@ -487,9 +487,13 @@ pub(crate) fn render_krew_manifest_for_crate(
     })?;
     let plugin_name = plugin_name_rendered.as_str();
 
+    // The download URLs above name the release as tagged; `spec.version` is
+    // what krew-index validates, a SemVer with no leading zero, so a tag
+    // `v2024.01.15` is listed as `v2024.1.15`.
+    let manifest_version = anodizer_core::git::normalized_version(&version);
     let manifest = generate_manifest(&KrewManifestParams {
         name: plugin_name,
-        version: &version,
+        version: &manifest_version,
         homepage: &homepage,
         short_description: &short_description,
         description: &description,

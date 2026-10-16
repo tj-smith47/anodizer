@@ -64,6 +64,7 @@ pub(crate) use super::auth::*;
 pub use super::staging::{
     StagedTarball, assemble_optional_deps_tarball, assemble_postinstall_tarball,
 };
+pub(crate) use super::stderr::*;
 
 /// Outcome of [`publish_to_npm`] for one published package: the coordinates
 /// recorded in evidence so a later `anodizer tag rollback` can attempt
@@ -131,38 +132,6 @@ fn preflight_multi_format_unambiguous(
         }
     }
     Ok(())
-}
-
-/// Classify an `npm publish` stderr blob as transient (worth retrying) vs.
-/// terminal: HTTP 5xx, ECONNRESET / ETIMEDOUT / EAI_AGAIN socket failures,
-/// and `IDENTITY_TOKEN_READ_ERROR`, which is the npm CLI failing to fetch
-/// its OIDC identity token from the GitHub Actions token endpoint. That
-/// fetch is repeated per `npm publish`, and one of seven platform packages
-/// in the v0.28.0 release lost it after the six before it had succeeded
-/// through the same endpoint; the next attempt fetches a fresh token.
-pub(crate) fn is_transient_npm_publish_stderr(stderr: &str) -> bool {
-    let s = stderr.to_ascii_uppercase();
-    s.contains("5XX")
-        || s.contains("503")
-        || s.contains("502")
-        || s.contains("504")
-        || s.contains("ECONNRESET")
-        || s.contains("ETIMEDOUT")
-        || s.contains("EAI_AGAIN")
-        || s.contains("IDENTITY_TOKEN_READ_ERROR")
-}
-
-/// npm answers a second `npm publish` of a version it has ACCEPTED but not yet
-/// made visible with `E409 … Cannot publish over previously staged version`.
-/// A new version sits in that staged state while npm scans it, for minutes
-/// and sometimes hours (`@tj-smith47/anodizer-linux-arm64-glibc@0.29.0`),
-/// and `npm view` answers 404 the whole time, so the idempotency probe
-/// cannot see it. The conflict is the registry saying the publish already
-/// happened: re-asking cannot change it, and a token retry under the `auto`
-/// fallback would only print the same answer under a louder warning.
-pub(crate) fn is_staged_version_conflict(stderr: &str) -> bool {
-    let s = stderr.to_ascii_lowercase();
-    s.contains("409") && s.contains("previously staged version")
 }
 
 /// What one `npm publish` ended as.
@@ -265,7 +234,10 @@ fn publish_optional_deps(
     log: &StageLogger,
     targets: &mut Vec<NpmTarget>,
 ) -> Result<()> {
-    let version = ctx.version();
+    // npm stores a version cleaned of leading zeros (`2024.1.15` for the tag
+    // `v2024.01.15`), so the package.json, the already-published check and
+    // the recorded target all carry that form.
+    let version = anodizer_core::git::normalized_version(&ctx.version());
     let registry = resolve_registry(ctx, cfg)?;
     let dist_tag = resolve_tag(ctx, cfg)?;
     let access = resolve_access(cfg);
@@ -492,7 +464,10 @@ fn publish_postinstall(
     gate_optional_deps_only_fields(ctx, cfg)?;
     preflight_multi_format_unambiguous(ctx, cfg, crate_name)?;
 
-    let version = ctx.version();
+    let release_version = ctx.version();
+    // The registry's form (`2024.1.15` for `v2024.01.15`); the download URL
+    // names the release as tagged.
+    let version = anodizer_core::git::normalized_version(&release_version);
     let pkg_name = resolve_name(cfg, crate_name).to_string();
     let registry = resolve_registry(ctx, cfg)?;
     let dist_tag = resolve_tag(ctx, cfg)?;
@@ -500,7 +475,7 @@ fn publish_postinstall(
 
     // The download URL renders against binary_version (else the release
     // version); package.json keeps the npm package version.
-    let download_version = super::manifest::resolve_binary_version(ctx, cfg, &version)?;
+    let download_version = super::manifest::resolve_binary_version(ctx, cfg, &release_version)?;
     let binaries =
         super::manifest::collect_platform_binaries(ctx, cfg, &pkg_name, &download_version, log)?;
     if binaries.is_empty() {

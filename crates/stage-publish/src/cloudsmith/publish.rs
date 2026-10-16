@@ -92,10 +92,13 @@ pub(crate) fn publish_to_cloudsmith_into(
         // issues one upload per slug). A
         // template-rendering failure on any slug is a config error and
         // hard-bails so a typo doesn't silently route an upload to the
-        // wrong distribution.
-        let distributions: HashMap<String, Vec<String>> = match entry.distributions {
+        // wrong distribution. Ordered by format so the dry-run line and the
+        // first slug error read the same on every run.
+        let distributions: std::collections::BTreeMap<String, Vec<String>> = match entry
+            .distributions
+        {
             Some(ref d) => {
-                let mut out: HashMap<String, Vec<String>> = HashMap::new();
+                let mut out = std::collections::BTreeMap::new();
                 for (k, v) in d {
                     let raw_entries = v.to_str_vec();
                     let mut rendered_entries: Vec<String> = Vec::with_capacity(raw_entries.len());
@@ -112,7 +115,7 @@ pub(crate) fn publish_to_cloudsmith_into(
                 }
                 out
             }
-            None => HashMap::new(),
+            None => std::collections::BTreeMap::new(),
         };
 
         // Resolve component (optional, used for deb).
@@ -640,7 +643,9 @@ pub(crate) fn publish_to_cloudsmith_into(
                     "skipped cloudsmith keep_versions prune — current version is unknown (avoids deleting the just-uploaded release)",
                 );
             } else {
-                let current_version = ctx.version();
+                // Cloudsmith lists the version the package carries, which
+                // nfpm writes without a leading zero.
+                let current_version = anodizer_core::git::normalized_version(&ctx.version());
                 for pkg_name in &prune_package_names {
                     prune_cloudsmith_versions(
                         &client,

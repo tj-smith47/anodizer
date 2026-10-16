@@ -211,6 +211,27 @@ spec:
 
 The manifest is written to `plugins/<name>.yaml` in the krew-index repository.
 
+### A tag with a leading zero
+
+krew-index refuses a `spec.version` that is not a valid semantic version, and
+semantic versions carry no leading zeros. For a tag such as `v2024.01.15`,
+anodizer writes `spec.version: v2024.1.15`, the version with each leading
+zero dropped, and uses the same form in the branch name
+(`kubectl-mytool-v2024.1.15`) and the krew-release-bot submission. Each
+`uri` keeps the tag as written, since that is where the release assets are:
+
+```yaml
+# not an anodizer config
+spec:
+  version: v2024.1.15
+  platforms:
+  - uri: https://github.com/myorg/mytool/releases/download/v2024.01.15/mytool-2024.01.15-linux-amd64.tar.gz
+```
+
+GoReleaser writes `v` and the version as tagged (`v2024.01.15`) into
+`spec.version`, which krew-index rejects. For every tag that is already a
+valid semantic version, the two write the same manifest.
+
 ## Existing PR behavior
 
 When `gh pr create` reports that a PR for the same head branch already exists,

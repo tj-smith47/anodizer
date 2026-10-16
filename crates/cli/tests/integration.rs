@@ -5305,7 +5305,7 @@ crates:
             "--strict",
             "release",
             "--snapshot",
-            "--skip=release,publish,docker,sign,announce,nfpm",
+            "--skip=release,docker,sign,announce,nfpm",
             "--timeout",
             "5m",
         ])
@@ -5320,11 +5320,12 @@ crates:
         stderr
     );
 
-    // milestone pre-flight emits the resolved target on stderr.
+    // A run that skips publish still resolves the milestone at pre-flight
+    // (a broken block would fail here under --strict) and closes nothing.
     assert!(
-        stderr.contains("will close milestone")
-            && stderr.contains("cross-axis-owner/cross-axis-repo"),
-        "stderr should log the milestone pre-flight target, got:\n{}",
+        !stderr.contains("will close milestone")
+            && stderr.contains("milestone close skipped — publish skipped"),
+        "stderr should report the milestone close as skipped, got:\n{}",
         stderr
     );
 
@@ -6924,7 +6925,7 @@ fn dry_run_tagged_as_written(
         .args([
             "release",
             "--dry-run",
-            "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
+            "--skip=build,archive,checksum,sign,sbom,announce,verify-release",
             // The seeded download URLs are reported at `-v`.
             "--verbose",
         ])

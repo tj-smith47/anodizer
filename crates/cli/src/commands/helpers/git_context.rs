@@ -93,7 +93,9 @@ fn newest_tag_across_crates(
         ) {
             Ok(found) => found,
             Err(e) => {
-                log.warn(&format!("error finding tags matching template: {e:#}"));
+                log.warn(&format!(
+                    "error finding tags matching template '{template}': {e:#}"
+                ));
                 continue;
             }
         };
@@ -160,8 +162,9 @@ pub fn record_head_family_tags(ctx: &mut Context, config: &Config, log: &StageLo
     }
     let monorepo_prefix = config.monorepo_tag_prefix();
     let mut found = std::collections::BTreeMap::new();
+    let mut seen = std::collections::HashSet::new();
     for family in families {
-        if found.contains_key(&family) {
+        if !seen.insert(family.clone()) {
             continue;
         }
         match family_tag_at_head(ctx, config, &family, monorepo_prefix) {
@@ -169,7 +172,9 @@ pub fn record_head_family_tags(ctx: &mut Context, config: &Config, log: &StageLo
                 found.insert(family, tag);
             }
             Ok(None) => {}
-            Err(e) => log.warn(&format!("error finding tags matching template: {e:#}")),
+            Err(e) => log.warn(&format!(
+                "error finding tags matching template '{family}': {e:#}"
+            )),
         }
     }
     ctx.head_family_tags = found;
@@ -288,7 +293,9 @@ pub fn resolve_git_context(
             match at_head {
                 Ok(found) => found,
                 Err(e) => {
-                    log.warn(&format!("error finding tags matching template: {e:#}"));
+                    log.warn(&format!(
+                        "error finding tags matching template '{crate_tag_template}': {e:#}"
+                    ));
                     None
                 }
             }

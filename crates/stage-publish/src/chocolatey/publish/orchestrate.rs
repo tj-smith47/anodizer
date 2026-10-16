@@ -129,7 +129,10 @@ pub fn publish_to_chocolatey(
         return Ok(false);
     }
 
-    let version = ctx.version();
+    // The download URLs name the release as tagged; the nupkg, its file name
+    // and the feed lookups carry the feed's normalized version.
+    let release_version = ctx.version();
+    let version = anodizer_core::git::normalized_version(&release_version);
     let pkg_name = choco_cfg.name.as_deref().unwrap_or(crate_name);
 
     // The skip gate above already ran (`check_skip_publish`), so render the
@@ -151,7 +154,7 @@ pub fn publish_to_chocolatey(
         ctx,
         choco_cfg,
         pkg_name,
-        &version,
+        &release_version,
         artifact_32,
         artifact_64,
         crate_name,
@@ -337,7 +340,9 @@ fn render_nuspec_inner(
     repo_name: &str,
     log: &StageLogger,
 ) -> Result<String> {
-    let version = ctx.version();
+    // NuGet stores a version with no leading zero (`2024.1.15` for the tag
+    // `v2024.01.15`), so the nuspec carries that form and matches the feed.
+    let version = anodizer_core::git::normalized_version(&ctx.version());
     let metadata = resolve_metadata(ctx, choco_cfg, crate_name, repo_owner, repo_name, log)?;
     let text_fields = render_text_fields(ctx, choco_cfg, crate_name, log)?;
     let nuspec = build_nuspec(choco_cfg, crate_name, &version, &metadata, &text_fields)?;

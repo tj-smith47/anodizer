@@ -129,7 +129,9 @@ pub(super) fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
 /// without them (`2024.01.15` is `2024.1.15`), then an optional prerelease
 /// and build metadata. A numeric prerelease identifier with a leading zero
 /// (`1.3.0-rc.01`), an empty identifier (`1.2.3-`) or any other text that
-/// is not a version is refused. The numeric parts order the version; its
+/// is not a version is refused, as is a text longer than 256 bytes
+/// (Masterminds' `MaxVersionLen`, counted on the text as given, its `v`
+/// included). The numeric parts order the version; its
 /// [`text`](SemVer::text) keeps the version as written, which is the
 /// `Version` a release of the tag carries. This is the one version parser in
 /// the workspace; every tag reader hands it the version text.
@@ -141,6 +143,10 @@ pub fn parse_semver(tag: &str) -> Result<SemVer> {
             r"^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$",
         )
     });
+    const MAX_VERSION_LEN: usize = 256;
+    if tag.len() > MAX_VERSION_LEN {
+        anyhow::bail!("not a valid semver tag: longer than {MAX_VERSION_LEN} bytes");
+    }
     let invalid = || anyhow::anyhow!("not a valid semver tag: {}", tag);
     let text = tag.strip_prefix('v').unwrap_or(tag);
     let caps = VERSION_RE.captures(text).ok_or_else(invalid)?;
@@ -164,6 +170,18 @@ pub fn parse_semver(tag: &str) -> Result<SemVer> {
         build_metadata: caps.get(5).map(|m| m.as_str().to_string()),
         text: Some(text.to_string()),
     })
+}
+
+/// The version as a registry stores it: `version` read by [`parse_semver`]
+/// and written with every numeric part and no leading zero
+/// (`2024.01.15` → `2024.1.15`, `1.2` → `1.2.0`). crates.io, npm, PyPI and
+/// NuGet each store and answer for this form, so a version sent to one of
+/// them, or compared with what one holds, is this. A text that is not a
+/// version is returned as it is.
+pub fn normalized_version(version: &str) -> String {
+    parse_semver(version)
+        .map(|sv| sv.normalized_version_string())
+        .unwrap_or_else(|_| version.to_string())
 }
 
 /// The order of two tags of one family by the versions they carry: SemVer

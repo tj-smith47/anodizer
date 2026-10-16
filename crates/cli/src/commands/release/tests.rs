@@ -2862,3 +2862,158 @@ fn change_detection_starts_a_suffixed_family_at_its_release_not_its_rc_in_every_
         assert!(changed.is_empty(), "{mode}: {changed:?}");
     }
 }
+
+/// `--prepare` skips the publish stage, so after the stages the run neither
+/// runs a custom publisher nor closes a milestone (both write to an external
+/// system), and its preflight does not announce a close. The same config
+/// without the skip reaches both, which holds that the gate (not an empty
+/// config) is what keeps them quiet.
+#[test]
+fn prepare_runs_no_custom_publisher_and_closes_no_milestone_in_every_config_mode() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::config::{
+        GitLabUrlsConfig, MilestoneConfig, PublisherConfig, ReleaseConfig, ScmRepoConfig,
+    };
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, two_family_repo,
+    };
+
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        for prepare in [true, false] {
+            for with_publisher in [true, false] {
+                let (addr, requests) = spawn_scripted_responder(Vec::new());
+                let dist = tempfile::tempdir().expect("tempdir");
+                let mut config = scope_mode_config(mode, |c| {
+                    c.release = Some(ReleaseConfig {
+                        gitlab: Some(ScmRepoConfig {
+                            owner: "org".into(),
+                            name: "repo".into(),
+                            token: None,
+                        }),
+                        ..Default::default()
+                    });
+                });
+                config.dist = dist.path().to_path_buf();
+                config.gitlab_urls = Some(GitLabUrlsConfig {
+                    api: Some(format!("http://{addr}")),
+                    ..Default::default()
+                });
+                config.milestones = Some(vec![MilestoneConfig {
+                    close: Some(true),
+                    name_template: Some("{{ Tag }}".into()),
+                    ..Default::default()
+                }]);
+                if with_publisher {
+                    config.publishers = Some(vec![PublisherConfig {
+                        name: Some("mirror".into()),
+                        cmd: "anodizer-test-no-such-program".into(),
+                        ..Default::default()
+                    }]);
+                }
+                let mut options = ContextOptions {
+                    token: Some("glpat-test".into()),
+                    project_root: Some(repo.path().to_path_buf()),
+                    ..Default::default()
+                };
+                if prepare {
+                    context_setup::apply_prepare_mode_to_skip(&mut options.skip_stages);
+                }
+                let mut ctx = Context::new(config.clone(), options);
+                ctx.token_type = anodizer_core::scm::ScmTokenType::GitLab;
+                ctx.template_vars_mut().set("Tag", "v1.0.0");
+                let archive = dist.path().join("app.tar.gz");
+                std::fs::write(&archive, b"x").expect("write archive");
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Archive,
+                    name: "app.tar.gz".into(),
+                    path: archive,
+                    target: Some("x86_64-unknown-linux-gnu".into()),
+                    crate_name: "app".into(),
+                    metadata: Default::default(),
+                    size: None,
+                });
+                let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+                    "test",
+                    anodizer_core::log::Verbosity::Quiet,
+                );
+                let milestones = config.milestones.clone().expect("milestones");
+                milestones::preflight_milestones(&milestones, &mut ctx, &log)
+                    .unwrap_or_else(|e| panic!("mode {mode}: milestone preflight: {e:#}"));
+                let result =
+                    run_post_pipeline(&mut ctx, &config, false, RootAfterHooks::Defer, &log);
+                let messages: Vec<String> =
+                    capture.all_messages().into_iter().map(|(_, m)| m).collect();
+                let sent = requests.lock().expect("request log").len();
+                let case = format!("mode {mode}, prepare {prepare}, publisher {with_publisher}");
+                assert_eq!(
+                    messages
+                        .iter()
+                        .any(|m| m == "will close milestone 'v1.0.0' on org/repo"),
+                    !prepare,
+                    "{case}: the preflight names a close only when the run closes: {messages:?}"
+                );
+                if prepare {
+                    result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                    assert_eq!(sent, 0, "{case}: no request may reach the forge");
+                    let quoted = milestone_close_lines_quoted_in_the_docs();
+                    assert_eq!(quoted.len(), 1, "milestones.md quotes one line: {quoted:?}");
+                    assert!(
+                        messages.contains(&quoted[0]),
+                        "{case}: {quoted:?} in {messages:?}"
+                    );
+                    assert!(
+                        messages
+                            .iter()
+                            .any(|m| m == "milestone close skipped — publish skipped"),
+                        "{case}: {messages:?}"
+                    );
+                    assert_eq!(
+                        messages
+                            .iter()
+                            .any(|m| m == "custom publishers skipped — publish skipped"),
+                        with_publisher,
+                        "{case}: {messages:?}"
+                    );
+                } else if with_publisher {
+                    let err = result.expect_err("the missing publisher program must fail");
+                    assert!(format!("{err:#}").contains("mirror"), "{case}: {err:#}");
+                } else {
+                    result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                    assert!(sent > 0, "{case}: the milestone close must reach the forge");
+                }
+            }
+        }
+    }
+}
+
+/// The lines of the ```text blocks under milestones.md's "When the close
+/// runs", the page's only fenced output.
+fn milestone_close_lines_quoted_in_the_docs() -> Vec<String> {
+    use anodizer_core::test_helpers::docs_pages::{fenced_blocks, read_docs_page};
+    let page = read_docs_page("publish/milestones.md");
+    let section: Vec<&str> = page
+        .lines()
+        .skip_while(|line| *line != "## When the close runs")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .collect();
+    let text_blocks: Vec<String> = fenced_blocks(&page)
+        .into_iter()
+        .filter(|block| block.info == "text")
+        .map(|block| block.body.clone())
+        .collect();
+    let in_section: Vec<String> = fenced_blocks(&section.join("\n"))
+        .into_iter()
+        .filter(|block| block.info == "text")
+        .flat_map(|block| block.body.lines().map(str::to_string).collect::<Vec<_>>())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(
+        text_blocks.len(),
+        1,
+        "milestones.md holds one ```text block, under \"When the close runs\""
+    );
+    in_section
+}

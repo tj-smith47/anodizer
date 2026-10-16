@@ -30,6 +30,14 @@ milestones:
     fail_on_error: false               # optional; make milestone errors fatal
 ```
 
+## When the close runs
+
+The close runs after the release's stages, once per real release. A nightly run, `release --prepare` and any run that skips the `publish` stage (`--skip=publish`) close nothing, and print why:
+
+```text
+milestone close skipped — publish skipped
+```
+
 ## Authentication
 
 Re-uses the release publisher's credentials. The same token used to create the GitHub/GitLab/Gitea release closes the milestone — no separate config field is needed.

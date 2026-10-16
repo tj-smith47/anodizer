@@ -115,7 +115,7 @@ the family's newest tag and the commit HEAD is on:
 
 ```text
 $ anodizer release --crate demo
-       Error tag v0.1.0 does not point at HEAD (841dd40). Check out the tag or use --snapshot to skip this check.
+       Error tag v0.1.0 does not point at HEAD (7bb84ae). Check out the tag or use --snapshot to skip this check.
 ```
 
 Tag the commit (`anodizer tag`), check out the tag, or run `--snapshot`. A

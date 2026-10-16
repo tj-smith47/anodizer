@@ -300,8 +300,9 @@ fn derive_overrides(
     // cargo-binstall's `{ version }` token below. Shared with the `curl | sh`
     // installer's case table via [`crate_archive_asset_names`], so a binstall
     // `pkg_url` and an installer URL for the same target can never disagree.
+    let version_vars = binstall_version_vars(ctx);
     let assets = {
-        let mut scope = crate::crate_scope::CrateScope::overriding(ctx, sentinel_version_vars());
+        let mut scope = crate::crate_scope::CrateScope::overriding(ctx, version_vars.clone());
         crate_archive_asset_names(crate_cfg, default_targets, &mut scope)
     };
     let Some(assets) = assets? else {
@@ -311,7 +312,7 @@ fn derive_overrides(
     // The tag the release uploads under, with the version expressed as the
     // cargo-binstall `{ version }` token. Rendered once (target-independent) by
     // stamping the sentinel as the version, then swapping it for `{ version }`.
-    let tag_with_token = render_tag_with_version_token(crate_cfg, ctx)?;
+    let tag_with_token = render_tag_with_version_token(crate_cfg, ctx, version_vars)?;
 
     let mut map: BTreeMap<String, BinstallOverride> = BTreeMap::new();
     for (target, asset) in &assets {
@@ -543,10 +544,14 @@ fn derive_target_list(
 /// Render the crate's tag template with the version expressed as
 /// cargo-binstall's `{ version }` token. Stamps the [`VERSION_SENTINEL`] as the
 /// version, renders, then swaps the sentinel for `{ version }`.
-fn render_tag_with_version_token(crate_cfg: &CrateConfig, ctx: &mut Context) -> Result<String> {
+fn render_tag_with_version_token(
+    crate_cfg: &CrateConfig,
+    ctx: &mut Context,
+    version_vars: Vec<(&'static str, Option<String>)>,
+) -> Result<String> {
     let tag_template = crate::release_tag::release_tag_template(crate_cfg);
 
-    let rendered = crate::crate_scope::CrateScope::overriding(ctx, sentinel_version_vars())
+    let rendered = crate::crate_scope::CrateScope::overriding(ctx, version_vars)
         .render_template(&tag_template);
     let rendered = rendered
         .with_context(|| format!("failed to render binstall tag template: {tag_template}"))?;
@@ -561,6 +566,26 @@ fn render_tag_with_version_token(crate_cfg: &CrateConfig, ctx: &mut Context) -> 
         );
     }
     Ok(rendered.replace(VERSION_SENTINEL, "{ version }"))
+}
+
+/// The version variables the derived `pkg_url` is rendered with.
+///
+/// cargo-binstall fills `{ version }` with the crates.io version, which Cargo
+/// writes normalized (`2024.1.15`). When the release's `Version` is that
+/// same text, the sentinel stands in for it and becomes the token. When the
+/// tag spells it otherwise (`v2024.01.15`, `v1.2`), the token would give a
+/// tag and an asset name the release never made, so the URL is written with
+/// the release's own tag and asset names: the metadata is published with
+/// this one crate version, so a literal URL is the one that resolves.
+fn binstall_version_vars(ctx: &Context) -> Vec<(&'static str, Option<String>)> {
+    let version = ctx.version();
+    if version.is_empty() || crate::git::normalized_version(&version) == version {
+        return sentinel_version_vars();
+    }
+    ["Version", "RawVersion", "Tag"]
+        .into_iter()
+        .map(|k| (k, ctx.template_vars().get(k).cloned()))
+        .collect()
 }
 
 /// The version-related template vars (`Version`, `RawVersion`, `Tag`) set
@@ -1083,6 +1108,101 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
         let url = binstall["overrides"][triple]["pkg-url"].as_str().unwrap();
         let leaf = url.rsplit('/').next().unwrap();
         leaf.replace("{ version }", version)
+    }
+
+    /// cargo-binstall fills `{ version }` with the crates.io version, which
+    /// Cargo writes as `2024.1.15`; a release of the tag `v2024.01.15` names
+    /// its tag and assets `2024.01.15`. The derived `pkg-url` is therefore the
+    /// literal URL of the uploaded asset, in a single crate, a lockstep
+    /// workspace and a per-crate workspace (`app-v2024.02.03`).
+    #[test]
+    fn a_zero_padded_release_derives_the_literal_url_of_its_asset_in_every_config_mode() {
+        use crate::test_helpers::tag_families::{
+            SCOPE_MODES, padded_family_repo, padded_mode_ctx, padded_mode_version,
+            scope_mode_config,
+        };
+        let repo = padded_family_repo();
+        let targets = vec![
+            "x86_64-unknown-linux-gnu".to_string(),
+            "x86_64-pc-windows-msvc".to_string(),
+        ];
+        for mode in SCOPE_MODES {
+            let work = tempfile::tempdir().unwrap();
+            let config = scope_mode_config(mode, |c| {
+                let dir = work.path().join(&c.name);
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+                std::fs::write(
+                    dir.join("Cargo.toml"),
+                    format!(
+                        "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+                        c.name
+                    ),
+                )
+                .unwrap();
+                c.path = dir.to_string_lossy().into_owned();
+                c.archives = ArchivesConfig::Configs(vec![ArchiveConfig {
+                    name_template: Some(
+                        "{{ ProjectName }}_{{ Version }}_{{ Os }}_{{ Arch }}".to_string(),
+                    ),
+                    formats: Some(vec!["tar.gz".to_string()]),
+                    format_overrides: Some(vec![FormatOverride {
+                        os: "windows".to_string(),
+                        formats: Some(vec!["zip".to_string()]),
+                    }]),
+                    ..Default::default()
+                }]);
+                c.release = Some(ReleaseConfig {
+                    github: Some(GitHubConfig {
+                        owner: "o".to_string(),
+                        name: "demo".to_string(),
+                        token: None,
+                    }),
+                    ..Default::default()
+                });
+            });
+            let crates = config.crates.clone();
+            let mut ctx = padded_mode_ctx(repo.path(), config, Default::default());
+            let cfg = BinstallConfig {
+                enabled: Some(true),
+                ..Default::default()
+            };
+            for krate in &crates {
+                let mut scope = crate::crate_scope::own_crate_scope(&mut ctx, &krate.name).unwrap();
+                generate_binstall_metadata(krate, &cfg, &targets, &mut scope, false)
+                    .unwrap_or_else(|e| panic!("{mode}/{}: {e:#}", krate.name));
+                drop(scope);
+                let (version, _) = padded_mode_version(mode, &krate.name);
+                // A separately tagged crate's scope names its assets after
+                // the crate.
+                let (tag, project) = match (mode, krate.name.as_str()) {
+                    ("per-crate", name) => (format!("{name}-v{version}"), name),
+                    _ => (format!("v{version}"), "demo"),
+                };
+                let toml =
+                    std::fs::read_to_string(Path::new(&krate.path).join("Cargo.toml")).unwrap();
+                let doc = toml.parse::<toml_edit::DocumentMut>().unwrap();
+                let binstall = &doc["package"]["metadata"]["binstall"];
+                for (triple, asset) in [
+                    (
+                        "x86_64-unknown-linux-gnu",
+                        format!("{project}_{version}_linux_amd64.tar.gz"),
+                    ),
+                    (
+                        "x86_64-pc-windows-msvc",
+                        format!("{project}_{version}_windows_amd64.zip"),
+                    ),
+                ] {
+                    let url = binstall["overrides"][triple]["pkg-url"].as_str().unwrap();
+                    assert_eq!(
+                        url,
+                        format!("https://github.com/o/demo/releases/download/{tag}/{asset}"),
+                        "{mode}/{}/{triple}",
+                        krate.name
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -2067,7 +2187,7 @@ binstall = { pkg-url = "https://example/x", custom = "keep" }
             }),
             ..Default::default()
         };
-        let err = render_tag_with_version_token(&crate_cfg, &mut ctx)
+        let err = render_tag_with_version_token(&crate_cfg, &mut ctx, sentinel_version_vars())
             .expect_err("an empty release tag template must bail")
             .to_string();
         assert_eq!(

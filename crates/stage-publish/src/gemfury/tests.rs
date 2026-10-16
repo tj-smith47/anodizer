@@ -1666,3 +1666,55 @@ fn every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode()
         assert_eq!(pushed, expected, "{mode}");
     }
 }
+
+/// A package file named with the tag text `2024.01.15` is looked up on Fury
+/// at the version nfpm wrote into it, `2024.1.15`, so a re-run finds the
+/// package already there. The version handed in is each crate's own, held
+/// per config mode by
+/// `every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode`.
+#[test]
+fn a_package_landed_at_the_normalized_version_is_found_for_a_zero_padded_tag() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo_2024.01.15_amd64.deb");
+    std::fs::write(&path, b"deb").unwrap();
+    let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "GET",
+        path_pattern: "/acme/packages/demo/versions/2024.1.15",
+        response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+        times: None,
+    }]);
+    let client = anodizer_core::http::UPLOAD_POLICY
+        .blocking_builder(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let env = anodizer_core::MapEnvSource::new()
+        .with("ANODIZE_GEMFURY_API_BASE", format!("http://{addr}"));
+    let job = super::publish::PushJob {
+        path: &path,
+        art_name: "demo_2024.01.15_amd64.deb".to_string(),
+        format: "deb".to_string(),
+    };
+    let outcome = super::publish::push_one_artifact(
+        &client,
+        "acme",
+        "2024.01.15",
+        &format!("http://{addr}/acme"),
+        "fake-push-token",
+        "FURY_PUSH_TOKEN",
+        "FURY_API_TOKEN",
+        &job,
+        &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+        &env,
+    )
+    .unwrap();
+    let paths: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
+    assert!(
+        matches!(outcome, super::publish::PushOutcome::AlreadyPresent),
+        "{paths:?}"
+    );
+}

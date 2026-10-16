@@ -56,6 +56,32 @@ fn test_parse_semver_rejects_prefix() {
     assert!(parse_semver("release-notes-v1.2.3").is_err());
 }
 
+/// The loose-mode `TestNewVersion` table and `TestNewVersionTooLong` of
+/// Masterminds semver v3.5.0, the parser GoReleaser reads a tag with,
+/// vendored in `tests/fixtures/masterminds_semver_v3.5.0_new_version.tsv`:
+/// every case `parse_semver` accepts or refuses as `NewVersion` does.
+#[test]
+fn parse_semver_answers_the_masterminds_new_version_table() {
+    let table = include_str!("../../tests/fixtures/masterminds_semver_v3.5.0_new_version.tsv");
+    let mut cases = 0;
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let (version, expected) = line.split_once('\t').expect("<version>\\t<error|ok>");
+        let version = version.replace("\\n", "\n");
+        let refused = parse_semver(&version).is_err();
+        assert_eq!(
+            refused,
+            expected == "error",
+            "{version:?}: expected {expected}"
+        );
+        cases += 1;
+    }
+    assert_eq!(
+        cases, 45,
+        "the vendored table holds 44 TestNewVersion cases and one too-long case"
+    );
+    assert!(parse_semver(&format!("1.0.0-{}", "a".repeat(250))).is_ok());
+}
+
 /// One parser decides what a version is, for a bare version and a tag alike,
 /// as GoReleaser's Masterminds semver v3.5.0 (`NewVersion`, coercing) reads
 /// it: one to three numeric parts, a zero-padded or missing part ordered as

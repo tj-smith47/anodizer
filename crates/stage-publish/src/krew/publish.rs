@@ -107,7 +107,10 @@ pub fn publish_to_krew(
         return Ok(KrewPublishOutcome::skipped());
     }
 
-    let version = ctx.version();
+    // krew-index takes a SemVer `spec.version` with no leading zero, so the
+    // version the PR, its branch and the webhook name is the normalized one
+    // the manifest carries.
+    let version = anodizer_core::git::normalized_version(&ctx.version());
 
     // Render the plugin manifest via the same path the schema validator uses.
     // The skip / `if:` / skip_upload gates were already evaluated above; the

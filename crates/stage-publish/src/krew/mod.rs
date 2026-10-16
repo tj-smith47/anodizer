@@ -2,7 +2,7 @@ mod artifacts;
 mod flow;
 mod manifest;
 mod publish;
-mod publisher;
+pub(crate) mod publisher;
 
 pub use artifacts::*;
 use flow::*;

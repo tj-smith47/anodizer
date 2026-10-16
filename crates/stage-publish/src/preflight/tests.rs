@@ -2285,3 +2285,69 @@ fn a_config_skipped_publisher_is_not_asked_for_its_rollback_scope() {
         report.warnings
     );
 }
+
+/// crates.io and the Chocolatey feed answer for the normalized version, so
+/// their state probes ask about `2024.1.15` for a release of `v2024.01.15`;
+/// winget and AUR are asked about the version as their manifests write it,
+/// in every config mode.
+#[test]
+fn the_cargo_and_chocolatey_probes_ask_about_the_normalized_version_of_a_zero_padded_tag() {
+    use anodizer_core::config::{
+        AurConfig, CargoPublishConfig, ChocolateyConfig, PublishConfig, WingetConfig,
+    };
+    use anodizer_core::context::{Context, ContextOptions};
+    use anodizer_core::log::{StageLogger, Verbosity};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, padded_mode_version, scope_mode_config,
+    };
+
+    for mode in SCOPE_MODES {
+        let config = scope_mode_config(mode, |c| {
+            c.publish = Some(PublishConfig {
+                cargo: Some(CargoPublishConfig::default()),
+                chocolatey: Some(ChocolateyConfig::default()),
+                winget: Some(WingetConfig::default()),
+                aur: Some(AurConfig::default()),
+                ..Default::default()
+            });
+        });
+        let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+        let mut ctx = Context::new(config, ContextOptions::default());
+        ctx.template_vars_mut().set("Version", "2024.01.15");
+        if mode == "per-crate" {
+            for name in &names {
+                ctx.planned_crate_versions
+                    .insert(name.clone(), padded_mode_version(mode, name).0.to_string());
+            }
+        }
+        let factory = CannedFactory {
+            cargo_state: PublisherState::Clean,
+            choco_state: PublisherState::Clean,
+            winget_state: PublisherState::Clean,
+            aur_state: PublisherState::Clean,
+        };
+        let log = StageLogger::new("preflight", Verbosity::Quiet);
+        let report = run_preflight_with_factory(&mut ctx, &log, &factory).expect("ok");
+
+        let mut expected = Vec::new();
+        for name in &names {
+            let (text, normalized) = padded_mode_version(mode, name);
+            for (publisher, version) in [
+                ("cargo", normalized),
+                ("chocolatey", normalized),
+                ("winget", text),
+                ("aur", text),
+            ] {
+                expected.push((publisher.to_string(), version.to_string()));
+            }
+        }
+        let mut asked: Vec<(String, String)> = report
+            .entries
+            .iter()
+            .map(|e| (e.publisher.clone(), e.version.clone()))
+            .collect();
+        asked.sort();
+        expected.sort();
+        assert_eq!(asked, expected, "mode {mode}");
+    }
+}

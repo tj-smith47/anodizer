@@ -157,6 +157,64 @@ pub fn scope_mode_ctx(
     config: Config,
     options: crate::context::ContextOptions,
 ) -> crate::context::Context {
+    mode_ctx(root, config, options, "core-v1.0.0", "v1.0.0")
+}
+
+/// A repository whose first commit carries `core-v2023.12.01`,
+/// `app-v2023.12.01` and `v2023.12.01`, and whose HEAD carries
+/// `core-v2024.01.15`, `app-v2024.02.03` and `v2024.01.15`: tags whose text
+/// differs from the normalized version (`2024.1.15`, `2024.2.3`).
+pub fn padded_family_repo() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let dir = repo.path();
+    git_test_ok(dir, &["init", "-q"]);
+    for (message, tags) in [
+        (
+            "first",
+            ["core-v2023.12.01", "app-v2023.12.01", "v2023.12.01"],
+        ),
+        (
+            "second",
+            ["core-v2024.01.15", "app-v2024.02.03", "v2024.01.15"],
+        ),
+    ] {
+        git_test_ok(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        for tag in tags {
+            git_test_ok(dir, &["tag", tag]);
+        }
+    }
+    repo
+}
+
+/// [`scope_mode_ctx`] over [`padded_family_repo`]: the root scope is the
+/// release of `core-v2024.01.15` per crate, `v2024.01.15` otherwise.
+pub fn padded_mode_ctx(
+    root: &std::path::Path,
+    config: Config,
+    options: crate::context::ContextOptions,
+) -> crate::context::Context {
+    mode_ctx(root, config, options, "core-v2024.01.15", "v2024.01.15")
+}
+
+/// The `(Version, normalized version)` `crate_name` releases under in
+/// `mode` over [`padded_family_repo`]: `app` per crate is
+/// `("2024.02.03", "2024.2.3")`, every other crate and mode
+/// `("2024.01.15", "2024.1.15")`.
+pub fn padded_mode_version(mode: &str, crate_name: &str) -> (&'static str, &'static str) {
+    if mode == "per-crate" && crate_name == "app" {
+        ("2024.02.03", "2024.2.3")
+    } else {
+        ("2024.01.15", "2024.1.15")
+    }
+}
+
+fn mode_ctx(
+    root: &std::path::Path,
+    config: Config,
+    options: crate::context::ContextOptions,
+    separate_tag: &str,
+    shared_tag: &str,
+) -> crate::context::Context {
     let options = crate::context::ContextOptions {
         project_root: Some(root.to_path_buf()),
         ..options
@@ -166,9 +224,9 @@ pub fn scope_mode_ctx(
     ctx.template_vars_mut().set("ProjectName", &project_name);
     let first = ctx.config.crate_universe()[0].clone();
     let tag = if crate::crate_scope::crates_tagged_separately(&ctx) {
-        "core-v1.0.0"
+        separate_tag
     } else {
-        "v1.0.0"
+        shared_tag
     };
     crate::release_tag::anchor_crate_tag(&mut ctx, &first, tag, super::test_logger());
     let families: Vec<String> = ctx

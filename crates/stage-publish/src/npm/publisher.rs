@@ -235,7 +235,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 &log,
             )?;
             let ctx: &mut Context = &mut scope;
-            let version = ctx.version();
+            let version = anodizer_core::git::normalized_version(&ctx.version());
             versions.push(version.clone());
             let Ok(registry) = crate::npm::manifest::resolve_registry(ctx, cfg) else {
                 return Ok(ReconcileState::Absent);

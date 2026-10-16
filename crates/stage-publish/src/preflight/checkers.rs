@@ -652,6 +652,10 @@ fn run_preflight_inner(
 
         // cargo
         if publish.cargo.is_some() && probe("cargo") {
+            // crates.io and the Chocolatey feed answer for the normalized
+            // version (`2024.1.15` for a tag `v2024.01.15`); winget and AUR
+            // keep the version as the manifests write it.
+            let version = anodizer_core::git::normalized_version(&version);
             log.verbose(&format!("checking cargo for '{}@{}'", krate.name, version));
             let checker = factory.cargo(policy, deadline);
             let state = checker.check(&krate.name, &version, log);
@@ -673,6 +677,7 @@ fn run_preflight_inner(
                 .unwrap_or("https://push.chocolatey.org/")
                 .to_string();
             let pkg_name = choco_cfg.name.as_deref().unwrap_or(&krate.name).to_string();
+            let version = anodizer_core::git::normalized_version(&version);
             log.verbose(&format!(
                 "checking chocolatey for '{}@{}'",
                 pkg_name, version

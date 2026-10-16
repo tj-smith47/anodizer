@@ -75,7 +75,10 @@ pub(crate) fn is_chocolatey_per_crate_configured(ctx: &Context, crate_name: &str
 /// live process version so the recorded coordinates match what
 /// `publish_to_chocolatey` will push. Returns `None` when no chocolatey
 /// block is configured (matches the publish path's skip semantics).
-fn collect_chocolatey_target(ctx: &Context, crate_name: &str) -> Option<ChocolateyTarget> {
+pub(crate) fn collect_chocolatey_target(
+    ctx: &Context,
+    crate_name: &str,
+) -> Option<ChocolateyTarget> {
     let c = crate::util::find_crate_in_universe(ctx, crate_name)?;
     let cfg = c.publish.as_ref().and_then(|p| p.chocolatey.as_ref())?;
     let package_id = cfg.name.as_deref().unwrap_or(crate_name).to_string();
@@ -83,7 +86,7 @@ fn collect_chocolatey_target(ctx: &Context, crate_name: &str) -> Option<Chocolat
         target: package_id.clone(),
         crate_name: crate_name.to_string(),
         package_id,
-        version: ctx.version(),
+        version: anodizer_core::git::normalized_version(&ctx.version()),
     })
 }
 
@@ -255,7 +258,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                 ctx,
                 crate_name,
                 &anodizer_core::crate_scope::resolve_crate_tag,
-                |ctx| Ok(ctx.version()),
+                |ctx| Ok(anodizer_core::git::normalized_version(&ctx.version())),
             )?;
             match package_feed_hash(source, pkg_name, &version, &policy, deadline, &log) {
                 FeedHashResult::Present {

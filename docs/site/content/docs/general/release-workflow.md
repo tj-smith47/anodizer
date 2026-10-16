@@ -38,7 +38,7 @@ before any stage:
 
 ```text
 $ anodizer release --crate demo
-       Error tag v0.1.0 does not point at HEAD (841dd40). Check out the tag or use --snapshot to skip this check.
+       Error tag v0.1.0 does not point at HEAD (7bb84ae). Check out the tag or use --snapshot to skip this check.
 ```
 
 `--dry-run` goes on, warns where the real run would stop, and repeats the
@@ -47,7 +47,7 @@ warning at the end of its Summary, as it does for a dirty tree:
 ```text
 $ anodizer release --dry-run --skip=build,archive,checksum,sign,sbom,publish,announce,verify-release
    Preparing release
-     Warning tag v0.1.0 does not point at HEAD (841dd40); a real release would stop here.
+     Warning tag v0.1.0 does not point at HEAD (7bb84ae); a real release would stop here.
   Generating changelog
      • no previous tag found for crate 'demo', using all commits
      • (dry-run) would write ./dist/CHANGELOG.md
@@ -58,7 +58,7 @@ $ anodizer release --dry-run --skip=build,archive,checksum,sign,sbom,publish,ann
      Summary
      • publishers  none ran (publish stages did not run)
      • run flags   submitter_gated=false announce_gated=false
-     Warning tag v0.1.0 does not point at HEAD (841dd40); a real release would stop here.
+     Warning tag v0.1.0 does not point at HEAD (7bb84ae); a real release would stop here.
   Finalizing
      • (dry-run) would write ./dist/metadata.json
      • (dry-run) would write ./dist/artifacts.json
@@ -82,7 +82,7 @@ anodizer release --prepare
 anodizer release --publish-only
 ```
 
-`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. `--publish-only` consumes that tree and runs the upload chain.
+`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so they are skipped with the `publish` stage (as under `--skip=publish`), and the run prints `custom publishers skipped — publish skipped` and `milestone close skipped — publish skipped`. `--publish-only` consumes that tree and runs the upload chain.
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
 

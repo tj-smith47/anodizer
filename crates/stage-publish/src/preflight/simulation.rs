@@ -128,7 +128,7 @@ pub(super) fn run_cargo_publish_simulation_with(
                 .versions
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| ctx.version());
+                .unwrap_or_else(|| anodizer_core::git::normalized_version(&ctx.version()));
             (name.clone(), version)
         })
         .collect();

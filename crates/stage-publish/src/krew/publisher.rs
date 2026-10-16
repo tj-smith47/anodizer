@@ -82,12 +82,12 @@ fn resolve_krew_upstream(
 /// pushed — in workspace per-crate independent-version mode the global
 /// `ctx.version()` is the FIRST crate's version, which would record the wrong
 /// branch and orphan this crate's PR from rollback.
-pub(super) fn collect_krew_target(
+pub(crate) fn collect_krew_target(
     ctx: &Context,
     crate_name: &str,
     log: &StageLogger,
 ) -> Result<Option<KrewPrTarget>> {
-    let version = ctx.version();
+    let version = anodizer_core::git::normalized_version(&ctx.version());
     let Some(c) = crate::util::find_crate_in_universe(ctx, crate_name) else {
         return Ok(None);
     };
@@ -244,7 +244,7 @@ pub(crate) fn build_krew_reconcile_target(
     });
     let token =
         crate::util::resolve_pr_token(ctx, krew_cfg.repository.as_ref(), Some("KREW_INDEX_TOKEN"))?;
-    let version = ctx.version();
+    let version = anodizer_core::git::normalized_version(&ctx.version());
     Ok(Some(crate::util::PrReconcileTarget {
         publisher: KrewPublisher::PUBLISHER_NAME.into(),
         title: crate::krew::publish::pr_title(crate_name, &version),

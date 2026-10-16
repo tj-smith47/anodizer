@@ -4237,3 +4237,41 @@ fn resolve_git_context_reads_a_suffixed_family_release_over_its_rc_in_every_mode
         );
     }
 }
+
+/// A family whose HEAD tags cannot be read is named in the warning, so a
+/// workspace of several families says which one fell back to its newest
+/// tag, in every config mode.
+#[test]
+#[serial_test::serial(cwd)]
+fn a_family_whose_head_tags_cannot_be_read_is_named_in_the_warning_in_every_mode() {
+    use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+    let not_a_repo = tempfile::tempdir().unwrap();
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(not_a_repo.path()).unwrap();
+    for mode in SCOPE_MODES {
+        let config = scope_mode_config(mode, |_| {});
+        let mut ctx = empty_env_ctx(&config, ContextOptions::default());
+        let (log, capture) =
+            StageLogger::with_capture("test", anodizer_core::log::Verbosity::Quiet);
+        record_head_family_tags(&mut ctx, &config, &log);
+        let warnings: Vec<String> = capture
+            .all_messages()
+            .into_iter()
+            .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Warn)
+            .map(|(_, m)| m)
+            .collect();
+        let mut families: Vec<String> = config
+            .crates
+            .iter()
+            .map(|c| c.tag_family_template())
+            .collect();
+        families.dedup();
+        assert_eq!(warnings.len(), families.len(), "{mode}: {warnings:?}");
+        for family in &families {
+            let named = format!("error finding tags matching template '{family}': ");
+            assert!(
+                warnings.iter().any(|w| w.starts_with(&named)),
+                "{mode}: {named} in {warnings:?}"
+            );
+        }
+    }
+}

@@ -50,6 +50,8 @@ pub(crate) mod util;
 pub mod winget;
 
 mod poll;
+#[cfg(test)]
+mod registry_versions_tests;
 mod report;
 
 /// Test-support module: `FakePublisher`, `FakeOutcome`, etc.

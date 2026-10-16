@@ -2478,3 +2478,80 @@ fn every_crates_packages_render_the_entry_under_its_own_tag_in_every_config_mode
         assert_eq!(lines, *expected, "{mode}");
     }
 }
+
+/// A release tagged `v2024.01.15` keeps its package, which Cloudsmith lists
+/// at the version nfpm wrote (`2024.1.15`), even when a newer version fills
+/// the `keep_versions` slots. The current version is the crate's own in every
+/// config mode (`publish_to_cloudsmith_into` runs per artifact crate scope).
+#[test]
+fn live_prune_keeps_the_current_version_of_a_zero_padded_tag() {
+    let list_body: &'static str = Box::leak(
+        http_json(
+            r#"[
+                {"name":"app","slug_perm":"s-newer","version":"2024.2.1","uploaded_at":"2026-06-20T00:00:00Z"},
+                {"name":"app","slug_perm":"current-slug","version":"2024.1.15","uploaded_at":"2026-06-14T00:00:00Z"},
+                {"name":"app","slug_perm":"s-old","version":"2023.12.1","uploaded_at":"2026-05-01T00:00:00Z"}
+            ]"#,
+        )
+        .into_boxed_str(),
+    );
+    let log = run_prune(1, "2024.01.15", move |_base| {
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: PRUNE_LIST_PATH,
+                response: list_body,
+                times: None,
+            },
+            ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/packages/myorg/myrepo/s-old/",
+                response: DELETE_204,
+                times: None,
+            },
+        ]
+    });
+    assert_eq!(
+        count_calls(&log, "DELETE", "/packages/myorg/myrepo/s-old/"),
+        1,
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|e| e.method == "DELETE").count(),
+        1,
+        "only the version outside keep_versions and not current is deleted: {log:?}"
+    );
+}
+
+/// The dry-run line lists the distributions by format, so it reads the same
+/// on every run whatever order the config map iterates in.
+#[test]
+fn the_dry_run_lists_distributions_in_format_order() {
+    use anodizer_core::config::CloudSmithDistributions;
+    use anodizer_core::log::{StageLogger, Verbosity};
+
+    let distributions: HashMap<String, CloudSmithDistributions> = ["rpm", "deb", "alpine", "apk"]
+        .into_iter()
+        .map(|f| {
+            (
+                f.to_string(),
+                CloudSmithDistributions::Single(format!("{f}/any-version")),
+            )
+        })
+        .collect();
+    let mut config = Config::default();
+    config.cloudsmiths = Some(vec![CloudSmithConfig {
+        organization: Some("myorg".to_string()),
+        repository: Some("myrepo".to_string()),
+        distributions: Some(distributions),
+        ..Default::default()
+    }]);
+    let ctx = dry_run_ctx(config);
+    let (log, capture) = StageLogger::with_capture("cloudsmith", Verbosity::Quiet);
+    publish_to_cloudsmith(&ctx, &log).expect("dry run");
+    let line = "(dry-run) would publish to distributions {\"alpine\": [\"alpine/any-version\"], \
+                \"apk\": [\"apk/any-version\"], \"deb\": [\"deb/any-version\"], \
+                \"rpm\": [\"rpm/any-version\"]}";
+    let messages: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(messages.iter().any(|m| m == line), "{messages:?}");
+}

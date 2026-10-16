@@ -228,12 +228,11 @@ fn apply_source_mutations_with_resolver(
                         crate_cfg.path
                     ));
                 } else {
-                    let version = ctx
-                        .template_vars()
-                        .get("RawVersion")
-                        .or_else(|| ctx.template_vars().get("Version"))
-                        .cloned()
-                        .unwrap_or_default();
+                    // Cargo refuses a zero-padded part and keeps the
+                    // prerelease, so the manifest gets the release's
+                    // normalized version (`2024.1.15` for `v2024.01.15`,
+                    // `1.3.0-rc.1` for `v1.3.0-rc.1`).
+                    let version = anodizer_core::git::normalized_version(&ctx.version());
                     if !version.is_empty() {
                         version_sync::sync_version(
                             &project_root,
@@ -993,6 +992,79 @@ mod source_mutation_tests {
             ctx.template_vars().get("ProjectName").map(String::as_str),
             Some("alpha")
         );
+    }
+
+    /// The manifest version sync writes is the one Cargo accepts: a
+    /// zero-padded tag (`v2024.01.15`) writes `2024.1.15` and a prerelease
+    /// tag keeps its prerelease, in a single crate, a lockstep workspace and a
+    /// per-crate workspace.
+    #[test]
+    fn version_sync_writes_the_normalized_version_in_every_config_mode() {
+        for tag_version in ["2024.01.15", "1.3.0-rc.1"] {
+            let normalized = anodizer_core::git::normalized_version(tag_version);
+            for (mode, names, separate) in [
+                ("single", &["solo"][..], false),
+                ("lockstep", &["core", "cli"][..], false),
+                ("per-crate", &["core", "cli"][..], true),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let crates: Vec<CrateConfig> = names
+                    .iter()
+                    .map(|name| {
+                        let dir = tmp.path().join(name);
+                        std::fs::create_dir_all(&dir).unwrap();
+                        seed_cargo_toml(&dir, name);
+                        let template = if separate {
+                            format!("{name}-v{{{{ .Version }}}}")
+                        } else {
+                            "v{{ .Version }}".to_string()
+                        };
+                        crate_cfg(name, dir.to_str().unwrap(), &template)
+                    })
+                    .collect();
+                let config = Config {
+                    project_name: "ws".to_string(),
+                    crates: crates.clone(),
+                    ..Default::default()
+                };
+                let mut ctx = Context::new(config, ContextOptions::default());
+                let root_tag = if separate {
+                    format!("{}-v{tag_version}", names[0])
+                } else {
+                    format!("v{tag_version}")
+                };
+                ctx.template_vars_mut().set("Version", tag_version);
+                ctx.template_vars_mut().set("Tag", &root_tag);
+                ctx.template_vars_mut().set("ProjectName", "ws");
+                let resolver = move |_ctx: &Context, c: &CrateConfig| {
+                    Some(if separate {
+                        format!("{}-v{tag_version}", c.name)
+                    } else {
+                        format!("v{tag_version}")
+                    })
+                };
+                let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+                apply_source_mutations_with_resolver(
+                    &mut ctx,
+                    &crates,
+                    &[],
+                    false,
+                    &log,
+                    &resolver,
+                )
+                .unwrap_or_else(|e| panic!("{mode}/{tag_version}: {e:#}"));
+                for name in names {
+                    let toml =
+                        std::fs::read_to_string(tmp.path().join(name).join("Cargo.toml")).unwrap();
+                    let doc = toml.parse::<toml_edit::DocumentMut>().unwrap();
+                    assert_eq!(
+                        doc["package"]["version"].as_str().unwrap(),
+                        normalized,
+                        "{mode}/{name}/{tag_version}"
+                    );
+                }
+            }
+        }
     }
 
     /// Single-crate / lockstep parity: when the per-crate tag yields the same

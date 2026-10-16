@@ -276,25 +276,33 @@ pub(crate) fn run_post_pipeline(
     // job) deselects only what `--skip` names, so the mirror still runs there.
     // Deselection is recorded in the skip memento so the run summary counts
     // it, never silent.
+    // `--prepare` (and `--skip=publish`) skips every stage that writes to an
+    // external system; custom publishers and the milestone close are two
+    // such writes that run here, after the stage pipeline.
+    let publish_skipped = ctx.should_skip("publish");
     if let Some(ref publishers) = config.publishers
         && !publishers.is_empty()
     {
-        let selected = select_custom_publishers(ctx, publishers, log);
-        if !selected.is_empty() {
-            log.status("running custom publishers...");
-            let crate_vars =
-                crate::commands::publisher::artifact_crate_vars(ctx, ctx.artifacts.all())?;
-            let ran = crate::commands::publisher::run_publishers_in_crate_scopes(
-                &selected,
-                ctx.artifacts.all(),
-                ctx.template_vars(),
-                &crate_vars,
-                dry_run,
-                log,
-                ctx.options.parallelism,
-                Some(&ctx.skip_memento),
-            )?;
-            ctx.stage_outputs.custom_publishers_run.extend(ran);
+        if publish_skipped {
+            log.status("custom publishers skipped — publish skipped");
+        } else {
+            let selected = select_custom_publishers(ctx, publishers, log);
+            if !selected.is_empty() {
+                log.status("running custom publishers...");
+                let crate_vars =
+                    crate::commands::publisher::artifact_crate_vars(ctx, ctx.artifacts.all())?;
+                let ran = crate::commands::publisher::run_publishers_in_crate_scopes(
+                    &selected,
+                    ctx.artifacts.all(),
+                    ctx.template_vars(),
+                    &crate_vars,
+                    dry_run,
+                    log,
+                    ctx.options.parallelism,
+                    Some(&ctx.skip_memento),
+                )?;
+                ctx.stage_outputs.custom_publishers_run.extend(ran);
+            }
         }
     }
 
@@ -303,6 +311,8 @@ pub(crate) fn run_post_pipeline(
     if let Some(ref milestones) = config.milestones {
         if ctx.is_nightly() {
             log.status("milestone close skipped — nightly run");
+        } else if publish_skipped {
+            log.status("milestone close skipped — publish skipped");
         } else {
             milestones::close_milestones(milestones, ctx, dry_run, log)?;
         }

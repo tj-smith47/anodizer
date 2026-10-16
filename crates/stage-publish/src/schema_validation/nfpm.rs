@@ -317,21 +317,39 @@ fn expected_control(yaml: &str, format: &str) -> Result<ExpectedControl> {
 /// built side. Without folding in `prerelease`, a snapshot package (whose
 /// `~SNAPSHOT-<sha>` lives entirely in `prerelease`) would compare its full
 /// `0.4.0~SNAPSHOT-<sha>` against a bare `0.4.0` and spuriously fail.
+///
+/// nfpm (its default `version_schema: semver`, which the generated config
+/// keeps) parses the version first (Masterminds semver, the parser
+/// [`parse_semver`] follows) and writes `major.minor.patch` from the parsed
+/// numbers, taking the prerelease and metadata from the version when the
+/// config gives none. A tag `v2024.01.15` therefore builds a package
+/// carrying `2024.1.15`.
+///
+/// [`parse_semver`]: anodizer_core::git::parse_semver
 fn expected_version(
     version: &str,
     prerelease: Option<&str>,
     version_metadata: Option<&str>,
 ) -> String {
-    let mut out = version.to_string();
+    let mut version = version.to_string();
+    let mut prerelease = prerelease.filter(|s| !s.is_empty()).map(str::to_string);
+    let mut version_metadata = version_metadata
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Ok(parsed) = anodizer_core::git::parse_semver(&version) {
+        version = parsed.raw_version_string();
+        prerelease = prerelease.or(parsed.prerelease);
+        version_metadata = version_metadata.or(parsed.build_metadata);
+    }
     if let Some(pre) = prerelease.filter(|s| !s.is_empty()) {
-        out.push('~');
-        out.push_str(pre);
+        version.push('~');
+        version.push_str(&pre);
     }
     if let Some(meta) = version_metadata.filter(|s| !s.is_empty()) {
-        out.push('+');
-        out.push_str(meta);
+        version.push('+');
+        version.push_str(&meta);
     }
-    out
+    version
 }
 
 /// Inspect a built `.deb`'s control fields via `dpkg-deb -f` and assert they
@@ -1462,6 +1480,113 @@ mod tests {
                     metadata: HashMap::from([("format".to_string(), "deb".to_string())]),
                     size: None,
                 });
+            }
+            let findings = NfpmSchemaValidator
+                .validate(&mut ctx, &anodizer_core::crate_scope::resolve_crate_tag)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            assert!(findings.is_empty(), "{mode}: {findings:?}");
+        }
+    }
+
+    /// nfpm writes the version it parsed, so a tag `v2024.01.15` builds a
+    /// package carrying `2024.1.15`; the check expects that form and passes
+    /// it, a prerelease and metadata the version carries included.
+    #[test]
+    fn the_expected_version_is_the_one_nfpm_writes_for_a_zero_padded_version() {
+        for (version, pre, meta, expected) in [
+            ("2024.01.15", None, None, "2024.1.15"),
+            ("1.2", None, None, "1.2.0"),
+            ("2024.01.15-rc.1", None, None, "2024.1.15~rc.1"),
+            (
+                "2024.01.15",
+                Some("SNAPSHOT-abc"),
+                None,
+                "2024.1.15~SNAPSHOT-abc",
+            ),
+            ("2024.01.15+b.1", None, None, "2024.1.15+b.1"),
+            ("not-a-version", None, None, "not-a-version"),
+        ] {
+            assert_eq!(expected_version(version, pre, meta), expected, "{version}");
+        }
+        assert!(version_matches(
+            "2024.1.15",
+            &expected_version("2024.01.15", None, None)
+        ));
+        assert!(!version_matches(
+            "2024.1.16",
+            &expected_version("2024.01.15", None, None)
+        ));
+    }
+
+    /// A release of a zero-padded tag (`Version` `2024.01.15`) builds `.deb`
+    /// and `.rpm` packages carrying nfpm's `2024.1.15`, and the check passes
+    /// them in a single crate, a lockstep workspace and a per-crate
+    /// workspace (`app-v2024.02.03`, built as `2024.2.3`). Built with the
+    /// real `nfpm`; skipped (visible marker) when a tool is absent.
+    #[test]
+    fn a_zero_padded_release_passes_the_package_check_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, padded_family_repo, padded_mode_ctx, padded_mode_version,
+            scope_mode_config,
+        };
+        let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
+        for tool in ["nfpm", "dpkg-deb", "rpm"] {
+            let (present, why) = test_tool_probe(tool);
+            if !present {
+                log.status(&format!(
+                    "SKIP a_zero_padded_release_passes_the_package_check: {why}"
+                ));
+                return;
+            }
+        }
+        for mode in SCOPE_MODES {
+            let repo = padded_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                c.nfpms = Some(vec![NfpmConfig {
+                    package_name: Some(c.name.clone()),
+                    formats: vec!["deb".to_string(), "rpm".to_string()],
+                    maintainer: Some("Acme <ops@acme.example>".to_string()),
+                    description: Some("A widget".to_string()),
+                    license: Some("MIT".to_string()),
+                    ..Default::default()
+                }]);
+            });
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = padded_mode_ctx(repo.path(), config, Default::default());
+            let mut dirs = Vec::new();
+            for name in &names {
+                let (version, normalized) = padded_mode_version(mode, name);
+                add_linux_binary(&mut ctx, name, name);
+                for format in ["deb", "rpm"] {
+                    let (_yaml, pkg, dir) = build_real_package(format, name, version, "amd64");
+                    dirs.push(dir);
+                    let fields = if format == "deb" {
+                        let out = std::process::Command::new("dpkg-deb")
+                            .arg("-f")
+                            .arg(&pkg)
+                            .arg("Version")
+                            .output()
+                            .expect("dpkg-deb");
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        let out = std::process::Command::new("rpm")
+                            .args(["-qp", "--queryformat", "%{VERSION}"])
+                            .arg(&pkg)
+                            .output()
+                            .expect("rpm");
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    };
+                    assert_eq!(fields, normalized, "{mode}/{name}/{format}");
+                    ctx.artifacts.add(Artifact {
+                        kind: ArtifactKind::LinuxPackage,
+                        name: format!("{name}_{version}_amd64.{format}"),
+                        path: pkg,
+                        target: Some("x86_64-unknown-linux-gnu".to_string()),
+                        crate_name: name.clone(),
+                        metadata: HashMap::from([("format".to_string(), format.to_string())]),
+                        size: None,
+                    });
+                }
             }
             let findings = NfpmSchemaValidator
                 .validate(&mut ctx, &anodizer_core::crate_scope::resolve_crate_tag)

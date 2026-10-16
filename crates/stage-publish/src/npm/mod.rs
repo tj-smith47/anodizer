@@ -22,6 +22,7 @@ mod promote;
 pub mod publish;
 pub mod publisher;
 mod staging;
+mod stderr;
 
 #[cfg(test)]
 mod tests;

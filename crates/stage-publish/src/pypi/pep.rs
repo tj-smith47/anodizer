@@ -78,6 +78,7 @@ pub(crate) fn validate_project_name(name: &str) -> Result<()> {
 /// | semver | PEP 440 |
 /// |---|---|
 /// | `1.2.3` | `1.2.3` |
+/// | `2024.01.15` | `2024.1.15` (a release segment is its integer) |
 /// | `1.2.3-alpha.4` / `-alpha4` / `-a.4` | `1.2.3a4` |
 /// | `1.2.3-beta.4` / `-b.4` | `1.2.3b4` |
 /// | `1.2.3-rc.4` / `-pre.4` / `-preview.4` | `1.2.3rc4` |
@@ -104,7 +105,17 @@ pub(crate) fn semver_to_pep440(version: &str) -> Result<String> {
         bail!("pypi: version '{version}' does not have a numeric X.Y.Z core");
     }
 
-    let mut out = core.to_string();
+    // PEP 440 normalizes a release segment to its integer value, so PyPI
+    // stores `2024.1.15` for `2024.01.15`; the wheel, the upload and the
+    // already-published lookups all carry that form.
+    let mut out = core
+        .split('.')
+        .map(|part| match part.trim_start_matches('0') {
+            "" => "0",
+            trimmed => trimmed,
+        })
+        .collect::<Vec<_>>()
+        .join(".");
     if let Some(pre) = pre {
         let (label, number) = split_prerelease(pre);
         let seg = match label {
@@ -210,6 +221,9 @@ mod tests {
     fn unmappable_forms_error() {
         assert!(semver_to_pep440("1.2.3-nightly.20260712").is_err());
         assert!(semver_to_pep440("1.2").is_ok());
+        assert_eq!(semver_to_pep440("2024.01.15").unwrap(), "2024.1.15");
+        assert_eq!(semver_to_pep440("2024.01.15-rc.1").unwrap(), "2024.1.15rc1");
+        assert_eq!(semver_to_pep440("1.0.00").unwrap(), "1.0.0");
         assert!(semver_to_pep440("1.x.3").is_err());
         assert!(semver_to_pep440("1.2.3+bad..seg").is_err());
     }

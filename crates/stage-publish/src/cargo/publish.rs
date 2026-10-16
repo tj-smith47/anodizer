@@ -731,7 +731,9 @@ pub(crate) fn publish_to_cargo_with_guard(
         let yank_version = if !crate_version.is_empty() {
             crate_version.clone()
         } else {
-            anodizer_core::crate_scope::crate_artifact_version(ctx, name).unwrap_or_default()
+            anodizer_core::crate_scope::crate_artifact_version(ctx, name)
+                .map(|v| anodizer_core::git::normalized_version(&v))
+                .unwrap_or_default()
         };
         if yank_version.is_empty() {
             log.warn(&format!(
@@ -807,5 +809,8 @@ pub(crate) fn first_published_crate(ctx: &Context) -> Option<PublishedCrateRef> 
     if version.is_empty() {
         return None;
     }
+    // crates.io lists the version the manifest carries, which Cargo writes
+    // without a leading zero, so the link names `2024.1.15` for `v2024.01.15`.
+    let version = anodizer_core::git::normalized_version(&version);
     Some(PublishedCrateRef { name, version })
 }
