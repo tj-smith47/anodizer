@@ -7,6 +7,7 @@ use anodizer_core::artifact::{Artifact, ArtifactKind, release_uploadable_kinds};
 use anodizer_core::config::{BlobConfig, ExtraFileSpec};
 use anodizer_core::context::Context;
 use anodizer_core::extrafiles;
+use anodizer_core::http::{RenderedUrl, redact_rendered};
 use anodizer_core::template;
 
 use object_store::buffered::BufWriter;
@@ -405,8 +406,6 @@ pub(crate) async fn stream_upload<R: AsyncRead + Unpin>(
     remote_key: &str,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
-    let read_error =
-        |e: std::io::Error| anyhow::anyhow!("blobs: read file for upload: {}: {}", local_path, e);
     let UploadSink {
         store,
         destination,
@@ -416,6 +415,11 @@ pub(crate) async fn stream_upload<R: AsyncRead + Unpin>(
         concurrency,
         abort_timeout,
     } = sink;
+    let read_error = |e: std::io::Error| {
+        anyhow::anyhow!(
+            destination.redact_endpoint(&format!("blobs: read file for upload: {local_path}: {e}"))
+        )
+    };
 
     let mut buf = vec![0u8; READ_CHUNK_BYTES.max(SNIFF_BYTES)];
     let mut pending = 0;
@@ -455,6 +459,7 @@ pub(crate) async fn stream_upload<R: AsyncRead + Unpin>(
                 local_path,
                 remote_key,
                 multipart_open,
+                &destination,
             ));
         }
         sent += pending;
@@ -491,7 +496,7 @@ pub(crate) async fn stream_upload<R: AsyncRead + Unpin>(
                 "completing the upload failed",
             ));
         }
-        handle_stream_error(e, local_path, remote_key, multipart_open)
+        handle_stream_error(e, local_path, remote_key, multipart_open, &destination)
     })
 }
 
@@ -519,7 +524,7 @@ async fn abort_upload(
         // The store no longer has the upload (aborted from outside, or
         // expired by a lifecycle rule), so no parts are left behind.
         Ok(Ok(())) | Ok(Err(object_store::Error::NotFound { .. })) => return,
-        Ok(Err(e)) => format!("aborting it failed: {e}"),
+        Ok(Err(e)) => destination.redact_endpoint(&format!("aborting it failed: {e}")),
         Err(_) => format!("aborting it got no answer within {timeout:?}"),
     };
     log.warn(&incomplete_upload_warning(destination, remote_key, &why));
@@ -533,7 +538,19 @@ pub(crate) struct UploadDestination {
     pub bucket: String,
     /// The custom S3 endpoint, which the `aws` commands in a warning must be
     /// pointed at too.
-    pub endpoint: Option<String>,
+    pub endpoint: Option<RenderedUrl>,
+}
+
+impl UploadDestination {
+    /// `text`, a message built around a store error, with the endpoint the
+    /// store sent to printed through [`redact_rendered`]: object_store names
+    /// the request URL, which starts with the rendered endpoint.
+    pub(crate) fn redact_endpoint(&self, text: &str) -> String {
+        match &self.endpoint {
+            Some(endpoint) => redact_rendered(text, endpoint),
+            None => text.to_string(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -571,9 +588,9 @@ pub(crate) fn incomplete_upload_warning(
             let key = shell_single_quote(remote_key);
             let bucket = shell_single_quote(bucket);
             let endpoint = endpoint
-                .as_deref()
-                .filter(|e| !e.is_empty())
-                .map(|e| format!(" --endpoint-url {}", shell_single_quote(e)))
+                .as_ref()
+                .filter(|e| !e.as_str().is_empty())
+                .map(|e| format!(" --endpoint-url {}", shell_single_quote(&e.display())))
                 .unwrap_or_default();
             format!(
                 "an incomplete multipart upload may remain at {at} ({why}); its parts are \
@@ -603,27 +620,24 @@ pub(crate) fn incomplete_upload_warning(
 /// `multipart_open` says the multipart upload had been opened before the
 /// failing call, which is when a `NotFound` is about that upload and no
 /// longer about the bucket.
-fn handle_stream_error(
+pub(crate) fn handle_stream_error(
     err: std::io::Error,
     local_path: &str,
     remote_key: &str,
     multipart_open: bool,
+    destination: &UploadDestination,
 ) -> anyhow::Error {
     match err.downcast::<object_store::Error>() {
-        Ok(object_store::Error::NotFound { path, .. }) if multipart_open => anyhow::anyhow!(
-            "blobs: the multipart upload was aborted or expired part way through ({}): \
-             uploading {} → {}; run the release again to upload the file",
-            path,
-            local_path,
-            remote_key
-        ),
-        Ok(store_err) => handle_upload_error(store_err, local_path, remote_key),
-        Err(other) => anyhow::anyhow!(
-            "blobs: upload failed for {} → {}: {}",
-            local_path,
-            remote_key,
-            other
-        ),
+        Ok(object_store::Error::NotFound { path, .. }) if multipart_open => {
+            anyhow::anyhow!(destination.redact_endpoint(&format!(
+                "blobs: the multipart upload was aborted or expired part way through ({path}): \
+                 uploading {local_path} → {remote_key}; run the release again to upload the file"
+            )))
+        }
+        Ok(store_err) => handle_upload_error(store_err, local_path, remote_key, destination),
+        Err(other) => anyhow::anyhow!(destination.redact_endpoint(&format!(
+            "blobs: upload failed for {local_path} → {remote_key}: {other}"
+        ))),
     }
 }
 
@@ -696,10 +710,11 @@ pub(crate) fn upload_files_owned(
             handles.push(tokio::spawn(anodizer_core::retry::in_scope(
                 task_retry_scope,
                 async move {
-                    let _permit = sem
-                        .acquire()
-                        .await
-                        .map_err(|e| anyhow::anyhow!("semaphore error: {}", e))?;
+                    let _permit = sem.acquire().await.map_err(|e| {
+                        anyhow::anyhow!(
+                            destination.redact_endpoint(&format!("semaphore error: {e}"))
+                        )
+                    })?;
                     // Client-side encryption takes the whole plaintext in one
                     // call, so this is the one path that reads a file whole. The
                     // size each provider accepts is checked before any upload
@@ -716,7 +731,9 @@ pub(crate) fn upload_files_owned(
                             Err(object_store::Error::NotFound { .. })
                         );
                         let data = tokio::fs::read(&local).await.map_err(|e| {
-                            anyhow::anyhow!("blobs: read file for upload: {}: {}", path_display, e)
+                            anyhow::anyhow!(destination.redact_endpoint(&format!(
+                                "blobs: read file for upload: {path_display}: {e}"
+                            )))
                         })?;
                         // Dedicated clone moved into the blocking task; `task_log`
                         // is still needed by the lock-recover call below.
@@ -725,7 +742,12 @@ pub(crate) fn upload_files_owned(
                             encrypt_with_kms(&data, &kms_key, provider, &kms_log)
                         })
                         .await
-                        .map_err(|e| anyhow::anyhow!("KMS encryption task panicked: {}", e))??;
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                destination
+                                    .redact_endpoint(&format!("KMS encryption task panicked: {e}"))
+                            )
+                        })??;
                         put_opts.attributes.insert(
                             Attribute::ContentType,
                             detect_content_type(&encrypted).into(),
@@ -733,7 +755,9 @@ pub(crate) fn upload_files_owned(
                         store
                             .put_opts(&object_path, encrypted.into(), put_opts)
                             .await
-                            .map_err(|e| handle_upload_error(e, &path_display, &key_display))?;
+                            .map_err(|e| {
+                                handle_upload_error(e, &path_display, &key_display, &destination)
+                            })?;
                         if existed {
                             anodizer_core::parallel::lock_recover(
                                 &overwrote,
@@ -768,7 +792,9 @@ pub(crate) fn upload_files_owned(
                     // Opened here, per attempt, so a re-run after a failure
                     // reads the file from its first byte again.
                     let file = tokio::fs::File::open(&local).await.map_err(|e| {
-                        anyhow::anyhow!("blobs: read file for upload: {}: {}", path_display, e)
+                        anyhow::anyhow!(destination.redact_endpoint(&format!(
+                            "blobs: read file for upload: {path_display}: {e}"
+                        )))
                     })?;
                     stream_upload(
                         file,
@@ -810,7 +836,9 @@ pub(crate) fn upload_files_owned(
                 }
                 Err(e) => {
                     if first_err.is_none() {
-                        first_err = Some(anyhow::anyhow!("upload task panicked: {}", e));
+                        first_err = Some(anyhow::anyhow!(
+                            destination.redact_endpoint(&format!("upload task panicked: {e}"))
+                        ));
                     }
                 }
             }
@@ -877,45 +905,30 @@ pub(crate) fn blob_upload_summary(uploaded: usize, skipped: usize, destination: 
     )
 }
 
+/// The error for a store call that failed while uploading `local_path` to
+/// `remote_key`, its text passed through
+/// [`UploadDestination::redact_endpoint`].
 pub(crate) fn handle_upload_error(
     err: object_store::Error,
     local_path: &str,
     remote_key: &str,
+    destination: &UploadDestination,
 ) -> anyhow::Error {
-    match &err {
-        object_store::Error::NotFound { path, .. } => {
-            anyhow::anyhow!(
-                "blobs: bucket or object not found ({}): uploading {} → {}",
-                path,
-                local_path,
-                remote_key
-            )
-        }
-        object_store::Error::Unauthenticated { path, .. } => {
-            anyhow::anyhow!(
-                "blobs: authentication failed — check credentials. Uploading {} → {} ({})",
-                local_path,
-                remote_key,
-                path
-            )
-        }
-        object_store::Error::PermissionDenied { path, .. } => {
-            anyhow::anyhow!(
-                "blobs: access denied — check permissions. Uploading {} → {} ({})",
-                local_path,
-                remote_key,
-                path
-            )
-        }
-        _ => {
-            anyhow::anyhow!(
-                "blobs: upload failed for {} → {}: {}",
-                local_path,
-                remote_key,
-                err
-            )
-        }
-    }
+    let message = match &err {
+        object_store::Error::NotFound { path, .. } => format!(
+            "blobs: bucket or object not found ({path}): uploading {local_path} → {remote_key}"
+        ),
+        object_store::Error::Unauthenticated { path, .. } => format!(
+            "blobs: authentication failed — check credentials. Uploading {local_path} → \
+             {remote_key} ({path})"
+        ),
+        object_store::Error::PermissionDenied { path, .. } => format!(
+            "blobs: access denied — check permissions. Uploading {local_path} → {remote_key} \
+             ({path})"
+        ),
+        _ => format!("blobs: upload failed for {local_path} → {remote_key}: {err}"),
+    };
+    anyhow::anyhow!(destination.redact_endpoint(&message))
 }
 
 #[cfg(test)]

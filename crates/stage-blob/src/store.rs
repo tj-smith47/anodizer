@@ -163,8 +163,12 @@ pub(crate) fn build_s3_store(
     }
 
     if let Some(ref endpoint) = config.endpoint {
-        let rendered = template::render_url(endpoint, ctx.template_vars())
-            .with_context(|| format!("blobs: render endpoint template: {endpoint}"))?;
+        let rendered = template::render_url(endpoint, ctx.template_vars()).with_context(|| {
+            format!(
+                "blobs: render endpoint template: {}",
+                anodizer_core::http::display_written_url(endpoint)
+            )
+        })?;
         builder = builder.with_endpoint(rendered.as_str());
 
         // Smart default: force path style when custom endpoint is set.

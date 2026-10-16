@@ -474,6 +474,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                 .source_repo
                 .as_deref()
                 .unwrap_or("https://push.chocolatey.org/");
+            let shown_feed = anodizer_core::http::display_url(feed);
             let api_key = match crate::chocolatey::publish::resolve_api_key(ctx, ch) {
                 Ok(key) => key,
                 Err(e) => {
@@ -485,7 +486,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                 acc = merge(
                     acc,
                     fail.apply(format!(
-                        "no chocolatey API key for the push to {feed}; set CHOCOLATEY_API_KEY \
+                        "no chocolatey API key for the push to {shown_feed}; set CHOCOLATEY_API_KEY \
                          or publish.chocolatey.api_key (the community feed is a one-way \
                          moderation queue)"
                     )),
@@ -496,7 +497,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                 acc,
                 choco_key_check(
                     &choco_service_url(feed),
-                    feed,
+                    &shown_feed,
                     &api_key,
                     &policy,
                     ctx.retry_deadline(),
@@ -868,6 +869,48 @@ mod publisher_tests {
             PreflightCheck::Warning(m) => assert!(m.contains("no chocolatey API key"), "{m}"),
             other => panic!("expected Warning when an optional choco key is absent, got {other:?}"),
         }
+    }
+
+    /// A `source_repo` holding userinfo and a query prints them masked, in
+    /// the missing-key line and in the unreachable-feed line alike.
+    #[test]
+    fn a_source_repo_prints_with_its_userinfo_and_query_masked() {
+        let ctx = TestContextBuilder::new()
+            .crates(vec![choco_crate_src(
+                "demo",
+                "https://user:FEEDPASS@feed.example/api/v2?key=FEEDKEY",
+            )])
+            .sealed_env()
+            .build();
+        let PreflightCheck::Warning(m) = ChocolateyPublisher::new()
+            .preflight(&ctx)
+            .expect("preflight")
+        else {
+            panic!("an optional entry with no key warns");
+        };
+        assert!(!m.contains("FEED"), "{m}");
+        assert!(
+            m.contains("push to https://<redacted>@feed.example/api/v2?key=<redacted>;"),
+            "{m}"
+        );
+        let ctx = TestContextBuilder::new()
+            .crates(vec![choco_crate_src(
+                "demo",
+                "http://user:FEEDPASS@127.0.0.1:1/?key=FEEDKEY",
+            )])
+            .env("CHOCOLATEY_API_KEY", "some-key")
+            .build();
+        let shown = format!(
+            "{:?}",
+            ChocolateyPublisher::new()
+                .preflight(&ctx)
+                .expect("preflight")
+        );
+        assert!(!shown.contains("FEED"), "{shown}");
+        assert!(
+            shown.contains("http://<redacted>@127.0.0.1:1/?key=<redacted>"),
+            "{shown}"
+        );
     }
 
     /// A REQUIRED choco entry with no resolvable key ⇒ Blocker, with no network

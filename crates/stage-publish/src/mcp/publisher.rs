@@ -86,7 +86,7 @@ fn rollback_one_target(
     // One wall-clock budget for this target's auth exchange plus its PATCH, so
     // a wedged registry cannot stall the rollback sweep past the run's ceiling.
     let deadline = ctx.retry_deadline();
-    let registry = target.registry();
+    let registry = target.registry(ctx.template_vars())?;
     let shown = registry.display();
     let provider = provider_for(
         target.auth_method,
@@ -301,7 +301,7 @@ impl anodizer_core::Publisher for McpPublisher {
                          verify and restore manually via the registry admin UI",
                         t.server_name,
                         t.version,
-                        t.registry().display(),
+                        t.shown_registry(),
                         e
                     ));
                 }

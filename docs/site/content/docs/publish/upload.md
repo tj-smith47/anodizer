@@ -11,7 +11,7 @@ The generic upload publisher lets you upload artifacts to any HTTP server. It wo
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | warn-only (no standard HTTP DELETE; implement rollback via `after:` hooks if needed) | `UPLOAD_{NAME}_SECRET` or basic auth |
+| Assets | false | HTTP DELETE per recorded upload URL (404/410 treated as already-absent) | `UPLOAD_{NAME}_SECRET` or basic auth |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
@@ -91,7 +91,7 @@ Where `{NAME}` is the `name` field uppercased, with each `-` turned into `_` (`p
 
 - Same caveats as Artifactory: `PUT` is the default method; some servers require `POST`. Set `method: POST` if uploads fail with a 405.
 - `custom_artifact_name: true` uses the artifact filename as-is instead of appending it to the `target` URL.
-- No programmatic rollback — the upload publisher does not attempt HTTP DELETE on rollback. Use `after:` hooks for custom cleanup if needed.
+- A rollback sends an HTTP DELETE to every URL the run uploaded. A server that does not accept `DELETE` answers with an error, which the rollback reports as a manual cleanup; use `after:` hooks for a cleanup of your own.
 
 ## Upload config fields
 
@@ -133,6 +133,18 @@ The `target` URL supports artifact-specific template variables:
 | `{{ targetVariant . }}` | The [target variant](@/docs/general/templates.md#target-variant) of the artifact being uploaded: its micro-architecture level when that is not the baseline, then its ABI (`_gnu`, `_musl`, `v3_gnu`), e.g. `target: "https://uploads.example.com/{{ Os }}_{{ Arch }}{{ targetVariant . }}/"` uploads a v3 gnu build under `linux_amd64v3_gnu/`. It renders the same in `custom_headers` values |
 
 When `custom_artifact_name` is `false` (default), the artifact filename is automatically appended to the target URL.
+
+A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `dist/run-<tag>/report.json` holds the value:
+
+```text
+     Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)
+```
+
+`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure:
+
+```text
+     Warning uploads rollback could not delete https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: render the recorded URL https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: TOKEN not set in this run (manual cleanup may be required)
+```
 
 ## Full example
 

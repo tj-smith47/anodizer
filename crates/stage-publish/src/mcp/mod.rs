@@ -272,7 +272,7 @@ pub(crate) fn publish_with_registry(
             Ok(Some(McpTarget {
                 target: server.name.clone(),
                 server_name: server.name,
-                registry_url: registry.as_str().to_string(),
+                registry_url: registry.recorded(),
                 registry_carries_secret: registry.carries_secret(),
                 version: ctx.version(),
                 auth_method: mcp_rendered.auth.method,

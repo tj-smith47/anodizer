@@ -24,12 +24,14 @@ pub enum IruMode {
 ///
 /// **CREDENTIAL CONTRACT**: no token field. The rollback resolves the API
 /// token again from `iru.api_token`, then `IRU_API_TOKEN`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IruTargetSnapshot {
     /// Per-target label, `<name> (<library item id>)`, for log lines.
     pub target: String,
-    /// Iru API base URL, without a trailing `/`.
+    /// Iru API base URL, without a trailing `/`, as
+    /// [`RenderedUrl::recorded`](crate::http::RenderedUrl::recorded) keeps
+    /// it.
     pub url: String,
     /// Whether a secret value was rendered into `url`. A record written
     /// before the field existed reads `true`, so its URL prints as its
@@ -58,6 +60,19 @@ pub struct IruTargetSnapshot {
     pub api_token_env_var: String,
 }
 
+crate::redact::debug_redacted!(IruTargetSnapshot {
+    target,
+    url_carries_secret,
+    library_item_id,
+    name,
+    artifact,
+    sha256,
+    mode,
+    previous_file_key,
+    previous_name,
+    api_token_env_var,
+} redact { url });
+
 /// A default snapshot reads as carrying a secret in its URL, as a record
 /// written before the flag existed does.
 impl Default for IruTargetSnapshot {
@@ -79,11 +94,20 @@ impl Default for IruTargetSnapshot {
 }
 
 impl IruTargetSnapshot {
-    /// The API base URL, for a request and, through
-    /// [`RenderedUrl::display`](crate::http::RenderedUrl::display), for a
-    /// message.
-    pub fn api_url(&self) -> crate::http::RenderedUrl {
-        crate::http::RenderedUrl::new(self.url.clone(), self.url_carries_secret)
+    /// The API base URL as rendered, for a request: the recorded template rendered
+    /// again against `vars`
+    /// ([`render_recorded_url`](crate::template::render_recorded_url)).
+    pub fn api_url(
+        &self,
+        vars: &crate::template::TemplateVars,
+    ) -> anyhow::Result<crate::http::RenderedUrl> {
+        crate::template::render_recorded_url(&self.url, self.url_carries_secret, vars)
+    }
+
+    /// The API base URL as a message prints it
+    /// ([`RenderedUrl::display_recorded`](crate::http::RenderedUrl::display_recorded)).
+    pub fn shown_url(&self) -> String {
+        crate::http::RenderedUrl::display_recorded(&self.url, self.url_carries_secret)
     }
 }
 

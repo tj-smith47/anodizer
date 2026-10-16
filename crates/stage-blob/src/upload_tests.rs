@@ -943,7 +943,7 @@ fn the_warning_names_each_providers_own_cleanup() {
     let at = |provider, endpoint: Option<&str>| UploadDestination {
         provider,
         bucket: "rel".to_string(),
-        endpoint: endpoint.map(str::to_string),
+        endpoint: endpoint.map(|e| anodizer_core::http::RenderedUrl::new(e.to_string(), false)),
     };
     assert_eq!(
         incomplete_upload_warning(
@@ -979,6 +979,87 @@ fn the_warning_names_each_providers_own_cleanup() {
          a week after the last block was written, and uploading the file again removes \
          them sooner"
     );
+}
+
+/// The `--endpoint-url` an `aws` command in the warning names is the
+/// endpoint's display form: a secret rendered into it prints as the
+/// template as written, and a literal endpoint's query values are masked.
+#[test]
+fn the_warnings_endpoint_url_prints_no_value_rendered_into_it() {
+    use anodizer_core::http::RenderedUrl;
+    let at = |endpoint: RenderedUrl| UploadDestination {
+        provider: Provider::S3,
+        bucket: "rel".to_string(),
+        endpoint: Some(endpoint),
+    };
+    let secret = incomplete_upload_warning(
+        &at(RenderedUrl::rendered(
+            "http://127.0.0.1:1/TOKENVALUE/ep?sig=TOKENVALUE".to_string(),
+            "http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig={{ .Env.PROBE_TOKEN }}",
+            true,
+        )),
+        "v1/app.bin",
+        "why",
+    );
+    assert!(!secret.contains("TOKENVALUE"), "{secret}");
+    assert!(
+        secret.contains(
+            "--endpoint-url 'http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig=<redacted>'"
+        ),
+        "{secret}"
+    );
+    let literal = incomplete_upload_warning(
+        &at(RenderedUrl::new(
+            "http://127.0.0.1:1/ep?sig=LITERALSIG".to_string(),
+            false,
+        )),
+        "v1/app.bin",
+        "why",
+    );
+    assert!(!literal.contains("LITERALSIG"), "{literal}");
+    assert!(
+        literal.contains("--endpoint-url 'http://127.0.0.1:1/ep?sig=<redacted>'"),
+        "{literal}"
+    );
+}
+
+/// A store error built on a secret endpoint, through every message an
+/// upload failure is turned into, prints the endpoint as written.
+#[test]
+fn every_upload_failure_message_prints_the_endpoint_as_written() {
+    use anodizer_core::http::RenderedUrl;
+    let destination = UploadDestination {
+        provider: Provider::S3,
+        bucket: "rel".to_string(),
+        endpoint: Some(RenderedUrl::rendered(
+            "http://127.0.0.1:1/TOKENVALUE/ep?sig=TOKENVALUE".to_string(),
+            "http://127.0.0.1:1/{{ .Env.T }}/ep?sig={{ .Env.T }}",
+            true,
+        )),
+    };
+    let store_error = || object_store::Error::Generic {
+        store: "S3",
+        source: "Error performing PUT http://127.0.0.1:1/TOKENVALUE/ep?sig=TOKENVALUE/rel/k \
+                 in 1ms: error sending request for url \
+                 (http://127.0.0.1:1/TOKENVALUE/ep?sig=TOKENVALUE/rel/k)"
+            .into(),
+    };
+    let direct = crate::upload::handle_upload_error(store_error(), "a", "k", &destination);
+    let streamed = crate::upload::handle_stream_error(
+        std::io::Error::other(store_error()),
+        "a",
+        "k",
+        false,
+        &destination,
+    );
+    for err in [direct, streamed] {
+        let shown = format!("{err:#}");
+        assert!(!shown.contains("TOKENVALUE"), "{shown}");
+        assert!(
+            shown.contains("PUT http://127.0.0.1:1/{{ .Env.T }}/ep?sig=<redacted>/rel/k"),
+            "{shown}"
+        );
+    }
 }
 
 // Store errors through the stream

@@ -2661,6 +2661,108 @@ fn an_include_url_and_a_rendered_url_print_alike() {
     assert_eq!(display_written_url(plain), display_url(plain));
 }
 
+/// A URL that reads a variable prints each block that reads none expanded
+/// and each block that reads one, or that does not render alone, as
+/// written.
+#[test]
+fn a_secret_url_prints_its_variable_free_blocks_expanded() {
+    let mut vars = crate::template::TemplateVars::new();
+    vars.set("Version", "1.0.0");
+    vars.set("ProjectName", "demo");
+    vars.set_env("TOKEN", "SECRETtoken42");
+    let rendered = crate::template::render_url(
+        "https://h.example/{{ .ProjectName }}/{{ .Version }}/{{ .Env.TOKEN }}/\
+         {% if true %}x{% endif %}/{{ .Var.who | default(value=\"a\") }}/a.tgz",
+        &vars,
+    )
+    .unwrap();
+    let shown = rendered.display();
+    assert_eq!(
+        shown,
+        "https://h.example/demo/1.0.0/{{ .Env.TOKEN }}/\
+         {% if true %}x{% endif %}/{{ .Var.who | default(value=\"a\") }}/a.tgz"
+    );
+    assert!(!shown.contains("SECRETtoken42"));
+    assert!(rendered.carries_secret());
+    assert!(rendered.as_str().contains("SECRETtoken42"));
+}
+
+/// A record keeps a secret URL as written, which holds no secret, and a later
+/// run renders it back to the URL the release sent to; a URL that reads no
+/// variable and an old record holding the rendered URL are sent as recorded.
+#[test]
+fn a_recorded_url_holds_no_secret_and_renders_back_to_the_url_sent() {
+    let mut vars = crate::template::TemplateVars::new();
+    vars.set("Version", "1.0.0");
+    vars.set_env("ANODIZER_RECORD_PROBE_TOKEN", "SECRETtoken42");
+    let template = "https://h.example/{{ .Version }}/{{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}/?t={{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}";
+    let rendered = crate::template::render_url(template, &vars)
+        .unwrap()
+        .map(|u| u.replacen("/?", "/a.tgz?", 1));
+    let recorded = rendered.recorded();
+    assert_eq!(
+        recorded,
+        "https://h.example/1.0.0/{{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}/a.tgz?t={{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}"
+    );
+    assert_eq!(
+        RenderedUrl::display_recorded(&recorded, true),
+        "https://h.example/1.0.0/{{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}/a.tgz?t=<redacted>"
+    );
+    let again = crate::template::render_recorded_url(&recorded, true, &vars).unwrap();
+    assert_eq!(again.as_str(), rendered.as_str());
+    assert_eq!(again.display(), rendered.display());
+
+    let plain = crate::template::render_url("https://h.example/{{ .Version }}", &vars).unwrap();
+    assert_eq!(plain.recorded(), "https://h.example/1.0.0");
+    let old = "https://h.example/SECRETtoken42/a";
+    let sent = crate::template::render_recorded_url(old, true, &vars).unwrap();
+    assert_eq!(sent.as_str(), old);
+    assert_eq!(sent.display(), "https://h.example");
+    assert_eq!(
+        RenderedUrl::display_recorded(old, true),
+        "https://h.example"
+    );
+
+    let err = crate::template::render_recorded_url(
+        &recorded,
+        true,
+        &crate::template::TemplateVars::new(),
+    )
+    .unwrap_err();
+    let message = format!("{err:#}");
+    assert_eq!(
+        message,
+        "render the recorded URL https://h.example/1.0.0/{{ .Env.ANODIZER_RECORD_PROBE_TOKEN }}/a.tgz?t=<redacted>: \
+         ANODIZER_RECORD_PROBE_TOKEN not set in this run"
+    );
+}
+
+/// A URL template that fails to render is quoted with a token written
+/// literally into its userinfo or query masked, in the message and in the
+/// engine's own source excerpt alike; a template that is not a URL is quoted
+/// as written.
+#[test]
+fn a_failed_url_template_render_quotes_no_literal_credential() {
+    let vars = crate::template::TemplateVars::new();
+    let err = crate::template::render(
+        "https://ci:LITERALPASS@h.example/{{ .Tag | nosuchfilter }}?t=LITERALQ",
+        &vars,
+    )
+    .unwrap_err();
+    let message = format!("{err:#}");
+    assert!(!message.contains("LITERAL"), "{message}");
+    assert!(
+        message.contains("https://<redacted>@h.example/{{ .Tag | nosuchfilter }}?t=<redacted>"),
+        "{message}"
+    );
+    assert!(
+        message.contains("https://<redacted>@h.example/{{ Tag | nosuchfilter }}?t=<redacted>"),
+        "{message}"
+    );
+    let err = crate::template::render("note ci:LIT {{ .Tag | nosuchfilter }}", &vars).unwrap_err();
+    assert!(format!("{err:#}").contains("note ci:LIT {{ .Tag | nosuchfilter }}"));
+}
+
 #[test]
 fn a_printed_url_masks_its_userinfo_query_values_and_fragment() {
     assert_eq!(
@@ -2731,4 +2833,69 @@ fn a_secret_url_prints_its_origin_only() {
     ] {
         assert_eq!(display_secret_url(url), shown, "{url}");
     }
+}
+
+/// Every spelling of a rendered URL a library prints is replaced with its
+/// display form: as rendered, without its trailing `/`, normalized by the
+/// URL parser, percent-encoded whole, and its part after the origin; a URL
+/// in no such spelling is cut to its origin when the render carries a
+/// secret.
+#[test]
+fn a_rendered_url_in_any_spelling_is_printed_through_its_display_form() {
+    let ep = RenderedUrl::rendered(
+        "http://127.0.0.1:1/TOK EN/ep/?sig=TOK EN".into(),
+        "http://127.0.0.1:1/{{ .Env.T }}/ep/?sig={{ .Env.T }}",
+        true,
+    );
+    let written = "http://127.0.0.1:1/{{ .Env.T }}/ep/?sig=<redacted>";
+    for (text, shown) in [
+        (
+            "PUT http://127.0.0.1:1/TOK EN/ep/?sig=TOK EN/b/k failed".to_string(),
+            format!("PUT {written}/b/k failed"),
+        ),
+        (
+            "PUT http://127.0.0.1:1/TOK EN/ep/?sig=TOK EN"
+                .trim_end_matches('/')
+                .to_string(),
+            format!("PUT {written}"),
+        ),
+        (
+            format!(
+                "url ({}/b/k)",
+                reqwest::Url::parse("http://127.0.0.1:1/TOK EN/ep/?sig=TOK EN").unwrap()
+            ),
+            format!("url ({written}/b/k)"),
+        ),
+        (
+            format!(
+                "?next={}",
+                percent_encoding::utf8_percent_encode(
+                    "http://127.0.0.1:1/TOK EN/ep/?sig=TOK EN",
+                    percent_encoding::NON_ALPHANUMERIC
+                )
+            ),
+            format!("?next={written}"),
+        ),
+        (
+            "path /TOK EN/ep/?sig=TOK EN/b/k".to_string(),
+            "path /{{ .Env.T }}/ep/?sig=<redacted>/b/k".to_string(),
+        ),
+        (
+            "redirected to http://127.0.0.1:1/TOK%20EN/other?x=1".to_string(),
+            "redirected to http://127.0.0.1:1".to_string(),
+        ),
+    ] {
+        let redacted = redact_rendered(&text, &ep);
+        assert_eq!(redacted, shown, "{text}");
+        assert!(!redacted.contains("TOK"), "{redacted}");
+    }
+    let literal = RenderedUrl::new("https://s3.example/ep?sig=LIT".into(), false);
+    assert_eq!(
+        redact_rendered(
+            "PUT https://s3.example/ep?sig=LIT/b/k; see https://docs.example/a?k=v",
+            &literal
+        ),
+        "PUT https://s3.example/ep?sig=<redacted>/b/k; see https://docs.example/a?k=<redacted>"
+    );
+    assert_eq!(redact_rendered("no url here", &literal), "no url here");
 }

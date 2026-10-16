@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// **CREDENTIAL CONTRACT**: no token field — the auth token is resolved
 /// at publish/rollback time from the env var named by `token_env_var`
 /// (default `NPM_TOKEN`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NpmTargetSnapshot {
     /// Per-target label — the package name (scoped or unscoped).
@@ -21,7 +21,9 @@ pub struct NpmTargetSnapshot {
     pub package: String,
     /// Published version (semver string, no `v` prefix).
     pub version: String,
-    /// Registry endpoint URL (e.g. `https://registry.npmjs.org`).
+    /// Registry endpoint URL (e.g. `https://registry.npmjs.org`), as
+    /// [`RenderedUrl::recorded`](crate::http::RenderedUrl::recorded) keeps
+    /// it.
     pub registry: String,
     /// Whether a variable value was rendered into `registry`. A record
     /// written before the field existed reads `true`, so its URL prints as
@@ -34,6 +36,15 @@ pub struct NpmTargetSnapshot {
     /// NEVER the token VALUE.
     pub token_env_var: String,
 }
+
+crate::redact::debug_redacted!(NpmTargetSnapshot {
+    target,
+    package,
+    version,
+    registry_carries_secret,
+    dist_tag,
+    token_env_var,
+} redact { registry });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
 /// written before the flag existed does.
@@ -51,11 +62,20 @@ impl Default for NpmTargetSnapshot {
     }
 }
 impl NpmTargetSnapshot {
-    /// The registry URL, for a request and, through
-    /// [`RenderedUrl::display`](crate::http::RenderedUrl::display), for a
-    /// message.
-    pub fn registry_url(&self) -> crate::http::RenderedUrl {
-        crate::http::RenderedUrl::new(self.registry.clone(), self.registry_carries_secret)
+    /// The registry URL as rendered, for a request: the recorded template rendered
+    /// again against `vars`
+    /// ([`render_recorded_url`](crate::template::render_recorded_url)).
+    pub fn registry_url(
+        &self,
+        vars: &crate::template::TemplateVars,
+    ) -> anyhow::Result<crate::http::RenderedUrl> {
+        crate::template::render_recorded_url(&self.registry, self.registry_carries_secret, vars)
+    }
+
+    /// The registry URL as a message prints it
+    /// ([`RenderedUrl::display_recorded`](crate::http::RenderedUrl::display_recorded)).
+    pub fn shown_registry(&self) -> String {
+        crate::http::RenderedUrl::display_recorded(&self.registry, self.registry_carries_secret)
     }
 }
 

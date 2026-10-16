@@ -3031,3 +3031,55 @@ fn the_rollback_refusal_quoted_in_the_resilience_docs_is_what_the_guard_produces
     );
     assert_eq!(quoted.len(), 5, "the errors the page quotes");
 }
+
+/// A literal npm registry or PyPI index carrying userinfo or a token query
+/// is printed through `display_url` in the burned and the unreachable
+/// refusals alike.
+#[test]
+#[cfg(unix)]
+fn a_registry_with_credentials_is_printed_masked_in_every_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_github_origin_repo(tmp.path());
+    let gh = write_gh_stub(tmp.path(), r#"echo 'gh: HTTP 404: Not Found' >&2; exit 1"#);
+    let mut config = config_with_npm(
+        "mytool",
+        "v{{ Version }}",
+        anodizer_core::config::NpmConfig {
+            registry: Some("https://npmuser:NPMPASSWORD@npm.example.com/?token=NPMQUERY".into()),
+            ..Default::default()
+        },
+    );
+    config.pypis = Some(vec![anodizer_core::config::PypiConfig {
+        index_url: Some("https://pyuser:PYPASSWORD@pypi.example.com/legacy/?t=PYQUERY".into()),
+        ..Default::default()
+    }]);
+    let live = |_: &str, _: &str, _: &str| -> Result<bool> { Ok(true) };
+    let unreachable =
+        |_: &str, _: &str, _: &str| -> Result<bool> { Err(anyhow::anyhow!("connection refused")) };
+    for (probe, what) in [
+        (
+            &live as &(dyn Fn(&str, &str, &str) -> Result<bool> + Sync),
+            "burned",
+        ),
+        (&unreachable, "unreachable"),
+    ] {
+        let err = check_not_irreversibly_published(
+            tmp.path(),
+            &gh,
+            &["v1.0.0".to_string()],
+            &config,
+            &probes_with_npm_pypi(probe, probe),
+            &quiet_log(),
+        )
+        .expect_err("a burned or unreachable registry refuses rollback");
+        let msg = format!("{err:#}");
+        for secret in ["NPMPASSWORD", "NPMQUERY", "PYPASSWORD", "PYQUERY"] {
+            assert!(!msg.contains(secret), "{what}: {secret} printed: {msg}");
+        }
+        assert!(
+            msg.contains("on https://<redacted>@npm.example.com/?token=<redacted>")
+                && msg.contains("on https://<redacted>@pypi.example.com/legacy/?t=<redacted>"),
+            "{what}: each registry is named by its display form: {msg}"
+        );
+    }
+}

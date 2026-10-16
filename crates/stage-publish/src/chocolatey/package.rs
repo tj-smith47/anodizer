@@ -205,7 +205,7 @@ pub(crate) fn package_feed_hash(
             format!(
                 "chocolatey: feed hash lookup returned HTTP {} for {}: {}",
                 status,
-                url,
+                anodizer_core::http::display_url(&url),
                 redact_bearer_tokens(body)
             )
         },
@@ -394,7 +394,10 @@ fn push_nupkg_with(
         format!("{}/api/v2/package", base)
     };
 
-    log.status(&format!("pushing nupkg to {}", push_url));
+    // The feed is the user's `source_repo`, whose userinfo or query can
+    // hold a credential.
+    let shown_url = anodizer_core::http::display_url(&push_url);
+    log.status(&format!("pushing nupkg to {shown_url}"));
 
     let push_deadline = client.deadline_for(nupkg_data.len() as u64);
 
@@ -435,7 +438,7 @@ fn push_nupkg_with(
                     // retry_sync helper doesn't invoke is_retriable, so the
                     // classification is owned here.
                     let wrapped = anodizer_core::http::redacted(e)
-                        .context(format!("chocolatey: push to {}", push_url));
+                        .context(format!("chocolatey: push to {shown_url}"));
                     return Err(ControlFlow::Continue(wrapped));
                 }
             };
@@ -474,7 +477,7 @@ fn push_nupkg_with(
                     "chocolatey: push failed with HTTP {} to {} (attempt {}) — transient \
                  gateway error: {}",
                     status,
-                    push_url,
+                    shown_url,
                     attempt,
                     redact_bearer_tokens(&summarize_response_body(&body)),
                 );
@@ -497,7 +500,7 @@ fn push_nupkg_with(
                  (1) CHOCO_API_KEY is valid and unexpired, (2) the account may push this \
                  package id, (3) the package is not over its moderation-queue limit \
                  (community.chocolatey.org/packages/<id>). Registry response: {}",
-                    push_url,
+                    shown_url,
                     redact_bearer_tokens(&summarize_response_body(&body)),
                 )));
             }
@@ -505,7 +508,7 @@ fn push_nupkg_with(
             let base_err = anyhow::anyhow!(
                 "chocolatey: push failed with HTTP {} to {} (attempt {}): {}",
                 status,
-                push_url,
+                shown_url,
                 attempt,
                 redact_bearer_tokens(&summarize_response_body(&body)),
             );
@@ -635,6 +638,29 @@ mod tests {
             2,
             "one 503 retry then 201 success"
         );
+    }
+
+    /// A `source_repo` holding userinfo prints it masked in the push line
+    /// and in the error of a refused push.
+    #[test]
+    fn a_refused_push_prints_the_feed_with_its_userinfo_masked() {
+        let dir = write_dummy_nupkg();
+        let path = dir.path().join("foo.1.0.0.nupkg");
+        let (addr, _calls) = spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        let source = format!("http://user:FEEDPASS@{addr}/api/v2/package");
+        let (log, captured) = StageLogger::with_capture("test", Verbosity::Normal);
+        let err = push_nupkg(&path, &source, "apikey", &log, &fast_policy(), None).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(!shown.contains("FEEDPASS"), "{shown}");
+        assert!(
+            shown.contains(&format!("push to http://<redacted>@{addr}/api/v2/package")),
+            "{shown}"
+        );
+        for (_, line) in captured.all_messages() {
+            assert!(!line.contains("FEEDPASS"), "{line}");
+        }
     }
 
     #[test]

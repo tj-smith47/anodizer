@@ -206,7 +206,7 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
                     "Published `{}` {} to the MCP registry `{}`",
                     t.server_name,
                     t.version,
-                    t.registry().display()
+                    t.shown_registry()
                 )
             })
             .collect(),
@@ -276,7 +276,7 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
                     "Published `{}@{}` to npm ({})",
                     t.package,
                     t.version,
-                    t.registry_url().display()
+                    t.shown_registry()
                 )
             })
             .collect(),
@@ -297,7 +297,7 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
                 format!(
                     "{verb} Custom App `{}` {place} Iru (`{}`), library item `{}`",
                     t.name,
-                    t.api_url().display(),
+                    t.shown_url(),
                     t.library_item_id
                 )
             })
@@ -306,7 +306,7 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
             x.pypi_files
                 .iter()
                 .filter(|f| !f.skipped_existing)
-                .map(|f| f.repository_url().display()),
+                .map(|f| f.shown_repository()),
             "file",
         ),
         E::Schemastore(x) => x

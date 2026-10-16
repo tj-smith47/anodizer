@@ -605,7 +605,7 @@ pub(crate) fn publish_to_pypi(
                 filename,
                 platform_tag: f.spec.platform_tag.clone(),
                 sha256,
-                repository: repository.as_str().to_string(),
+                repository: repository.recorded(),
                 repository_carries_secret: repository.carries_secret(),
                 skipped_existing: skipped,
             });
@@ -836,7 +836,7 @@ impl anodizer_core::Publisher for PypiPublisher {
         if let Some(first) = files.first() {
             evidence.primary_ref = Some(format!(
                 "{}#{}",
-                first.repository_url().display().trim_end_matches('/'),
+                first.shown_repository().trim_end_matches('/'),
                 first.filename
             ));
         }
@@ -879,7 +879,7 @@ impl anodizer_core::Publisher for PypiPublisher {
                  (a filename can never be re-uploaded, even after deletion); \
                  fix forward to the next version",
                 f.filename,
-                f.repository_url().display()
+                f.shown_repository()
             ));
         }
         Ok(())

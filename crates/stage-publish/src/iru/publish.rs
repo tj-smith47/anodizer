@@ -548,7 +548,7 @@ pub(crate) fn snapshot(
 ) -> IruTargetSnapshot {
     IruTargetSnapshot {
         target: format!("{name} ({id})"),
-        url: resolved.url.as_str().to_string(),
+        url: resolved.url.recorded(),
         url_carries_secret: resolved.url.carries_secret(),
         library_item_id: id.to_string(),
         name: name.to_string(),

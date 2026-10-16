@@ -435,7 +435,12 @@ fn test_handle_upload_error_not_found() {
             "not found",
         )),
     };
-    let anyhow_err = handle_upload_error(err, "local.tar.gz", "remote/file.tar.gz");
+    let anyhow_err = handle_upload_error(
+        err,
+        "local.tar.gz",
+        "remote/file.tar.gz",
+        &UploadDestination::test_s3(),
+    );
     let msg = anyhow_err.to_string();
     assert!(msg.contains("bucket or object not found"), "got: {msg}");
     assert!(msg.contains("local.tar.gz"), "got: {msg}");
@@ -450,7 +455,8 @@ fn test_handle_upload_error_unauthenticated() {
             "bad creds",
         )),
     };
-    let anyhow_err = handle_upload_error(err, "a.tar.gz", "r/a.tar.gz");
+    let anyhow_err =
+        handle_upload_error(err, "a.tar.gz", "r/a.tar.gz", &UploadDestination::test_s3());
     assert!(anyhow_err.to_string().contains("authentication failed"));
 }
 
@@ -463,7 +469,8 @@ fn test_handle_upload_error_permission_denied() {
             "access denied",
         )),
     };
-    let anyhow_err = handle_upload_error(err, "a.tar.gz", "r/a.tar.gz");
+    let anyhow_err =
+        handle_upload_error(err, "a.tar.gz", "r/a.tar.gz", &UploadDestination::test_s3());
     assert!(anyhow_err.to_string().contains("access denied"));
 }
 
@@ -473,7 +480,8 @@ fn test_handle_upload_error_generic() {
         store: "S3",
         source: Box::new(std::io::Error::other("network timeout")),
     };
-    let anyhow_err = handle_upload_error(err, "a.tar.gz", "r/a.tar.gz");
+    let anyhow_err =
+        handle_upload_error(err, "a.tar.gz", "r/a.tar.gz", &UploadDestination::test_s3());
     assert!(anyhow_err.to_string().contains("upload failed"));
 }
 
@@ -1630,6 +1638,7 @@ fn mk_target(key: &str) -> crate::publisher::BlobTarget {
         key: key.to_string(),
         region: None,
         endpoint: None,
+        endpoint_carries_secret: false,
         overwrote: false,
     }
 }
@@ -2124,4 +2133,74 @@ fn record_blob_result_failed_required_blob_trips_assets_required_gate() {
     );
     // And the non-required gate sees it too (sanity).
     assert!(report.any_failed(anodizer_core::PublisherGroup::Assets, false));
+}
+
+// A store error is printed through the endpoint redaction
+
+/// The function bodies among `bodies` that hold a store error (an
+/// `object_store::Error`, a store call, a store build or a probe) and print
+/// an error binding into a message without passing the text through
+/// `redact_rendered` or `UploadDestination::redact_endpoint`: object_store
+/// names the request URL, which starts with the rendered endpoint.
+fn unredacted_store_error_messages(bodies: &[String]) -> Vec<String> {
+    use anodizer_core::test_helpers::test_sources::cached_regex;
+    let source = cached_regex(
+        r"object_store::Error|\.(?:put_opts|put|delete|head|get_opts|abort|shutdown|write_all)\s*\(|\b(?:build_store|build_s3_store|probe_target)\s*\(",
+    );
+    let prints_an_error = cached_regex(
+        r"\{(?:e|err|other|store_err|source)(?::#)?\}|[,(]\s*(?:e|err|other|store_err)\s*[,)]",
+    );
+    let message = cached_regex(r"\b(?:format|anyhow|bail)!|\.(?:warn|status|verbose)\s*\(");
+    bodies
+        .iter()
+        .filter(|body| source.is_match(body) && message.is_match(body))
+        .filter(|body| prints_an_error.is_match(body))
+        .filter(|body| !body.contains("redact_rendered(") && !body.contains("redact_endpoint("))
+        .map(|body| body.lines().next().unwrap_or_default().trim().to_string())
+        .collect()
+}
+
+/// Every production function of this crate that prints a store error
+/// passes its text through the endpoint redaction.
+#[test]
+fn every_store_error_message_goes_through_the_endpoint_redaction() {
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bodies: Vec<String> = anodizer_core::test_helpers::test_sources::production_corpus()
+        .iter()
+        .filter(|s| s.path.starts_with(crate_dir))
+        .flat_map(|s| s.bodies.iter().cloned())
+        .collect();
+    assert!(
+        bodies.iter().any(|b| b.contains("fn handle_upload_error(")),
+        "the scan reads this crate's sources"
+    );
+    assert_eq!(
+        unredacted_store_error_messages(&bodies),
+        Vec::<String>::new(),
+        "these functions print a store error without redact_rendered / redact_endpoint"
+    );
+}
+
+/// The scan reports a store error printed raw, through a positional or a
+/// captured argument, and passes one redacted or a body that holds no store
+/// error.
+#[test]
+fn a_store_error_printed_without_the_redaction_is_reported() {
+    let bodies = [
+        "fn raw() {\n    match rt.block_on(store.delete(&p)) {\n        Err(e) => log.warn(&format!(\"DELETE {} failed: {}\", url, e)),\n    }\n}",
+        "fn captured(err: object_store::Error) -> anyhow::Error {\n    anyhow::anyhow!(\"upload failed: {err}\")\n}",
+        "fn built() {\n    let s = build_store(p, &c, b, ctx).map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n}",
+        "fn redacted() {\n    match rt.block_on(store.delete(&p)) {\n        Err(e) => log.warn(&redact(format!(\"DELETE {url} failed: {e}\"))),\n    }\n    let redact = |t: String| redact_rendered(&t, ep);\n}",
+        "fn wrapped(err: object_store::Error, d: &UploadDestination) -> anyhow::Error {\n    anyhow::anyhow!(d.redact_endpoint(&format!(\"{err}\")))\n}",
+        "fn no_store(e: std::io::Error) -> anyhow::Error {\n    anyhow::anyhow!(\"read failed: {e}\")\n}",
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        unredacted_store_error_messages(&bodies),
+        vec![
+            "fn raw() {".to_string(),
+            "fn captured(err: object_store::Error) -> anyhow::Error {".to_string(),
+            "fn built() {".to_string(),
+        ]
+    );
 }

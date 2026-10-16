@@ -474,7 +474,7 @@ fn active_upload_configs(ctx: &Context) -> Vec<&anodizer_core::config::UploadCon
 fn uploads_evidence(targets: &[ArtifactoryTarget]) -> anodizer_core::PublishEvidence {
     let mut evidence = anodizer_core::PublishEvidence::new("uploads");
     if let Some(first) = targets.first() {
-        evidence.primary_ref = Some(first.rendered_url().display());
+        evidence.primary_ref = Some(first.shown_url());
     }
     evidence.artifact_paths = targets
         .iter()
@@ -652,9 +652,24 @@ impl anodizer_core::Publisher for UploadsPublisher {
                 .get(&url)
                 .and_then(|entry| resolve_rollback_credentials(ctx, entry))
                 .filter(|(u, pw)| !u.is_empty() && !pw.is_empty());
-            let shown = crate::artifactory::recorded_url(&structured, &url).display();
+            let rendered = match crate::artifactory::recorded_url(
+                &structured,
+                &url,
+                ctx.template_vars(),
+            ) {
+                Ok(rendered) => rendered,
+                Err(e) => {
+                    failed += 1;
+                    log.warn(&format!(
+                            "uploads rollback could not delete {}: {e:#} (manual cleanup may be required)",
+                            anodizer_core::http::RenderedUrl::display_recorded(&url, true)
+                        ));
+                    continue;
+                }
+            };
+            let shown = rendered.display();
             log.verbose(&format!("DELETE {}", shown));
-            let mut req = client.delete(&url);
+            let mut req = client.delete(rendered.as_str());
             if let Some((ref u, ref pw)) = basic_auth {
                 req = req.basic_auth(u, Some(pw));
             }
@@ -2086,6 +2101,151 @@ mod live_http_tests {
             count_calls(&entries, "PUT", "/repo/1.0.0/app-1.0.0.tar.gz"),
             1,
             "PUT routed to the rendered (Version-substituted) target: {entries:?}"
+        );
+    }
+
+    /// A record written before `url_carries_secret` existed is read as
+    /// carrying one, so the uploads rollback names the URL by its origin only.
+    #[test]
+    fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+        use anodizer_core::Publisher;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_addr, requests) = spawn_scripted_responder_on(listener, |_| {
+            vec![ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/repo/S3CRETpath42/a",
+                response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            }]
+        });
+        let url = format!("http://{addr}/repo/S3CRETpath42/a");
+        let mut ctx = Context::new(
+            Config::default(),
+            ContextOptions {
+                dry_run: false,
+                ..Default::default()
+            },
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let target: ArtifactoryTarget =
+            serde_json::from_value(serde_json::json!({ "entry": "jarvispro", "url": url }))
+                .expect("an old record decodes");
+        assert!(target.url_carries_secret);
+        let mut evidence = anodizer_core::PublishEvidence::new("uploads");
+        evidence.artifact_paths = vec![std::path::PathBuf::from(&url)];
+        evidence.extra = crate::artifactory::encode_artifactory_targets(&[target]);
+        UploadsPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect("rollback is best-effort");
+        assert_eq!(
+            count_calls(&requests.lock().unwrap(), "DELETE", "/repo/S3CRETpath42/a"),
+            1
+        );
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines.iter().all(|m| !m.contains("S3CRETpath42")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.contains(&format!("DELETE http://{addr} returned HTTP 500"))),
+            "{lines:?}"
+        );
+    }
+
+    /// A target rendered from a variable value is recorded as written, so the
+    /// record holds no secret, and the rollback renders it again to DELETE
+    /// the URL the run wrote.
+    #[test]
+    fn a_secret_target_is_recorded_as_written_and_rolled_back_at_its_rendered_url() {
+        const TOKEN: &str = "ghp_RECORDsecret0123";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let path = "/repo/ghp_RECORDsecret0123/app-1.0.0.tar.gz?t=ghp_RECORDsecret0123";
+        let (_addr, requests) = spawn_scripted_responder_on(listener, move |_| {
+            ["HEAD", "PUT", "DELETE"]
+                .into_iter()
+                .zip([
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                ])
+                .map(|(method, response)| ScriptedRoute {
+                    method,
+                    path_pattern: path,
+                    response,
+                    times: None,
+                })
+                .collect()
+        });
+        let (_dir, mut ctx, _sum, _name) = live_ctx(addr, MapEnvSource::new(), |e| {
+            e.target = format!(
+                "http://{addr}/repo/{{{{ .Env.PROBE_TOKEN }}}}/?t={{{{ .Env.PROBE_TOKEN }}}}"
+            );
+        });
+        ctx.template_vars_mut().set_env("PROBE_TOKEN", TOKEN);
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let evidence = UploadsPublisher::new()
+            .run(&mut ctx)
+            .expect("the upload lands");
+        let record = serde_json::to_string(&evidence).unwrap();
+        assert!(!record.contains(TOKEN), "{record}");
+        assert!(
+            record.contains("{{ .Env.PROBE_TOKEN }}/app-1.0.0.tar.gz"),
+            "{record}"
+        );
+        UploadsPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect("rollback is best-effort");
+        assert_eq!(count_calls(&requests.lock().unwrap(), "DELETE", path), 1);
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(lines.iter().all(|m| !m.contains(TOKEN)), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.contains("uploads rollback deleted 1 artifact")),
+            "{lines:?}"
+        );
+    }
+
+    /// A recorded target whose variable this run does not set is not sent:
+    /// the rollback names the template as written and counts it failed.
+    #[test]
+    fn a_recorded_target_that_does_not_render_is_reported_and_not_sent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_addr, requests) = spawn_scripted_responder_on(listener, |_| Vec::new());
+        let url = format!("http://{addr}/repo/{{{{ .Env.PROBE_UNSET_TOKEN }}}}/a");
+        let mut ctx = Context::new(Config::default(), ContextOptions::default());
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let mut evidence = anodizer_core::PublishEvidence::new("uploads");
+        evidence.artifact_paths = vec![std::path::PathBuf::from(&url)];
+        evidence.extra = crate::artifactory::encode_artifactory_targets(&[ArtifactoryTarget {
+            entry: "jarvispro".into(),
+            url: url.clone(),
+            url_carries_secret: true,
+        }]);
+        UploadsPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect("rollback is best-effort");
+        assert!(requests.lock().unwrap().is_empty());
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines.iter().any(|m| m.contains(&format!(
+                "uploads rollback could not delete http://{addr}/repo/{{{{ .Env.PROBE_UNSET_TOKEN }}}}/a"
+            ))),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.contains("0 artifacts, 0 already absent, 1 failure")),
+            "{lines:?}"
         );
     }
 

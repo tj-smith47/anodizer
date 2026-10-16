@@ -6,17 +6,40 @@
 /// are kept as written, so a `//` inside a string and a `"` inside a comment
 /// are both read right.
 pub fn without_comments(body: &str) -> String {
-    strip_comments(body, false)
+    strip_comments(body, false, &mut Vec::new())
+}
+
+/// The byte ranges of `body`'s `//` and `/* */` comments, read as
+/// [`without_comments`] reads them, so a `//` inside a string literal,
+/// one spread over several lines included, opens none.
+pub fn comment_spans(body: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    strip_comments(body, false, &mut spans);
+    let offsets: Vec<usize> = body
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain([body.len()])
+        .collect();
+    spans
+        .into_iter()
+        .map(|r| offsets[r.start]..offsets[r.end])
+        .collect()
 }
 
 /// `body` as [`without_comments`] leaves it, with every string, raw string
 /// and character literal emptied to its delimiters (`""`, `r#""#`, `''`), so
 /// a scan of attributes or paths does not read the words inside a literal.
 pub fn without_comments_or_literals(body: &str) -> String {
-    strip_comments(body, true)
+    strip_comments(body, true, &mut Vec::new())
 }
 
-fn strip_comments(body: &str, empty_literals: bool) -> String {
+/// The stripped text, with the char ranges of the comments it left out
+/// pushed onto `spans`.
+fn strip_comments(
+    body: &str,
+    empty_literals: bool,
+    spans: &mut Vec<std::ops::Range<usize>>,
+) -> String {
     let chars: Vec<char> = body.chars().collect();
     let mut out = String::with_capacity(body.len());
     let mut i = 0;
@@ -24,10 +47,13 @@ fn strip_comments(body: &str, empty_literals: bool) -> String {
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         if c == '/' && next == Some('/') {
+            let start = i;
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
+            spans.push(start..i);
         } else if c == '/' && next == Some('*') {
+            let start = i;
             let mut depth = 0usize;
             while i < chars.len() {
                 if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
@@ -43,6 +69,7 @@ fn strip_comments(body: &str, empty_literals: bool) -> String {
                     i += 1;
                 }
             }
+            spans.push(start..i.min(chars.len()));
             out.push(' ');
         } else if c == 'r' && matches!(next, Some('"' | '#')) && {
             // `r`, `br` or `cr` starts a raw string only where no other

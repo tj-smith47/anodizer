@@ -91,7 +91,10 @@ pub(crate) fn run_preflight(ctx: &Context) -> Result<PreflightCheck> {
         // object_store names the request URL it sent, which is built on the
         // endpoint and so holds any value templated into it.
         let result = probe_target(ctx, &rt, &target).map_err(|e| match &target.endpoint {
-            Some(endpoint) => anyhow::anyhow!(endpoint.scrub(&format!("{e:#}"))),
+            Some(endpoint) => anyhow::anyhow!(anodizer_core::http::redact_rendered(
+                &format!("{e:#}"),
+                endpoint
+            )),
             None => e,
         });
         acc = merge(acc, classify_probe(&label, target.required, result));
@@ -478,7 +481,7 @@ mod preflight_tests {
             "names the endpoint origin: {msg}"
         );
         assert!(
-            msg.contains("PUT http://127.0.0.1:1 "),
+            msg.contains("PUT http://127.0.0.1:1/ep?sig=<redacted>/releases/"),
             "object_store's request URL is cut to its origin: {msg}"
         );
     }

@@ -361,7 +361,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 package: t.package,
                 version: t.version,
                 registry_carries_secret: t.registry.carries_secret(),
-                registry: t.registry.as_str().to_string(),
+                registry: t.registry.recorded(),
                 dist_tag: t.dist_tag,
                 token_env_var: t.token_env_var,
             })
@@ -371,7 +371,7 @@ impl anodizer_core::Publisher for NpmPublisher {
         if let Some(first) = targets.first() {
             evidence.primary_ref = Some(format!(
                 "{}/{}/{}",
-                first.registry_url().display().trim_end_matches('/'),
+                first.shown_registry().trim_end_matches('/'),
                 first.package,
                 first.version
             ));
@@ -418,6 +418,17 @@ impl anodizer_core::Publisher for NpmPublisher {
         let mut succeeded = 0usize;
         let mut failed = 0usize;
         for t in &targets {
+            let registry = match t.registry_url(ctx.template_vars()) {
+                Ok(registry) => registry,
+                Err(e) => {
+                    log.warn(&format!(
+                        "npm rollback of '{}@{}' skipped ({:#}); manually run `npm unpublish {}@{}` within 72h",
+                        t.package, t.version, e, t.package, t.version
+                    ));
+                    failed += 1;
+                    continue;
+                }
+            };
             let token = env
                 .var(&t.token_env_var)
                 .as_deref()
@@ -449,7 +460,9 @@ impl anodizer_core::Publisher for NpmPublisher {
             // The empty-token skip above already routes OIDC-published packages
             // to the manual-unpublish warning.
             let auth = super::auth::NpmAuth::Token(token);
-            if let Err(e) = super::publish::write_npmrc(cfg_dir.path(), &t.registry, &auth, None) {
+            if let Err(e) =
+                super::publish::write_npmrc(cfg_dir.path(), registry.as_str(), &auth, None)
+            {
                 log.warn(&format!(
                     "npm rollback of '{}@{}' could not write .npmrc ({:#}); \
                      manual cleanup required",
@@ -462,7 +475,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 &t.package,
                 &t.version,
                 cfg_dir.path(),
-                &t.registry_url(),
+                &registry,
                 &log,
             ) {
                 Ok(()) => {

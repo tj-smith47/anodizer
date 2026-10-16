@@ -5703,6 +5703,64 @@ fn rollback_unpublishes_recorded_target_with_valid_token() {
     );
 }
 
+/// A record written before `registry_carries_secret` existed is read as
+/// carrying one, so a failed unpublish names the registry by its origin
+/// only, in the command echo and in the warning that quotes npm's output.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &bin_dir.join("npm"),
+        "#!/bin/sh\necho \"npm error 404 $*\" >&2\nexit 1\n",
+    );
+    let mut ctx = TestContextBuilder::new()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .env("NPM_TOKEN", "npm-rollback-tok")
+        .crates(vec![demo_crate()])
+        .build();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let target: anodizer_core::publish_evidence::NpmTargetSnapshot =
+        serde_json::from_value(serde_json::json!({
+            "target": "demo",
+            "package": "demo",
+            "version": "1.2.3",
+            "registry": "https://npm.example.com/S3CRETpath42/",
+            "dist_tag": "latest",
+            "token_env_var": "NPM_TOKEN",
+        }))
+        .expect("an old record decodes");
+    assert!(target.registry_carries_secret);
+    assert!(anodizer_core::publish_evidence::NpmTargetSnapshot::default().registry_carries_secret);
+
+    let _g = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
+    NpmPublisher::new()
+        .rollback(&mut ctx, &npm_evidence(vec![target]))
+        .expect("rollback is best-effort and returns Ok");
+
+    let msgs: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("failed to unpublish 'demo@1.2.3'")),
+        "the unpublish ran and failed: {msgs:?}"
+    );
+    assert!(msgs.iter().all(|m| !m.contains("S3CRETpath42")), "{msgs:?}");
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("--registry https://npm.example.com")),
+        "the command echo names the origin: {msgs:?}"
+    );
+}
+
 // promote (live): dist-tag re-tag driven through a fake `npm` on PATH
 
 /// Postinstall + Version selector: `resolve_version` returns the version

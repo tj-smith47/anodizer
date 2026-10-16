@@ -302,9 +302,10 @@ fn rollback_via_object_store(
     // / endpoint scope. The grouping key is deliberately lossless: two
     // targets that differ in `endpoint` (e.g. one cross-account R2
     // upload alongside an AWS bucket) get their own store handle.
-    /// `(provider, bucket, region, endpoint)` — the addressing tuple
-    /// `build_store` needs to construct a unique `ObjectStore` handle.
-    type StoreGroupKey = (String, String, Option<String>, Option<String>);
+    /// `(provider, bucket, region, endpoint, endpoint carries a secret)` —
+    /// the addressing tuple `build_store` needs to construct a unique
+    /// `ObjectStore` handle, and how its endpoint may be printed.
+    type StoreGroupKey = (String, String, Option<String>, Option<String>, bool);
     let mut groups: std::collections::BTreeMap<StoreGroupKey, Vec<&BlobTarget>> =
         std::collections::BTreeMap::new();
     for t in targets {
@@ -314,6 +315,7 @@ fn rollback_via_object_store(
                 t.bucket.clone(),
                 t.region.clone(),
                 t.endpoint.clone(),
+                t.endpoint_carries_secret,
             ))
             .or_default()
             .push(t);
@@ -333,7 +335,17 @@ fn rollback_via_object_store(
     let mut failed = 0usize;
     let mut overwritten = 0usize;
 
-    for ((provider_str, bucket, region, endpoint), group_targets) in &groups {
+    for ((provider_str, bucket, region, endpoint, carries_secret), group_targets) in &groups {
+        // object_store names the request URL in its errors, which starts
+        // with the endpoint as rendered. `build_store` renders the recorded
+        // template itself and fails naming it when it does not render.
+        let endpoint_url = endpoint
+            .as_deref()
+            .map(|e| recorded_endpoint(e, *carries_secret, ctx));
+        let redact = |text: String| match &endpoint_url {
+            Some(e) => anodizer_core::http::redact_rendered(&text, e),
+            None => text,
+        };
         // Synthesize a minimal `BlobConfig` sufficient for
         // `build_store`'s DELETE path. KMS / ACL / cache-control / etc.
         // are upload-side concerns and intentionally omitted — the delete
@@ -365,10 +377,9 @@ fn rollback_via_object_store(
         let store = match build_store(provider, &cfg, bucket, ctx) {
             Ok(s) => s,
             Err(e) => {
-                log.warn(&format!(
-                    "blob rollback skipped {}://{} — build_store failed: {:#}",
-                    provider_str, bucket, e
-                ));
+                log.warn(&redact(format!(
+                    "blob rollback skipped {provider_str}://{bucket} — build_store failed: {e:#}"
+                )));
                 failed += group_targets.len();
                 continue;
             }
@@ -404,11 +415,9 @@ fn rollback_via_object_store(
                     already_absent += 1;
                 }
                 Err(e) => {
-                    // not-a-credential: provider://bucket/key of the uploaded object
-                    log.warn(&format!(
-                        "DELETE {} failed: {} (manual cleanup may be required)",
-                        url, e
-                    ));
+                    log.warn(&redact(format!(
+                        "DELETE {url} failed: {e} (manual cleanup may be required)"
+                    )));
                     failed += 1;
                 }
             }
@@ -420,6 +429,24 @@ fn rollback_via_object_store(
         deleted, already_absent, overwritten, failed
     ));
     Ok(())
+}
+
+/// The endpoint a record kept, rendered again for the redaction of a store
+/// error. A template that does not render is kept as written, which is all
+/// `build_store`'s own error then names.
+fn recorded_endpoint(
+    recorded: &str,
+    carries_secret: bool,
+    ctx: &Context,
+) -> anodizer_core::http::RenderedUrl {
+    anodizer_core::template::render_recorded_url(recorded, carries_secret, ctx.template_vars())
+        .unwrap_or_else(|_| {
+            anodizer_core::http::RenderedUrl::rendered(
+                recorded.to_string(),
+                recorded,
+                carries_secret,
+            )
+        })
 }
 
 /// Whether the object a [`BlobTargetSnapshot`] points at exists in its
@@ -452,7 +479,16 @@ pub fn blob_object_exists(
         endpoint: target.endpoint.clone(),
         ..Default::default()
     };
-    let store = build_store(provider, &cfg, &target.bucket, ctx)?;
+    let endpoint_url = target
+        .endpoint
+        .as_deref()
+        .map(|e| recorded_endpoint(e, target.endpoint_carries_secret, ctx));
+    let redact = |text: String| match &endpoint_url {
+        Some(e) => anodizer_core::http::redact_rendered(&text, e),
+        None => text,
+    };
+    let store = build_store(provider, &cfg, &target.bucket, ctx)
+        .map_err(|e| anyhow::anyhow!(redact(format!("{e:#}"))))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -461,12 +497,10 @@ pub fn blob_object_exists(
     match rt.block_on(store.head(&path)) {
         Ok(_) => Ok(true),
         Err(object_store::Error::NotFound { .. }) => Ok(false),
-        Err(e) => Err(anyhow::anyhow!(
-            "HEAD {} failed: {}",
-            // not-a-credential: provider://bucket/key of the uploaded object
-            blob_target_url(target),
-            e
-        )),
+        Err(e) => Err(anyhow::anyhow!(redact(format!(
+            "HEAD {} failed: {e}",
+            blob_target_url(target)
+        )))),
     }
 }
 
@@ -499,6 +533,7 @@ mod publisher_tests {
             key: "k".to_string(),
             region: None,
             endpoint: None,
+            endpoint_carries_secret: false,
             overwrote: false,
         };
         assert!(blob_object_exists(&ctx, &target).is_err());
@@ -650,6 +685,7 @@ mod publisher_tests {
             key: "myapp/v1.0.0/foo.tar.gz".to_string(),
             region: Some("us-west-2".to_string()),
             endpoint: Some("https://s3.example.com".to_string()),
+            endpoint_carries_secret: false,
             overwrote: false,
         };
         let encoded = encode_blob_targets(std::slice::from_ref(&t));
@@ -800,6 +836,7 @@ mod publisher_tests {
             // 127.0.0.1:1 is reserved + nothing listens on port 1.
             region: Some("us-east-1".to_string()),
             endpoint: Some("http://127.0.0.1:1".to_string()),
+            endpoint_carries_secret: false,
             overwrote: false,
         };
         evidence.artifact_paths = vec![std::path::PathBuf::from(blob_target_url(&target))];
@@ -809,6 +846,57 @@ mod publisher_tests {
         // endpoint or build_store-time error), rollback returns Ok so
         // sibling publishers' rollbacks aren't aborted.
         assert!(p.rollback(&mut ctx, &evidence).is_ok());
+    }
+
+    /// A record written before `endpoint_carries_secret` existed is read as
+    /// carrying one, so a refused DELETE against its endpoint names the
+    /// endpoint by its origin only, and so does the build of its store.
+    #[test]
+    #[serial_test::serial(aws_env)]
+    fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+        use anodizer_core::config::{HumanDuration, RetryConfig};
+        let _skip_signature =
+            anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+        let _endpoint = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT");
+        let _endpoint_url = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT_URL");
+        let capture = anodizer_core::log::LogCapture::new();
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.with_log_capture(capture.clone());
+        ctx.config.retry = Some(RetryConfig {
+            attempts: 1,
+            delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_elapsed: None,
+        });
+        let json = serde_json::json!({
+            "provider": "s3",
+            "bucket": "bk",
+            "key": "myapp/v0.1.0/foo.tar.gz",
+            "region": "us-east-1",
+            "endpoint": "http://127.0.0.1:1/PROBESECRETpath/ep?sig=PROBESECRETsig",
+        });
+        let target: BlobTarget = serde_json::from_value(json).expect("an old record decodes");
+        assert!(target.endpoint_carries_secret);
+        assert!(BlobTarget::default().endpoint_carries_secret);
+        let shown = format!("{target:?}");
+        assert!(!shown.contains("PROBESECRET"), "{shown}");
+        let mut evidence = PublishEvidence::new("blob");
+        evidence.extra = encode_blob_targets(std::slice::from_ref(&target));
+        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            lines.iter().all(|m| !m.contains("PROBESECRET")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(
+                |m| m.starts_with("DELETE s3://bk/myapp/v0.1.0/foo.tar.gz failed")
+                    && m.contains("http://127.0.0.1:1")
+            ),
+            "{lines:?}"
+        );
+        let err = blob_object_exists(&ctx, &target).unwrap_err();
+        assert!(!format!("{err:#}").contains("PROBESECRET"), "{err:#}");
     }
 
     /// An object the run overwrote existed before the release, so deleting
@@ -848,6 +936,7 @@ mod publisher_tests {
             key: key.to_string(),
             region: Some("us-east-1".to_string()),
             endpoint: Some(format!("http://{addr}")),
+            endpoint_carries_secret: false,
             overwrote,
         };
         let mut evidence = PublishEvidence::new("blob");
@@ -883,6 +972,65 @@ mod publisher_tests {
         );
     }
 
+    /// An endpoint recorded as written is rendered again for the rollback's
+    /// DELETE, which reaches the endpoint the run wrote to, and no line names
+    /// the value rendered into it.
+    #[test]
+    #[serial_test::serial(aws_env)]
+    fn a_recorded_endpoint_template_is_rendered_again_for_the_delete() {
+        use anodizer_core::config::{HumanDuration, RetryConfig};
+        const SECRET: &str = "ghp_RECORDEDendpoint0123";
+        let _skip_signature =
+            anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+        let _endpoint = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT");
+        let _endpoint_url = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT_URL");
+        let (addr, requests) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                let body = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Deleted><Key>app/v1.0.0/app.tar.gz</Key></Deleted></DeleteResult>";
+                vec![format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )]
+            });
+        let capture = anodizer_core::log::LogCapture::new();
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.with_log_capture(capture.clone());
+        ctx.template_vars_mut().set_env("PROBE_TOKEN", SECRET);
+        ctx.config.retry = Some(RetryConfig {
+            attempts: 1,
+            delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_elapsed: None,
+        });
+        let mut evidence = PublishEvidence::new("blob");
+        evidence.extra = encode_blob_targets(&[BlobTarget {
+            provider: "s3".to_string(),
+            bucket: "b".to_string(),
+            key: "app/v1.0.0/app.tar.gz".to_string(),
+            region: Some("us-east-1".to_string()),
+            endpoint: Some(format!("http://{addr}/{{{{ .Env.PROBE_TOKEN }}}}")),
+            endpoint_carries_secret: true,
+            overwrote: false,
+        }]);
+        assert!(!serde_json::to_string(&evidence).unwrap().contains(SECRET));
+        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(
+            requests[0].starts_with(&format!("POST /{SECRET}/b?delete ")),
+            "{}",
+            requests[0]
+        );
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(lines.iter().all(|m| !m.contains(SECRET)), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.starts_with("blob rollback complete — 1 deleted")),
+            "{lines:?}"
+        );
+    }
+
     /// Evidence credential-contract regression: serialised `BlobTarget`
     /// JSON must carry no credential bytes. The five `BlobTarget`
     /// fields are addressing-only by design; this test checks that
@@ -899,6 +1047,7 @@ mod publisher_tests {
             key: "myapp/v1.0.0/foo.tar.gz".to_string(),
             region: Some("us-west-2".to_string()),
             endpoint: Some("https://s3.example.com".to_string()),
+            endpoint_carries_secret: false,
             overwrote: false,
         };
         let mut e = anodizer_core::PublishEvidence::new("blob");

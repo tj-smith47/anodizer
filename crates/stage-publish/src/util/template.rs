@@ -216,17 +216,32 @@ pub(crate) fn render_or_warn_with_vars(
     match template::render(raw, vars) {
         Ok(rendered) => Ok(rendered),
         Err(e) => {
+            let shown = written_template(raw);
             if is_strict {
-                // not-a-credential: the template as written, before any variable is expanded
-                bail!("failed to render {field} template {raw:?}: {e:#}");
+                // not-a-credential: the template as written, its URL through display_written_url
+                bail!("failed to render {field} template {shown}: {e:#}");
             }
-            // not-a-credential: the template as written, before any variable is expanded
+            // not-a-credential: the template as written, its URL through display_written_url
             log.warn(&format!(
-                "failed to render {field} template {raw:?}: {e:#}; \
+                "failed to render {field} template {shown}: {e:#}; \
                  falling back to raw value"
             ));
             Ok(raw.to_string())
         }
+    }
+}
+
+/// A template as written, quoted, for a render-failure message. One holding
+/// a URL (`://`) prints through
+/// [`display_written_url`](anodizer_core::http::display_written_url), so a
+/// token written literally into its userinfo or query never prints; any
+/// other text prints as written.
+fn written_template(raw: &str) -> String {
+    if raw.contains("://") {
+        // not-a-credential: the template as written, never a rendered value
+        format!("{:?}", anodizer_core::http::display_written_url(raw))
+    } else {
+        format!("{raw:?}")
     }
 }
 
@@ -288,6 +303,50 @@ mod tests {
 
     fn log() -> StageLogger {
         StageLogger::new("publish", Verbosity::Quiet)
+    }
+
+    /// A template that fails to render is named as written, with a token
+    /// written literally into a URL's userinfo or query masked, under the
+    /// strict error and the lenient warning alike; a template holding no
+    /// URL prints whole.
+    #[test]
+    fn a_failed_render_prints_a_url_template_through_its_display_form() {
+        let vars = TemplateVars::new();
+        let raw = "https://ci:LITERALPASS@h.example/{{ .Tag | nosuchfilter }}?t=LITERALQ";
+        let shown = "\"https://<redacted>@h.example/{{ .Tag | nosuchfilter }}?t=<redacted>\"";
+        let err = render_or_warn_with_vars(&vars, &log(), "x.url", raw, true)
+            .expect_err("a strict render fails");
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&format!("x.url template {shown}: ")), "{msg}");
+        assert!(!msg.contains("LITERAL"), "{msg}");
+
+        let capture = anodizer_core::log::LogCapture::new();
+        let lenient =
+            StageLogger::new("publish", Verbosity::Quiet).with_capture_handle(capture.clone());
+        let kept = render_or_warn_with_vars(&vars, &lenient, "x.url", raw, false)
+            .expect("a lenient render keeps the raw value");
+        assert_eq!(kept, raw);
+        let warns = capture.warn_messages();
+        assert!(
+            warns
+                .iter()
+                .any(|m| m.contains(&format!("x.url template {shown}: "))),
+            "{warns:?}"
+        );
+        assert!(warns.iter().all(|m| !m.contains("LITERAL")), "{warns:?}");
+
+        let err = render_or_warn_with_vars(
+            &vars,
+            &log(),
+            "aur.name",
+            "{{ .Tag | nosuchfilter }}-bin",
+            true,
+        )
+        .expect_err("a strict render fails");
+        assert!(
+            format!("{err:#}").contains("aur.name template \"{{ .Tag | nosuchfilter }}-bin\": "),
+            "{err:#}"
+        );
     }
 
     #[test]

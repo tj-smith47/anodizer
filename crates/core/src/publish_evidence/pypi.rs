@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// **CREDENTIAL CONTRACT**: no token field — the upload token is resolved
 /// at publish time from config / `PYPI_TOKEN` / `MATURIN_PYPI_TOKEN` and is
 /// never persisted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PypiFileSnapshot {
     /// Uploaded filename (e.g. `my_tool-1.2.3-py3-none-manylinux_2_28_x86_64.whl`).
@@ -22,7 +22,9 @@ pub struct PypiFileSnapshot {
     pub platform_tag: String,
     /// Hex SHA-256 of the uploaded file.
     pub sha256: String,
-    /// Upload endpoint URL the file was sent to.
+    /// Upload endpoint URL the file was sent to, as
+    /// [`RenderedUrl::recorded`](crate::http::RenderedUrl::recorded) keeps
+    /// it.
     pub repository: String,
     /// Whether a variable value was rendered into `repository`. A record
     /// written before the field existed reads `true`, so its URL prints as
@@ -34,6 +36,14 @@ pub struct PypiFileSnapshot {
     /// was already live from an earlier run, not placed by this one.
     pub skipped_existing: bool,
 }
+
+crate::redact::debug_redacted!(PypiFileSnapshot {
+    filename,
+    platform_tag,
+    sha256,
+    repository_carries_secret,
+    skipped_existing,
+} redact { repository });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
 /// written before the flag existed does.
@@ -50,11 +60,20 @@ impl Default for PypiFileSnapshot {
     }
 }
 impl PypiFileSnapshot {
-    /// The upload endpoint, for a request and, through
-    /// [`RenderedUrl::display`](crate::http::RenderedUrl::display), for a
-    /// message.
-    pub fn repository_url(&self) -> crate::http::RenderedUrl {
-        crate::http::RenderedUrl::new(self.repository.clone(), self.repository_carries_secret)
+    /// The upload endpoint as rendered, for a request: the recorded template rendered
+    /// again against `vars`
+    /// ([`render_recorded_url`](crate::template::render_recorded_url)).
+    pub fn repository_url(
+        &self,
+        vars: &crate::template::TemplateVars,
+    ) -> anyhow::Result<crate::http::RenderedUrl> {
+        crate::template::render_recorded_url(&self.repository, self.repository_carries_secret, vars)
+    }
+
+    /// The upload endpoint as a message prints it
+    /// ([`RenderedUrl::display_recorded`](crate::http::RenderedUrl::display_recorded)).
+    pub fn shown_repository(&self) -> String {
+        crate::http::RenderedUrl::display_recorded(&self.repository, self.repository_carries_secret)
     }
 }
 

@@ -402,35 +402,42 @@ pub(super) fn check_not_burned_on_npm_pypi(
                 registry,
                 package,
                 version,
-            } => match result {
-                Ok(true) => {
-                    burned.push(format!("  {tag}: npm '{package}@{version}' on {registry}"))
+            } => {
+                // A literal registry may carry userinfo or a token query.
+                let registry = anodizer_core::http::display_url(registry);
+                match result {
+                    Ok(true) => {
+                        burned.push(format!("  {tag}: npm '{package}@{version}' on {registry}"))
+                    }
+                    Ok(false) => log.status(&format!(
+                        "npm '{package}@{version}' is not published on {registry} — {tag} carries \
+                         no npm one-way door"
+                    )),
+                    Err(e) => indeterminate.push(format!(
+                        "  {tag}: npm '{package}@{version}' on {registry} ({e:#})"
+                    )),
                 }
-                Ok(false) => log.status(&format!(
-                    "npm '{package}@{version}' is not published on {registry} — {tag} carries \
-                     no npm one-way door"
-                )),
-                Err(e) => indeterminate.push(format!(
-                    "  {tag}: npm '{package}@{version}' on {registry} ({e:#})"
-                )),
-            },
+            }
             ImmutableProbe::Pypi {
                 tag,
                 repository,
                 project,
                 version,
-            } => match result {
-                Ok(true) => burned.push(format!(
-                    "  {tag}: pypi '{project}=={version}' on {repository}"
-                )),
-                Ok(false) => log.status(&format!(
-                    "pypi '{project}=={version}' is not released on {repository} — {tag} \
-                     carries no pypi one-way door"
-                )),
-                Err(e) => indeterminate.push(format!(
-                    "  {tag}: pypi '{project}=={version}' on {repository} ({e:#})"
-                )),
-            },
+            } => {
+                let repository = anodizer_core::http::display_url(repository);
+                match result {
+                    Ok(true) => burned.push(format!(
+                        "  {tag}: pypi '{project}=={version}' on {repository}"
+                    )),
+                    Ok(false) => log.status(&format!(
+                        "pypi '{project}=={version}' is not released on {repository} — {tag} \
+                         carries no pypi one-way door"
+                    )),
+                    Err(e) => indeterminate.push(format!(
+                        "  {tag}: pypi '{project}=={version}' on {repository} ({e:#})"
+                    )),
+                }
+            }
         }
     }
     if !burned.is_empty() {

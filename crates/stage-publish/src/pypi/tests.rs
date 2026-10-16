@@ -2692,6 +2692,43 @@ fn rollback_warns_per_uploaded_file_skipping_idempotent_skips() {
     );
 }
 
+/// A record written before `repository_carries_secret` existed is read as
+/// carrying one, so its rollback warning names the index by its origin only.
+#[test]
+fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    let mut ctx = TestContextBuilder::new()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .build();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let file: anodizer_core::publish_evidence::PypiFileSnapshot =
+        serde_json::from_value(serde_json::json!({
+            "filename": "my_tool-1.2.3.tar.gz",
+            "platform_tag": "source",
+            "sha256": "0".repeat(64),
+            "repository": "https://pypi.example.com/S3CRETpath42/legacy/",
+            "skipped_existing": false,
+        }))
+        .expect("an old record decodes");
+    assert!(file.repository_carries_secret);
+    assert!(anodizer_core::publish_evidence::PypiFileSnapshot::default().repository_carries_secret);
+    PypiPublisher::new()
+        .rollback(&mut ctx, &pypi_evidence(vec![file]))
+        .expect("rollback is best-effort and returns Ok");
+    let warns = capture.warn_messages();
+    assert!(
+        warns.iter().any(
+            |m| m.contains("cannot undo 'my_tool-1.2.3.tar.gz' on https://pypi.example.com — ")
+        ),
+        "{warns:?}"
+    );
+    assert!(
+        warns.iter().all(|m| !m.contains("S3CRETpath42")),
+        "{warns:?}"
+    );
+}
+
 // run(): the Publisher trait entrypoint wrapping publish_to_pypi. On success
 // it returns evidence; on a mid-publish error it records a Failed outcome and
 // STILL returns Ok(evidence) so dispatch keeps the partial evidence rather

@@ -476,6 +476,7 @@ mod tests {
                     key: (*k).into(),
                     region: None,
                     endpoint: None,
+                    endpoint_carries_secret: false,
                     overwrote: false,
                 })
                 .collect(),

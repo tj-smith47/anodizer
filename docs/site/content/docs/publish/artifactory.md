@@ -147,6 +147,18 @@ The `target` URL and `custom_headers` values support artifact-specific template 
 | `{{ Abi }}` | ABI component of the triple (`gnu`, `musl`, `msvc`; empty when the triple names none), e.g. `target: "https://uploads.example.com/{{ Os }}-{{ Arch }}-{{ Abi }}/"` |
 | `{{ targetVariant . }}` | The [target variant](@/docs/general/templates.md#target-variant) of the artifact being uploaded: its micro-architecture level when that is not the baseline, then its ABI (`_gnu`, `_musl`, `v3_gnu`), e.g. `target: "https://uploads.example.com/{{ Os }}_{{ Arch }}{{ targetVariant . }}/"` uploads a v3 gnu build under `linux_amd64v3_gnu/`. It renders the same in `custom_headers` values |
 
+A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `dist/run-<tag>/report.json` holds the value:
+
+```text
+     Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)
+```
+
+`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure:
+
+```text
+     Warning artifactory rollback could not delete https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: render the recorded URL https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: TOKEN not set in this run (manual cleanup may be required)
+```
+
 ## Full example
 
 ```yaml

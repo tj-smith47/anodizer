@@ -21,11 +21,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod artifactory;
+mod blob;
 mod iru;
 mod mcp;
 mod npm;
 mod pypi;
 pub use artifactory::*;
+pub use blob::*;
 pub use iru::*;
 use mcp::carries_secret_by_default;
 pub use mcp::*;
@@ -291,31 +293,6 @@ pub struct CloudsmithTargetSnapshot {
 #[serde(deny_unknown_fields)]
 pub struct CloudsmithExtra {
     pub cloudsmith_targets: Vec<CloudsmithTargetSnapshot>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct BlobTargetSnapshot {
-    pub provider: String,
-    pub bucket: String,
-    pub key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    /// The key already held an object before this release wrote to it —
-    /// different content, or content that could not be compared. A rollback
-    /// leaves such an object in place and says so: deleting it would remove
-    /// a key this release did not create, and the earlier content cannot be
-    /// put back.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub overwrote: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct BlobExtra {
-    pub blob_targets: Vec<BlobTargetSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

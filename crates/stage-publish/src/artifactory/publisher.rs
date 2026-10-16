@@ -54,7 +54,7 @@ fn active_artifactory_configs(ctx: &Context) -> Vec<&anodizer_core::config::Arti
 fn artifactory_evidence(targets: &[ArtifactoryTarget]) -> anodizer_core::PublishEvidence {
     let mut evidence = anodizer_core::PublishEvidence::new("artifactory");
     if let Some(first) = targets.first() {
-        evidence.primary_ref = Some(first.rendered_url().display());
+        evidence.primary_ref = Some(first.shown_url());
     }
     evidence.artifact_paths = targets
         .iter()
@@ -190,11 +190,23 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             .iter()
             .map(|t| (t.url.clone(), t.entry.clone()))
             .collect();
+        let mut unrendered = 0usize;
         let jobs: Vec<RollbackJob> = evidence
             .artifact_paths
             .iter()
-            .map(|p| {
+            .filter_map(|p| {
                 let url = p.display().to_string();
+                let rendered = match super::recorded_url(&structured, &url, ctx.template_vars()) {
+                    Ok(rendered) => rendered,
+                    Err(e) => {
+                        log.warn(&format!(
+                            "artifactory rollback could not delete {}: {e:#} (manual cleanup may be required)",
+                            RenderedUrl::display_recorded(&url, true)
+                        ));
+                        unrendered += 1;
+                        return None;
+                    }
+                };
                 let basic_auth = by_url
                     .get(&url)
                     .and_then(|entry| resolve_rollback_credentials(ctx, entry))
@@ -204,15 +216,16 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                 } else {
                     None
                 };
-                RollbackJob {
-                    url: super::recorded_url(&structured, &url),
+                Some(RollbackJob {
+                    url: rendered,
                     basic_auth,
                     bearer,
-                }
+                })
             })
             .collect();
 
         let (deleted, already_absent, failed) = parallel_delete(&client, &jobs, &log);
+        let failed = failed + unrendered;
         log.status(&format!(
             "artifactory rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),

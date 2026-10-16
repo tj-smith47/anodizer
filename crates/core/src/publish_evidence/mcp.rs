@@ -3,11 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpTargetSnapshot {
     pub target: String,
     pub server_name: String,
+    /// The registry URL, as
+    /// [`RenderedUrl::recorded`](crate::http::RenderedUrl::recorded) keeps
+    /// it.
     pub registry_url: String,
     /// Whether a secret value was rendered into `registry_url`. A record
     /// written before the field existed reads `true`, so its URL prints as
@@ -20,6 +23,14 @@ pub struct McpTargetSnapshot {
     /// rename annotations on [`crate::config::McpAuthMethod`].
     pub auth_method: crate::config::McpAuthMethod,
 }
+
+crate::redact::debug_redacted!(McpTargetSnapshot {
+    target,
+    server_name,
+    registry_carries_secret,
+    version,
+    auth_method,
+} redact { registry_url });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
 /// written before the flag existed does.
@@ -43,11 +54,20 @@ pub(crate) fn carries_secret_by_default() -> bool {
 }
 
 impl McpTargetSnapshot {
-    /// The registry URL, for a request and, through
-    /// [`RenderedUrl::display`](crate::http::RenderedUrl::display), for a
-    /// message.
-    pub fn registry(&self) -> crate::http::RenderedUrl {
-        crate::http::RenderedUrl::new(self.registry_url.clone(), self.registry_carries_secret)
+    /// The registry URL as rendered, for a request: the recorded template rendered
+    /// again against `vars`
+    /// ([`render_recorded_url`](crate::template::render_recorded_url)).
+    pub fn registry(
+        &self,
+        vars: &crate::template::TemplateVars,
+    ) -> anyhow::Result<crate::http::RenderedUrl> {
+        crate::template::render_recorded_url(&self.registry_url, self.registry_carries_secret, vars)
+    }
+
+    /// The registry URL as a message prints it
+    /// ([`RenderedUrl::display_recorded`](crate::http::RenderedUrl::display_recorded)).
+    pub fn shown_registry(&self) -> String {
+        crate::http::RenderedUrl::display_recorded(&self.registry_url, self.registry_carries_secret)
     }
 }
 

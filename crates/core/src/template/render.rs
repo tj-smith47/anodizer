@@ -149,13 +149,93 @@ pub fn render(template: &str, vars: &TemplateVars) -> Result<String> {
 /// ([`reads_a_variable_value`]), so a message prints the URL through
 /// [`RenderedUrl::display`](crate::http::RenderedUrl::display) and never a
 /// token templated into its query or path.
+///
+/// The written form a message prints for a URL that reads one has each
+/// block that reads no variable rendered alone (`{{ .Version }}` becomes
+/// `1.0.0`), and each block that reads one, or that does not render alone
+/// (a `{% if %}`), kept as written.
 pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::RenderedUrl> {
     let url = render(template, vars)?;
+    let carries_secret = reads_a_variable_value(template);
+    let written = if carries_secret {
+        let mut written = String::with_capacity(template.len());
+        let mut copied = 0;
+        for range in crate::template::live_block_ranges(template) {
+            written.push_str(&template[copied..range.start]);
+            let block = &template[range.clone()];
+            match render(block, vars) {
+                Ok(value) if !block_reads_a_variable(block) => written.push_str(&value),
+                _ => written.push_str(block),
+            }
+            copied = range.end;
+        }
+        written.push_str(&template[copied..]);
+        written
+    } else {
+        template.to_string()
+    };
     Ok(crate::http::RenderedUrl::rendered(
         url,
-        template,
-        reads_a_variable_value(template),
+        &written,
+        carries_secret,
     ))
+}
+
+/// The URL a record kept ([`RenderedUrl::recorded`](crate::http::RenderedUrl::recorded))
+/// rendered again against `vars`, for a request a later run sends to it (a
+/// rollback's DELETE, a landing probe). A URL that holds no template (one
+/// read no variable, or a record written before the written form was kept)
+/// is sent as recorded.
+///
+/// # Errors
+///
+/// An environment variable the template reads is unset or blank in this run
+/// (a missing one would render as empty and send the request to another
+/// URL), or the template does not render against `vars`; the message names
+/// the template as written.
+pub fn render_recorded_url(
+    recorded: &str,
+    carries_secret: bool,
+    vars: &TemplateVars,
+) -> Result<crate::http::RenderedUrl> {
+    if carries_secret && crate::http::is_a_template(recorded) {
+        let shown = || crate::http::display_written_url(recorded);
+        let unset: Vec<String> = crate::env_preflight::template_env_refs(recorded)
+            .into_iter()
+            .filter(|name| {
+                // The same lookup the render makes: the run's variables, then
+                // the process environment.
+                vars.all_env()
+                    .get(name)
+                    .cloned()
+                    .or_else(|| ProcessEnvSource.var(name))
+                    .is_none_or(|v| v.trim().is_empty())
+            })
+            .collect();
+        if !unset.is_empty() {
+            anyhow::bail!(
+                "render the recorded URL {}: {} not set in this run",
+                shown(),
+                unset.join(", ")
+            );
+        }
+        render_url(recorded, vars).with_context(|| format!("render the recorded URL {}", shown()))
+    } else {
+        Ok(crate::http::RenderedUrl::new(
+            recorded.to_string(),
+            carries_secret,
+        ))
+    }
+}
+
+/// Whether one `{{ … }}` or `{% … %}` block names `Env`, `Var`,
+/// `envOrDefault` or `get_env`.
+fn block_reads_a_variable(block: &str) -> bool {
+    static READS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^A-Za-z0-9_])(?:Env|Var|envOrDefault|get_env)(?:[^A-Za-z0-9_]|$)")
+            .expect("the variable-read pattern")
+    });
+    READS.is_match(block)
 }
 
 /// Whether `template` reads the value of an environment or a custom
@@ -175,11 +255,8 @@ pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::Re
 /// assert!(!reads_a_variable_value("https://h/Env/x"));
 /// ```
 pub fn reads_a_variable_value(template: &str) -> bool {
-    static READS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?:^|[^A-Za-z0-9_])(?:Env|Var|envOrDefault|get_env)(?:[^A-Za-z0-9_]|$)")
-            .expect("the variable-read pattern")
-    });
-    crate::template::live_block_ranges(template).any(|range| READS.is_match(&template[range]))
+    crate::template::live_block_ranges(template)
+        .any(|range| block_reads_a_variable(&template[range]))
 }
 
 /// Render `template` against `vars`, routing all env reads (Env.X fallback,
@@ -190,6 +267,41 @@ pub fn reads_a_variable_value(template: &str) -> bool {
 /// tests inject a closed `MapEnvSource` so deterministic branches can be
 /// exercised without mutating the process env.
 pub fn render_with_env(
+    template: &str,
+    vars: &TemplateVars,
+    host_env: &dyn EnvSource,
+) -> Result<String> {
+    render_with_env_unmasked(template, vars, host_env)
+        .map_err(|e| mask_url_template_error(template, e))
+}
+
+/// `err`, a failure to render `template`, with each copy of a URL template
+/// it quotes (as written, and as the engine read it after the Go-syntax
+/// translation) printed through
+/// [`display_written_url`](crate::http::display_written_url): the engine
+/// quotes the template whole, so a token written literally into its userinfo
+/// or query would otherwise print. A template that is not a URL is quoted as
+/// it is.
+fn mask_url_template_error(template: &str, err: anyhow::Error) -> anyhow::Error {
+    let head = template.trim_start();
+    let is_url = head.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    if !is_url {
+        return err;
+    }
+    let read = preprocess(template);
+    let mut text = format!("{err:#}");
+    for form in [template, read.as_ref()] {
+        text = text.replace(form, &crate::http::display_written_url(form));
+    }
+    anyhow::anyhow!(text)
+}
+
+fn render_with_env_unmasked(
     template: &str,
     vars: &TemplateVars,
     host_env: &dyn EnvSource,

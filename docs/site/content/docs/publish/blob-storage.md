@@ -346,7 +346,7 @@ Each request to the bucket is limited to the time the parts in flight need at 32
 | `bucket` | string | **required** | Bucket or container name. Supports templates. |
 | `directory` | string | `{{ ProjectName }}/{{ Tag }}` | Object key prefix within the bucket. Supports templates. |
 | `region` | string | | AWS region (S3 only). Supports templates. |
-| `endpoint` | string | | Custom endpoint URL for S3-compatible backends. Supports templates. |
+| `endpoint` | string | | Custom endpoint URL for S3-compatible backends. Supports templates. One that reads a variable (`{{ .Env.TOKEN }}`) is printed and recorded as written, and `anodizer tag rollback` renders it again, so the variable must be set for the rollback too. |
 | `disable_ssl` | bool | `false` | Disable TLS for the connection (S3 only). |
 | `s3_force_path_style` | bool | `true` when `endpoint` set | Use path-style addressing instead of virtual-hosted style. Automatically enabled when `endpoint` is set. |
 | `acl` | string | | Canned ACL for uploaded objects (e.g. `public-read`, `private`). |

@@ -446,14 +446,20 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
     let capture = anodizer_core::log::LogCapture::new();
     let log =
         StageLogger::new("artifactory", Verbosity::Verbose).with_capture_handle(capture.clone());
+    let vars = anodizer_core::template::TemplateVars::new();
     let jobs = vec![
         RollbackJob {
-            url: recorded_url(&targets, &url),
+            url: recorded_url(&targets, &url, &vars).expect("a recorded URL"),
             basic_auth: None,
             bearer: None,
         },
         RollbackJob {
-            url: recorded_url(&targets, &format!("http://127.0.0.1:1/other/{SECRET}")),
+            url: recorded_url(
+                &targets,
+                &format!("http://127.0.0.1:1/other/{SECRET}"),
+                &vars,
+            )
+            .expect("a URL no target names"),
             basic_auth: None,
             bearer: None,
         },
@@ -468,4 +474,53 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         "{lines:#?}"
     );
     assert!(lines.iter().all(|l| !l.contains(SECRET)), "{lines:#?}");
+}
+
+/// A record written before `url_carries_secret` existed is read as
+/// carrying one, so its rollback names the URL by its origin only.
+#[test]
+fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
+    use anodizer_core::config::{ArtifactoryConfig, Config};
+    use anodizer_core::context::ContextOptions;
+    let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "DELETE",
+        path_pattern: "/repo/S3CRETpath42/foo.tar.gz",
+        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        times: None,
+    }]);
+    let url = format!("http://{addr}/repo/S3CRETpath42/foo.tar.gz");
+    let mut config = Config::default();
+    config.artifactories = Some(vec![ArtifactoryConfig {
+        name: Some("prod".to_string()),
+        target: Some(format!("http://{addr}/repo/")),
+        username: Some("deployer".to_string()),
+        password: Some("hunter2".to_string()),
+        ..Default::default()
+    }]);
+    let mut ctx = Context::new(config, ContextOptions::default());
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let target: ArtifactoryTarget =
+        serde_json::from_value(serde_json::json!({ "entry": "prod", "url": url }))
+            .expect("an old record decodes");
+    assert!(target.url_carries_secret);
+    assert!(ArtifactoryTarget::default().url_carries_secret);
+    let mut evidence = PublishEvidence::new("artifactory");
+    evidence.artifact_paths = vec![std::path::PathBuf::from(&url)];
+    evidence.extra = encode_artifactory_targets(&[target]);
+    ArtifactoryPublisher::new()
+        .rollback(&mut ctx, &evidence)
+        .expect("rollback ok");
+    assert_eq!(log_recorder.lock().unwrap().len(), 1, "the DELETE was sent");
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        lines.iter().all(|m| !m.contains("S3CRETpath42")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|m| m.contains(&format!("DELETE http://{addr} returned HTTP 404"))),
+        "{lines:?}"
+    );
 }

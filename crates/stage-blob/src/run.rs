@@ -88,8 +88,9 @@ struct BlobJob {
     /// publisher can capture it into [`crate::publisher::BlobTarget`] for
     /// the DELETE-on-rollback path.
     rendered_region: Option<String>,
-    /// Rendered (post-template) S3-compatible endpoint URL.
-    rendered_endpoint: Option<String>,
+    /// Rendered (post-template) S3-compatible endpoint URL, with whether a
+    /// secret was rendered into it.
+    rendered_endpoint: Option<anodizer_core::http::RenderedUrl>,
     upload_items: Vec<(PathBuf, String)>,
     store: Arc<dyn ObjectStore>,
     put_opts_per_item: Vec<PutOptions>,
@@ -494,12 +495,11 @@ impl BlobStage {
                 })?;
 
                 // Render region / endpoint here so the publisher can
-                // capture the post-template values into BlobTarget for
-                // the rollback DELETE path. `build_store` re-renders
-                // internally; doing it again here is cheap (Tera caches
-                // the parsed AST) and keeps the rollback evidence
-                // self-contained — no template re-evaluation at rollback
-                // time, no dependency on the live ctx vars.
+                // capture them into BlobTarget for the rollback DELETE
+                // path: the region as rendered, the endpoint as
+                // `RenderedUrl::recorded` keeps it, so a value read from a
+                // variable is rendered again by the rollback's
+                // `build_store` and never written to the record.
                 let rendered_region = blob_cfg
                     .region
                     .as_deref()
@@ -516,14 +516,12 @@ impl BlobStage {
                     .endpoint
                     .as_deref()
                     .map(|e| {
-                        ctx.render_url(e)
-                            .map(|u| u.as_str().to_string())
-                            .with_context(|| {
-                                format!(
-                                    "blobs[{}]: render endpoint template for crate {}",
-                                    config_label, krate.name
-                                )
-                            })
+                        ctx.render_url(e).with_context(|| {
+                            format!(
+                                "blobs[{}]: render endpoint template for crate {}",
+                                config_label, krate.name
+                            )
+                        })
                     })
                     .transpose()?;
 
@@ -639,8 +637,16 @@ impl BlobStage {
                     log.verbose(&format!("uploading {} → {}", local_path.display(), remote));
                 }
 
-                let store: Arc<dyn ObjectStore> =
-                    Arc::from(build_store(provider, blob_cfg, &rendered_bucket, ctx)?);
+                let store: Arc<dyn ObjectStore> = Arc::from(
+                    build_store(provider, blob_cfg, &rendered_bucket, ctx).map_err(|e| {
+                        match &rendered_endpoint {
+                            Some(endpoint) => anyhow::anyhow!(
+                                anodizer_core::http::redact_rendered(&format!("{e:#}"), endpoint)
+                            ),
+                            None => e,
+                        }
+                    })?,
+                );
 
                 // Pre-render put options per item while &ctx is still held.
                 let put_opts_per_item: Vec<PutOptions> = upload_items
@@ -811,7 +817,11 @@ fn run_blob_job(
             overwrote: report.overwrote.contains(&key),
             key,
             region: job.rendered_region.clone(),
-            endpoint: job.rendered_endpoint.clone(),
+            endpoint: job.rendered_endpoint.as_ref().map(|e| e.recorded()),
+            endpoint_carries_secret: job
+                .rendered_endpoint
+                .as_ref()
+                .is_some_and(|e| e.carries_secret()),
         }),
     );
     result
@@ -1403,5 +1413,89 @@ mod run_tests {
             ctx.publish_report.is_none(),
             "dry-run uploads nothing → no publish-report entry"
         );
+    }
+
+    /// A real upload to an S3 endpoint a secret was rendered into, which
+    /// refuses the connection, then the rollback of what the run recorded:
+    /// no line, no error, no outcome and no record holds the secret, and the
+    /// record carries the flag the rollback reads.
+    #[test]
+    #[serial_test::serial(aws_env)]
+    fn a_failed_upload_and_rollback_on_a_secret_endpoint_print_no_part_of_the_secret() {
+        use anodizer_core::Publisher as _;
+        use anodizer_core::config::{HumanDuration, RetryConfig};
+        const SECRET: &str = "ghp_PROBESECRETvalue0123456789";
+        let _skip_signature =
+            anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+        let _endpoint = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT");
+        let _endpoint_url = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT_URL");
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("app.tar.gz");
+        std::fs::write(&file, b"payload").unwrap();
+        let mut config = config_with_blob(
+            "app",
+            BlobConfig {
+                provider: "s3".to_string(),
+                bucket: "b2".to_string(),
+                region: Some("us-east-1".to_string()),
+                endpoint: Some(
+                    "http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig={{ .Env.PROBE_TOKEN }}"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+        );
+        config.retry = Some(RetryConfig {
+            attempts: 1,
+            delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_delay: HumanDuration(std::time::Duration::from_millis(1)),
+            max_elapsed: None,
+        });
+        let mut ctx = dry_run_ctx(config);
+        ctx.options.dry_run = false;
+        ctx.template_vars_mut().set_env("PROBE_TOKEN", SECRET);
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        add_archive(&mut ctx, "app", file.to_str().unwrap());
+
+        let report = BlobStage.run_report(&mut ctx).expect("the jobs are built");
+        let err = report.exec.expect("the upload ran").unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(
+            shown.contains("http://127.0.0.1:1/{{ .Env.PROBE_TOKEN }}/ep?sig=<redacted>"),
+            "the request URL prints the endpoint as written: {shown}"
+        );
+        for (_, line) in capture.all_messages() {
+            assert!(!line.contains(SECRET), "{line}");
+        }
+
+        let target = BlobTarget {
+            provider: "s3".to_string(),
+            bucket: "b2".to_string(),
+            key: "demo/v1.0.0/app.tar.gz".to_string(),
+            region: Some("us-east-1".to_string()),
+            endpoint: Some(format!("http://127.0.0.1:1/{SECRET}/ep?sig={SECRET}")),
+            endpoint_carries_secret: true,
+            overwrote: false,
+        };
+        let evidence = crate::publisher::blob_evidence(std::slice::from_ref(&target));
+        let recorded: anodizer_core::publish_evidence::BlobTargetSnapshot =
+            serde_json::from_value(serde_json::to_value(&target).expect("the record encodes"))
+                .expect("the record decodes");
+        assert!(recorded.endpoint_carries_secret);
+        crate::BlobPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect("rollback is best-effort");
+        let warnings = capture.warn_messages();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("DELETE s3://b2/demo/v1.0.0/app.tar.gz failed")),
+            "{warnings:?}"
+        );
+        for (_, line) in capture.all_messages() {
+            assert!(!line.contains(SECRET), "{line}");
+        }
     }
 }

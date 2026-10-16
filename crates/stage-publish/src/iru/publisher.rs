@@ -261,7 +261,14 @@ impl anodizer_core::Publisher for IruPublisher {
         let mut failed = 0usize;
         for t in &targets {
             let item = format!("Custom App {} ({})", t.name, t.library_item_id);
-            let url = t.api_url();
+            let url = match t.api_url(ctx.template_vars()) {
+                Ok(url) => url,
+                Err(e) => {
+                    log.warn(&format!("could not roll back {item}: {e:#}"));
+                    failed += 1;
+                    continue;
+                }
+            };
             let shown = url.display();
             let api = match IruApi::new(&url, &token, policy, deadline, &log) {
                 Ok(api) => api,

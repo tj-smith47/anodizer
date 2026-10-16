@@ -185,7 +185,7 @@ pub(crate) fn written_target(
 ) -> crate::artifactory::ArtifactoryTarget {
     crate::artifactory::ArtifactoryTarget {
         entry: entry.to_string(),
-        url: url.as_str().to_string(),
+        url: url.recorded(),
         url_carries_secret: url.carries_secret(),
     }
 }

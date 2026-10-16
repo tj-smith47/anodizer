@@ -111,15 +111,22 @@ pub(crate) struct RollbackJob {
 
 anodizer_core::debug_redacted!(RollbackJob { url } redact { basic_auth, bearer });
 
-/// The URL a record names, with the flag its target recorded: a URL no
-/// target names (a record written before the targets were) prints as its
-/// origin alone.
-pub(crate) fn recorded_url(targets: &[ArtifactoryTarget], url: &str) -> RenderedUrl {
-    targets
-        .iter()
-        .find(|t| t.url == url)
-        .map(ArtifactoryTarget::rendered_url)
-        .unwrap_or_else(|| RenderedUrl::new(url.to_string(), true))
+/// The URL a record names, rendered again against `vars` with the flag its
+/// target recorded: a URL no target names (a record written before the
+/// targets were) is sent as recorded and prints as its origin alone.
+///
+/// # Errors
+///
+/// The recorded template does not render against `vars`.
+pub(crate) fn recorded_url(
+    targets: &[ArtifactoryTarget],
+    url: &str,
+    vars: &anodizer_core::template::TemplateVars,
+) -> anyhow::Result<RenderedUrl> {
+    match targets.iter().find(|t| t.url == url) {
+        Some(t) => t.rendered_url(vars),
+        None => Ok(RenderedUrl::new(url.to_string(), true)),
+    }
 }
 
 /// Fan out per-URL DELETE requests under [`ROLLBACK_PARALLELISM`], applying

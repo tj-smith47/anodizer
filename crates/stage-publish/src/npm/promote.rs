@@ -227,8 +227,16 @@ impl<'a> ReTagger<'a> {
     /// authenticates each package against the right registry. Best-effort: a
     /// per-target setup or re-tag failure is recorded and the run goes on.
     fn retag_recorded(&mut self, report: &PublishReport) {
-        for (package, version, registry, token_env_var) in recorded_npm_targets(report) {
+        let vars = self.req.ctx.template_vars();
+        for (package, version, registry, token_env_var) in recorded_npm_targets(report, vars) {
             let label = format!("{package}@{version}");
+            let registry = match registry {
+                Ok(registry) => registry,
+                Err(err) => {
+                    self.failed.push((label, format!("{err:#}")));
+                    continue;
+                }
+            };
             match self.env_token(&token_env_var) {
                 Ok(token) => match self.npmrc(registry.as_str(), &token) {
                     Ok(npmrc) => self.dist_tag_add(&package, &version, &registry, &npmrc),
@@ -387,8 +395,12 @@ fn fallback_crate_name(ctx: &Context) -> String {
 /// prior run's npm [`PublishEvidence`](anodizer_core::PublishEvidence) — the
 /// authoritative family a promotion
 /// re-tags. `token_env_var` is retained per-target so a multi-registry family
-/// authenticates each package against its own registry's token.
-fn recorded_npm_targets(report: &PublishReport) -> Vec<(String, String, RenderedUrl, String)> {
+/// authenticates each package against its own registry's token. The
+/// registry is the recorded one rendered again against `vars`.
+fn recorded_npm_targets(
+    report: &PublishReport,
+    vars: &anodizer_core::template::TemplateVars,
+) -> Vec<(String, String, anyhow::Result<RenderedUrl>, String)> {
     report
         .results
         .iter()
@@ -403,7 +415,7 @@ fn recorded_npm_targets(report: &PublishReport) -> Vec<(String, String, Rendered
             (
                 t.package.clone(),
                 t.version.clone(),
-                t.registry_url(),
+                t.registry_url(vars),
                 t.token_env_var.clone(),
             )
         })
@@ -772,8 +784,13 @@ mod tests {
             entry_skips: Vec::new(),
         });
 
+        let targets: Vec<_> =
+            recorded_npm_targets(&report, &anodizer_core::template::TemplateVars::new())
+                .into_iter()
+                .map(|(p, v, r, t)| (p, v, r.expect("a plain registry renders"), t))
+                .collect();
         assert_eq!(
-            recorded_npm_targets(&report),
+            targets,
             vec![(
                 "@scope/app".to_string(),
                 "2.0.0".to_string(),

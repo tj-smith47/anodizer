@@ -155,8 +155,9 @@ fn scp_parts(url: &str) -> Option<(&str, &str)> {
 /// query values and fragment, except a `file://` URL, which prints as
 /// `file://<path>`; a scp-style `[user@]host:path` prints as `host:path`;
 /// a remote holding both `@` and `:` in any other shape (a
-/// `user:TOKEN@host:path`) goes through `display_url` too; anything else is
-/// a local path and prints as written. The scp form has no
+/// `user:TOKEN@host:path`) goes through `display_url` too; a value written
+/// as a local path (starting with `/`, `\\`, `.` or a drive letter) and
+/// anything else prints as written. The scp form has no
 /// password syntax and a path names a directory, so neither carries a
 /// secret, and printing them names the remote the user has to fix.
 pub(crate) fn display_remote(url: &str) -> String {
@@ -169,6 +170,9 @@ pub(crate) fn display_remote(url: &str) -> String {
         }
         return crate::http::display_url(url);
     }
+    if is_local_path(url) {
+        return url.to_string();
+    }
     match scp_parts(url) {
         Some((host, path)) => format!("{host}:{path}"),
         // `user:password@host:path` is no scp remote and no local path; the
@@ -176,6 +180,18 @@ pub(crate) fn display_remote(url: &str) -> String {
         None if url.contains('@') && url.contains(':') => crate::http::display_url(url),
         None => url.to_string(),
     }
+}
+
+/// Whether `url` is written as a local path: absolute (`/`, `\\`),
+/// relative (`.`), or a Windows drive (`C:\\`, `C:/`), whatever `@` or `:`
+/// a directory name holds.
+fn is_local_path(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    url.starts_with(['/', '\\', '.'])
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
 }
 
 /// The host a remote or API URL names, lower-cased, with any userinfo and
