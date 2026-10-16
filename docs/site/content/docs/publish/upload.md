@@ -91,7 +91,7 @@ Where `{NAME}` is the `name` field uppercased, with each `-` turned into `_` (`p
 
 - Same caveats as Artifactory: `PUT` is the default method; some servers require `POST`. Set `method: POST` if uploads fail with a 405.
 - `custom_artifact_name: true` uses the artifact filename as-is instead of appending it to the `target` URL.
-- A rollback sends an HTTP DELETE to every URL the run uploaded. A server that does not accept `DELETE` answers with an error, which the rollback reports as a manual cleanup; use `after:` hooks for a cleanup of your own.
+- A rollback sends an HTTP DELETE to every URL the run uploaded. A server that does not accept `DELETE` answers with an error, which the rollback names as a manual cleanup and counts as a failure, so `tag rollback` keeps the tags ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)); use `after:` hooks for a cleanup of your own.
 
 ## Upload config fields
 
@@ -144,7 +144,7 @@ A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is pr
      Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)
 ```
 
-`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure:
+`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure, and `tag rollback` keeps the tags until a run with the variable set deletes it ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)):
 
 ```text
      Warning uploads rollback could not delete https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: render the recorded URL https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: TOKEN not set in this run (manual cleanup may be required)

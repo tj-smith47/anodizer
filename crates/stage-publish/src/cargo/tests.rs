@@ -4067,9 +4067,15 @@ fn a_failed_yank_redacts_the_registry_token_from_its_warning() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _path = anodizer_core::test_helpers::env::EnvGuard::set("PATH", &new_path);
-    CargoPublisher::new()
+    let err = CargoPublisher::new()
         .rollback(&mut ctx, &evidence)
-        .expect("a failed yank is a warning, not an error");
+        .expect_err("a version left unyanked fails the row");
+    let err = format!("{err:#}");
+    assert!(
+        err.starts_with("cargo rollback left 1 target in place: a 1.0.0; "),
+        "{err}"
+    );
+    assert!(!err.contains("hunter2-yank-token"), "{err}");
     let warnings: Vec<String> = capture
         .all_messages()
         .into_iter()

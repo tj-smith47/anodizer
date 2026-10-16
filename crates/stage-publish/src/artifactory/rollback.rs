@@ -112,8 +112,10 @@ pub(crate) struct RollbackJob {
 anodizer_core::debug_redacted!(RollbackJob { url } redact { basic_auth, bearer });
 
 /// The URL a record names, rendered again against `vars` with the flag its
-/// target recorded: a URL no target names (a record written before the
-/// targets were) is sent as recorded and prints as its origin alone.
+/// target recorded. A URL no target names (a record written before the
+/// targets were) is read as carrying a secret: a template is rendered again
+/// and refused when a variable it reads is unset, a plain URL is sent as
+/// recorded, and either prints as its origin alone.
 ///
 /// # Errors
 ///
@@ -125,21 +127,22 @@ pub(crate) fn recorded_url(
 ) -> anyhow::Result<RenderedUrl> {
     match targets.iter().find(|t| t.url == url) {
         Some(t) => t.rendered_url(vars),
-        None => Ok(RenderedUrl::new(url.to_string(), true)),
+        None => anodizer_core::template::render_recorded_url(url, true, vars),
     }
 }
 
 /// Fan out per-URL DELETE requests under [`ROLLBACK_PARALLELISM`], applying
 /// the resolved auth per request. Each request's outcome is classified via
 /// [`classify_delete_status`] so 404 / 410 end up in `already_absent` instead
-/// of `failed`. Returns `(deleted, already_absent, failed)` counts.
+/// of `failed`. Returns the `deleted` and `already_absent` counts and the
+/// displayed URL of each job whose DELETE failed.
 pub(crate) fn parallel_delete(
     client: &reqwest::blocking::Client,
     jobs: &[RollbackJob],
     log: &StageLogger,
-) -> (usize, usize, usize) {
+) -> (usize, usize, Vec<String>) {
     use std::sync::Mutex;
-    let counts = Mutex::new((0usize, 0usize, 0usize));
+    let counts = Mutex::new((0usize, 0usize, Vec::<String>::new()));
     let retry_scope = anodizer_core::retry::current_scope();
     let chunks = jobs.chunks(ROLLBACK_PARALLELISM);
     for chunk in chunks {
@@ -181,22 +184,22 @@ pub(crate) fn parallel_delete(
                                 }
                                 DeleteOutcome::Failed(_) => {
                                     let mut c = crate::util::lock_recover(counts, &log, "artifactory");
-                                    c.2 += 1;
                                     log.warn(&format!(
                                         "DELETE {} returned HTTP {} (manual cleanup may be required)",
                                         shown, status
                                     ));
+                                    c.2.push(shown);
                                 }
                             }
                         }
                         Err(e) => {
                             let mut c = crate::util::lock_recover(counts, &log, "artifactory");
-                            c.2 += 1;
                             log.warn(&format!(
                                 "DELETE {} transport error: {:#} (manual cleanup may be required)",
                                 shown,
                                 anodizer_core::http::redacted(e)
                             ));
+                            c.2.push(shown);
                         }
                     }
                 }));
@@ -207,7 +210,7 @@ pub(crate) fn parallel_delete(
         });
     }
     // `into_inner` consumes the Mutex; poison here means a worker
-    // panicked. Counter state is still valid (3-tuple of usize) so
+    // panicked. Counter state is still valid (two counts and a list) so
     // recover and emit the summary rather than abandon the operator.
     match counts.into_inner() {
         Ok(c) => c,

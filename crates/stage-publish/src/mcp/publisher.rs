@@ -289,13 +289,13 @@ impl anodizer_core::Publisher for McpPublisher {
         }
         let mut deleted = 0usize;
         let mut degraded = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("mcp");
         for t in &targets {
             match rollback_one_target(ctx, t, &log) {
                 Ok(RollbackOutcome::Restored) => deleted += 1,
                 Ok(RollbackOutcome::DegradedToWarn) => degraded += 1,
                 Err(e) => {
-                    failed += 1;
+                    outcome.left_in_place(format!("{}@{}", t.server_name, t.version));
                     log.warn(&format!(
                         "failed to mark mcp '{}@{}' as deleted on {}: {:#}; \
                          verify and restore manually via the registry admin UI",
@@ -311,9 +311,9 @@ impl anodizer_core::Publisher for McpPublisher {
             "mcp rollback marked {} as deleted, {} degraded-to-warn, {}",
             count_noun(deleted, "version", "versions"),
             degraded,
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Validate the registry credential before any irreversible publisher runs
@@ -705,7 +705,14 @@ mod publisher_tests {
         let evidence = evidence_for("io.github.user/weather", "1.0.0", &registry);
 
         let p = McpPublisher::new();
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
+        let err = p
+            .rollback(&mut ctx, &evidence)
+            .expect_err("a version left in the registry fails the row");
+        assert!(
+            format!("{err:#}")
+                .starts_with("mcp rollback left 1 target in place: io.github.user/weather@1.0.0; "),
+            "{err:#}"
+        );
         // Auth re-render failed before any HTTP call; the responder must not
         // have been contacted.
         assert_eq!(

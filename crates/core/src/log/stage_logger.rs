@@ -109,6 +109,14 @@ impl StageLogger {
         self
     }
 
+    /// The capture sink this logger appends to, when one is attached.
+    ///
+    /// Gated behind the `test-helpers` Cargo feature.
+    #[cfg(feature = "test-helpers")]
+    pub fn capture_handle(&self) -> Option<LogCapture> {
+        self.capture.clone()
+    }
+
     /// Attach an env-pairs list to drive secret redaction inside
     /// [`StageLogger::check_output`] and [`StageLogger::redact`]. Wraps the
     /// list in a private cell that nothing else mutates — a frozen table,

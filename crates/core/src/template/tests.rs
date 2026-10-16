@@ -5159,3 +5159,40 @@ fn test_a_close_delimiter_inside_a_string_literal_renders_as_text() {
         );
     }
 }
+
+/// The URL masking in a render error, over the shapes a template mixes: two
+/// URLs on one line, URLs on separate lines, and a URL written inside a
+/// block's string literal, each with its userinfo and query masked and every
+/// block kept.
+#[test]
+fn every_url_in_a_template_is_masked_and_every_block_kept() {
+    use super::url_mask::mask_template_urls;
+    assert_eq!(
+        mask_template_urls(
+            "mirror https://u:p4ss@a.example/x?key=k1 then https://b.example/{{ .Tag }}?sig=s2&page=2",
+            false
+        ),
+        "mirror https://<redacted>@a.example/x?key=<redacted> then https://b.example/{{ .Tag }}?sig=<redacted>&page=2"
+    );
+    assert_eq!(
+        mask_template_urls(
+            "first: https://a.example/?token=t1\nsecond: {{ .Env.SCHEME }}://u:p@b.example/{{ .Tag }}\nplain line",
+            false
+        ),
+        "first: https://a.example/?token=<redacted>\nsecond: {{ .Env.SCHEME }}://<redacted>@b.example/{{ .Tag }}\nplain line"
+    );
+    for whole in [false, true] {
+        assert_eq!(
+            mask_template_urls(
+                r#"{{ printf "https://u:%s@h.example/?k=v" .Env.PASS }}"#,
+                whole
+            ),
+            r#"{{ printf "https://<redacted>@h.example/?k=<redacted>" .Env.PASS }}"#,
+            "whole: {whole}"
+        );
+    }
+    assert_eq!(
+        mask_template_urls(r#"{{ "plain \"quoted\" text" }} {{ .Tag }}"#, false),
+        r#"{{ "plain \"quoted\" text" }} {{ .Tag }}"#
+    );
+}

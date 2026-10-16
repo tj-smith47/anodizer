@@ -244,6 +244,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
             return Ok(());
         }
         let env = ctx.env_source();
+        let mut outcome = anodizer_core::RollbackOutcome::new("homebrew-core");
         for t in &targets {
             if t.direct_commit {
                 log.warn(&format!(
@@ -275,11 +276,13 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                         "skipped rollback for formula '{}' — {e:#}; manual cleanup required",
                         t.formula
                     ));
+                    outcome.left_in_place(t.formula.clone());
                     continue;
                 }
             };
             let Some(token) = token else {
                 log.warn(&rollback_no_token_warning(ctx, t));
+                outcome.left_in_place(t.formula.clone());
                 continue;
             };
             let token_hint = t
@@ -298,10 +301,11 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                 Ok(v) => v,
                 Err(e) => {
                     log.warn(&format!(
-                        "failed to query {}/{} for open bump PRs ({}); manual cleanup \
+                        "failed to query {}/{} for open bump PRs ({:#}); manual cleanup \
                          required",
                         t.upstream_owner, t.upstream_repo, e
                     ));
+                    outcome.left_in_place(t.formula.clone());
                     continue;
                 }
             };
@@ -338,11 +342,15 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                             "failed to close bump PR {}/{}#{}: {} — close it manually",
                             t.upstream_owner, t.upstream_repo, n, msg
                         ));
+                        outcome.left_in_place(format!(
+                            "{}/{}#{}",
+                            t.upstream_owner, t.upstream_repo, n
+                        ));
                     }
                 }
             }
         }
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. Per active entry, everything is reported as a

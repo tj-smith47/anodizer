@@ -874,7 +874,7 @@ async fn the_warning_quoted_in_the_blob_docs_is_what_an_unanswered_abort_produce
     let quoted: Vec<&str> = page
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("Warning "))
-        .filter(|line| !line.contains('\u{2026}'))
+        .filter(|line| !line.contains(crate::publisher::OVERWRITE_WARNING))
         .collect();
 
     let (store, _) = Probe::in_memory(Faults {
@@ -929,10 +929,9 @@ async fn the_warning_quoted_in_the_blob_docs_is_what_an_unanswered_abort_produce
     .unwrap_err();
     produced.extend(captured.warn_messages());
 
-    // The first quoted warning is the rollback's, held by
+    // The overwrite warning is the rollback's, held by
     // `blob_rollback_leaves_an_overwritten_object_in_place` (`publisher.rs`).
-    assert_eq!(quoted.len(), 3);
-    assert_eq!(produced, quoted[1..]);
+    assert_eq!(produced, quoted);
 }
 
 /// Each provider is told the cleanup it actually offers: a custom S3

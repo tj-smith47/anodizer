@@ -2540,7 +2540,7 @@ fn the_required_failure_exit_quoted_in_the_resilience_docs_is_what_the_gate_prod
 
     let quoted = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(quoted[0], format!("{err:#}"), "the page's first Error line");
-    assert_eq!(quoted.len(), 5, "the errors the page quotes");
+    assert_eq!(quoted.len(), 6, "the errors the page quotes");
 }
 
 /// cfgd's release shape: two tag families sharing one GitHub repository,

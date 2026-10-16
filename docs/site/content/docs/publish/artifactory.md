@@ -157,7 +157,7 @@ A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is pr
      Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)
 ```
 
-`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure:
+`anodizer tag rollback` renders the recorded target again, so the variable must be set for the rollback too. When it is unset or blank, that URL is not sent; the rollback names it and counts it as a failure, and `tag rollback` keeps the tags until a run with the variable set deletes it ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)):
 
 ```text
      Warning artifactory rollback could not delete https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: render the recorded URL https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted>: TOKEN not set in this run (manual cleanup may be required)

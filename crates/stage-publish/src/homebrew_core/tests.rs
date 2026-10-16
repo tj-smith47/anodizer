@@ -1714,11 +1714,14 @@ fn hbc_evidence(
 
 /// Drive `rollback` against `routes` with a log capture attached. `token` is
 /// the `(var, value)` pair injected into the Context env source, or `None` to
-/// leave every token source unset (the unresolvable-token path).
+/// leave every token source unset (the unresolvable-token path). `left` is
+/// the target the rollback must report left in place, or `None` when it must
+/// succeed.
 fn run_hbc_rollback(
     routes: Vec<ScriptedRoute>,
     targets: Vec<anodizer_core::publish_evidence::HomebrewCoreTargetSnapshot>,
     token: Option<(&str, &str)>,
+    left: Option<&str>,
 ) -> (anodizer_core::log::LogCapture, Vec<RequestLog>) {
     let (addr, req_log) = spawn_scripted_responder(routes);
     let mut builder = TestContextBuilder::new()
@@ -1732,9 +1735,22 @@ fn run_hbc_rollback(
     let mut ctx = builder.build();
     let capture = anodizer_core::log::LogCapture::new();
     ctx.with_log_capture(capture.clone());
-    HomebrewCorePublisher::new()
-        .rollback(&mut ctx, &hbc_evidence(targets))
-        .expect("rollback is best-effort and returns Ok");
+    let result = HomebrewCorePublisher::new().rollback(&mut ctx, &hbc_evidence(targets));
+    match left {
+        None => result.expect("nothing is left in place, so the rollback succeeds"),
+        Some(label) => {
+            let err = format!(
+                "{:#}",
+                result.expect_err("a target left in place fails the row")
+            );
+            assert!(
+                err.starts_with(&format!(
+                    "homebrew-core rollback left 1 target in place: {label}; "
+                )),
+                "{err}"
+            );
+        }
+    }
     (capture, logged(&req_log))
 }
 
@@ -1745,6 +1761,7 @@ fn rollback_warns_when_no_bump_prs_recorded() {
         vec![],
         vec![],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        None,
     );
     assert!(
         cap.warn_messages()
@@ -1770,6 +1787,7 @@ fn rollback_direct_commit_target_is_warn_only() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        None,
     );
     assert!(
         cap.warn_messages()
@@ -1794,6 +1812,7 @@ fn rollback_warns_and_skips_when_no_token_resolvable() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         None,
+        Some("my-tool"),
     );
     assert!(
         cap.warn_messages()
@@ -1824,6 +1843,7 @@ fn rollback_warns_when_pr_query_fails() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Some("my-tool"),
     );
     assert!(
         cap.warn_messages()
@@ -1855,6 +1875,7 @@ fn rollback_warns_when_no_open_pr_for_head() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        None,
     );
     assert!(
         cap.warn_messages()
@@ -1893,6 +1914,7 @@ fn rollback_treats_gone_pr_as_already_closed() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        None,
     );
     assert!(
         cap.all_messages()
@@ -1937,6 +1959,7 @@ fn rollback_warns_on_failed_close() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Some("Homebrew/homebrew-core#42"),
     );
     assert!(
         cap.warn_messages()

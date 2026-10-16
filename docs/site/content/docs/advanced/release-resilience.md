@@ -911,7 +911,7 @@ github-release  delete release + delete uploaded assets (tag refs untouched)
 dockerhub       PATCH the repo description back to the pre-publish snapshot
 artifactory     parallel HTTP DELETE per uploaded URL (404/410 treated as already-absent)
 uploads         HTTP DELETE per recorded upload URL
-cloudsmith      DELETE per package slug; warn-only checklist when no API key is set (CLOUDSMITH_API_KEY, else the entry's publish token)
+cloudsmith      DELETE per package slug; with no API key (CLOUDSMITH_API_KEY, else the entry's publish token) each package is left in place and the row fails
 blob            delete each object actually written (post-upload evidence snapshot)
 homebrew/scoop/nix/aur  re-clone, git revert HEAD --no-edit, git push
 krew            list open PRs by head=<fork>:<branch>, PATCH state=closed per match
@@ -970,7 +970,47 @@ name their own run dirs — both layouts are swept, and there is no
 | No run dir (fresh checkout, dist never preserved) | Nothing to unwind; the git half proceeds. The published-state guard still probes the registries and the GitHub Releases API, so an unattributed live release still refuses |
 | Run dir present but its state is unreadable | **Refusal.** The withdrawal cannot be completed, so the tag documenting the published state is not destroyed. Fix or delete the file, or pass `--force` |
 | `--dry-run` | Prints `(dry-run) would withdraw N publishers for <tag>: …` and touches nothing — no `rollback()` call, no `rollback.json` |
-| `--force` | Skips the published-state guard, and downgrades an unreadable-state refusal to a warning |
+| A publisher's rollback leaves work in place | **Refusal**, after every other publisher has been unwound. The row is `rollback-failed` and the tags and the bump commit are kept, `--force` or not (below) |
+| `--force` | Skips the published-state guard, and downgrades an unreadable-state refusal to a warning. It does not delete the tags while a publisher's rollback left work in place |
+
+#### A rollback that leaves work in place
+
+A publisher's rollback that cannot remove everything it recorded reports it
+as a failure. The work left in place may be a DELETE the server refused, a
+recorded URL that reads a variable unset in this run (the template is not
+sent, so no request goes elsewhere), a credential the rollback needs and
+cannot find, or a client that could not be built. For that publisher:
+
+- its row in `rollback.json` is `rollback-failed`, with the targets left in
+  place named in the message;
+- the closing line counts it under `failed`
+  (`rollback complete — 2 rolled back, 1 failed, 0 not found, 0 skipped-no-scope`);
+- its [`on_rollback` hook](#on-rollback-hooks) sees
+  `ANODIZER_ROLLBACK_FAILED=true`;
+- `tag rollback` exits non-zero and keeps the tags and the bump commit, with
+  or without `--force`, so the release stays named until its work is gone.
+
+Every other publisher is still unwound first. The refusal names each row
+left in place:
+
+```text
+   • rollback complete — 0 rolled back, 1 failed, 0 not found, 0 skipped-no-scope
+       Error refusing to delete the tags — the publisher unwind left published work in place: 'uploads' (rollback failed) for v1.0.0. The tags, the bump commit and each run's rollback.json are kept, so once the cause each warning above names is removed (a variable exported, a server answering again), `anodizer tag rollback` retries only these rows. To leave a publisher's work where it is and roll back the rest, set `retain_on_rollback: true` on that publisher.
+```
+
+Remove the cause the warnings above it name (export the variable, wait for
+the server) and run the same `anodizer tag rollback` again. The second run
+reads `rollback.json`, skips the publishers already `rolled-back`, retries
+the `rollback-failed` rows, and deletes the tags once every one of them
+succeeds.
+
+A few leftovers are not failures, because no later run could remove them
+either: a blob object the release overwrote (deleting it would remove the
+earlier release's copy), an MCP registry that refuses the status change
+(the version stays listed, and is warned about), a Cloudsmith target
+recorded with no package slug, a homebrew-core bump pushed as a direct
+commit, and the warn-only publishers (pypi, chocolatey, winget, snapcraft,
+upstream-aur). Each is warned about by name and the row is `rolled-back`.
 
 The unwind runs **after** the published-state guard (a burned version must
 refuse before anything is withdrawn) and **before** the tags are deleted (the
@@ -1027,7 +1067,7 @@ What each publisher records when it fails part way:
 | homebrew, scoop, nix, aur, krew | each crate (and cask) whose push went through |
 | cargo, npm, pypi, homebrew-core | each crate / package / file / pull request published before the failure |
 | chocolatey, winget, upstream-aur, snapcraft | each package pushed before the failure, for the warn-only rollback to name |
-| gemfury | nothing — it deletes its own partial push before reporting the failure |
+| gemfury | each package its own cleanup could not delete — it deletes its partial push before reporting the failure |
 | iru | each Custom App created or updated before the failure |
 | mcp, schemastore | nothing — one request, so nothing exists until it succeeds |
 

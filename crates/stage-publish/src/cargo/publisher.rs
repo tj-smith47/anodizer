@@ -405,7 +405,7 @@ impl anodizer_core::Publisher for CargoPublisher {
             return Ok(());
         }
         let mut yanked = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("cargo");
         if ctx.is_dry_run() {
             log.status(&format!(
                 "(dry-run) would yank {} from {} configured {}",
@@ -449,7 +449,7 @@ impl anodizer_core::Publisher for CargoPublisher {
             if output.status.success() {
                 yanked += 1;
             } else {
-                failed += 1;
+                outcome.left_in_place(format!("{} {}", t.name, t.version));
                 let stderr = log
                     .with_child_env(&command)
                     .redact(&String::from_utf8_lossy(&output.stderr));
@@ -462,7 +462,7 @@ impl anodizer_core::Publisher for CargoPublisher {
         log.status(&format!(
             "cargo rollback yanked {}, {}",
             count_noun(yanked, "crate", "crates"),
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
 
         // An issued OIDC token was kept live so this yank could run; revoke it
@@ -477,7 +477,7 @@ impl anodizer_core::Publisher for CargoPublisher {
             let deadline = ctx.retry_deadline();
             super::oidc::revoke_trusted_publishing_token(&token, &policy, deadline, &log);
         }
-        Ok(())
+        outcome.into_result()
     }
 
     fn preflight(&self, ctx: &Context) -> anyhow::Result<anodizer_core::PreflightCheck> {

@@ -211,7 +211,7 @@ fn parallel_delete_2xx_counts_as_deleted() {
         bearer: None,
     }];
     let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
-    assert_eq!((deleted, absent, failed), (1, 0, 0));
+    assert_eq!((deleted, absent, failed.len()), (1, 0, 0));
 
     let entries = log_recorder.lock().unwrap();
     assert_eq!(entries.len(), 1);
@@ -239,7 +239,7 @@ fn parallel_delete_404_counts_as_already_absent() {
         bearer: Some("tok".to_string()),
     }];
     let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
-    assert_eq!((deleted, absent, failed), (0, 1, 0));
+    assert_eq!((deleted, absent, failed.len()), (0, 1, 0));
 }
 
 /// A 5xx DELETE classifies as failed and emits an operator-facing
@@ -262,7 +262,7 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
         bearer: None,
     }];
     let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
-    assert_eq!((deleted, absent, failed), (0, 0, 1));
+    assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
             .warn_messages()
@@ -290,7 +290,7 @@ fn parallel_delete_transport_error_counts_as_failed() {
         bearer: Some("tok".to_string()),
     }];
     let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
-    assert_eq!((deleted, absent, failed), (0, 0, 1));
+    assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
             .warn_messages()
@@ -343,7 +343,7 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
     let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!(deleted, 3, "ok1 + ok2 + ok1");
     assert_eq!(absent, 1, "410 Gone");
-    assert_eq!(failed, 1, "403 Forbidden");
+    assert_eq!(failed.len(), 1, "403 Forbidden");
 }
 
 /// Full rollback through the Publisher trait: structured evidence
@@ -465,7 +465,7 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         },
     ];
     let (_, _, failed) = parallel_delete(&delete_client(), &jobs, &log);
-    assert_eq!(failed, 2);
+    assert_eq!(failed.len(), 2);
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
         lines
@@ -474,6 +474,28 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         "{lines:#?}"
     );
     assert!(lines.iter().all(|l| !l.contains(SECRET)), "{lines:#?}");
+}
+
+/// A URL no target names is rendered again through the one recorded-URL
+/// resolver: a template whose variable this run lacks is refused instead of
+/// sent with an empty value, and renders once the variable is set.
+#[test]
+fn an_untracked_template_url_with_an_unset_variable_is_refused() {
+    let url = "https://art.example.com/{{ .Env.ART_TOKEN }}/app.tar.gz";
+    let mut vars = anodizer_core::template::TemplateVars::new();
+    let err = recorded_url(&[], url, &vars).expect_err("ART_TOKEN is unset");
+    assert!(
+        format!("{err:#}").contains("ART_TOKEN not set in this run"),
+        "{err:#}"
+    );
+    vars.set_env("ART_TOKEN", "t0k");
+    let rendered = recorded_url(&[], url, &vars).expect("ART_TOKEN is set");
+    assert_eq!(rendered.as_str(), "https://art.example.com/t0k/app.tar.gz");
+    assert!(
+        !rendered.display().contains("t0k"),
+        "{}",
+        rendered.display()
+    );
 }
 
 /// A record written before `url_carries_secret` existed is read as

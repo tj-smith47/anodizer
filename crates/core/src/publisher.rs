@@ -275,6 +275,76 @@ pub trait Publisher: Send + Sync {
     }
 }
 
+/// The targets one [`Publisher::rollback`] could not undo.
+///
+/// A rollback names each target it leaves in place for a reason a later run
+/// can remove: a delete the server refused or never answered, a recorded URL
+/// that does not render in this run, a credential this run does not hold.
+/// [`RollbackOutcome::into_result`] turns any such target into an error, so
+/// `anodizer tag rollback` records the row `RollbackFailed`, counts it
+/// failed, fires `on_rollback` with `RollbackFailed=true`, keeps the tags
+/// and exits non-zero, and running it again retries the row.
+///
+/// A target the publisher cannot undo by design (an object the run
+/// overwrote, a registry that refuses status changes, a record written
+/// before the publisher recorded enough to undo it) is warned about and not
+/// named here: no later run can remove it either.
+///
+/// ```
+/// let mut outcome = anodizer_core::RollbackOutcome::new("uploads");
+/// outcome.left_in_place("https://dl.example.com/app.tar.gz");
+/// let err = outcome.into_result().unwrap_err();
+/// assert!(format!("{err:#}").starts_with(
+///     "uploads rollback left 1 target in place: https://dl.example.com/app.tar.gz"
+/// ));
+/// ```
+#[derive(Debug)]
+#[must_use = "a rollback reports what it left in place through into_result"]
+pub struct RollbackOutcome {
+    publisher: String,
+    left_in_place: Vec<String>,
+}
+
+impl RollbackOutcome {
+    /// An outcome for `publisher` with nothing left in place yet.
+    pub fn new(publisher: &str) -> Self {
+        Self {
+            publisher: publisher.to_string(),
+            left_in_place: Vec::new(),
+        }
+    }
+
+    /// Record one target left in place, named the way the rollback's own
+    /// warning names it (a URL as displayed, `package@version`, …).
+    pub fn left_in_place(&mut self, target: impl Into<String>) {
+        self.left_in_place.push(target.into());
+    }
+
+    /// How many targets were left in place so far.
+    pub fn left_count(&self) -> usize {
+        self.left_in_place.len()
+    }
+
+    /// `Ok` when every target was undone, else an error naming each target
+    /// left in place.
+    ///
+    /// # Errors
+    ///
+    /// At least one target was left in place.
+    pub fn into_result(self) -> anyhow::Result<()> {
+        if self.left_in_place.is_empty() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "{} rollback left {} in place: {}; remove the cause each warning names and run \
+             `anodizer tag rollback` again",
+            self.publisher,
+            crate::text::count_noun(self.left_in_place.len(), "target", "targets"),
+            self.left_in_place.join(", ")
+        )
+    }
+}
+
 /// Whether the env var a rollback-scope label opens with is set to a value
 /// that is not blank.
 ///
@@ -620,6 +690,24 @@ mod tests {
         assert_eq!(
             Warning("first".into()).merge(Warning("second".into())),
             Warning("first".into())
+        );
+    }
+
+    #[test]
+    fn a_rollback_outcome_is_an_error_only_when_a_target_was_left_in_place() {
+        let outcome = super::RollbackOutcome::new("artifactory");
+        assert_eq!(outcome.left_count(), 0);
+        assert!(outcome.into_result().is_ok());
+
+        let mut outcome = super::RollbackOutcome::new("artifactory");
+        outcome.left_in_place("https://a.example/x");
+        outcome.left_in_place(String::from("https://a.example/y"));
+        assert_eq!(outcome.left_count(), 2);
+        assert_eq!(
+            format!("{:#}", outcome.into_result().unwrap_err()),
+            "artifactory rollback left 2 targets in place: https://a.example/x, \
+             https://a.example/y; remove the cause each warning names and run \
+             `anodizer tag rollback` again"
         );
     }
 }

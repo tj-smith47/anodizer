@@ -43,6 +43,13 @@ struct UnwindTarget {
 /// and a warning under `--force`, which already means "proceed regardless
 /// of what the evidence says".
 ///
+/// A pass that leaves any row with published work in place (a rollback that
+/// failed or left a target, a publisher no longer registered, a credential
+/// this run lacks) is a refusal, under `--force` too, returned after every
+/// run dir was unwound: the caller then deletes no tag and reverts nothing,
+/// so the next `tag rollback` finds the tags and retries exactly those rows
+/// from `rollback.json`.
+///
 /// `--dry-run` prints the publishers each run would withdraw and touches
 /// nothing.
 pub(super) fn unwind_published_state(
@@ -70,8 +77,15 @@ pub(super) fn unwind_published_state(
         return Ok(());
     }
 
+    let mut left_in_place: Vec<String> = Vec::new();
     for target in targets {
         let mut ctx = unwind_context(repo_config, &target, opts)?;
+        // A test's capture on the command logger also records the lines the
+        // publisher unwind logs through the context.
+        #[cfg(test)]
+        if let Some(capture) = log.capture_handle() {
+            ctx.with_log_capture(capture);
+        }
         if !anodizer_stage_publish::rollback::prior_state_exists(&ctx, &target.tag) {
             log.warn(&format!(
                 "no publisher report under {} — skipping the publisher unwind for {} \
@@ -109,7 +123,11 @@ pub(super) fn unwind_published_state(
 
         log.status(&format!("unwinding publishers recorded for {}", target.tag));
         match anodizer_stage_publish::rollback::run(&mut ctx, &target.tag) {
-            Ok(_) => {}
+            Ok(pass) => left_in_place.extend(
+                pass.left_in_place
+                    .into_iter()
+                    .map(|row| format!("{row} for {}", target.tag)),
+            ),
             Err(e) if opts.force => log.warn(&format!(
                 "could not unwind publishers for {} ({e:#}); proceeding — --force",
                 target.tag
@@ -127,6 +145,17 @@ pub(super) fn unwind_published_state(
                 });
             }
         }
+    }
+    if !left_in_place.is_empty() {
+        anyhow::bail!(
+            "refusing to delete the tags — the publisher unwind left published work in place: \
+             {}. The tags, the bump commit and each run's rollback.json are kept, so once the \
+             cause each warning above names is removed (a variable exported, a server \
+             answering again), `anodizer tag rollback` retries only these rows. To leave a \
+             publisher's work where it is and roll back the rest, set `retain_on_rollback: \
+             true` on that publisher.",
+            left_in_place.join(", ")
+        );
     }
     Ok(())
 }
@@ -342,7 +371,8 @@ mod tests {
     /// A real (non-dry-run) unwind drives the engine and persists its
     /// verdict. The fixture names a publisher no registry carries, so the
     /// row is recorded as `RollbackFailed(publisher not found ...)` — the
-    /// documented diagnostic, and proof the engine actually ran.
+    /// documented diagnostic, and proof the engine actually ran — and the
+    /// unwind refuses, naming the row, so the caller keeps the tags.
     #[test]
     fn unwind_dispatches_and_persists_rollback_state() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -355,14 +385,23 @@ mod tests {
             ..Default::default()
         };
         let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
-        unwind_published_state(
-            tmp.path(),
-            &config,
-            &["v1.2.3".to_string()],
-            &opts(false, false),
-            &log,
-        )
-        .expect("unwind must succeed even when a recorded publisher is unknown");
+        for force in [false, true] {
+            let err = unwind_published_state(
+                tmp.path(),
+                &config,
+                &["v1.2.3".to_string()],
+                &opts(false, force),
+                &log,
+            )
+            .expect_err("a row left in place keeps the tags, under --force too");
+            assert!(
+                format!("{err:#}").starts_with(
+                    "refusing to delete the tags — the publisher unwind left published work in \
+                     place: 'orphan-mgr' (publisher not in current registry) for v1.2.3."
+                ),
+                "{err:#}"
+            );
+        }
 
         let state =
             std::fs::read_to_string(run_dir.join("rollback.json")).expect("rollback.json written");

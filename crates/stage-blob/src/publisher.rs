@@ -256,9 +256,10 @@ impl anodizer_core::Publisher for BlobPublisher {
         // matched against its first whitespace token as an env-var name (see
         // `scope::scope_available_with_env`), so any human-readable phrase
         // would gate to a var that is never set and silently skip every blob
-        // rollback. `rollback_via_object_store` already degrades gracefully on
-        // a missing/invalid credential (per-target `build_store` / `delete`
-        // failure → warn, best-effort `Ok`), so the right scope answer is None.
+        // rollback. `rollback_via_object_store` already reports a
+        // missing/invalid credential (per-target `build_store` / `delete`
+        // failure → warn, the object left in place and the row failed), so
+        // the right scope answer is None.
         None
     }
 
@@ -277,16 +278,21 @@ impl anodizer_core::Publisher for BlobPublisher {
     }
 }
 
+/// What the rollback says after the URL of an object the run overwrote, which
+/// it leaves in place.
+pub(crate) const OVERWRITE_WARNING: &str =
+    " overwrote an object that existed before this release; left in place";
+
 /// Group structured `BlobTarget`s by their `(provider, bucket, region,
 /// endpoint)` key, construct one `ObjectStore` per group, then issue a
-/// `delete` per object. Best-effort: per-object failures (other than
-/// `NotFound`) are logged as warns and counted; `NotFound` is treated as
-/// success because the object was already gone.
+/// `delete` per object. Every object is attempted: a per-object failure
+/// (other than `NotFound`) is warned about and left in place, and
+/// `NotFound` is treated as success because the object was already gone.
 ///
-/// Returns `Ok(())` even on partial failure — the contract for
-/// [`anodizer_core::Publisher::rollback`] is "best-effort, report what
-/// you did via the log, don't bail the rollback dispatch". A
-/// hard `Err` would abort sibling publishers' rollbacks too.
+/// Returns an error naming each object left in place
+/// ([`anodizer_core::RollbackOutcome`]); the rollback engine records it as
+/// this row's `RollbackFailed` and still runs every sibling publisher's
+/// rollback.
 fn rollback_via_object_store(
     ctx: &mut Context,
     log: &StageLogger,
@@ -330,8 +336,13 @@ fn rollback_via_object_store(
 
     let mut deleted = 0usize;
     let mut already_absent = 0usize;
-    let mut failed = 0usize;
     let mut overwritten = 0usize;
+    let mut outcome = anodizer_core::RollbackOutcome::new("blob");
+    let left_group = |outcome: &mut anodizer_core::RollbackOutcome, group: &[&BlobTarget]| {
+        for t in group {
+            outcome.left_in_place(blob_target_url(t));
+        }
+    };
 
     for ((provider_str, bucket, region, _), group_targets) in &groups {
         // A recorded template whose variable is unset in this run would
@@ -344,7 +355,7 @@ fn rollback_via_object_store(
                 log.warn(&format!(
                     "blob rollback skipped {provider_str}://{bucket}: {e:#} (manual cleanup may be required)"
                 ));
-                failed += group_targets.len();
+                left_group(&mut outcome, group_targets);
                 continue;
             }
         };
@@ -376,7 +387,7 @@ fn rollback_via_object_store(
                     "blob rollback skipped {}://{} — unknown provider in evidence: {:#}",
                     provider_str, bucket, e
                 ));
-                failed += group_targets.len();
+                left_group(&mut outcome, group_targets);
                 continue;
             }
         };
@@ -387,7 +398,7 @@ fn rollback_via_object_store(
                 log.warn(&redact(format!(
                     "blob rollback skipped {provider_str}://{bucket} — build_store failed: {e:#}"
                 )));
-                failed += group_targets.len();
+                left_group(&mut outcome, group_targets);
                 continue;
             }
         };
@@ -401,8 +412,7 @@ fn rollback_via_object_store(
             if t.overwrote {
                 // not-a-credential: provider://bucket/key of the uploaded object
                 log.warn(&format!(
-                    "{} overwrote an object that existed before this release; left in place (restore the previous version from the bucket's own versioning or a backup)",
-                    url
+                    "{url}{OVERWRITE_WARNING} (restore the previous version from the bucket's own versioning or a backup)"
                 ));
                 overwritten += 1;
                 continue;
@@ -425,7 +435,7 @@ fn rollback_via_object_store(
                     log.warn(&redact(format!(
                         "DELETE {url} failed: {e} (manual cleanup may be required)"
                     )));
-                    failed += 1;
+                    outcome.left_in_place(url);
                 }
             }
         }
@@ -433,9 +443,12 @@ fn rollback_via_object_store(
 
     log.status(&format!(
         "blob rollback complete — {} deleted, {} already absent, {} overwritten (left in place), {} failed",
-        deleted, already_absent, overwritten, failed
+        deleted,
+        already_absent,
+        overwritten,
+        outcome.left_count()
     ));
-    Ok(())
+    outcome.into_result()
 }
 
 /// Whether the object a [`BlobTargetSnapshot`] points at exists in its
@@ -781,14 +794,11 @@ mod publisher_tests {
     }
 
     /// When `extra.blob_targets` is populated, rollback dispatches into
-    /// `rollback_via_object_store` instead of the warn-only path. The
-    /// test exercises the dispatch decision structurally: an
-    /// unreachable bucket/endpoint causes per-target `delete` failures
-    /// (connection refused → `object_store::Error::Generic`), but the
-    /// rollback contract is best-effort (`Ok(())` even on partial
-    /// failure), so a successful return AND no panic confirms the
-    /// structured-target branch was taken end-to-end without crashing
-    /// on a "real" delete attempt.
+    /// `rollback_via_object_store` instead of the warn-only path. An
+    /// unreachable endpoint fails the delete (connection refused →
+    /// `object_store::Error::Generic`), so the rollback returns an error
+    /// naming the object it left in place: the row is recorded
+    /// `RollbackFailed` and a later `tag rollback` retries it.
     ///
     /// The fixture sets retry attempts to 1 + 1ms backoff (via
     /// `ctx.config.retry`) so the unreachable endpoint fails in
@@ -829,10 +839,16 @@ mod publisher_tests {
         evidence.artifact_paths = vec![std::path::PathBuf::from(blob_target_url(&target))];
         evidence.extra = encode_blob_targets(&[target]);
         let p = BlobPublisher::new();
-        // Best-effort: even though the DELETE will fail (unreachable
-        // endpoint or build_store-time error), rollback returns Ok so
-        // sibling publishers' rollbacks aren't aborted.
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
+        let err = p
+            .rollback(&mut ctx, &evidence)
+            .expect_err("an object left in place fails the rollback");
+        assert!(
+            format!("{err:#}").starts_with(
+                "blob rollback left 1 target in place: \
+                 s3://anodizer-rollback-test-unreachable/myapp/v0.1.0/foo.tar.gz; "
+            ),
+            "{err:#}"
+        );
     }
 
     /// A record written before `endpoint_carries_secret` existed is read as
@@ -869,7 +885,10 @@ mod publisher_tests {
         assert!(!shown.contains("PROBESECRET"), "{shown}");
         let mut evidence = PublishEvidence::new("blob");
         evidence.extra = encode_blob_targets(std::slice::from_ref(&target));
-        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let err = BlobPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect_err("a refused DELETE leaves the object in place");
+        assert!(!format!("{err:#}").contains("PROBESECRET"), "{err:#}");
         let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
         assert!(
             lines.iter().all(|m| !m.contains("PROBESECRET")),
@@ -939,13 +958,16 @@ mod publisher_tests {
         assert!(!requests[0].contains("checksums.txt"), "{}", requests[0]);
         let page =
             anodizer_core::test_helpers::docs_pages::read_docs_page("publish/blob-storage.md");
-        let quoted: Vec<&str> = page
+        // The page's overwrite warnings are this rollback's; every other
+        // warning it quotes is held by the upload test named above.
+        let quoted: Vec<String> = page
             .lines()
             .filter_map(|line| line.trim_start().strip_prefix("Warning "))
-            .filter(|line| !line.contains('\u{2026}'))
+            .filter(|line| line.contains(OVERWRITE_WARNING))
+            .map(str::to_string)
             .collect();
-        assert_eq!(quoted.len(), 3);
-        assert_eq!(capture.warn_messages(), vec![quoted[0].to_string()]);
+        assert!(!quoted.is_empty(), "the page quotes no overwrite warning");
+        assert_eq!(capture.warn_messages(), quoted);
         let statuses: Vec<String> = capture
             .all_messages()
             .into_iter()
@@ -1049,7 +1071,14 @@ mod publisher_tests {
         };
         let mut evidence = PublishEvidence::new("blob");
         evidence.extra = encode_blob_targets(std::slice::from_ref(&target));
-        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let rollback = BlobPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect_err("an object whose endpoint does not render is left in place");
+        assert_eq!(
+            format!("{rollback:#}"),
+            "blob rollback left 1 target in place: s3://b/app/v1.0.0/app.tar.gz; remove the \
+             cause each warning names and run `anodizer tag rollback` again"
+        );
         let err = blob_object_exists(&ctx, &target).expect_err("an unrendered endpoint");
         assert!(
             requests.lock().unwrap().is_empty(),

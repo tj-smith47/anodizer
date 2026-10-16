@@ -74,11 +74,11 @@ fn encode_gemfury_targets(targets: &[GemFuryTarget]) -> anodizer_core::PublishEv
 /// Shared by `GemFuryPublisher`'s
 /// [`Publisher::rollback`](anodizer_core::Publisher::rollback) (post-publish rollback from
 /// recorded evidence) and the in-run partial-push cleanup, so a failure
-/// after some artifacts published undoes exactly what this run placed. Best
-/// effort: a delete that fails (or a missing token) is warned, not raised —
-/// the goal is to remove as much of the half-published push as possible while
-/// reporting whatever the operator must clean up by hand.
-fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
+/// after some artifacts published undoes exactly what this run placed. Every
+/// target is attempted: a delete that fails (or a missing token) is warned
+/// about, and the targets still on the Fury repo are returned so the caller
+/// records them for a later `tag rollback`.
+fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<GemFuryTarget> {
     let log = ctx.logger("publish");
     let client = match anodizer_core::http::blocking_client(Duration::from_secs(30)) {
         Ok(c) => c,
@@ -88,7 +88,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
                  manual cleanup required via the GemFury dashboard",
                 e
             ));
-            return;
+            return targets.to_vec();
         }
     };
     let policy = ctx.retry_policy();
@@ -107,8 +107,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
     let cfg_entries = ctx.config.gemfury.clone().unwrap_or_default();
 
     let mut deleted = 0usize;
-    let mut failed = 0usize;
-    let mut warn_only = 0usize;
+    let mut left: Vec<GemFuryTarget> = Vec::new();
     for t in targets {
         // Prefer the cfg-supplied api_token when an entry declares one for
         // the same env-var name. This lets a rollback succeed even when the
@@ -133,7 +132,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
                     "gemfury rollback of '{}/{}@{}' failed — {e:#}",
                     t.account, t.package, t.version
                 ));
-                failed += 1;
+                left.push(t.clone());
                 continue;
             }
         };
@@ -143,7 +142,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
                  `api_token` configured; manually delete via the GemFury dashboard",
                 t.account, t.package, t.version, t.api_token_env_var
             ));
-            warn_only += 1;
+            left.push(t.clone());
             continue;
         }
         match delete_version(
@@ -169,16 +168,31 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) {
                     "failed to delete gemfury package '{}/{}@{}' ({:#}); manual cleanup required",
                     t.account, t.package, t.version, e
                 ));
-                failed += 1;
+                left.push(t.clone());
             }
         }
     }
     log.status(&format!(
-        "gemfury rollback complete — {} deleted, {} warn-only, {}",
+        "gemfury rollback complete — {} deleted, {}",
         deleted,
-        warn_only,
-        count_noun(failed, "failure", "failures")
+        count_noun(left.len(), "failure", "failures")
     ));
+    left
+}
+
+/// The evidence naming the packages in `pushed`.
+fn gemfury_evidence(pushed: &[GemFuryTarget]) -> anodizer_core::PublishEvidence {
+    let mut evidence = anodizer_core::PublishEvidence::new("gemfury");
+    if let Some(first) = pushed.first() {
+        evidence.primary_ref = Some(format!(
+            "{}/{}@{}",
+            first.account, first.package, first.version
+        ));
+    }
+    if !pushed.is_empty() {
+        evidence.extra = encode_gemfury_targets(pushed);
+    }
+    evidence
 }
 
 /// Top-level `gemfury:` entries whose `skip:`/`if:` evaluates active right
@@ -247,8 +261,9 @@ impl anodizer_core::Publisher for GemFuryPublisher {
         // `pushed` accumulates published artifacts. On a mid-loop failure it
         // holds the partial set — the artifacts that DID upload before the
         // error. Roll the partials back in-place here, before re-raising, so
-        // a failed push leaves no half-published packages on the Fury repo
-        // and its `Failed` row has nothing left to withdraw.
+        // a failed push leaves no half-published packages on the Fury repo;
+        // a package the cleanup could not delete rides to the `Failed` row
+        // for `tag rollback` to withdraw.
         let mut pushed: Vec<GemFuryTarget> = Vec::new();
         let result = anodizer_core::crate_scope::for_each_artifact_crate(ctx, |ctx, only| {
             publish_crate_to_gemfury(ctx, &log, &mut pushed, only)
@@ -260,22 +275,14 @@ impl anodizer_core::Publisher for GemFuryPublisher {
                      the partial push before failing the release",
                     count_noun(pushed.len(), "artifact was pushed", "artifacts were pushed")
                 ));
-                delete_recorded_targets(ctx, &pushed);
+                let left = delete_recorded_targets(ctx, &pushed);
+                if !left.is_empty() {
+                    ctx.record_pending_evidence(gemfury_evidence(&left));
+                }
             }
             return Err(err);
         }
-
-        let mut evidence = anodizer_core::PublishEvidence::new("gemfury");
-        if let Some(first) = pushed.first() {
-            evidence.primary_ref = Some(format!(
-                "{}/{}@{}",
-                first.account, first.package, first.version
-            ));
-        }
-        if !pushed.is_empty() {
-            evidence.extra = encode_gemfury_targets(&pushed);
-        }
-        Ok(evidence)
+        Ok(gemfury_evidence(&pushed))
     }
 
     fn rollback(
@@ -307,8 +314,11 @@ impl anodizer_core::Publisher for GemFuryPublisher {
                 api_token_env_var: s.api_token_env_var.clone(),
             })
             .collect();
-        delete_recorded_targets(ctx, &targets);
-        Ok(())
+        let mut outcome = anodizer_core::RollbackOutcome::new("gemfury");
+        for t in delete_recorded_targets(ctx, &targets) {
+            outcome.left_in_place(format!("{}/{}@{}", t.account, t.package, t.version));
+        }
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. For every active `gemfury[]` entry whose push

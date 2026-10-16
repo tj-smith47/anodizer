@@ -36,7 +36,14 @@
 //!
 //! Each rollback step is independent: a step's failure becomes
 //! `RollbackFailed(err)` on its `PublisherResult`, but the next step still
-//! runs. `anodizer tag rollback` is the sole caller — deliberate
+//! runs. A `Publisher::rollback` that leaves any target in place (a delete
+//! the server refused or never answered, a record that no longer renders, a
+//! credential this run lacks) returns an error built by
+//! `anodizer_core::RollbackOutcome`, so the row is `RollbackFailed`, the
+//! summary counts it failed and `on_rollback` sees `RollbackFailed=true`.
+//! [`RollbackPass::left_in_place`] names every such row, and `anodizer tag
+//! rollback` keeps the tags while it is non-empty, so a re-run after the
+//! cause is removed retries only those rows. `anodizer tag rollback` is the sole caller — deliberate
 //! withdrawal, once per deletable tag (`run_id` is that tag's string).
 //! Forward recovery — a publish that merely failed, with nothing published —
 //! is re-running `anodizer release`; `Publisher::reconcile` makes that
@@ -70,20 +77,44 @@ use std::path::PathBuf;
 /// Errors only when the prior state file is missing or unparseable;
 /// per-step rollback failures are recorded as `RollbackFailed` on the
 /// result and do not abort the loop.
-pub fn run(ctx: &mut Context, run_id: &str) -> Result<PublishReport> {
+pub fn run(ctx: &mut Context, run_id: &str) -> Result<RollbackPass> {
     let publishers = crate::registry::configured_publishers(ctx);
-    run_with_publishers(ctx, run_id, &publishers)
+    pass_with_publishers(ctx, run_id, &publishers)
 }
 
-/// Test-injectable variant of [`run`]. Production callers use [`run`],
-/// which constructs the publisher set from `ctx`. Tests pass a fake
-/// registry directly so they can exercise the dispatch logic without
-/// wiring a full publisher config.
+/// What one [`run`] pass did: the state it wrote to `rollback.json`, and the
+/// rows it left with published work in place.
+#[derive(Debug)]
+pub struct RollbackPass {
+    /// The updated state, as written to `<dist>/run-<id>/rollback.json`.
+    pub report: PublishReport,
+    /// Each row this pass did not withdraw, as `'<publisher>' (<outcome>)`:
+    /// a rollback that failed or left a target in place, a publisher the
+    /// current config no longer registers, a credential this run lacks, or a
+    /// row with no recorded evidence. Empty when every row was withdrawn or
+    /// retained by `retain_on_rollback`.
+    pub left_in_place: Vec<String>,
+}
+
+/// Test-injectable variant of [`run`] returning only the written state.
+/// Production callers use [`run`], which constructs the publisher set from
+/// `ctx`. Tests pass a fake registry directly so they can exercise the
+/// dispatch logic without wiring a full publisher config.
+#[cfg(test)]
 pub(crate) fn run_with_publishers(
     ctx: &mut Context,
     run_id: &str,
     publishers: &[Box<dyn Publisher>],
 ) -> Result<PublishReport> {
+    pass_with_publishers(ctx, run_id, publishers).map(|pass| pass.report)
+}
+
+/// [`run`] over an injected publisher set.
+pub(crate) fn pass_with_publishers(
+    ctx: &mut Context,
+    run_id: &str,
+    publishers: &[Box<dyn Publisher>],
+) -> Result<RollbackPass> {
     // Defense-in-depth: an upstream CLI parser may already reject unsafe
     // `run_id` values at parse time, but `run_with_publishers` is
     // reachable via the `pub` [`run`] and might be reached by a future
@@ -136,6 +167,7 @@ pub(crate) fn run_with_publishers(
     let mut failed = 0usize;
     let mut not_found = 0usize;
     let mut skipped_no_scope = 0usize;
+    let mut left_in_place: Vec<String> = Vec::new();
 
     for i in target_indices {
         let (row, evidence) = {
@@ -149,6 +181,7 @@ pub(crate) fn run_with_publishers(
                 row.name,
             ));
             failed += 1;
+            left_in_place.push(format!("'{}' (no evidence in prior report)", row.name));
             report.results[i].outcome =
                 PublisherOutcome::RollbackFailed("no evidence in prior report".into());
             continue;
@@ -170,6 +203,9 @@ pub(crate) fn run_with_publishers(
             RollbackDisposition::NotFound => not_found += 1,
             RollbackDisposition::SkippedNoScope => skipped_no_scope += 1,
             RollbackDisposition::Retained => {}
+        }
+        if let Some(why) = left_in_place_reason(&disposition) {
+            left_in_place.push(format!("'{}' ({why})", row.name));
         }
         report.results[i].outcome = outcome;
     }
@@ -201,7 +237,21 @@ pub(crate) fn run_with_publishers(
         &log,
     );
 
-    Ok(report)
+    Ok(RollbackPass {
+        report,
+        left_in_place,
+    })
+}
+
+/// Why a row with `disposition` still has published work in place, or
+/// `None` when the pass withdrew it or `retain_on_rollback` keeps it.
+fn left_in_place_reason(disposition: &RollbackDisposition) -> Option<&'static str> {
+    match disposition {
+        RollbackDisposition::RolledBack | RollbackDisposition::Retained => None,
+        RollbackDisposition::Failed => Some("rollback failed"),
+        RollbackDisposition::NotFound => Some("publisher not in current registry"),
+        RollbackDisposition::SkippedNoScope => Some("rollback credential unset"),
+    }
 }
 
 /// Whether any persisted publisher state exists for `run_id` — either a

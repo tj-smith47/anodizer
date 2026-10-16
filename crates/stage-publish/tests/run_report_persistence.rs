@@ -123,8 +123,19 @@ fn publish_stage_writes_report_and_rollback_run_can_read_it() {
     // read succeeds, the shape round-trips, and the count is
     // preserved. The dispatch outcomes themselves are covered by
     // unit tests in `crates/stage-publish/src/rollback.rs`.
-    let updated = rollback::run(&mut ctx, "v0.0.0-test")
+    let pass = rollback::run(&mut ctx, "v0.0.0-test")
         .expect("rollback::run must read the persisted report.json");
+    let mut left = pass.left_in_place.clone();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "'assets-only' (publisher not in current registry)",
+            "'manager-only' (publisher not in current registry)"
+        ],
+        "a row the registry cannot roll back stays in place"
+    );
+    let updated = pass.report;
     assert_eq!(updated.results.len(), 2);
     let mut updated_names: Vec<&str> = updated.results.iter().map(|r| r.name.as_str()).collect();
     updated_names.sort();

@@ -736,22 +736,19 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         {
             Ok(c) => c,
             Err(e) => {
-                // Building a reqwest client only fails on a malformed
-                // TLS config — vanishingly unlikely, but it degrades to
-                // the warn-only checklist; bubbling Err would gate
-                // rollback of sibling publishers.
-                log.warn(&format!(
-                    "dockerhub rollback could not build HTTP client ({e:#}); \
-                     manual review required for {}",
-                    count_noun(targets.len(), "repo", "repos")
-                ));
+                // Building a reqwest client only fails on a malformed TLS
+                // config; every description stays as the release set it.
                 for t in &targets {
                     log.warn(&format!(
                         "manual dockerhub restore needed for {} ({})",
                         t.target, t.repo_url
                     ));
                 }
-                return Ok(());
+                return Err(anyhow::Error::from(e).context(format!(
+                    "dockerhub rollback could not build its HTTP client, so {} kept the \
+                     release's description",
+                    count_noun(targets.len(), "repo", "repos")
+                )));
             }
         };
         let policy = ctx.retry_policy();
@@ -759,7 +756,7 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         let env = ctx.env_source();
 
         let mut restored = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("dockerhub");
         for t in &targets {
             match restore_dockerhub_target_with_env(&client, &policy, deadline, t, env, &log) {
                 Ok(()) => {
@@ -770,7 +767,7 @@ impl anodizer_core::Publisher for DockerhubPublisher {
                     ));
                 }
                 Err(e) => {
-                    failed += 1;
+                    outcome.left_in_place(t.target.clone());
                     log.warn(&format!(
                         "failed to restore dockerhub description for '{}' ({}): {:#}; \
                          check ${} is set or restore manually via the Docker Hub UI",
@@ -782,9 +779,9 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         log.status(&format!(
             "dockerhub rollback restored {}, {}",
             count_noun(restored, "description", "descriptions"),
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. For every active `dockerhub[]` entry whose login

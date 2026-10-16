@@ -250,8 +250,9 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
             return Ok(());
         }
 
-        // Without any API key nothing can be DELETEd, so every target falls
-        // back to the warn-only manual-cleanup checklist.
+        // Without any API key nothing can be DELETEd: every target is named
+        // in the manual-cleanup checklist and left in place, so the row fails
+        // and a later run with the key exported retries it.
         if resolve_rollback_token(ctx, None).ok().flatten().is_none() {
             log.warn(
                 "no Cloudsmith API key in the environment (CLOUDSMITH_API_KEY or the entry's \
@@ -267,14 +268,13 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
 
         let mut deleted = 0usize;
         let mut already_absent = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("cloudsmith");
         let mut warn_only = 0usize;
 
         for target in &targets {
-            // Two ways into the warn-only fallback:
-            //   1. No token at all (handled above; warn already emitted).
-            //   2. No slug for this target (older evidence, or step-3
-            //      response shape change).
+            // No slug for this target (older evidence, or step-3 response
+            // shape change): no later run can name the package to delete
+            // either, so it is the warn-only manual-cleanup checklist.
             let Some(slug) = target.slug.as_deref() else {
                 log.warn(&cloudsmith_manual_cleanup_msg(target));
                 warn_only += 1;
@@ -284,13 +284,13 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                 Ok(token) => token,
                 Err(e) => {
                     log.warn(&format!("{e:#}; {}", cloudsmith_manual_cleanup_msg(target)));
-                    failed += 1;
+                    outcome.left_in_place(target.filename.clone());
                     continue;
                 }
             };
             let Some(tok) = token.as_deref() else {
                 log.warn(&cloudsmith_manual_cleanup_msg(target));
-                warn_only += 1;
+                outcome.left_in_place(target.filename.clone());
                 continue;
             };
 
@@ -325,7 +325,7 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                         // 2xx as success, so 4xx (other than 404/410) and
                         // 5xx already raise an `Err` here. This arm is
                         // unreachable, but guard it defensively.
-                        failed += 1;
+                        outcome.left_in_place(target.filename.clone());
                         log.warn(&format!(
                             "DELETE {} returned HTTP {} (manual cleanup may be required)",
                             url, status
@@ -341,10 +341,9 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                         already_absent += 1;
                         log.status(&format!("DELETE {} already absent (404/410)", url));
                     } else {
-                        failed += 1;
+                        outcome.left_in_place(target.filename.clone());
                         log.warn(&format!(
-                            "DELETE {} failed ({}); manual cleanup may be required",
-                            url, err
+                            "DELETE {url} failed ({msg}); manual cleanup may be required"
                         ));
                     }
                 }
@@ -352,10 +351,10 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         }
 
         log.status(&format!(
-            "cloudsmith rollback complete — {} deleted, {} already absent, {} failed, {} warn-only (slug/token unavailable)",
-            deleted, already_absent, failed, warn_only
+            "cloudsmith rollback complete — {} deleted, {} already absent, {} failed, {} warn-only (slug unavailable)",
+            deleted, already_absent, outcome.left_count(), warn_only
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. For every active `cloudsmiths[]` entry whose

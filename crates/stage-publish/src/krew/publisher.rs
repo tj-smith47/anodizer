@@ -463,6 +463,7 @@ impl anodizer_core::Publisher for KrewPublisher {
             token: String,
             target_label: String,
         }
+        let mut outcome = anodizer_core::RollbackOutcome::new("krew");
         let mut jobs: Vec<CloseJob> = Vec::new();
         let mut seen: std::collections::BTreeSet<(String, String, u64)> =
             std::collections::BTreeSet::new();
@@ -474,11 +475,13 @@ impl anodizer_core::Publisher for KrewPublisher {
                         "skipped rollback for {} — {e:#}; manual cleanup required",
                         t.target
                     ));
+                    outcome.left_in_place(t.target.clone());
                     continue;
                 }
             };
             let Some(token) = token else {
                 log.warn(&rollback_no_token_warning(ctx, t));
+                outcome.left_in_place(t.target.clone());
                 continue;
             };
             let env_hint_for_target = publisher_variable(t);
@@ -502,6 +505,7 @@ impl anodizer_core::Publisher for KrewPublisher {
                          {} — manual cleanup required",
                         t.upstream_owner, t.upstream_repo, t.target, e
                     ));
+                    outcome.left_in_place(t.target.clone());
                     continue;
                 }
             };
@@ -537,7 +541,7 @@ impl anodizer_core::Publisher for KrewPublisher {
         // already true (maintainer closed it, repo renamed, PR
         // deleted). Re-running anodizer tag rollback after a partial
         // success must NOT report those as failures.
-        let counts = std::sync::Mutex::new((0usize, 0usize, 0usize));
+        let counts = std::sync::Mutex::new((0usize, 0usize, Vec::<String>::new()));
         let retry_scope = anodizer_core::retry::current_scope();
         for chunk in jobs.chunks(crate::util::ROLLBACK_PARALLELISM) {
             std::thread::scope(|s| {
@@ -578,8 +582,6 @@ impl anodizer_core::Publisher for KrewPublisher {
                                 ));
                             }
                             crate::util::CloseOutcome::Failed(err) => {
-                                let mut c = crate::util::lock_recover(counts, &log, "krew");
-                                c.2 += 1;
                                 log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
                                     "krew",
                                     &job.target_label,
@@ -587,6 +589,8 @@ impl anodizer_core::Publisher for KrewPublisher {
                                     &err,
                                     Some(env_hint),
                                 ));
+                                let mut c = crate::util::lock_recover(counts, &log, "krew");
+                                c.2.push(pr_url);
                             }
                         }
                     }));
@@ -597,7 +601,7 @@ impl anodizer_core::Publisher for KrewPublisher {
             });
         }
         // `into_inner` consumes the Mutex; poison here means a worker
-        // panicked. Counter state is still valid (3-tuple of usize) so
+        // panicked. Counter state is still valid (two counts and a list) so
         // recover and emit the summary rather than abandon the operator.
         let (closed, already_closed, failed) = match counts.into_inner() {
             Ok(c) => c,
@@ -606,11 +610,15 @@ impl anodizer_core::Publisher for KrewPublisher {
                 poisoned.into_inner()
             }
         };
+        for pr_url in failed {
+            outcome.left_in_place(pr_url);
+        }
+        let failed = outcome.left_count();
+        // not-a-credential: three counts
         log.status(&format!(
-            "krew rollback closed {}, already-closed {}, failed {}",
-            closed, already_closed, failed
+            "krew rollback closed {closed}, already-closed {already_closed}, failed {failed}"
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Probe every active krew-index fork for existence + push scope before any

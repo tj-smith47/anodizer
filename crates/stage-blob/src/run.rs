@@ -1502,9 +1502,10 @@ mod run_tests {
             serde_json::from_value(serde_json::to_value(&target).expect("the record encodes"))
                 .expect("the record decodes");
         assert!(recorded.endpoint_carries_secret);
-        crate::BlobPublisher::new()
+        let err = crate::BlobPublisher::new()
             .rollback(&mut ctx, &evidence)
-            .expect("rollback is best-effort");
+            .expect_err("an object left in place fails the row");
+        assert!(!format!("{err:#}").contains(SECRET), "{err:#}");
         let warnings = capture.warn_messages();
         assert!(
             warnings

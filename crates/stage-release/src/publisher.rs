@@ -469,7 +469,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
         // docs) and is never deleted from this path.
         let mut release_deleted = 0usize;
         let mut release_already_absent = 0usize;
-        let mut release_failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new(Self::PUBLISHER_NAME);
 
         let retry_scope = anodizer_core::retry::current_scope();
         for chunk in targets.chunks(ROLLBACK_PARALLELISM) {
@@ -533,7 +533,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                         release_outcome
                     }));
                 }
-                for h in handles {
+                for (h, target) in handles.into_iter().zip(chunk) {
                     // A panicked worker must not abort the rollback summary —
                     // one crashed delete would otherwise hide the counters
                     // for every sibling target. Translate the panic into a
@@ -552,7 +552,10 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                     match r {
                         ReleaseDeleteOutcome::Deleted => release_deleted += 1,
                         ReleaseDeleteOutcome::AlreadyAbsent => release_already_absent += 1,
-                        ReleaseDeleteOutcome::Failed(_) => release_failed += 1,
+                        ReleaseDeleteOutcome::Failed(_) => outcome.left_in_place(format!(
+                            "release {} on {}/{}",
+                            target.tag, target.owner, target.repo
+                        )),
                     }
                 }
             });
@@ -564,9 +567,9 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
             Self::PUBLISHER_NAME,
             anodizer_core::text::count_noun(release_deleted, "release", "releases"),
             release_already_absent,
-            release_failed,
+            outcome.left_count(),
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-tag gate. github-release is REQUIRED and creates the release +

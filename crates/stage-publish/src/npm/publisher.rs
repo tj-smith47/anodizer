@@ -434,11 +434,11 @@ impl anodizer_core::Publisher for NpmPublisher {
 
         // For each recorded target, attempt `npm unpublish`. Within the 72h
         // window this succeeds; outside it npm exits non-zero and the caller
-        // prints a manual-cleanup warning. Failures here are warn-only so
-        // sibling publishers' rollback paths still run.
+        // prints a manual-cleanup warning. Every target is attempted, and
+        // each one still published fails the row.
         let env = ctx.env_source();
         let mut succeeded = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("npm");
         for t in &targets {
             let registry = match t.registry_url(ctx.template_vars()) {
                 Ok(registry) => registry,
@@ -447,7 +447,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                         "npm rollback of '{}@{}' skipped ({:#}); manually run `npm unpublish {}@{}` within 72h",
                         t.package, t.version, e, t.package, t.version
                     ));
-                    failed += 1;
+                    outcome.left_in_place(format!("{}@{}", t.package, t.version));
                     continue;
                 }
             };
@@ -462,7 +462,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                      manually run `npm unpublish {}@{}` within 72h",
                     t.package, t.version, t.token_env_var, t.package, t.version
                 ));
-                failed += 1;
+                outcome.left_in_place(format!("{}@{}", t.package, t.version));
                 continue;
             }
             let cfg_dir = match tempfile::TempDir::new() {
@@ -473,7 +473,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                          manual cleanup required",
                         t.package, t.version, e
                     ));
-                    failed += 1;
+                    outcome.left_in_place(format!("{}@{}", t.package, t.version));
                     continue;
                 }
             };
@@ -490,7 +490,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                      manual cleanup required",
                     t.package, t.version, e
                 ));
-                failed += 1;
+                outcome.left_in_place(format!("{}@{}", t.package, t.version));
                 continue;
             }
             match super::publish::run_npm_unpublish(
@@ -511,16 +511,16 @@ impl anodizer_core::Publisher for NpmPublisher {
                          deprecation may be the only remediation",
                         t.package, t.version, e
                     ));
-                    failed += 1;
+                    outcome.left_in_place(format!("{}@{}", t.package, t.version));
                 }
             }
         }
         log.status(&format!(
             "npm rollback complete — {} unpublished, {}",
             succeeded,
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. npm has no companion state-query checker, so this

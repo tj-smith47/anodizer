@@ -1816,8 +1816,14 @@ mod live_http_tests {
             });
 
         let p = DockerhubPublisher::new();
-        p.rollback(&mut ctx, &evidence)
-            .expect("rollback never aborts");
+        let err = p
+            .rollback(&mut ctx, &evidence)
+            .expect_err("a description left unrestored fails the row");
+        assert!(
+            format!("{err:#}")
+                .starts_with("dockerhub rollback left 1 target in place: myorg/myapp; "),
+            "{err:#}"
+        );
 
         let warns = capture.warn_messages();
         assert!(

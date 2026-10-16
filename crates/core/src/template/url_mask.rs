@@ -1,6 +1,7 @@
 //! The masked form of a URL template quoted in a render error: every
 //! literal userinfo, query value and fragment replaced by `<redacted>`,
-//! every template block kept as written.
+//! every template block kept as written but for a URL in one of its string
+//! literals, which is masked the same way.
 
 use std::ops::Range;
 
@@ -18,6 +19,7 @@ enum Tok<'a> {
 /// `scheme://` (the scheme literal, or a block just before `://`) and the
 /// text after it up to the first literal space or quote.
 pub(super) fn mask_template_urls(template: &str, whole: bool) -> String {
+    let template = &mask_block_literals(template);
     let blocks: Vec<Range<usize>> = crate::template::live_block_ranges(template).collect();
     let spans = if whole {
         std::iter::once(0..template.len()).collect()
@@ -30,6 +32,49 @@ pub(super) fn mask_template_urls(template: &str, whole: bool) -> String {
         out.push_str(&template[copied..span.start]);
         out.push_str(&mask_url(&tokens(template, span.clone(), &blocks)));
         copied = span.end;
+    }
+    out.push_str(&template[copied..]);
+    out
+}
+
+/// `template` with each URL inside a string literal of a block masked
+/// (`{{ printf "https://u:%s@h/" .Env.PASS }}` keeps no `u`). A block is
+/// otherwise written as it is, so the masked template still renders.
+fn mask_block_literals(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut copied = 0;
+    for block in crate::template::live_block_ranges(template) {
+        let text = &template[block.clone()];
+        let mut masked = String::with_capacity(text.len());
+        let mut chars = text.char_indices().peekable();
+        let mut kept = 0;
+        while let Some((open, quote)) = chars.next() {
+            if !"\"'`".contains(quote) {
+                continue;
+            }
+            let mut close = None;
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' && quote != '`' {
+                    chars.next();
+                } else if c == quote {
+                    close = Some(i);
+                    break;
+                }
+            }
+            let Some(close) = close else {
+                break;
+            };
+            let literal = &text[open + 1..close];
+            if literal.contains("://") {
+                masked.push_str(&text[kept..=open]);
+                masked.push_str(&mask_template_urls(literal, false));
+                kept = close;
+            }
+        }
+        masked.push_str(&text[kept..]);
+        out.push_str(&template[copied..block.start]);
+        out.push_str(&masked);
+        copied = block.end;
     }
     out.push_str(&template[copied..]);
     out

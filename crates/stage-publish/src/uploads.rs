@@ -637,11 +637,10 @@ impl anodizer_core::Publisher for UploadsPublisher {
         {
             Ok(c) => c,
             Err(e) => {
-                log.warn(&format!(
-                    "uploads rollback failed to build HTTP client: {:#}; manual cleanup required",
-                    e
-                ));
-                return Ok(());
+                return Err(e.context(format!(
+                    "uploads rollback could not build its HTTP client, so none of {} was deleted",
+                    count_noun(evidence.artifact_paths.len(), "artifact", "artifacts")
+                )));
             }
         };
 
@@ -652,7 +651,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
 
         let mut deleted = 0usize;
         let mut already_absent = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("uploads");
         for p in &evidence.artifact_paths {
             let url = p.display().to_string();
             let basic_auth = by_url
@@ -666,11 +665,11 @@ impl anodizer_core::Publisher for UploadsPublisher {
             ) {
                 Ok(rendered) => rendered,
                 Err(e) => {
-                    failed += 1;
+                    let shown = anodizer_core::http::RenderedUrl::display_recorded(&url, true);
                     log.warn(&format!(
-                            "uploads rollback could not delete {}: {e:#} (manual cleanup may be required)",
-                            anodizer_core::http::RenderedUrl::display_recorded(&url, true)
-                        ));
+                        "uploads rollback could not delete {shown}: {e:#} (manual cleanup may be required)"
+                    ));
+                    outcome.left_in_place(shown);
                     continue;
                 }
             };
@@ -693,21 +692,21 @@ impl anodizer_core::Publisher for UploadsPublisher {
                             ));
                         }
                         crate::artifactory::DeleteOutcome::Failed(_) => {
-                            failed += 1;
                             log.warn(&format!(
                                 "DELETE {} returned HTTP {} (manual cleanup may be required)",
                                 shown, status
                             ));
+                            outcome.left_in_place(shown);
                         }
                     }
                 }
                 Err(e) => {
-                    failed += 1;
                     log.warn(&format!(
                         "DELETE {} transport error: {:#} (manual cleanup may be required)",
                         shown,
                         anodizer_core::http::redacted(e)
                     ));
+                    outcome.left_in_place(shown);
                 }
             }
         }
@@ -715,9 +714,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
             "uploads rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),
             already_absent,
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. For every active `uploads[]` entry, probe the
@@ -2225,9 +2224,17 @@ mod live_http_tests {
         let mut evidence = anodizer_core::PublishEvidence::new("uploads");
         evidence.artifact_paths = vec![std::path::PathBuf::from(&url)];
         evidence.extra = crate::artifactory::encode_artifactory_targets(&[target]);
-        UploadsPublisher::new()
+        let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
-            .expect("rollback is best-effort");
+            .expect_err("an artifact left in place fails the row");
+        let err = format!("{err:#}");
+        assert!(!err.contains("S3CRETpath42"), "{err}");
+        assert!(
+            err.starts_with(&format!(
+                "uploads rollback left 1 target in place: http://{addr}; "
+            )),
+            "{err}"
+        );
         assert_eq!(
             count_calls(&requests.lock().unwrap(), "DELETE", "/repo/S3CRETpath42/a"),
             1
@@ -2319,9 +2326,16 @@ mod live_http_tests {
             url: url.clone(),
             url_carries_secret: true,
         }]);
-        UploadsPublisher::new()
+        let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
-            .expect("rollback is best-effort");
+            .expect_err("a target that does not render is left in place");
+        let err = format!("{err:#}");
+        assert!(
+            err.starts_with(&format!(
+                "uploads rollback left 1 target in place: http://{addr}/repo/{{{{ .Env.PROBE_UNSET_TOKEN }}}}/a; "
+            )),
+            "{err}"
+        );
         assert!(requests.lock().unwrap().is_empty());
         let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
         assert!(
@@ -2381,7 +2395,7 @@ mod live_http_tests {
             } else {
                 crate::artifactory::ArtifactoryPublisher::new().rollback(&mut ctx, &evidence)
             }
-            .expect("rollback is best-effort");
+            .expect_err("a URL the rollback could not delete fails the row");
             capture
                 .all_messages()
                 .into_iter()
@@ -2398,10 +2412,9 @@ mod live_http_tests {
             let quoted: Vec<String> = read_docs_page(page)
                 .lines()
                 .filter_map(|line| line.trim_start().strip_prefix("Warning "))
-                .filter(|line| !line.contains('\u{2026}'))
                 .map(str::to_string)
                 .collect();
-            assert_eq!(quoted.len(), 2, "the warnings {page} quotes");
+            assert!(!quoted.is_empty(), "{page} quotes no rollback warning");
             assert_eq!(produced, quoted, "{page}");
         }
         assert_eq!(count_calls(&requests.lock().unwrap(), "DELETE", path), 2);
@@ -2478,9 +2491,13 @@ mod live_http_tests {
             url_carries_secret: false,
         }]);
 
-        UploadsPublisher::new()
+        let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
-            .expect("rollback is best-effort and returns Ok even with a 500");
+            .expect_err("the object the 500 left in place fails the row");
+        assert!(
+            format!("{err:#}").starts_with("uploads rollback left 1 target in place: "),
+            "{err:#}"
+        );
 
         let entries = log.lock().unwrap();
         assert_eq!(count_calls(&entries, "DELETE", "/repo/a"), 1, "{entries:?}");
@@ -2883,8 +2900,9 @@ mod live_http_tests {
                 .contains(SECRET),
             "{evidence:?}"
         );
-        anodizer_core::Publisher::rollback(&UploadsPublisher::new(), &mut ctx, &evidence)
-            .expect("rollback is warn-only");
+        let err = anodizer_core::Publisher::rollback(&UploadsPublisher::new(), &mut ctx, &evidence)
+            .expect_err("an artifact the server would not delete fails the row");
+        assert!(!format!("{err:#}").contains(SECRET), "{err:#}");
         let summary = anodizer_core::step_summary::summary_lines(Some(&report), &ctx);
 
         let mut lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();

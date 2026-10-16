@@ -117,7 +117,8 @@ pub(crate) fn rollback_publish(
     // `schemastore.repository` block, so the rollback reads the same chain.
     let env = ctx.env_source();
 
-    let (mut closed, mut already_closed, mut failed) = (0usize, 0usize, 0usize);
+    let (mut closed, mut already_closed) = (0usize, 0usize);
+    let mut outcome = anodizer_core::RollbackOutcome::new("schemastore");
     for t in &targets {
         let label = format!("{}/{}", t.upstream_owner, t.upstream_repo);
         let env_hint = publisher_variable(t);
@@ -129,12 +130,13 @@ pub(crate) fn rollback_publish(
                     "skipped rollback for head {}:{} — {e:#}; manual cleanup required",
                     t.fork_owner, t.branch
                 ));
-                failed += 1;
+                outcome.left_in_place(label.clone());
                 continue;
             }
         };
         let Some(token) = token else {
             log.warn(&rollback_no_token_warning(ctx, t));
+            outcome.left_in_place(label.clone());
             continue;
         };
 
@@ -151,9 +153,10 @@ pub(crate) fn rollback_publish(
             Err(e) => {
                 log.warn(&format!(
                     "failed to query schemastore upstream {label} for open PRs (head {}:{}): \
-                     {e}; manual cleanup required",
+                     {e:#}; manual cleanup required",
                     t.fork_owner, t.branch
                 ));
+                outcome.left_in_place(label.clone());
                 continue;
             }
         };
@@ -191,7 +194,7 @@ pub(crate) fn rollback_publish(
                     ));
                 }
                 crate::util::CloseOutcome::Failed(err) => {
-                    failed += 1;
+                    outcome.left_in_place(label.clone());
                     log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
                         "schemastore",
                         &label,
@@ -205,9 +208,10 @@ pub(crate) fn rollback_publish(
     }
 
     log.status(&format!(
-        "schemastore rollback closed {closed}, already-closed {already_closed}, failed {failed}"
+        "schemastore rollback closed {closed}, already-closed {already_closed}, failed {}",
+        outcome.left_count()
     ));
-    Ok(())
+    outcome.into_result()
 }
 
 #[cfg(test)]
@@ -396,10 +400,9 @@ mod tests {
     }
 
     /// A non-2xx on the list query (here a 500) is a per-target failure: it
-    /// warns with the upstream label and `continue`s, and the function still
-    /// returns Ok so a sibling publisher's rollback is not masked.
+    /// warns with the upstream label and the PR counts as left in place.
     #[test]
-    fn rollback_warns_on_list_query_error_and_returns_ok() {
+    fn rollback_warns_on_list_query_error_and_reports_the_pr_left_open() {
         let capture = LogCapture::new();
         let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
             method: "GET",
@@ -409,8 +412,14 @@ mod tests {
         }]);
         let mut ctx = ctx_pointing_at(addr, &capture);
 
-        rollback_publish(&mut ctx, &evidence_with_target("schemastore-v3.0.0"))
-            .expect("rollback must not bubble Err on a query failure");
+        let err = rollback_publish(&mut ctx, &evidence_with_target("schemastore-v3.0.0"))
+            .expect_err("a PR the query could not find is left open");
+        assert!(
+            format!("{err:#}").starts_with(
+                "schemastore rollback left 1 target in place: SchemaStore/schemastore; "
+            ),
+            "{err:#}"
+        );
 
         let warns = capture.warn_messages();
         assert!(
@@ -458,7 +467,7 @@ mod tests {
     /// A `500` on the close PATCH is a genuine failure: it buckets as failed
     /// (with a per-failure warn) but the function still returns Ok.
     #[test]
-    fn rollback_close_500_buckets_as_failed_but_returns_ok() {
+    fn rollback_close_500_is_counted_failed_and_reported() {
         let capture = LogCapture::new();
         let (addr, _log) = spawn_scripted_responder(vec![
             ScriptedRoute {
@@ -476,8 +485,12 @@ mod tests {
         ]);
         let mut ctx = ctx_pointing_at(addr, &capture);
 
-        rollback_publish(&mut ctx, &evidence_with_target("schemastore-v5.0.0"))
-            .expect("rollback Ok despite a close failure");
+        let err = rollback_publish(&mut ctx, &evidence_with_target("schemastore-v5.0.0"))
+            .expect_err("a PR the close left open fails the row");
+        assert!(
+            format!("{err:#}").starts_with("schemastore rollback left 1 target in place: "),
+            "{err:#}"
+        );
 
         let all = capture.all_messages();
         assert!(
@@ -511,8 +524,14 @@ mod tests {
             .build();
         ctx.with_log_capture(capture.clone());
 
-        rollback_publish(&mut ctx, &evidence_with_target("schemastore-v6.0.0"))
-            .expect("rollback Ok");
+        let err = rollback_publish(&mut ctx, &evidence_with_target("schemastore-v6.0.0"))
+            .expect_err("a PR left open for want of a token fails the row");
+        assert!(
+            format!("{err:#}").starts_with(
+                "schemastore rollback left 1 target in place: SchemaStore/schemastore; "
+            ),
+            "{err:#}"
+        );
 
         let warns = capture.warn_messages();
         assert!(
@@ -526,8 +545,8 @@ mod tests {
         assert!(
             all.iter().any(|(_, m)| m.contains("closed 0")
                 && m.contains("already-closed 0")
-                && m.contains("failed 0")),
-            "no-token skip must leave every counter at zero; got: {all:?}"
+                && m.contains("failed 1")),
+            "a PR left open for want of a token counts as failed; got: {all:?}"
         );
     }
 

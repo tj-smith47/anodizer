@@ -374,7 +374,7 @@ Three things change on a job that carries no token at all:
 
 - **No fallback.** The `auto`-mode OIDC→token retry needs a token to retry with, so a failed Trusted Publishing exchange fails the publish outright — the same behaviour `auth: oidc` has by design.
 - **Every package name needs its own Trusted Publisher.** In `optional-deps` mode one entry publishes the metapackage *and* one package per platform; a name without a Trusted Publisher configured has nothing to exchange the OIDC token for.
-- **Rollback degrades to manual.** `npm unpublish` authenticates with the token named in the recorded evidence (`NPM_TOKEN` by default). With that variable unset, `anodizer tag rollback` warns per package and tells the operator to run `npm unpublish <pkg>@<version>` themselves inside npm's 72h window.
+- **Rollback degrades to manual.** `npm unpublish` authenticates with the token named in the recorded evidence (`NPM_TOKEN` by default). With that variable unset, `anodizer tag rollback` warns per package, tells the operator to run `npm unpublish <pkg>@<version>` themselves inside npm's 72h window, and fails the row, so the tags are kept until a run with the token set unpublishes it ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
 
 For a private registry (e.g. GitHub Packages):
 

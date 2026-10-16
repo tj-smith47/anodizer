@@ -270,7 +270,9 @@ pub(super) fn run_with_logger(
     // release, which the github-release publisher's own rollback reads to
     // find its assets. Running the remote withdrawal ahead of the local
     // revert also keeps a hard failure here from rewriting history first —
-    // the same "leave the retry clean" ordering the git steps below use.
+    // the same "leave the retry clean" ordering the git steps below use. A
+    // publisher rollback that left work in place is such a failure: the
+    // retry needs the tags to find its run dir again.
     if let Some(ref repo_config) = repo_config {
         unwind::unwind_published_state(&cwd, repo_config, &deletable, &opts, &log)?;
     }

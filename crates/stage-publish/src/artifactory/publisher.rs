@@ -175,11 +175,11 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
         {
             Ok(c) => c,
             Err(e) => {
-                log.warn(&format!(
-                    "artifactory rollback failed to build HTTP client: {:#}; manual cleanup required",
-                    e
-                ));
-                return Ok(());
+                return Err(e.context(format!(
+                    "artifactory rollback could not build its HTTP client, so none of {} was \
+                     deleted",
+                    count_noun(evidence.artifact_paths.len(), "artifact", "artifacts")
+                )));
             }
         };
 
@@ -190,7 +190,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             .iter()
             .map(|t| (t.url.clone(), t.entry.clone()))
             .collect();
-        let mut unrendered = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("artifactory");
         let jobs: Vec<RollbackJob> = evidence
             .artifact_paths
             .iter()
@@ -199,11 +199,11 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                 let rendered = match super::recorded_url(&structured, &url, ctx.template_vars()) {
                     Ok(rendered) => rendered,
                     Err(e) => {
+                        let shown = RenderedUrl::display_recorded(&url, true);
                         log.warn(&format!(
-                            "artifactory rollback could not delete {}: {e:#} (manual cleanup may be required)",
-                            RenderedUrl::display_recorded(&url, true)
+                            "artifactory rollback could not delete {shown}: {e:#} (manual cleanup may be required)"
                         ));
-                        unrendered += 1;
+                        outcome.left_in_place(shown);
                         return None;
                     }
                 };
@@ -225,14 +225,16 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             .collect();
 
         let (deleted, already_absent, failed) = parallel_delete(&client, &jobs, &log);
-        let failed = failed + unrendered;
+        for shown in failed {
+            outcome.left_in_place(shown);
+        }
         log.status(&format!(
             "artifactory rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),
             already_absent,
-            count_noun(failed, "failure", "failures")
+            count_noun(outcome.left_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. For every active `artifactories[]` entry, probe the

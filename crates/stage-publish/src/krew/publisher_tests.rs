@@ -147,7 +147,13 @@ fn krew_rollback_warns_and_skips_target_when_no_token_resolvable() {
             }],
         });
     let p = KrewPublisher::new();
-    assert!(p.rollback(&mut ctx, &evidence).is_ok());
+    let err = p
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a PR left open for want of a token fails the row");
+    assert!(
+        format!("{err:#}").starts_with("krew rollback left 1 target in place: demo; "),
+        "{err:#}"
+    );
 
     let warns = capture.warn_messages();
     assert!(
@@ -156,13 +162,13 @@ fn krew_rollback_warns_and_skips_target_when_no_token_resolvable() {
             && m.contains("KREW_INDEX_TOKEN")),
         "expected a no-token warn naming the target + env var; got: {warns:?}"
     );
-    // The final summary reports zero work — no PR was queried or closed.
+    // No PR was queried or closed, and the target counts as failed.
     let all = capture.all_messages();
     assert!(
         all.iter().any(|(_, m)| m.contains("closed 0")
             && m.contains("already-closed 0")
-            && m.contains("failed 0")),
-        "no-token skip must leave all counters at zero; got: {all:?}"
+            && m.contains("failed 1")),
+        "no-token skip must count the target failed; got: {all:?}"
     );
 }
 
@@ -690,6 +696,7 @@ fn requirements_declare_git_and_krew_token_for_active_config() {
 /// captured log. `routes` scripts the GitHub-API responder the close flow hits.
 fn run_krew_rollback_over(
     routes: Vec<anodizer_core::test_helpers::scripted_responder::ScriptedRoute>,
+    left: Option<&str>,
 ) -> (
     anodizer_core::log::LogCapture,
     std::sync::Arc<
@@ -719,7 +726,16 @@ fn run_krew_rollback_over(
         });
 
     let res = KrewPublisher::new().rollback(&mut ctx, &evidence);
-    res.expect("rollback is best-effort and returns Ok");
+    match left {
+        None => res.expect("nothing is left in place, so the rollback succeeds"),
+        Some(label) => {
+            let err = format!("{:#}", res.expect_err("a PR left open fails the row"));
+            assert!(
+                err.starts_with(&format!("krew rollback left 1 target in place: {label}; ")),
+                "{err}"
+            );
+        }
+    }
     (capture, req_log)
 }
 
@@ -729,20 +745,23 @@ use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
 /// closed PR, and both the query and the close request were actually issued.
 #[test]
 fn krew_rollback_closes_open_pr() {
-    let (cap, req_log) = run_krew_rollback_over(vec![
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
-            times: None,
-        },
-        ScriptedRoute {
-            method: "PATCH",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
-            times: None,
-        },
-    ]);
+    let (cap, req_log) = run_krew_rollback_over(
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                times: None,
+            },
+        ],
+        None,
+    );
     let all = cap.all_messages();
     assert!(
         all.iter()
@@ -760,12 +779,15 @@ fn krew_rollback_closes_open_pr() {
 /// No open PRs for the head ⇒ the empty-arm warn fires and NO PATCH is sent.
 #[test]
 fn krew_rollback_warns_when_no_open_pr_for_head() {
-    let (cap, req_log) = run_krew_rollback_over(vec![ScriptedRoute {
-        method: "GET",
-        path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-        response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
-        times: None,
-    }]);
+    let (cap, req_log) = run_krew_rollback_over(
+        vec![ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+            times: None,
+        }],
+        None,
+    );
     assert!(
         cap.warn_messages()
             .iter()
@@ -784,12 +806,15 @@ fn krew_rollback_warns_when_no_open_pr_for_head() {
 /// misleading "no PR found"), and no close is attempted.
 #[test]
 fn krew_rollback_warns_on_pr_query_auth_failure() {
-    let (cap, req_log) = run_krew_rollback_over(vec![ScriptedRoute {
-        method: "GET",
-        path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-        response: "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nforbidden",
-        times: None,
-    }]);
+    let (cap, req_log) = run_krew_rollback_over(
+        vec![ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+            response: "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nforbidden",
+            times: None,
+        }],
+        Some("demo"),
+    );
     assert!(
         cap.warn_messages()
             .iter()
@@ -808,20 +833,23 @@ fn krew_rollback_warns_on_pr_query_auth_failure() {
 /// bucketed as already-closed (a success), not a failure.
 #[test]
 fn krew_rollback_treats_gone_pr_as_already_closed() {
-    let (cap, _req_log) = run_krew_rollback_over(vec![
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
-            times: None,
-        },
-        ScriptedRoute {
-            method: "PATCH",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
-            response: "HTTP/1.1 410 Gone\r\nContent-Length: 4\r\n\r\ngone",
-            times: None,
-        },
-    ]);
+    let (cap, _req_log) = run_krew_rollback_over(
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
+                response: "HTTP/1.1 410 Gone\r\nContent-Length: 4\r\n\r\ngone",
+                times: None,
+            },
+        ],
+        None,
+    );
     let all = cap.all_messages();
     assert!(
         all.iter()
@@ -839,20 +867,23 @@ fn krew_rollback_treats_gone_pr_as_already_closed() {
 /// per-failure warn naming the PR URL.
 #[test]
 fn krew_rollback_counts_failed_close_on_server_error() {
-    let (cap, _req_log) = run_krew_rollback_over(vec![
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
-            times: None,
-        },
-        ScriptedRoute {
-            method: "PATCH",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
-            response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\n\r\nboom!",
-            times: None,
-        },
-    ]);
+    let (cap, _req_log) = run_krew_rollback_over(
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":7}]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls/7",
+                response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\n\r\nboom!",
+                times: None,
+            },
+        ],
+        Some("https://github.com/kubernetes-sigs/krew-index/pull/7"),
+    );
     let all = cap.all_messages();
     assert!(
         all.iter()

@@ -2754,6 +2754,258 @@ fn write_run_report(repo: &Path, rel: &str, publisher: &str) {
     .unwrap();
 }
 
+/// Seed a run dir with a `report.json` naming one Succeeded `uploads` row
+/// whose evidence is the one URL it uploaded.
+#[cfg(unix)]
+fn write_uploads_report(repo: &Path, rel: &str, url: &str) {
+    let dir = repo.join("dist").join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut evidence = anodizer_core::PublishEvidence::new("uploads");
+    evidence.artifact_paths = vec![std::path::PathBuf::from(url)];
+    let report = anodizer_core::PublishReport {
+        results: vec![anodizer_core::PublisherResult {
+            name: "uploads".to_string(),
+            group: anodizer_core::publish_report::PublisherGroup::Manager,
+            required: true,
+            outcome: anodizer_core::PublisherOutcome::Succeeded,
+            evidence: Some(evidence),
+            entry_skips: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    std::fs::write(
+        dir.join("report.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .unwrap();
+}
+
+/// The rows a run dir's `rollback.json` holds, as `(name, outcome)`.
+#[cfg(unix)]
+fn rollback_rows(repo: &Path, rel: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(repo.join("dist").join(rel).join("rollback.json"))
+        .expect("the unwind persists rollback.json");
+    let report: anodizer_core::PublishReport = serde_json::from_str(&text).unwrap();
+    report
+        .results
+        .iter()
+        .map(|r| (r.name.clone(), format!("{:?}", r.outcome)))
+        .collect()
+}
+
+/// A publisher rollback that leaves a target in place keeps every tag and
+/// the bump commit, and the next `tag rollback`, once the server answers,
+/// withdraws the row and deletes the tags. Held in each config mode: a
+/// single crate, a lockstep pair sharing `v{{ Version }}`, and per-crate
+/// tags whose run dir sits under the crate's own dist.
+#[test]
+#[serial(cwd)]
+#[cfg(unix)]
+fn a_rollback_that_leaves_a_target_keeps_the_tags_until_a_rerun_withdraws_it() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+    struct Mode {
+        name: &'static str,
+        crates: &'static str,
+        tags: &'static [&'static str],
+        run_dir: &'static str,
+        tag: &'static str,
+    }
+    let modes = [
+        Mode {
+            name: "single crate",
+            crates: "  - name: mycrate\n    path: .\n    tag_template: \"v{{ Version }}\"\n",
+            tags: &["v1.0.0"],
+            run_dir: "run-v1.0.0",
+            tag: "v1.0.0",
+        },
+        Mode {
+            name: "lockstep",
+            crates: "  - name: core\n    path: .\n    tag_template: \"v{{ Version }}\"\n  - name: app\n    path: .\n    tag_template: \"v{{ Version }}\"\n",
+            tags: &["v1.0.0"],
+            run_dir: "run-v1.0.0",
+            tag: "v1.0.0",
+        },
+        Mode {
+            name: "per crate",
+            crates: "  - name: core\n    path: .\n    tag_template: \"core-v{{ Version }}\"\n  - name: app\n    path: .\n    tag_template: \"app-v{{ Version }}\"\n",
+            tags: &["core-v1.0.0", "app-v2.0.0"],
+            run_dir: "app/run-app-v2.0.0",
+            tag: "app-v2.0.0",
+        },
+    ];
+    for mode in modes {
+        let (addr, requests) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/files/app.tar.gz",
+                response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                times: Some(2),
+            },
+            ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/files/app.tar.gz",
+                response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(
+            dir.join(".anodizer.yaml"),
+            format!(
+                "crates:\n{}uploads:\n  - name: mirror\n    username: ci\n    password: pw\n    target: \"http://{addr}/files/{{{{ .ArtifactName }}}}\"\n",
+                mode.crates
+            ),
+        )
+        .unwrap();
+        init_github_origin_repo(dir);
+        if mode.tags != ["v1.0.0"] {
+            run_git(dir, &["tag", "-d", "v1.0.0"]);
+            for tag in mode.tags {
+                run_git(dir, &["tag", tag]);
+            }
+        }
+        write_uploads_report(
+            dir,
+            mode.run_dir,
+            &format!("http://{addr}/files/app.tar.gz"),
+        );
+        let stub_dir = tempfile::tempdir().unwrap();
+        let gh = write_gh_stub(stub_dir.path(), r#"echo '{"id": 1, "draft": true}'"#);
+        let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+        let mut tags_before = git::get_tags_at_head_in(dir).unwrap();
+        tags_before.sort();
+
+        for force in [false, true] {
+            let mut opts = opts_for(dir, None);
+            opts.force = force;
+            let err = run_with_logger(opts, &gh, quiet_log())
+                .expect_err("a target left in place refuses the tag delete");
+            assert_eq!(
+                format!("{err:#}"),
+                format!(
+                    "refusing to delete the tags — the publisher unwind left published work in \
+                     place: 'uploads' (rollback failed) for {}. The tags, the bump commit and \
+                     each run's rollback.json are kept, so once the cause each warning above \
+                     names is removed (a variable exported, a server answering again), \
+                     `anodizer tag rollback` retries only these rows. To leave a publisher's \
+                     work where it is and roll back the rest, set `retain_on_rollback: true` \
+                     on that publisher.",
+                    mode.tag
+                ),
+                "{} (force {force})",
+                mode.name
+            );
+            let mut tags = git::get_tags_at_head_in(dir).unwrap();
+            tags.sort();
+            assert_eq!(tags, tags_before, "{}: the tags are kept", mode.name);
+            let rows = rollback_rows(dir, mode.run_dir);
+            assert_eq!(rows.len(), 1, "{}: {rows:?}", mode.name);
+            assert!(
+                rows[0].1.starts_with("RollbackFailed"),
+                "{}: {rows:?}",
+                mode.name
+            );
+        }
+
+        run_with_logger(opts_for(dir, None), &gh, quiet_log())
+            .unwrap_or_else(|e| panic!("{}: the rerun withdraws the row: {e:#}", mode.name));
+        assert_eq!(
+            rollback_rows(dir, mode.run_dir),
+            vec![("uploads".to_string(), "RolledBack".to_string())],
+            "{}",
+            mode.name
+        );
+        let tags = git::get_tags_at_head_in(dir).unwrap_or_default();
+        for tag in mode.tags {
+            assert!(
+                !tags.contains(&tag.to_string()),
+                "{}: {tag} deleted, got {tags:?}",
+                mode.name
+            );
+        }
+        let deletes = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "DELETE")
+            .count();
+        assert_eq!(deletes, 3, "{}", mode.name);
+    }
+}
+
+/// The release-resilience page quotes the closing line and the refusal of a
+/// rollback whose `uploads` DELETE the server refuses. Reproduced here on a
+/// single crate tagged `v1.0.0`, the page's situation; the refusal is
+/// compared with the page's fourth `Error` line and the closing line with
+/// the status line quoted above it.
+#[test]
+#[serial(cwd)]
+#[cfg(unix)]
+fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prints() {
+    use anodizer_core::log::LogLevel;
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+
+    let page =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    let quoted: Vec<String> = page
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Error "))
+        .filter(|line| !line.contains('\u{2026}'))
+        .map(str::to_string)
+        .collect();
+
+    let (addr, _requests) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "DELETE",
+        path_pattern: "/files/app.tar.gz",
+        response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+        times: None,
+    }]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        format!(
+            "crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{{{ Version }}}}\"\nuploads:\n  - name: mirror\n    username: ci\n    password: pw\n    target: \"http://{addr}/files/{{{{ .ArtifactName }}}}\"\n"
+        ),
+    )
+    .unwrap();
+    init_github_origin_repo(dir);
+    write_uploads_report(
+        dir,
+        "run-v1.0.0",
+        &format!("http://{addr}/files/app.tar.gz"),
+    );
+    let stub_dir = tempfile::tempdir().unwrap();
+    let gh = write_gh_stub(stub_dir.path(), r#"echo '{"id": 1, "draft": true}'"#);
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+
+    let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+    let err = run_with_logger(opts_for(dir, None), &gh, log)
+        .expect_err("a target left in place refuses the tag delete");
+
+    assert_eq!(
+        quoted[3],
+        format!("{err:#}"),
+        "the page's fourth Error line"
+    );
+    let closing = capture
+        .all_messages()
+        .into_iter()
+        .find(|(level, line)| *level == LogLevel::Status && line.starts_with("rollback complete"))
+        .map(|(_, line)| line)
+        .expect("the unwind prints its closing line");
+    assert!(
+        page.contains(&format!("   • {closing}\n       Error {}", quoted[3])),
+        "the page must quote the closing line above the refusal: {closing}"
+    );
+    assert_eq!(quoted.len(), 6, "the errors the page quotes");
+}
+
 #[test]
 #[serial(cwd)]
 #[cfg(unix)]
@@ -2763,11 +3015,23 @@ fn run_unwinds_recorded_publishers_before_deleting_tags() {
     // the config publishes to no immutable registry), so what this tests
     // is the step after it: the recorded publisher state is withdrawn,
     // and the tag is deleted.
+    let (addr, _requests) =
+        anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(vec![
+            anodizer_core::test_helpers::scripted_responder::ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/files/app.tar.gz",
+                response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+        ]);
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     std::fs::write(
         dir.join(".anodizer.yaml"),
-        "crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{ Version }}\"\n",
+        format!(
+            "crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{{{ Version }}}}\"\n\
+             uploads:\n  - name: mirror\n    username: ci\n    password: pw\n    target: \"http://{addr}/files/{{{{ .ArtifactName }}}}\"\n"
+        ),
     )
     .unwrap();
     init_github_origin_repo(dir);
@@ -2782,7 +3046,11 @@ fn run_unwinds_recorded_publishers_before_deleting_tags() {
             "succeeded",
         )],
     );
-    write_run_report(dir, "run-v1.0.0", "orphan-mgr");
+    write_uploads_report(
+        dir,
+        "run-v1.0.0",
+        &format!("http://{addr}/files/app.tar.gz"),
+    );
 
     let stub_dir = tempfile::tempdir().unwrap();
     let gh = write_gh_stub(stub_dir.path(), r#"echo '{"id": 1, "draft": true}'"#);
@@ -2795,11 +3063,10 @@ fn run_unwinds_recorded_publishers_before_deleting_tags() {
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
     run_with_logger(opts_for(dir, None), &gh, log).expect("rollback must complete");
 
-    let state = std::fs::read_to_string(dir.join("dist/run-v1.0.0/rollback.json"))
-        .expect("the unwind must persist its verdict to rollback.json");
-    assert!(
-        state.contains("RollbackFailed") && state.contains("not found in current registry"),
-        "the recorded publisher must have been dispatched, got:\n{state}"
+    assert_eq!(
+        rollback_rows(dir, "run-v1.0.0"),
+        vec![("uploads".to_string(), "RolledBack".to_string())],
+        "the recorded publisher must have been dispatched"
     );
     let tags = git::get_tags_at_head_in(dir).unwrap();
     assert!(
@@ -3029,7 +3296,7 @@ fn the_rollback_refusal_quoted_in_the_resilience_docs_is_what_the_guard_produces
         page.contains(tail),
         "the page must quote the rest of the refusal:\n{tail}"
     );
-    assert_eq!(quoted.len(), 5, "the errors the page quotes");
+    assert_eq!(quoted.len(), 6, "the errors the page quotes");
 }
 
 /// A literal npm registry or PyPI index carrying userinfo or a token query

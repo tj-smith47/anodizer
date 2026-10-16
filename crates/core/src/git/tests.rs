@@ -4780,6 +4780,18 @@ mod secret_renders {
         ("NpmConfig.binary_version", "a version string"),
         ("SchemaEntry.slug", "a vendor file name"),
         (
+            "ArtifactoryConfig.exclude",
+            "artifact-name globs; its doc example names the target URL beside it",
+        ),
+        (
+            "UploadConfig.exclude",
+            "artifact-name globs; its doc example names the target URL beside it",
+        ),
+        (
+            "NpmConfig.contributors",
+            "`Name <email> (url)` person entries written verbatim into package.json; no request is sent to them",
+        ),
+        (
             "ChangelogAiPromptSource.from_url",
             "a block; its `ContentFromUrl.url` is the URL",
         ),
@@ -6162,7 +6174,12 @@ mod secret_renders {
         let strukt = cached_regex(r"^pub struct ([A-Za-z0-9_]+)");
         let default_fn = cached_regex(r#"default\s*=\s*"([A-Za-z0-9_:]+)""#);
         let url_word = cached_regex(r"\b(?:URL|url)s?\b");
-        let string_type = cached_regex(r"^(Option<)?String>?,?$");
+        // A string, a list of strings or a map to strings, optional or not:
+        // each element of a list or each value of a map is a URL as much as a
+        // single string is.
+        let string_type = cached_regex(
+            r"^(?:Option<\s*)?(?:String|Vec<\s*String\s*>|[\w:]*(?:HashMap|BTreeMap|IndexMap)<\s*String\s*,\s*String\s*>)(?:\s*>)?,?$",
+        );
         let default_holds_a_url = |name: &str| {
             let name = name.rsplit("::").next().unwrap_or(name);
             bodies
@@ -6207,7 +6224,11 @@ mod secret_renders {
                     pub changelog: Option<String>,\n    pub source: String,\n    \
                     pub docs_repo: Option<String>,\n    \
                     /// The display name, passed through urlencode.\n    pub name: String,\n    \
-                    /// The number of URLs.\n    pub count: u32,\n}\n";
+                    /// The number of URLs.\n    pub count: u32,\n    \
+                    /// The fallback locations, each a URL.\n    pub mirrors: Option<Vec<String>>,\n    \
+                    /// Extra URLs to try.\n    pub extra: Vec<String>,\n    \
+                    /// A URL per platform.\n    pub per_os: Option<HashMap<String, String>>,\n    \
+                    /// The tags, by URL count.\n    pub tags: Vec<u32>,\n}\n";
         let bodies = vec!["fn default_base() -> String {\n    \"https://x\".into()\n}".to_string()];
         let found: Vec<String> = url_valued_fields_in(text, &bodies).into_iter().collect();
         assert_eq!(
@@ -6217,8 +6238,11 @@ mod secret_renders {
                 "Mirror.bugs",
                 "Mirror.changelog",
                 "Mirror.docs_repo",
+                "Mirror.extra",
                 "Mirror.fetch",
                 "Mirror.mirror",
+                "Mirror.mirrors",
+                "Mirror.per_os",
                 "Mirror.source",
             ]
         );

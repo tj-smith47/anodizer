@@ -217,6 +217,8 @@ On rollback:
 
 Restoring an update depends on Iru accepting the earlier `file_key` again, which its documentation does not state. When Iru refuses it, rollback warns with the Custom App, the file key and the config fields the run set, which stay as the release set them; the Custom App keeps the release's file and needs pointing back by hand. Script and Self Service fields are never restored.
 
+A Custom App the rollback could not delete or restore, and every Custom App when neither `iru.api_token` nor `$IRU_API_TOKEN` is set, fails the row, so `anodizer tag rollback` keeps the tags until a later run removes it. Once a Custom App has been pointed back by hand, set `retain_on_rollback: true` on the `iru:` block and run `tag rollback` again to roll back the rest ([A rollback that leaves work in place](../advanced/release-resilience.md#a-rollback-that-leaves-work-in-place)).
+
 `required` defaults to `true`, so an Iru failure fails the release. When a later artifact fails, the Custom Apps already created or updated are kept in the run report, so rollback reaches them.
 
 An update reads the library item before uploading, to record the file it holds for rollback. When that read fails, the run stops before any upload with `could not read library item <id> before updating it, so a rollback could not restore its file: <cause>`.

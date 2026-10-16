@@ -7260,7 +7260,10 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
                     }
                 }
                 _ => {
-                    assert!(output.status.success(), "{mode} {args:?} failed:\n{text}");
+                    assert!(
+                        !output.status.success() && text.contains("refusing to delete the tags"),
+                        "{mode} {args:?}: a refused DELETE must keep the tags:\n{text}"
+                    );
                     let deletes: Vec<&String> =
                         seen.iter().filter(|r| r.starts_with("DELETE ")).collect();
                     assert_eq!(deletes.len(), crates.len(), "{mode}: {seen:?}");
@@ -7596,7 +7599,10 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
             )
             .unwrap();
         }
-        assert!(ok, "{mode}: the rollback failed:\n{text}");
+        assert!(
+            !ok && text.contains("refusing to delete the tags"),
+            "{mode}: a record that does not render must keep the tags:\n{text}"
+        );
         assert_eq!(
             seen,
             Vec::<String>::new(),

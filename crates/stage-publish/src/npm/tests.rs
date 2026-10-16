@@ -5639,9 +5639,13 @@ fn rollback_skips_target_whose_token_env_is_unset() {
     let capture = anodizer_core::log::LogCapture::new();
     ctx.with_log_capture(capture.clone());
 
-    NpmPublisher::new()
+    let err = NpmPublisher::new()
         .rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]))
-        .expect("rollback is best-effort and returns Ok");
+        .expect_err("a version left on the registry fails the row");
+    assert!(
+        format!("{err:#}").starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
+        "{err:#}"
+    );
 
     let warns = capture.warn_messages();
     assert!(
@@ -5743,9 +5747,15 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
         .unwrap_or_else(|e| e.into_inner());
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
-    NpmPublisher::new()
+    let err = NpmPublisher::new()
         .rollback(&mut ctx, &npm_evidence(vec![target]))
-        .expect("rollback is best-effort and returns Ok");
+        .expect_err("a version left published fails the row");
+    let err = format!("{err:#}");
+    assert!(
+        err.starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
+        "{err}"
+    );
+    assert!(!err.contains("S3CRETpath42"), "{err}");
 
     let msgs: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(

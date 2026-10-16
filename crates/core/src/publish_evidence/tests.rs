@@ -655,6 +655,21 @@ fn recorded_urls(evidence_sources: &[&str], aliases_in: &[&str]) -> Vec<Recorded
             for source in aliases_in {
                 names.extend(alias.captures_iter(source).map(|a| a[1].to_string()));
             }
+            // A function that hands out a list of the records (a decoder of
+            // the evidence's extra) names them too, so a body reading the
+            // list through it is read.
+            let mut decoders = Vec::new();
+            for name in &names {
+                let decoder = cached_regex(format!(
+                    r"fn (\w+)\s*(?:<[^>]*>)?\([^)]*\)\s*->\s*Vec<[\w:]*\b{name}>"
+                ));
+                for source in aliases_in {
+                    decoders.extend(decoder.captures_iter(source).map(|d| d[1].to_string()));
+                }
+            }
+            names.extend(decoders);
+            names.sort();
+            names.dedup();
             found.push(RecordedUrl {
                 snapshot,
                 field,
@@ -673,8 +688,14 @@ fn recorded_urls(evidence_sources: &[&str], aliases_in: &[&str]) -> Vec<Recorded
 /// `RenderedUrl::new` / `RenderedUrl::rendered`, or the field copied into
 /// a `…Config { … }` literal (a config a store or client builder would
 /// render). A body is read
-/// when it names a snapshot, an alias of one or its list field; a config
-/// field of the same name (`config.endpoint`, `cfg.url`) is no record.
+/// when it names a snapshot, an alias of one, its list field or a function
+/// returning a list of them; a config field of the same name
+/// (`config.endpoint`, `cfg.url`) is no record. A record read through an
+/// index or a call (`targets[0].endpoint`, `targets.first().unwrap().url`)
+/// is a read. Every body is also read for a value taken from
+/// `artifact_paths`, which holds a second copy of each recorded upload
+/// target: a `for` or `let` binding of it, followed through later `let`s,
+/// handed to a renderer is reported.
 fn recorded_url_misuses(records: &[RecordedUrl], bodies: &[String]) -> Vec<String> {
     use crate::test_helpers::test_sources::{cached_regex, without_comments};
     let renderer = cached_regex(
@@ -684,6 +705,43 @@ fn recorded_url_misuses(records: &[RecordedUrl], bodies: &[String]) -> Vec<Strin
     for body in bodies {
         let body = without_comments(body);
         let head = body.lines().next().unwrap_or_default().trim().to_string();
+        let mut tainted: Vec<String> =
+            cached_regex(r"\bfor\s+(\w+)\s+in\s+[^{]*\bartifact_paths\b")
+                .captures_iter(&body)
+                .map(|c| c[1].to_string())
+                .collect();
+        let lets: Vec<(String, String)> = cached_regex(r"\blet\s+(\w+)\s*(?::[^=]*)?=([^;]*);")
+            .captures_iter(&body)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect();
+        loop {
+            let before = tainted.len();
+            for (name, value) in &lets {
+                let reads = value.contains("artifact_paths")
+                    || tainted
+                        .iter()
+                        .any(|t| cached_regex(format!(r"\b{t}\b")).is_match(value));
+                if reads && !tainted.contains(name) {
+                    tainted.push(name.clone());
+                }
+            }
+            if tainted.len() == before {
+                break;
+            }
+        }
+        for m in renderer.find_iter(&body) {
+            let first = bracket_body(&body, m.end())
+                .split(',')
+                .next()
+                .unwrap_or_default();
+            if first.contains("artifact_paths")
+                || tainted
+                    .iter()
+                    .any(|t| cached_regex(format!(r"^\s*&?\s*{t}\b")).is_match(first))
+            {
+                found.push(format!("{head} renders a recorded artifact path"));
+            }
+        }
         for record in records {
             let named = record
                 .names
@@ -697,7 +755,8 @@ fn recorded_url_misuses(records: &[RecordedUrl], bodies: &[String]) -> Vec<Strin
                 found.push(format!("{head} reads {}", record.flag));
             }
             let field = &record.field;
-            let read = format!(r"\b(\w+)\s*\.\s*{field}\b");
+            let read =
+                format!(r"\b(\w+)(?:\s*\[[^\]]*\]|\s*\.\s*\w+\s*\([^()]*\))*\s*\.\s*{field}\b");
             let record_read = |text: &str| {
                 cached_regex(&read).captures_iter(text).any(|c| {
                     !c[1].to_ascii_lowercase().contains("cfg")
@@ -774,6 +833,18 @@ fn every_recorded_url_is_rendered_through_render_recorded_url() {
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()))
     );
+    let artifactory = records
+        .iter()
+        .find(|r| r.snapshot == "ArtifactoryTargetSnapshot")
+        .expect("the artifactory record");
+    assert!(
+        artifactory
+            .names
+            .iter()
+            .any(|n| n == "decode_artifactory_targets"),
+        "{:?}",
+        artifactory.names
+    );
     let outside: Vec<String> = corpus
         .iter()
         .filter(|s| {
@@ -791,10 +862,12 @@ fn every_recorded_url_is_rendered_through_render_recorded_url() {
 }
 
 /// The misuse scan in both directions: a flag read, a recorded field handed
-/// to a renderer directly or through a `let`, wrapped in `RenderedUrl::new`,
-/// or copied into a config are reported; the accessor, a config field of the
-/// same name, a struct literal writing the flag and a body naming no record
-/// pass.
+/// to a renderer directly, through a `let`, through an index or through a
+/// list a decoder returned, wrapped in `RenderedUrl::new`, or copied into a
+/// config, and an `artifact_paths` entry handed to a renderer, are reported;
+/// the accessor, a config field of the same name, a struct literal writing
+/// the flag, an `artifact_paths` entry resolved through `recorded_url` and a
+/// body naming no record pass.
 #[test]
 fn a_recorded_url_rendered_outside_its_accessor_is_reported_in_every_spelling() {
     let records = vec![RecordedUrl {
@@ -805,6 +878,7 @@ fn a_recorded_url_rendered_outside_its_accessor_is_reported_in_every_spelling() 
             "BlobTargetSnapshot".into(),
             "BlobTarget".into(),
             "blob_targets".into(),
+            "decode_blob_targets".into(),
         ],
     }];
     let bodies = [
@@ -818,6 +892,10 @@ fn a_recorded_url_rendered_outside_its_accessor_is_reported_in_every_spelling() 
         "fn written(url: &RenderedUrl) -> BlobTargetSnapshot {\n    BlobTargetSnapshot { endpoint: None, endpoint_carries_secret: url.carries_secret() }\n}",
         "fn unrelated(c: &Other, ctx: &Context) {\n    let url = ctx.render_url(&c.endpoint)?;\n}",
         "fn recorded(t: Pushed) -> BlobTarget {\n    BlobTarget { endpoint: t.endpoint.recorded(), endpoint_carries_secret: t.endpoint.carries_secret() }\n}",
+        "fn indexed(group_targets: &[BlobTarget], ctx: &Context) {\n    let url = ctx.render_url(group_targets[0].endpoint.as_deref().unwrap())?;\n}",
+        "fn first(ctx: &Context, e: &PublishEvidence) {\n    let structured = decode_blob_targets(&e.extra);\n    let url = structured.first().map(|t| ctx.render_url(&t.endpoint));\n}",
+        "fn paths(ctx: &Context, evidence: &PublishEvidence) {\n    for p in &evidence.artifact_paths {\n        let url = p.display().to_string();\n        let rendered = ctx.render_url(&url)?;\n    }\n}",
+        "fn path_kept(ctx: &Context, evidence: &PublishEvidence) {\n    for p in &evidence.artifact_paths {\n        let url = p.display().to_string();\n        let rendered = recorded_url(&structured, &url, ctx.template_vars())?;\n    }\n}",
     ]
     .map(str::to_string);
     assert_eq!(
@@ -826,7 +904,10 @@ fn a_recorded_url_rendered_outside_its_accessor_is_reported_in_every_spelling() 
             "fn bound(t: &BlobTarget, ctx: &Context) { renders endpoint of BlobTargetSnapshot",
             "fn copied(t: &BlobTarget) { copies endpoint of BlobTargetSnapshot",
             "fn direct(t: &BlobTarget, ctx: &Context) { renders endpoint of BlobTargetSnapshot",
+            "fn first(ctx: &Context, e: &PublishEvidence) { renders endpoint of BlobTargetSnapshot",
             "fn flag(t: &BlobTarget) { reads endpoint_carries_secret",
+            "fn indexed(group_targets: &[BlobTarget], ctx: &Context) { renders endpoint of BlobTargetSnapshot",
+            "fn paths(ctx: &Context, evidence: &PublishEvidence) { renders a recorded artifact path",
             "fn wrapped(t: &BlobTarget) { renders endpoint of BlobTargetSnapshot",
         ]
     );

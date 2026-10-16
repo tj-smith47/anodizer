@@ -483,8 +483,12 @@ fn rollback_continues_and_warns_when_yank_fails() {
     let new_path = install_yank_failing_stub(tmp.path(), &argv_log);
     let publisher = CargoPublisher::new();
     let rb = with_path(&new_path, || publisher.rollback(&mut ctx, &evidence));
-    // Best-effort: a failed yank must NOT turn rollback into an Err.
-    rb.expect("rollback tolerates a failed yank");
+    // The failed yank leaves the version on crates.io, so the row fails.
+    let err = rb.expect_err("a failed yank leaves the version in place");
+    assert!(
+        format!("{err:#}").starts_with("cargo rollback left 1 target in place: crate-x 1.4.2; "),
+        "{err:#}"
+    );
 
     let yanks: Vec<String> = read_argv_log(&argv_log)
         .into_iter()

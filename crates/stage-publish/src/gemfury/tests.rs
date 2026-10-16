@@ -477,9 +477,8 @@ fn gemfury_rollback_with_no_targets_emits_warn_not_err() {
 
 #[test]
 fn gemfury_rollback_without_api_token_falls_back_to_warn() {
-    // No FURY_API_TOKEN in env, no `api_token` in cfg → rollback emits
-    // a manual-cleanup warn per target and returns Ok (rollback must not
-    // bubble Err so sibling publishers' rollback paths still run).
+    // No FURY_API_TOKEN in env, no `api_token` in cfg → rollback warns per
+    // target and reports the package left in place.
     let mut ctx = TestContextBuilder::new().build();
     let mut evidence = PublishEvidence::new("gemfury");
     evidence.extra = anodizer_core::PublishEvidenceExtra::GemFury(
@@ -496,7 +495,14 @@ fn gemfury_rollback_without_api_token_falls_back_to_warn() {
         },
     );
     let p = GemFuryPublisher::new();
-    p.rollback(&mut ctx, &evidence).expect("warn-only rollback");
+    let err = p
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a package left in place for want of a token fails the row");
+    assert!(
+        format!("{err:#}")
+            .starts_with("gemfury rollback left 1 target in place: acme/demo.deb@1.2.3; "),
+        "{err:#}"
+    );
 }
 
 // Helper conversion to keep evidence assertions terse.
@@ -1358,7 +1364,12 @@ fn gemfury_rollback_delete_http_error_is_warned_not_raised() {
 
     let p = GemFuryPublisher::new();
     let result = p.rollback(&mut ctx, &gemfury_evidence_for("acme", "demo", "1.2.3"));
-    result.expect("rollback must stay Ok despite a delete failure");
+    let err = result.expect_err("a package the delete left in place fails the row");
+    assert!(
+        format!("{err:#}")
+            .starts_with("gemfury rollback left 1 target in place: acme/demo@1.2.3; "),
+        "{err:#}"
+    );
 
     let warns = capture.warn_messages();
     assert!(

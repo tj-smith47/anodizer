@@ -243,29 +243,29 @@ impl anodizer_core::Publisher for IruPublisher {
         let cfg = ctx.config.iru.clone();
         let token = match resolve_token(ctx, &cfg) {
             Ok(Some((token, _))) => token,
-            Ok(None) => {
-                log.warn(&format!(
-                    "iru rollback skipped: set iru.api_token or ${TOKEN_ENV}; undo {} by hand in Iru",
-                    count_noun(targets.len(), "Custom App", "Custom Apps")
-                ));
-                return Ok(());
-            }
+            Ok(None) => anyhow::bail!(
+                "iru rollback left {} in place: set iru.api_token or ${TOKEN_ENV} and run \
+                 `anodizer tag rollback` again",
+                count_noun(targets.len(), "Custom App", "Custom Apps")
+            ),
             Err(e) => {
-                log.warn(&format!("iru rollback skipped: {e:#}"));
-                return Ok(());
+                return Err(e.context(format!(
+                    "iru rollback left {} in place: the API token did not resolve",
+                    count_noun(targets.len(), "Custom App", "Custom Apps")
+                )));
             }
         };
         let policy = ctx.retry_policy();
         let deadline = ctx.retry_deadline();
         let mut undone = 0usize;
-        let mut failed = 0usize;
+        let mut outcome = anodizer_core::RollbackOutcome::new("iru");
         for t in &targets {
             let item = format!("Custom App {} ({})", t.name, t.library_item_id);
             let url = match t.api_url(ctx.template_vars()) {
                 Ok(url) => url,
                 Err(e) => {
                     log.warn(&format!("could not roll back {item}: {e:#}"));
-                    failed += 1;
+                    outcome.left_in_place(item.clone());
                     continue;
                 }
             };
@@ -274,7 +274,7 @@ impl anodizer_core::Publisher for IruPublisher {
                 Ok(api) => api,
                 Err(e) => {
                     log.warn(&format!("could not roll back {item}: {e:#}"));
-                    failed += 1;
+                    outcome.left_in_place(item.clone());
                     continue;
                 }
             };
@@ -295,7 +295,7 @@ impl anodizer_core::Publisher for IruPublisher {
                         log.warn(&format!(
                             "could not delete {item} from Iru {shown}: {e:#}; delete it by hand"
                         ));
-                        failed += 1;
+                        outcome.left_in_place(item.clone());
                     }
                 },
                 IruMode::Updated => {
@@ -303,7 +303,7 @@ impl anodizer_core::Publisher for IruPublisher {
                         log.warn(&format!(
                             "could not restore {item}: the file it held before was not recorded; point it back by hand in Iru"
                         ));
-                        failed += 1;
+                        outcome.left_in_place(item.clone());
                         continue;
                     };
                     let mut form = vec![("file_key".to_string(), previous.to_string())];
@@ -330,7 +330,7 @@ impl anodizer_core::Publisher for IruPublisher {
                             log.warn(&format!(
                                 "could not restore {item} to file key {previous}: {e:#}; it still holds the release's file{left}"
                             ));
-                            failed += 1;
+                            outcome.left_in_place(item.clone());
                         }
                     }
                 }
@@ -339,9 +339,9 @@ impl anodizer_core::Publisher for IruPublisher {
         log.status(&format!(
             "iru rollback complete: {} undone, {} failed",
             count_noun(undone, "Custom App", "Custom Apps"),
-            failed
+            outcome.left_count()
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Authenticated read of the library before anything is uploaded:

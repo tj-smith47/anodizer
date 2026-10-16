@@ -1252,10 +1252,13 @@ fn evidence_of(targets: Vec<IruTargetSnapshot>) -> PublishEvidence {
     e
 }
 
+/// Roll `evidence` back against scripted routes. `left` is the Custom App
+/// the rollback must report left in place, or `None` when it must succeed.
 fn rollback(
     cfg: IruConfig,
     evidence: &PublishEvidence,
     routes: impl FnOnce(std::net::SocketAddr) -> Vec<ScriptedRoute>,
+    left: Option<&str>,
 ) -> (Requests, LogCapture, String) {
     let (addr, log) = spawn_scripted_responder_with(routes);
     let base = format!("http://{addr}");
@@ -1266,9 +1269,20 @@ fn rollback(
         }
     }
     let (mut ctx, capture) = ctx_with(cfg, Vec::new());
-    IruPublisher::new()
-        .rollback(&mut ctx, &evidence)
-        .expect("a rollback reports by warning");
+    let result = IruPublisher::new().rollback(&mut ctx, &evidence);
+    match left {
+        None => result.expect("nothing is left in place, so the rollback succeeds"),
+        Some(item) => {
+            let err = format!(
+                "{:#}",
+                result.expect_err("a Custom App left in place fails the row")
+            );
+            assert!(
+                err.starts_with(&format!("iru rollback left 1 target in place: {item}; ")),
+                "{err}"
+            );
+        }
+    }
     (log, capture, base)
 }
 
@@ -1324,14 +1338,19 @@ fn rollback_deletes_each_created_item_and_warns_on_one_already_gone() {
         snapshot("", "i1", IruMode::Created),
         snapshot("", "i2", IruMode::Created),
     ]);
-    let (log, capture, base) = rollback(base_cfg("http://iru.invalid"), &evidence, |_| {
-        vec![route(
-            "DELETE",
-            "/api/v1/library/custom-apps/i1",
-            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
-            None,
-        )]
-    });
+    let (log, capture, base) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| {
+            vec![route(
+                "DELETE",
+                "/api/v1/library/custom-apps/i1",
+                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                None,
+            )]
+        },
+        None,
+    );
     assert_eq!(
         calls(&log, "DELETE", "/api/v1/library/custom-apps/i1").len(),
         1
@@ -1361,14 +1380,19 @@ fn rollback_points_an_updated_item_back_at_its_previous_file() {
     t.previous_file_key = Some("fk-old".to_string());
     t.previous_name = Some("Old".to_string());
     let evidence = evidence_of(vec![t]);
-    let (log, capture, base) = rollback(base_cfg("http://iru.invalid"), &evidence, |_| {
-        vec![route(
-            "PATCH",
-            "/api/v1/library/custom-apps/42",
-            reply("200 OK", r#"{"id":"42"}"#),
-            None,
-        )]
-    });
+    let (log, capture, base) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| {
+            vec![route(
+                "PATCH",
+                "/api/v1/library/custom-apps/42",
+                reply("200 OK", r#"{"id":"42"}"#),
+                None,
+            )]
+        },
+        None,
+    );
     let patch = calls(&log, "PATCH", "/api/v1/library/custom-apps/42");
     assert_eq!(patch.len(), 1);
     assert_eq!(patch[0].body, "file_key=fk-old&name=Old");
@@ -1387,14 +1411,19 @@ fn a_rejected_restore_warns_with_the_item_the_key_and_the_fields_left_changed() 
     let mut cfg = base_cfg("http://iru.invalid");
     cfg.active = Some(true);
     cfg.postinstall_script = Some("echo".to_string());
-    let (_, capture, _) = rollback(cfg, &evidence, |_| {
-        vec![route(
-            "PATCH",
-            "/api/v1/library/custom-apps/42",
-            reply("400 Bad Request", "unknown file_key"),
-            None,
-        )]
-    });
+    let (_, capture, _) = rollback(
+        cfg,
+        &evidence,
+        |_| {
+            vec![route(
+                "PATCH",
+                "/api/v1/library/custom-apps/42",
+                reply("400 Bad Request", "unknown file_key"),
+                None,
+            )]
+        },
+        Some("Custom App demo (42)"),
+    );
     assert!(
         has_message(
             &capture,
@@ -1412,7 +1441,12 @@ fn a_rejected_restore_warns_with_the_item_the_key_and_the_fields_left_changed() 
 #[test]
 fn rollback_leaves_an_existing_item_and_warns_on_empty_evidence() {
     let evidence = evidence_of(vec![snapshot("", "1", IruMode::Existing)]);
-    let (log, capture, _) = rollback(base_cfg("http://iru.invalid"), &evidence, |_| Vec::new());
+    let (log, capture, _) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| Vec::new(),
+        None,
+    );
     assert!(requests(&log).is_empty());
     assert!(has_message(&capture, "was already on Iru; nothing to undo"));
 
@@ -2243,7 +2277,12 @@ fn create_mode_reconciles_unknown_when_no_item_of_the_name_reports_a_sha256() {
 #[test]
 fn rollback_of_an_update_with_no_recorded_file_warns_and_sends_nothing() {
     let evidence = evidence_of(vec![snapshot("", "42", IruMode::Updated)]);
-    let (log, capture, _) = rollback(base_cfg("http://iru.invalid"), &evidence, |_| Vec::new());
+    let (log, capture, _) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| Vec::new(),
+        Some("Custom App demo (42)"),
+    );
     assert!(requests(&log).is_empty());
     assert!(warned(
         &capture,
@@ -2260,14 +2299,15 @@ fn rollback_without_a_token_warns_and_sends_nothing() {
     let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
     let t = snapshot(&format!("http://{addr}"), "i1", IruMode::Created);
     let (mut ctx, capture) = ctx_with_env(base_cfg("http://iru.invalid"), Vec::new(), &[], false);
-    IruPublisher::new()
+    let err = IruPublisher::new()
         .rollback(&mut ctx, &evidence_of(vec![t]))
-        .unwrap();
+        .expect_err("a rollback with no token leaves the Custom App in place");
     assert!(requests(&log).is_empty());
-    assert!(warned(
-        &capture,
-        "iru rollback skipped: set iru.api_token or $IRU_API_TOKEN; undo 1 Custom App by hand in Iru"
-    ));
+    assert_eq!(
+        format!("{err:#}"),
+        "iru rollback left 1 Custom App in place: set iru.api_token or $IRU_API_TOKEN and run `anodizer tag rollback` again"
+    );
+    assert!(capture.warn_messages().is_empty());
 }
 
 #[test]
@@ -2281,6 +2321,7 @@ fn a_defaulted_snapshot_is_left_alone_by_rollback() {
         base_cfg("http://iru.invalid"),
         &evidence_of(vec![t]),
         |_| Vec::new(),
+        None,
     );
     assert!(requests(&log).is_empty());
 }
