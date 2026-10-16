@@ -250,17 +250,6 @@ pub(crate) fn check_artifacts(
     Ok(types)
 }
 
-/// Whether the run renders each artifact in its own crate's scope: a
-/// workspace whose crates tag their own versions. A lockstep workspace and a
-/// single crate share one version, so they render in the root scope.
-fn per_crate_versions(ctx: &Context) -> bool {
-    let universe = ctx.config.crate_universe();
-    let mut families: Vec<String> = universe.iter().map(|c| c.tag_family_template()).collect();
-    families.sort();
-    families.dedup();
-    universe.len() > 1 && families.len() > 1
-}
-
 /// Render the Custom App name of one artifact in the current scope.
 fn render_name(ctx: &Context, cfg: &IruConfig, a: &Artifact) -> Result<String> {
     let mut vars = ctx.template_vars().clone();
@@ -290,7 +279,7 @@ pub(crate) fn jobs(
     artifacts: &[Artifact],
     types: &[Option<IruInstallType>],
 ) -> Result<Vec<Job>> {
-    let scoped = per_crate_versions(ctx);
+    let scoped = anodizer_core::crate_scope::crates_tagged_separately(ctx);
     let mut out = Vec::with_capacity(artifacts.len());
     for (a, t) in artifacts.iter().zip(types) {
         let name = if scoped && ctx.config.find_crate(&a.crate_name).is_some() {

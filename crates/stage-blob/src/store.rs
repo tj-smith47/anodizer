@@ -2,6 +2,7 @@ use anyhow::{Context as _, Result};
 
 use anodizer_core::config::{BlobConfig, RetryConfig};
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::template;
 
 use object_store::ObjectStore;
@@ -113,14 +114,20 @@ fn timed_client_options(
 
 /// Build an `ObjectStore` for the given provider and config.
 /// All env-based credential chains are handled by the builder's `from_env()`.
+///
+/// `endpoint` is the S3-compatible endpoint already rendered: the config's
+/// `endpoint` template is never read here, so a caller holding a recorded
+/// template resolves it first (`BlobTargetSnapshot::endpoint_url`) and
+/// sends nothing when it cannot.
 pub(crate) fn build_store(
     provider: Provider,
     config: &BlobConfig,
     rendered_bucket: &str,
+    endpoint: Option<&RenderedUrl>,
     ctx: &Context,
 ) -> Result<Box<dyn ObjectStore>> {
     let retry = ctx.config.retry.unwrap_or_default();
-    build_store_with_retry(provider, config, rendered_bucket, ctx, &retry)
+    build_store_with_retry(provider, config, rendered_bucket, endpoint, ctx, &retry)
 }
 
 /// [`build_store`] with an explicit retry policy instead of the config-derived
@@ -134,11 +141,12 @@ pub(crate) fn build_store_with_retry(
     provider: Provider,
     config: &BlobConfig,
     rendered_bucket: &str,
+    endpoint: Option<&RenderedUrl>,
     ctx: &Context,
     retry: &RetryConfig,
 ) -> Result<Box<dyn ObjectStore>> {
     match provider {
-        Provider::S3 => build_s3_store(config, rendered_bucket, ctx, retry),
+        Provider::S3 => build_s3_store(config, rendered_bucket, endpoint, ctx, retry),
         Provider::Gcs => build_gcs_store(rendered_bucket, config, retry),
         Provider::AzBlob => build_azure_store(rendered_bucket, retry),
     }
@@ -147,6 +155,7 @@ pub(crate) fn build_store_with_retry(
 pub(crate) fn build_s3_store(
     config: &BlobConfig,
     bucket: &str,
+    endpoint: Option<&RenderedUrl>,
     ctx: &Context,
     retry: &RetryConfig,
 ) -> Result<Box<dyn ObjectStore>> {
@@ -162,14 +171,8 @@ pub(crate) fn build_s3_store(
         builder = builder.with_region(&rendered);
     }
 
-    if let Some(ref endpoint) = config.endpoint {
-        let rendered = template::render_url(endpoint, ctx.template_vars()).with_context(|| {
-            format!(
-                "blobs: render endpoint template: {}",
-                anodizer_core::http::display_written_url(endpoint)
-            )
-        })?;
-        builder = builder.with_endpoint(rendered.as_str());
+    if let Some(endpoint) = endpoint {
+        builder = builder.with_endpoint(endpoint.as_str());
 
         // Smart default: force path style when custom endpoint is set.
         // MinIO, R2, DO Spaces, Backblaze B2 all need path-style addressing.
@@ -230,10 +233,7 @@ pub(crate) fn build_s3_store(
     // Threaded through the passed ClientOptions so it cannot be clobbered (see
     // `timed_client_options`).
     let allow_http = config.disable_ssl.unwrap_or(false)
-        || config
-            .endpoint
-            .as_deref()
-            .is_some_and(|e| e.starts_with("http://"));
+        || endpoint.is_some_and(|e| e.as_str().starts_with("http://"));
     builder = builder.with_client_options(timed_client_options(allow_http, acl_headers));
 
     Ok(Box::new(
@@ -457,7 +457,9 @@ mod allow_http_regression {
             max_elapsed: None,
         };
         let ctx = Context::new(Config::default(), ContextOptions::default());
-        let store = build_s3_store(&config, "b", &ctx, &retry).expect("store builds");
+        let endpoint = RenderedUrl::new(endpoint.to_string(), false);
+        let store =
+            build_s3_store(&config, "b", Some(&endpoint), &ctx, &retry).expect("store builds");
         store
             .put(&object_store::path::Path::from("k"), b"x".to_vec().into())
             .await

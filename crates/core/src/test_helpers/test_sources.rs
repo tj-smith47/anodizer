@@ -37,7 +37,7 @@
 use std::path::{Path, PathBuf};
 
 mod comments;
-pub use comments::{comment_spans, without_comments, without_comments_or_literals};
+pub use comments::{comment_spans, literal_spans, without_comments, without_comments_or_literals};
 
 /// Every production `.rs` file under `dir`, recursively.
 ///

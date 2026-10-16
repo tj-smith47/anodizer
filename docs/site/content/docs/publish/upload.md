@@ -132,6 +132,8 @@ The `target` URL supports artifact-specific template variables:
 | `{{ Abi }}` | ABI component of the triple (`gnu`, `musl`, `msvc`; empty when the triple names none), e.g. `target: "https://uploads.example.com/{{ Os }}-{{ Arch }}-{{ Abi }}/"` |
 | `{{ targetVariant . }}` | The [target variant](@/docs/general/templates.md#target-variant) of the artifact being uploaded: its micro-architecture level when that is not the baseline, then its ABI (`_gnu`, `_musl`, `v3_gnu`), e.g. `target: "https://uploads.example.com/{{ Os }}_{{ Arch }}{{ targetVariant . }}/"` uploads a v3 gnu build under `linux_amd64v3_gnu/`. It renders the same in `custom_headers` values |
 
+When the crates tag their own versions (a per-crate `workspaces:` config, or several crates whose `tag_template`s differ), `{{ Tag }}`, `{{ Version }}`, `{{ RawVersion }}`, `{{ ProjectName }}` and the other version variables in the `target` render under the tag of the crate the artifact was built from, so `core-v1.0.0` and `app-v2.0.0` released together upload under their own paths. A single crate and a lockstep workspace have one tag, and every artifact renders under it. A snapshot or nightly run renders every crate under the run's one synthesized version, and a dry run renders a crate that has no tag yet under the run's own version, since it sends nothing; a real release stops on a crate with no tag.
+
 When `custom_artifact_name` is `false` (default), the artifact filename is automatically appended to the target URL.
 
 A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `dist/run-<tag>/report.json` holds the value:

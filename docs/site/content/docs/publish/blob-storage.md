@@ -193,6 +193,12 @@ Without `s3:GetObject` the comparison cannot read the bucket, and every run uplo
 
 Before uploading, anodizer compares the file with the object at its key, 10 MiB at a time, and skips the upload when every byte matches. An object that differs, that changes while it is being compared, or that cannot be read is uploaded over.
 
+### Per-crate destinations
+
+When the crates tag their own versions (a per-crate `workspaces:` config, or several crates whose `tag_template`s differ), each crate's `blobs:` entries render `bucket`, `directory`, `region`, `endpoint`, `skip` and `if` under that crate's own tag, so `core-v1.0.0` and `app-v2.0.0` released together upload under `releases/core-v1.0.0/` and `releases/app-v2.0.0/` with `directory: "releases/{{ Tag }}"`. A single crate and a lockstep workspace have one tag, and every entry renders under it. A snapshot or nightly run renders every crate under the run's one synthesized version, and a dry run renders a crate that has no tag yet under the run's own version, since it sends nothing; a real release stops on a crate with no tag.
+
+The run report is written once per run, to `dist/run-<tag>/` named after the first tag at HEAD, and records every crate's objects. `anodizer tag rollback` deletes every tag at the release commit together and reads that one report, so each crate's objects are withdrawn by the same rollback.
+
 ### Partial failure
 
 Files are uploaded independently, so a run can write some objects and fail on another. The run report records the ones it wrote on the failed `blob` row:

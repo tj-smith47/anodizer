@@ -2361,3 +2361,120 @@ fn a_staged_file_upload_outlasts_the_api_request_limit() {
     assert_eq!(identifier, "id-1");
     assert_eq!(s3_log.lock().unwrap().len(), 1);
 }
+
+/// When the crates tag separately each crate's packages are rendered under
+/// its own tag, so an entry's `component: "{{ .Tag }}"` (and the version a
+/// `keep_versions` prune keeps) is the crate's; a single crate and a
+/// lockstep workspace render every package under the one release tag.
+#[test]
+fn every_crates_packages_render_the_entry_under_its_own_tag_in_every_config_mode() {
+    use anodizer_core::Publisher as _;
+    use anodizer_core::config::CrateConfig;
+    let crate_cfg = |name: &str, tag_template: &str| CrateConfig {
+        name: name.to_string(),
+        path: format!("crates/{name}"),
+        tag_template: Some(tag_template.to_string()),
+        ..Default::default()
+    };
+    type Mode<'a> = (
+        &'a str,
+        Vec<CrateConfig>,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+    );
+    let modes: [Mode; 3] = [
+        (
+            "single",
+            vec![crate_cfg("app", "v{{ .Version }}")],
+            &[("app", "1.0.0")],
+            &[
+                "(dry-run) would use component v1.0.0",
+                "(dry-run) 1 artifact matched",
+                "(dry-run) app_1.0.0_amd64.deb (linux_package)",
+            ],
+        ),
+        (
+            "lockstep",
+            vec![
+                crate_cfg("core", "v{{ .Version }}"),
+                crate_cfg("app", "v{{ .Version }}"),
+            ],
+            &[("core", "1.0.0"), ("app", "1.0.0")],
+            &[
+                "(dry-run) would use component v1.0.0",
+                "(dry-run) 2 artifacts matched",
+                "(dry-run) core_1.0.0_amd64.deb (linux_package)",
+                "(dry-run) app_1.0.0_amd64.deb (linux_package)",
+            ],
+        ),
+        (
+            "per-crate",
+            vec![
+                crate_cfg("core", "core-v{{ .Version }}"),
+                crate_cfg("app", "app-v{{ .Version }}"),
+            ],
+            &[("core", "1.0.0"), ("app", "2.0.0")],
+            &[
+                "(dry-run) would use component core-v1.0.0",
+                "(dry-run) 1 artifact matched",
+                "(dry-run) core_1.0.0_amd64.deb (linux_package)",
+                "(dry-run) would use component app-v2.0.0",
+                "(dry-run) 1 artifact matched",
+                "(dry-run) app_2.0.0_amd64.deb (linux_package)",
+            ],
+        ),
+    ];
+    for (mode, crates, artifacts, expected) in modes {
+        let mut config = Config::default();
+        config.crates = crates;
+        config.cloudsmiths = Some(vec![CloudSmithConfig {
+            organization: Some("myorg".to_string()),
+            repository: Some("myrepo".to_string()),
+            formats: Some(vec!["deb".to_string()]),
+            component: Some("{{ .Tag }}".to_string()),
+            ..Default::default()
+        }]);
+        let mut ctx = dry_run_ctx(config);
+        let root_tag = if mode == "per-crate" {
+            "core-v1.0.0"
+        } else {
+            "v1.0.0"
+        };
+        ctx.template_vars_mut().set("Tag", root_tag);
+        ctx.template_vars_mut().set("Version", "1.0.0");
+        if mode == "per-crate" {
+            ctx.planned_crate_versions = [("core", "1.0.0"), ("app", "2.0.0")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+        }
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        for (krate, version) in artifacts {
+            let name = format!("{krate}_{version}_amd64.deb");
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::LinuxPackage,
+                path: PathBuf::from(format!("dist/{name}")),
+                name,
+                target: None,
+                crate_name: krate.to_string(),
+                metadata: HashMap::new(),
+                size: None,
+            });
+        }
+        crate::cloudsmith::CloudsmithPublisher::new()
+            .run(&mut ctx)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let lines: Vec<String> = capture
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| {
+                m.starts_with("(dry-run) would use component")
+                    || m.ends_with("matched")
+                    || m.ends_with("(linux_package)")
+            })
+            .collect();
+        assert_eq!(lines, *expected, "{mode}");
+    }
+}

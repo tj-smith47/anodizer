@@ -54,7 +54,12 @@ pub(crate) fn validate_only(
     // provider-keyed validator chain (canned ACLs, KMS scheme match, …)
     // runs here. Only the side-effect of validation matters; the store is
     // dropped immediately.
-    let _store = build_store(provider, blob_cfg, &rendered_bucket, ctx)?;
+    let endpoint = blob_cfg
+        .endpoint
+        .as_deref()
+        .map(|e| ctx.render_url(e))
+        .transpose()?;
+    let _store = build_store(provider, blob_cfg, &rendered_bucket, endpoint.as_ref(), ctx)?;
     Ok(())
 }
 
@@ -445,166 +450,194 @@ impl BlobStage {
                 continue;
             };
 
-            for blob_cfg in blob_configs {
-                // Evaluate disable (supports both bool and template string)
-                if ctx.skip_with_log(
-                    &blob_cfg.skip,
-                    &log,
-                    &format!("blob config for crate {}", krate.name),
-                )? {
-                    continue;
-                }
-
-                // `blobs[].if:` conditional gate.
-                let proceed = anodizer_core::config::evaluate_if_condition(
-                    blob_cfg.if_condition.as_deref(),
-                    &format!("blob config for crate {}", krate.name),
-                    |t| ctx.render_template(t),
-                )?;
-                if !proceed {
-                    log.status(&format!(
-                        "blob config for crate {} skipped — `if` condition evaluated falsy",
-                        krate.name
-                    ));
-                    continue;
-                }
-
-                // Validate required fields
-                if blob_cfg.provider.is_empty() {
-                    anyhow::bail!("blobs: provider is required for crate '{}'", krate.name);
-                }
-                if blob_cfg.bucket.is_empty() {
-                    anyhow::bail!("blobs: bucket is required for crate '{}'", krate.name);
-                }
-
-                let provider_str = ctx.render_template(&blob_cfg.provider).with_context(|| {
-                    format!(
-                        "blobs: render provider template '{}' for crate '{}'",
-                        blob_cfg.provider, krate.name
-                    )
-                })?;
-                let provider = Provider::parse(&provider_str)?;
-                let config_label = blob_cfg.id.as_deref().unwrap_or(&provider_str);
-
-                // Render template fields
-                let rendered_bucket = ctx.render_template(&blob_cfg.bucket).with_context(|| {
-                    format!(
-                        "blobs[{}]: render bucket template for crate {}",
-                        config_label, krate.name
-                    )
-                })?;
-
-                // Render region / endpoint here so the publisher can
-                // capture them into BlobTarget for the rollback DELETE
-                // path: the region as rendered, the endpoint as
-                // `RenderedUrl::recorded` keeps it, so a value read from a
-                // variable is rendered again by the rollback's
-                // `build_store` and never written to the record.
-                let rendered_region = blob_cfg
-                    .region
-                    .as_deref()
-                    .map(|r| {
-                        ctx.render_template(r).with_context(|| {
-                            format!(
-                                "blobs[{}]: render region template for crate {}",
-                                config_label, krate.name
-                            )
-                        })
-                    })
-                    .transpose()?;
-                let rendered_endpoint = blob_cfg
-                    .endpoint
-                    .as_deref()
-                    .map(|e| {
-                        ctx.render_url(e).with_context(|| {
-                            format!(
-                                "blobs[{}]: render endpoint template for crate {}",
-                                config_label, krate.name
-                            )
-                        })
-                    })
-                    .transpose()?;
-
-                // Default `{{ ProjectName }}/{{ Tag }}`,
-                // expressed in Tera syntax (no leading `.`).
-                // Anodizer's renderer accepts both forms, so a YAML lifted from
-                // a config that overrides `directory:` keeps working.
-                let directory_template = blob_cfg
-                    .directory
-                    .as_deref()
-                    .unwrap_or("{{ ProjectName }}/{{ Tag }}");
-                let rendered_directory =
-                    ctx.render_template(directory_template).with_context(|| {
-                        format!(
-                            "blobs[{}]: render directory template for crate {}",
-                            config_label, krate.name
-                        )
-                    })?;
-
-                log.status(&format!(
-                    "uploading to {} {}/{}",
-                    provider.display_name(),
-                    rendered_bucket,
-                    rendered_directory
-                ));
-
-                // Collect artifacts to upload
-                let mut upload_items: Vec<(PathBuf, String)> = Vec::new();
-
-                let artifacts = collect_artifacts(ctx, blob_cfg, &krate.name, &log);
-                // The object key is the artifact's registered asset name, the
-                // same name the release upload uses. It is the file's basename
-                // for everything but a `binary_signs:` output, whose on-disk
-                // path repeats across targets. De-duplicated by that key: a
-                // `formats: [binary]` target's binary can be signed both as the
-                // raw binary and as the uploadable asset, and both signatures
-                // cover the same bytes under one name.
-                let mut seen_keys: std::collections::HashSet<String> =
-                    std::collections::HashSet::new();
-                for artifact in &artifacts {
-                    let key = anodizer_core::artifact::upload_asset_name(artifact);
-                    if !seen_keys.insert(key.clone()) {
+            // Each crate's bucket, directory, endpoint and file names
+            // render under its own tag when the crates tag separately.
+            anodizer_core::crate_scope::with_own_crate_scope(ctx, &krate.name, |ctx| {
+                for blob_cfg in blob_configs {
+                    // Evaluate disable (supports both bool and template string)
+                    if ctx.skip_with_log(
+                        &blob_cfg.skip,
+                        &log,
+                        &format!("blob config for crate {}", krate.name),
+                    )? {
                         continue;
                     }
-                    upload_items.push((artifact.path.clone(), key));
-                }
 
-                // Resolve extra files (with template-rendered names)
-                if let Some(ref extra_files) = blob_cfg.extra_files {
-                    let resolved = resolve_extra_files(extra_files, ctx, &log)?;
-                    upload_items.extend(resolved);
-                }
-
-                // Process templated_extra_files: render and add to upload list.
-                // NOTE: Rendered files are written to the shared dist directory. If multiple
-                // blob configs use the same dst name, later writes will overwrite earlier
-                // ones. Users should ensure dst names are unique across configs.
-                if let Some(ref tpl_specs) = blob_cfg.templated_extra_files
-                    && !tpl_specs.is_empty()
-                {
-                    let rendered = anodizer_core::templated_files::process_templated_extra_files(
-                        tpl_specs,
-                        ctx,
-                        &ctx.config.dist,
-                        "blobs",
+                    // `blobs[].if:` conditional gate.
+                    let proceed = anodizer_core::config::evaluate_if_condition(
+                        blob_cfg.if_condition.as_deref(),
+                        &format!("blob config for crate {}", krate.name),
+                        |t| ctx.render_template(t),
                     )?;
-                    upload_items.extend(rendered);
-                }
+                    if !proceed {
+                        log.status(&format!(
+                            "blob config for crate {} skipped — `if` condition evaluated falsy",
+                            krate.name
+                        ));
+                        continue;
+                    }
 
-                // Note: metadata files are already handled by collect_artifacts()
-                // when include_meta is true — it includes ArtifactKind::Metadata
-                // in its filter. No separate scan needed here.
+                    // Validate required fields
+                    if blob_cfg.provider.is_empty() {
+                        anyhow::bail!("blobs: provider is required for crate '{}'", krate.name);
+                    }
+                    if blob_cfg.bucket.is_empty() {
+                        anyhow::bail!("blobs: bucket is required for crate '{}'", krate.name);
+                    }
 
-                if upload_items.is_empty() {
-                    log.warn(&format!(
-                        "no files to upload for blob config on crate '{}'",
-                        krate.name
+                    let provider_str =
+                        ctx.render_template(&blob_cfg.provider).with_context(|| {
+                            format!(
+                                "blobs: render provider template '{}' for crate '{}'",
+                                blob_cfg.provider, krate.name
+                            )
+                        })?;
+                    let provider = Provider::parse(&provider_str)?;
+                    let config_label = blob_cfg.id.as_deref().unwrap_or(&provider_str);
+
+                    // Render template fields
+                    let rendered_bucket =
+                        ctx.render_template(&blob_cfg.bucket).with_context(|| {
+                            format!(
+                                "blobs[{}]: render bucket template for crate {}",
+                                config_label, krate.name
+                            )
+                        })?;
+
+                    // Render region / endpoint here so the publisher can
+                    // capture them into BlobTarget for the rollback DELETE
+                    // path: the region as rendered, the endpoint as
+                    // `RenderedUrl::recorded` keeps it, so a value read from a
+                    // variable is rendered again by the rollback and never
+                    // written to the record.
+                    let rendered_region = blob_cfg
+                        .region
+                        .as_deref()
+                        .map(|r| {
+                            ctx.render_template(r).with_context(|| {
+                                format!(
+                                    "blobs[{}]: render region template for crate {}",
+                                    config_label, krate.name
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    let rendered_endpoint = blob_cfg
+                        .endpoint
+                        .as_deref()
+                        .map(|e| {
+                            ctx.render_url(e).with_context(|| {
+                                format!(
+                                    "blobs[{}]: render endpoint template for crate {}",
+                                    config_label, krate.name
+                                )
+                            })
+                        })
+                        .transpose()?;
+
+                    // Default `{{ ProjectName }}/{{ Tag }}`,
+                    // expressed in Tera syntax (no leading `.`).
+                    // Anodizer's renderer accepts both forms, so a YAML lifted from
+                    // a config that overrides `directory:` keeps working.
+                    let directory_template = blob_cfg
+                        .directory
+                        .as_deref()
+                        .unwrap_or("{{ ProjectName }}/{{ Tag }}");
+                    let rendered_directory =
+                        ctx.render_template(directory_template).with_context(|| {
+                            format!(
+                                "blobs[{}]: render directory template for crate {}",
+                                config_label, krate.name
+                            )
+                        })?;
+
+                    log.status(&format!(
+                        "uploading to {} {}/{}",
+                        provider.display_name(),
+                        rendered_bucket,
+                        rendered_directory
                     ));
-                    continue;
-                }
 
-                if dry_run {
-                    // Dry-run: log what would happen without constructing the store
+                    // Collect artifacts to upload
+                    let mut upload_items: Vec<(PathBuf, String)> = Vec::new();
+
+                    let artifacts = collect_artifacts(ctx, blob_cfg, &krate.name, &log);
+                    // The object key is the artifact's registered asset name, the
+                    // same name the release upload uses. It is the file's basename
+                    // for everything but a `binary_signs:` output, whose on-disk
+                    // path repeats across targets. De-duplicated by that key: a
+                    // `formats: [binary]` target's binary can be signed both as the
+                    // raw binary and as the uploadable asset, and both signatures
+                    // cover the same bytes under one name.
+                    let mut seen_keys: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for artifact in &artifacts {
+                        let key = anodizer_core::artifact::upload_asset_name(artifact);
+                        if !seen_keys.insert(key.clone()) {
+                            continue;
+                        }
+                        upload_items.push((artifact.path.clone(), key));
+                    }
+
+                    // Resolve extra files (with template-rendered names)
+                    if let Some(ref extra_files) = blob_cfg.extra_files {
+                        let resolved = resolve_extra_files(extra_files, ctx, &log)?;
+                        upload_items.extend(resolved);
+                    }
+
+                    // Process templated_extra_files: render and add to upload list.
+                    // NOTE: Rendered files are written to the shared dist directory. If multiple
+                    // blob configs use the same dst name, later writes will overwrite earlier
+                    // ones. Users should ensure dst names are unique across configs.
+                    if let Some(ref tpl_specs) = blob_cfg.templated_extra_files
+                        && !tpl_specs.is_empty()
+                    {
+                        let rendered =
+                            anodizer_core::templated_files::process_templated_extra_files(
+                                tpl_specs,
+                                ctx,
+                                &ctx.config.dist,
+                                "blobs",
+                            )?;
+                        upload_items.extend(rendered);
+                    }
+
+                    // Note: metadata files are already handled by collect_artifacts()
+                    // when include_meta is true — it includes ArtifactKind::Metadata
+                    // in its filter. No separate scan needed here.
+
+                    if upload_items.is_empty() {
+                        log.warn(&format!(
+                            "no files to upload for blob config on crate '{}'",
+                            krate.name
+                        ));
+                        continue;
+                    }
+
+                    if dry_run {
+                        // Dry-run: log what would happen without constructing the store
+                        for (local_path, remote_key) in &upload_items {
+                            let remote = format_remote_path(
+                                provider,
+                                &rendered_bucket,
+                                &rendered_directory,
+                                remote_key,
+                            );
+                            log.status(&format!(
+                                "(dry-run) would upload {} → {}",
+                                local_path.display(),
+                                remote,
+                            ));
+                        }
+                        continue;
+                    }
+
+                    // Per-file detail belongs behind `-v`: at default verbosity a
+                    // release uploading hundreds of objects would otherwise bury
+                    // the rest of the run. The single status summary (with real
+                    // uploaded/skipped counts) is emitted per job after the upload
+                    // loop below. The serial prep order keeps the verbose lines
+                    // deterministic even though the actual upload runs in parallel.
                     for (local_path, remote_key) in &upload_items {
                         let remote = format_remote_path(
                             provider,
@@ -612,92 +645,77 @@ impl BlobStage {
                             &rendered_directory,
                             remote_key,
                         );
-                        log.status(&format!(
-                            "(dry-run) would upload {} → {}",
-                            local_path.display(),
-                            remote,
-                        ));
+                        log.verbose(&format!("uploading {} → {}", local_path.display(), remote));
                     }
-                    continue;
-                }
 
-                // Per-file detail belongs behind `-v`: at default verbosity a
-                // release uploading hundreds of objects would otherwise bury
-                // the rest of the run. The single status summary (with real
-                // uploaded/skipped counts) is emitted per job after the upload
-                // loop below. The serial prep order keeps the verbose lines
-                // deterministic even though the actual upload runs in parallel.
-                for (local_path, remote_key) in &upload_items {
-                    let remote = format_remote_path(
-                        provider,
-                        &rendered_bucket,
-                        &rendered_directory,
-                        remote_key,
-                    );
-                    log.verbose(&format!("uploading {} → {}", local_path.display(), remote));
-                }
-
-                let store: Arc<dyn ObjectStore> = Arc::from(
-                    build_store(provider, blob_cfg, &rendered_bucket, ctx).map_err(|e| {
-                        match &rendered_endpoint {
+                    let store: Arc<dyn ObjectStore> = Arc::from(
+                        build_store(
+                            provider,
+                            blob_cfg,
+                            &rendered_bucket,
+                            rendered_endpoint.as_ref(),
+                            ctx,
+                        )
+                        .map_err(|e| match &rendered_endpoint {
                             Some(endpoint) => anyhow::anyhow!(
                                 anodizer_core::http::redact_rendered(&format!("{e:#}"), endpoint)
                             ),
                             None => e,
+                        })?,
+                    );
+
+                    // Pre-render put options per item while &ctx is still held.
+                    let put_opts_per_item: Vec<PutOptions> = upload_items
+                        .iter()
+                        .map(|(_, key)| build_put_options(blob_cfg, key, ctx))
+                        .collect::<Result<_>>()?;
+
+                    // Determine if client-side KMS encryption is needed.
+                    // Validate KMS scheme matches the bucket provider so a misconfig
+                    // is reported here, before the upload phase. Preflight
+                    // the CLI tool too — a missing `aws`/`gcloud`/`az` binary on
+                    // PATH used to fail per-artifact during fan-out, producing N
+                    // identical errors. One check, one error.
+                    let client_kms = if let Some(key) = blob_cfg.kms_key.as_deref() {
+                        let kms_provider = parse_kms_provider(key);
+                        validate_kms_provider_match(provider, kms_provider, key)?;
+                        preflight_kms_cli(kms_provider)?;
+                        match kms_provider {
+                            KmsProvider::ServerSide => None,
+                            _ => {
+                                validate_kms_item_sizes(key, &upload_items)?;
+                                Some((key.to_string(), kms_provider))
+                            }
                         }
-                    })?,
-                );
+                    } else {
+                        None
+                    };
 
-                // Pre-render put options per item while &ctx is still held.
-                let put_opts_per_item: Vec<PutOptions> = upload_items
-                    .iter()
-                    .map(|(_, key)| build_put_options(blob_cfg, key, ctx))
-                    .collect::<Result<_>>()?;
+                    let parallelism_inner = blob_cfg
+                        .parallelism
+                        .unwrap_or(ctx.options.parallelism)
+                        .max(1);
 
-                // Determine if client-side KMS encryption is needed.
-                // Validate KMS scheme matches the bucket provider so a misconfig
-                // is reported here, before the upload phase. Preflight
-                // the CLI tool too — a missing `aws`/`gcloud`/`az` binary on
-                // PATH used to fail per-artifact during fan-out, producing N
-                // identical errors. One check, one error.
-                let client_kms = if let Some(key) = blob_cfg.kms_key.as_deref() {
-                    let kms_provider = parse_kms_provider(key);
-                    validate_kms_provider_match(provider, kms_provider, key)?;
-                    preflight_kms_cli(kms_provider)?;
-                    match kms_provider {
-                        KmsProvider::ServerSide => None,
-                        _ => {
-                            validate_kms_item_sizes(key, &upload_items)?;
-                            Some((key.to_string(), kms_provider))
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                let parallelism_inner = blob_cfg
-                    .parallelism
-                    .unwrap_or(ctx.options.parallelism)
-                    .max(1);
-
-                jobs.push(BlobJob {
-                    provider_display: provider.display_name(),
-                    destination: crate::upload::UploadDestination {
-                        provider,
-                        bucket: rendered_bucket.clone(),
-                        endpoint: rendered_endpoint.clone(),
-                    },
-                    rendered_bucket,
-                    rendered_directory,
-                    rendered_region,
-                    rendered_endpoint,
-                    upload_items,
-                    store,
-                    put_opts_per_item,
-                    parallelism_inner,
-                    client_kms,
-                });
-            }
+                    jobs.push(BlobJob {
+                        provider_display: provider.display_name(),
+                        destination: crate::upload::UploadDestination {
+                            provider,
+                            bucket: rendered_bucket.clone(),
+                            endpoint: rendered_endpoint.clone(),
+                        },
+                        rendered_bucket,
+                        rendered_directory,
+                        rendered_region,
+                        rendered_endpoint,
+                        upload_items,
+                        store,
+                        put_opts_per_item,
+                        parallelism_inner,
+                        client_kms,
+                    });
+                }
+                Ok(())
+            })?;
         }
 
         if jobs.is_empty() {

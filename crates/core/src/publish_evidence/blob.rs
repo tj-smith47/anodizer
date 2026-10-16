@@ -57,6 +57,34 @@ impl Default for BlobTargetSnapshot {
     }
 }
 
+impl BlobTargetSnapshot {
+    /// The endpoint as rendered, for a request: the recorded template
+    /// rendered again against `vars`
+    /// ([`render_recorded_url`](crate::template::render_recorded_url)).
+    /// `None` when the target recorded no endpoint.
+    ///
+    /// # Errors
+    ///
+    /// A variable the recorded template reads is unset in this run, or the
+    /// template does not render; the message names the template as written.
+    pub fn endpoint_url(
+        &self,
+        vars: &crate::template::TemplateVars,
+    ) -> Option<anyhow::Result<crate::http::RenderedUrl>> {
+        self.endpoint.as_deref().map(|endpoint| {
+            crate::template::render_recorded_url(endpoint, self.endpoint_carries_secret, vars)
+        })
+    }
+
+    /// The endpoint as a message prints it
+    /// ([`RenderedUrl::display_recorded`](crate::http::RenderedUrl::display_recorded)).
+    pub fn shown_endpoint(&self) -> Option<String> {
+        self.endpoint.as_deref().map(|endpoint| {
+            crate::http::RenderedUrl::display_recorded(endpoint, self.endpoint_carries_secret)
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct BlobExtra {

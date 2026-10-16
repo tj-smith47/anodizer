@@ -21,6 +21,7 @@ use crate::upload::{
     handle_upload_error, resolve_extra_files, upload_files_owned,
 };
 use anodizer_core::config::RetryConfig;
+use anodizer_core::http::RenderedUrl;
 
 // Provider tests
 
@@ -66,7 +67,13 @@ fn test_s3_basic_build() {
         ..Default::default()
     };
     // The builder will succeed (credentials validated lazily)
-    let result = build_s3_store(&config, "test-bucket", &make_ctx(), &RetryConfig::default());
+    let result = build_s3_store(
+        &config,
+        "test-bucket",
+        None,
+        &make_ctx(),
+        &RetryConfig::default(),
+    );
     // May fail due to missing AWS creds in test env, but should not panic
     // and should produce a meaningful error if it fails
     let _ = result;
@@ -85,7 +92,14 @@ fn test_s3_force_path_style_defaults_true_with_endpoint() {
     // This exercises the builder path. The builder configures
     // virtual_hosted_style_request = !force_path = false, which means
     // path-style is enabled.
-    let _ = build_s3_store(&config, "b", &make_ctx(), &RetryConfig::default());
+    let endpoint = RenderedUrl::new("http://minio:9000".to_string(), false);
+    let _ = build_s3_store(
+        &config,
+        "b",
+        Some(&endpoint),
+        &make_ctx(),
+        &RetryConfig::default(),
+    );
 }
 
 #[test]
@@ -97,7 +111,14 @@ fn test_s3_force_path_style_explicit_false_with_endpoint() {
         s3_force_path_style: Some(false),
         ..Default::default()
     };
-    let _ = build_s3_store(&config, "b", &make_ctx(), &RetryConfig::default());
+    let endpoint = RenderedUrl::new("http://minio:9000".to_string(), false);
+    let _ = build_s3_store(
+        &config,
+        "b",
+        Some(&endpoint),
+        &make_ctx(),
+        &RetryConfig::default(),
+    );
 }
 
 // Put options tests
@@ -1256,7 +1277,7 @@ fn test_q9_1_template_resolved_provider_exercises_s3_acl_validator() {
         acl: Some("not-a-real-acl".to_string()),
         ..Default::default()
     };
-    let result = build_s3_store(&config, "b", &make_ctx(), &RetryConfig::default());
+    let result = build_s3_store(&config, "b", None, &make_ctx(), &RetryConfig::default());
     assert!(
         result.is_err(),
         "S3 ACL validator must reject an invalid canned ACL after the \
@@ -2137,26 +2158,217 @@ fn record_blob_result_failed_required_blob_trips_assets_required_gate() {
 
 // A store error is printed through the endpoint redaction
 
-/// The function bodies among `bodies` that hold a store error (an
-/// `object_store::Error`, a store call, a store build or a probe) and print
-/// an error binding into a message without passing the text through
-/// `redact_rendered` or `UploadDestination::redact_endpoint`: object_store
-/// names the request URL, which starts with the rendered endpoint.
-fn unredacted_store_error_messages(bodies: &[String]) -> Vec<String> {
+/// The text of `body` from `open` (just past an opening bracket) to its
+/// matching close, string and character literals read whole.
+fn bracketed_from<'a>(body: &'a str, open: usize, literals: &[std::ops::Range<usize>]) -> &'a str {
+    let mut depth = 1usize;
+    let mut i = open;
+    while i < body.len() {
+        if let Some(r) = literals.iter().find(|r| r.start == i) {
+            i = r.end;
+            continue;
+        }
+        match body.as_bytes()[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &body[open..i];
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    &body[open..]
+}
+
+/// The top-level comma-separated items of a macro's argument text.
+fn macro_arguments<'a>(
+    args: &'a str,
+    literals: &[std::ops::Range<usize>],
+    base: usize,
+) -> Vec<&'a str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut from = 0;
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(r) = literals.iter().find(|r| r.start == base + i) {
+            i = r.end - base;
+            continue;
+        }
+        match args.as_bytes()[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                items.push(args[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    items.push(args[from..].trim());
+    items.retain(|a| !a.is_empty());
+    items
+}
+
+/// The names a format macro at `site` prints: a captured `{name}` in its
+/// literal, and an identifier handed to a positional or named placeholder.
+fn printed_names(args: &str, literals: &[std::ops::Range<usize>], base: usize) -> Vec<String> {
     use anodizer_core::test_helpers::test_sources::cached_regex;
-    let source = cached_regex(
+    let items = macro_arguments(args, literals, base);
+    let Some((literal, rest)) = items.split_first() else {
+        return Vec::new();
+    };
+    if !literal.starts_with('"') && !literal.starts_with("r\"") && !literal.starts_with("r#") {
+        return Vec::new();
+    }
+    let placeholder = cached_regex(r"\{([A-Za-z_][A-Za-z0-9_]*|[0-9]*)(?::[^}]*)?\}");
+    let positional: Vec<&str> = rest.iter().copied().filter(|a| !a.contains('=')).collect();
+    let mut next = 0;
+    let mut names = Vec::new();
+    for c in placeholder.captures_iter(&literal.replace("{{", "").replace("}}", "")) {
+        let key = &c[1];
+        let expr = if key.is_empty() {
+            next += 1;
+            positional.get(next - 1).copied()
+        } else if let Ok(n) = key.parse::<usize>() {
+            positional.get(n).copied()
+        } else {
+            Some(
+                rest.iter()
+                    .find_map(|a| {
+                        a.split_once('=')
+                            .filter(|(k, _)| k.trim() == key)
+                            .map(|(_, v)| v.trim())
+                    })
+                    .unwrap_or(key),
+            )
+        };
+        if let Some(expr) = expr {
+            names.push(expr.trim_start_matches('&').to_string());
+        }
+    }
+    names
+}
+
+/// Whether `name`, read at offset `at` of `body`, holds a store error: its
+/// last binding before `at` is an `Err(name)` pattern or a `|name|`
+/// closure parameter whose statement holds a store call, or a parameter
+/// typed `object_store::Error`.
+fn holds_a_store_error(body: &str, name: &str, at: usize) -> bool {
+    use anodizer_core::test_helpers::test_sources::cached_regex;
+    let store_call = cached_regex(
         r"object_store::Error|\.(?:put_opts|put|delete|head|get_opts|abort|shutdown|write_all)\s*\(|\b(?:build_store|build_s3_store|probe_target)\s*\(",
     );
-    let prints_an_error = cached_regex(
-        r"\{(?:e|err|other|store_err|source)(?::#)?\}|[,(]\s*(?:e|err|other|store_err)\s*[,)]",
+    let escaped = name;
+    let binding = cached_regex(format!(
+        r"\bErr\(\s*(?:ref\s+|mut\s+)?{escaped}\s*\)|\|\s*{escaped}\s*(?::[^|]*)?\||\b{escaped}\s*:\s*object_store::Error\b"
+    ));
+    let Some(found) = binding.find_iter(&body[..at]).last() else {
+        return false;
+    };
+    if found.as_str().contains("object_store::Error") {
+        return true;
+    }
+    // The scrutinee of a match arm sits before the `{` that opens the arms,
+    // so the source text runs from the previous statement end through the
+    // binding.
+    let before = &body[..found.start()];
+    let mut depth = 0i32;
+    let mut from = 0;
+    for (i, b) in before.bytes().enumerate().rev() {
+        match b {
+            b'}' | b')' => depth += 1,
+            b'{' | b'(' if depth > 0 => depth -= 1,
+            b'{' if before[..i].trim_end().ends_with("=>") => {}
+            b';' if depth == 0 => {
+                from = i + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    store_call.is_match(&body[from..found.end()])
+}
+
+/// Whether the format macro at `site` has its text passed through a
+/// redaction: it sits inside the arguments of `redact_rendered(`,
+/// `redact_endpoint(` or a closure bound to one, or its value is bound by
+/// a `let` whose name is later handed to one.
+fn redacted_at(body: &str, site: usize, literals: &[std::ops::Range<usize>]) -> bool {
+    use anodizer_core::test_helpers::test_sources::cached_regex;
+    let closure = cached_regex(
+        r"let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\|[^|]*\|[^;]*?\bredact_(?:rendered|endpoint)\(",
     );
-    let message = cached_regex(r"\b(?:format|anyhow|bail)!|\.(?:warn|status|verbose)\s*\(");
-    bodies
-        .iter()
-        .filter(|body| source.is_match(body) && message.is_match(body))
-        .filter(|body| prints_an_error.is_match(body))
-        .filter(|body| !body.contains("redact_rendered(") && !body.contains("redact_endpoint("))
-        .map(|body| body.lines().next().unwrap_or_default().trim().to_string())
+    let mut redactors = vec!["redact_rendered".to_string(), "redact_endpoint".to_string()];
+    redactors.extend(closure.captures_iter(body).map(|c| c[1].to_string()));
+    let names = redactors.join("|");
+    let call = cached_regex(format!(r"\b(?:{names})\s*\("));
+    let wraps = call.find_iter(&body[..site]).any(|m| {
+        let inner = bracketed_from(body, m.end(), literals);
+        m.end() + inner.len() > site
+    });
+    if wraps {
+        return true;
+    }
+    let let_binding = cached_regex(r"\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=");
+    let Some(bound) = let_binding
+        .captures_iter(&body[..site])
+        .filter(|c| !body[c.get(0).expect("whole").end()..site].contains(';'))
+        .last()
+    else {
+        return false;
+    };
+    let handed = cached_regex(format!(r"\b(?:{names})\s*\(\s*&?\s*{}\b", &bound[1]));
+    handed.is_match(&body[site..])
+}
+
+/// Every format site among `bodies` that prints a store error (an
+/// `object_store::Error`, the error of a store call, a store build or a
+/// probe), each as the body's first line and the printed name, with
+/// whether its text passes through `redact_rendered` or
+/// `UploadDestination::redact_endpoint`: object_store names the request
+/// URL, which starts with the rendered endpoint.
+fn store_error_sites(bodies: &[String]) -> Vec<(String, bool)> {
+    use anodizer_core::test_helpers::test_sources::{
+        cached_regex, literal_spans, without_comments,
+    };
+    let site = cached_regex(r"\b(?:format|anyhow|bail|format_args)!\s*\(");
+    let mut found = Vec::new();
+    for body in bodies {
+        let body = without_comments(body);
+        let literals = literal_spans(&body);
+        for m in site.find_iter(&body) {
+            if literals
+                .iter()
+                .any(|r| r.start < m.start() && m.start() < r.end)
+            {
+                continue;
+            }
+            let args = bracketed_from(&body, m.end(), &literals);
+            for name in printed_names(args, &literals, m.end()) {
+                if holds_a_store_error(&body, &name, m.start()) {
+                    let head = body.lines().next().unwrap_or_default().trim();
+                    found.push((
+                        format!("{head} {name}"),
+                        redacted_at(&body, m.start(), &literals),
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The store-error format sites among `bodies` whose text is not redacted.
+fn unredacted_store_error_messages(bodies: &[String]) -> Vec<String> {
+    store_error_sites(bodies)
+        .into_iter()
+        .filter(|(_, redacted)| !redacted)
+        .map(|(site, _)| site)
         .collect()
 }
 
@@ -2179,28 +2391,42 @@ fn every_store_error_message_goes_through_the_endpoint_redaction() {
         Vec::<String>::new(),
         "these functions print a store error without redact_rendered / redact_endpoint"
     );
+    let sites = store_error_sites(&bodies);
+    assert_eq!(
+        sites.len(),
+        9,
+        "the store-error format sites the scan reads: {sites:#?}"
+    );
 }
 
-/// The scan reports a store error printed raw, through a positional or a
-/// captured argument, and passes one redacted or a body that holds no store
-/// error.
+/// The scan reads each format site: a store error printed raw, through a
+/// positional or a captured argument, is reported, also beside a redacted
+/// print of the same error in the same body; one redacted directly, through
+/// a closure, or bound by a `let` and redacted after, and an error that is
+/// no store error, pass.
 #[test]
 fn a_store_error_printed_without_the_redaction_is_reported() {
     let bodies = [
         "fn raw() {\n    match rt.block_on(store.delete(&p)) {\n        Err(e) => log.warn(&format!(\"DELETE {} failed: {}\", url, e)),\n    }\n}",
         "fn captured(err: object_store::Error) -> anyhow::Error {\n    anyhow::anyhow!(\"upload failed: {err}\")\n}",
         "fn built() {\n    let s = build_store(p, &c, b, ctx).map_err(|e| anyhow::anyhow!(\"{e:#}\"))?;\n}",
+        "fn beside() {\n    let redact = |t: String| redact_rendered(&t, ep);\n    match rt.block_on(store.head(&p)) {\n        Err(e) => {\n            log.warn(&redact(format!(\"HEAD failed: {e}\")));\n            log.verbose(&format!(\"HEAD detail: {e:#}\"));\n        }\n    }\n}",
         "fn redacted() {\n    match rt.block_on(store.delete(&p)) {\n        Err(e) => log.warn(&redact(format!(\"DELETE {url} failed: {e}\"))),\n    }\n    let redact = |t: String| redact_rendered(&t, ep);\n}",
         "fn wrapped(err: object_store::Error, d: &UploadDestination) -> anyhow::Error {\n    anyhow::anyhow!(d.redact_endpoint(&format!(\"{err}\")))\n}",
+        "fn bound(err: object_store::Error, d: &UploadDestination) -> anyhow::Error {\n    let message = match &err {\n        _ => format!(\"upload failed: {err}\"),\n    };\n    anyhow::anyhow!(d.redact_endpoint(&message))\n}",
+        "fn bound_raw(err: object_store::Error) -> anyhow::Error {\n    let message = format!(\"upload failed: {err}\");\n    anyhow::anyhow!(message)\n}",
         "fn no_store(e: std::io::Error) -> anyhow::Error {\n    anyhow::anyhow!(\"read failed: {e}\")\n}",
+        "fn other_error() {\n    let v = parse(x).map_err(|e| anyhow::anyhow!(\"{e}\"))?;\n    match rt.block_on(store.head(&p)) { Ok(_) => {} Err(_) => {} }\n}",
     ]
     .map(str::to_string);
     assert_eq!(
         unredacted_store_error_messages(&bodies),
         vec![
-            "fn raw() {".to_string(),
-            "fn captured(err: object_store::Error) -> anyhow::Error {".to_string(),
-            "fn built() {".to_string(),
+            "fn raw() { e".to_string(),
+            "fn captured(err: object_store::Error) -> anyhow::Error { err".to_string(),
+            "fn built() { e".to_string(),
+            "fn beside() { e".to_string(),
+            "fn bound_raw(err: object_store::Error) -> anyhow::Error { err".to_string(),
         ]
     );
 }

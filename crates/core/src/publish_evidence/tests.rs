@@ -579,3 +579,255 @@ fn publish_evidence_extra_json_shape_matches_pre_typed_form() {
     assert!(!s.contains("\"secret\":"), "{s}");
     assert!(!s.contains("\"api_key\":"), "{s}");
 }
+
+/// One record whose URL field may hold a template: the snapshot type, the
+/// field, its `*_carries_secret` flag, and the names production code reads
+/// a list of them under (type aliases and the `*Extra` field).
+#[derive(Debug)]
+struct RecordedUrl {
+    snapshot: String,
+    field: String,
+    flag: String,
+    names: Vec<String>,
+}
+
+/// The text from `open` (just past an opening bracket) to its matching close.
+fn bracket_body(text: &str, open: usize) -> &str {
+    let literals = crate::test_helpers::test_sources::literal_spans(text);
+    let mut depth = 1usize;
+    let mut i = open;
+    while i < text.len() {
+        if let Some(r) = literals.iter().find(|r| r.start == i) {
+            i = r.end;
+            continue;
+        }
+        match text.as_bytes()[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[open..i];
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    &text[open..]
+}
+
+/// Every snapshot in `evidence_sources` that carries a `*_carries_secret`
+/// flag, with the field its accessor renders through `render_recorded_url`,
+/// and the names `aliases_in` gives it.
+fn recorded_urls(evidence_sources: &[&str], aliases_in: &[&str]) -> Vec<RecordedUrl> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let structure = cached_regex(r"pub struct (\w+Snapshot) \{");
+    let flag = cached_regex(r"pub (\w+_carries_secret): bool");
+    let list = cached_regex(r"pub (\w+): Vec<(\w+Snapshot)>");
+    let mut found = Vec::new();
+    for text in evidence_sources {
+        for c in structure.captures_iter(text) {
+            let fields = bracket_body(text, c.get(0).expect("whole").end());
+            let Some(f) = flag.captures(fields) else {
+                continue;
+            };
+            let snapshot = c[1].to_string();
+            let accessor = cached_regex(format!(
+                r"render_recorded_url\(\s*&?self\.(\w+)(?:\.as_str\(\))?,\s*self\.{flag}\b|self\.(\w+)\.as_deref\(\)\.map\(\|(\w+)\|\s*\{{?\s*crate::template::render_recorded_url\(\s*(\w+),\s*self\.{flag}\b",
+                flag = &f[1]
+            ));
+            let c = accessor.captures(text).unwrap_or_else(|| {
+                panic!("{snapshot} renders its URL through render_recorded_url")
+            });
+            let field = c
+                .get(1)
+                .or_else(|| c.get(2))
+                .expect("a field")
+                .as_str()
+                .to_string();
+            let mut names = vec![snapshot.clone()];
+            names.extend(
+                list.captures_iter(text)
+                    .filter(|l| l[2] == snapshot)
+                    .map(|l| l[1].to_string()),
+            );
+            let alias = cached_regex(format!(r"type (\w+) = [\w:]*\b{snapshot};"));
+            for source in aliases_in {
+                names.extend(alias.captures_iter(source).map(|a| a[1].to_string()));
+            }
+            found.push(RecordedUrl {
+                snapshot,
+                field,
+                flag: f[1].to_string(),
+                names,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.snapshot.cmp(&b.snapshot));
+    found
+}
+
+/// The ways `bodies` handle a recorded URL other than through its
+/// snapshot's accessor: a read of the `*_carries_secret` flag, the field
+/// (or a `let` bound to it) handed to a template renderer or to
+/// `RenderedUrl::new` / `RenderedUrl::rendered`, or the field copied into
+/// a `…Config { … }` literal (a config a store or client builder would
+/// render). A body is read
+/// when it names a snapshot, an alias of one or its list field; a config
+/// field of the same name (`config.endpoint`, `cfg.url`) is no record.
+fn recorded_url_misuses(records: &[RecordedUrl], bodies: &[String]) -> Vec<String> {
+    use crate::test_helpers::test_sources::{cached_regex, without_comments};
+    let renderer = cached_regex(
+        r"\b(?:render_url|render_url_with|render_template|render_with_vars|render_secret|render|RenderedUrl::new|RenderedUrl::rendered)\s*\(",
+    );
+    let mut found = Vec::new();
+    for body in bodies {
+        let body = without_comments(body);
+        let head = body.lines().next().unwrap_or_default().trim().to_string();
+        for record in records {
+            let named = record
+                .names
+                .iter()
+                .any(|n| cached_regex(format!(r"\b{n}\b")).is_match(&body));
+            if !named {
+                continue;
+            }
+            let flag_read = cached_regex(format!(r"\.{}\b(\s*:)?", record.flag));
+            if flag_read.captures_iter(&body).any(|c| c.get(1).is_none()) {
+                found.push(format!("{head} reads {}", record.flag));
+            }
+            let field = &record.field;
+            let read = format!(r"\b(\w+)\s*\.\s*{field}\b");
+            let record_read = |text: &str| {
+                cached_regex(&read).captures_iter(text).any(|c| {
+                    !c[1].to_ascii_lowercase().contains("cfg")
+                        && !c[1].to_ascii_lowercase().contains("config")
+                })
+            };
+            let bound: Vec<String> = cached_regex(r"\blet\s+(\w+)\s*(?::[^=]*)?=([^;]*);")
+                .captures_iter(&body)
+                .filter(|c| record_read(&c[2]))
+                .map(|c| c[1].to_string())
+                .collect();
+            for m in renderer.find_iter(&body) {
+                let args = bracket_body(&body, m.end());
+                let first = args.split(',').next().unwrap_or_default();
+                let via_binding = bound
+                    .iter()
+                    .any(|b| cached_regex(format!(r"^\s*&?\s*{b}\b")).is_match(first));
+                if record_read(first) || via_binding {
+                    found.push(format!("{head} renders {field} of {}", record.snapshot));
+                }
+            }
+            let copied = cached_regex(format!(r"\b{field}\s*:\s*&?\s*(\w+)\s*\.\s*{field}\b"));
+            let config_literal = cached_regex(r"\b\w*Config\s*\{");
+            let copies = config_literal.find_iter(&body).any(|m| {
+                copied.captures_iter(bracket_body(&body, m.end())).any(|c| {
+                    !c[1].to_ascii_lowercase().contains("cfg")
+                        && !c[1].to_ascii_lowercase().contains("config")
+                })
+            });
+            if copies {
+                found.push(format!("{head} copies {field} of {}", record.snapshot));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// A recorded URL is rendered again only through its snapshot's accessor,
+/// which goes through `render_recorded_url` and refuses a template whose
+/// variable is unset, so a rollback or a landing probe never sends a
+/// request to a URL rendered with an empty value. Every record with a
+/// `*_carries_secret` flag joins the population.
+#[test]
+fn every_recorded_url_is_rendered_through_render_recorded_url() {
+    use crate::test_helpers::test_sources::production_corpus;
+    let corpus = production_corpus();
+    let evidence: Vec<&str> = corpus
+        .iter()
+        .filter(|s| {
+            s.path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .contains("crates/core/src/publish_evidence")
+        })
+        .map(|s| s.text.as_str())
+        .collect();
+    let all: Vec<&str> = corpus.iter().map(|s| s.text.as_str()).collect();
+    let records = recorded_urls(&evidence, &all);
+    let summary: Vec<(String, String)> = records
+        .iter()
+        .map(|r| (r.snapshot.clone(), r.field.clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("ArtifactoryTargetSnapshot", "url"),
+            ("BlobTargetSnapshot", "endpoint"),
+            ("IruTargetSnapshot", "url"),
+            ("McpTargetSnapshot", "registry_url"),
+            ("NpmTargetSnapshot", "registry"),
+            ("PypiFileSnapshot", "repository"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+    );
+    let outside: Vec<String> = corpus
+        .iter()
+        .filter(|s| {
+            !s.path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .contains("crates/core/src/publish_evidence")
+        })
+        .flat_map(|s| s.bodies.iter().cloned())
+        .collect();
+    assert_eq!(
+        recorded_url_misuses(&records, &outside),
+        Vec::<String>::new()
+    );
+}
+
+/// The misuse scan in both directions: a flag read, a recorded field handed
+/// to a renderer directly or through a `let`, wrapped in `RenderedUrl::new`,
+/// or copied into a config are reported; the accessor, a config field of the
+/// same name, a struct literal writing the flag and a body naming no record
+/// pass.
+#[test]
+fn a_recorded_url_rendered_outside_its_accessor_is_reported_in_every_spelling() {
+    let records = vec![RecordedUrl {
+        snapshot: "BlobTargetSnapshot".into(),
+        field: "endpoint".into(),
+        flag: "endpoint_carries_secret".into(),
+        names: vec![
+            "BlobTargetSnapshot".into(),
+            "BlobTarget".into(),
+            "blob_targets".into(),
+        ],
+    }];
+    let bodies = [
+        "fn flag(t: &BlobTarget) {\n    let shown = RenderedUrl::display_recorded(e, t.endpoint_carries_secret);\n}",
+        "fn direct(t: &BlobTarget, ctx: &Context) {\n    let url = ctx.render_url(t.endpoint.as_deref().unwrap())?;\n}",
+        "fn bound(t: &BlobTarget, ctx: &Context) {\n    let ep = t.endpoint.as_deref();\n    let url = ep.map(|e| ctx.render_url(e));\n    let u = ctx.render_url(ep.unwrap())?;\n}",
+        "fn wrapped(t: &BlobTarget) {\n    let u = RenderedUrl::new(t.endpoint.clone().unwrap(), true);\n}",
+        "fn copied(t: &BlobTarget) {\n    let cfg = BlobConfig {\n        endpoint: t.endpoint.clone(),\n        ..Default::default()\n    };\n}",
+        "fn accessor(t: &BlobTarget, ctx: &Context) {\n    let url = t.endpoint_url(ctx.template_vars());\n    let shown = t.shown_endpoint();\n}",
+        "fn config(blob_cfg: &BlobConfig, t: &BlobTarget, ctx: &Context) {\n    let url = ctx.render_url(blob_cfg.endpoint.as_deref().unwrap())?;\n}",
+        "fn written(url: &RenderedUrl) -> BlobTargetSnapshot {\n    BlobTargetSnapshot { endpoint: None, endpoint_carries_secret: url.carries_secret() }\n}",
+        "fn unrelated(c: &Other, ctx: &Context) {\n    let url = ctx.render_url(&c.endpoint)?;\n}",
+        "fn recorded(t: Pushed) -> BlobTarget {\n    BlobTarget { endpoint: t.endpoint.recorded(), endpoint_carries_secret: t.endpoint.carries_secret() }\n}",
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        recorded_url_misuses(&records, &bodies),
+        vec![
+            "fn bound(t: &BlobTarget, ctx: &Context) { renders endpoint of BlobTargetSnapshot",
+            "fn copied(t: &BlobTarget) { copies endpoint of BlobTargetSnapshot",
+            "fn direct(t: &BlobTarget, ctx: &Context) { renders endpoint of BlobTargetSnapshot",
+            "fn flag(t: &BlobTarget) { reads endpoint_carries_secret",
+            "fn wrapped(t: &BlobTarget) { renders endpoint of BlobTargetSnapshot",
+        ]
+    );
+}

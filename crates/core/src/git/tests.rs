@@ -4482,6 +4482,22 @@ mod secret_renders {
     /// the URL is. A plain render whose arguments read one of these fields
     /// renders a URL ([`renders_a_url`]).
     const URL_FIELDS: &[(&str, &str)] = &[
+        (
+            "HomebrewCaskURL.template",
+            "the cask download URL, written into the published cask",
+        ),
+        (
+            "HomebrewCaskURL.referer",
+            "the download's Referer header, written into the published cask",
+        ),
+        (
+            "NpmConfig.bugs",
+            "the bug tracker URL, written into package.json",
+        ),
+        (
+            "NixConfig.changelog",
+            "the changelog page, written into the nix package's meta",
+        ),
         ("BlueskyAnnounce.pds_url", "the PDS posted to"),
         ("DiscourseAnnounce.server", "the Discourse server posted to"),
         ("MastodonAnnounce.server", "the Mastodon server posted to"),
@@ -4755,6 +4771,14 @@ mod secret_renders {
     /// The config fields whose name matches [`URL_NAME`] that hold no URL,
     /// with the reason.
     const NOT_A_URL: &[(&str, &str)] = &[
+        (
+            "HomebrewCaskURL.verified",
+            "deprecated: parsed and never rendered, written or printed",
+        ),
+        ("ChocolateyConfig.license", "an SPDX license identifier"),
+        ("NfpmConfig.changelog", "the path of a YAML changelog file"),
+        ("NpmConfig.binary_version", "a version string"),
+        ("SchemaEntry.slug", "a vendor file name"),
         (
             "ChangelogAiPromptSource.from_url",
             "a block; its `ContentFromUrl.url` is the URL",
@@ -5042,6 +5066,16 @@ mod secret_renders {
         print: String,
     }
 
+    /// Whether offset `at` of `body` sits inside a string, raw string or
+    /// character literal, as the shared lexer reads them
+    /// ([`literal_spans`](crate::test_helpers::test_sources::literal_spans)),
+    /// so the `DELETE {url}` of a format string is no struct literal.
+    fn inside_a_string(body: &str, at: usize) -> bool {
+        crate::test_helpers::test_sources::literal_spans(body)
+            .iter()
+            .any(|r| r.start < at && at < r.end)
+    }
+
     /// A print scan over a set of function bodies, each with its source
     /// file, with what it follows grown to a fixed point: the field names
     /// that hold the text anywhere (the credential fields), the fields a
@@ -5058,32 +5092,6 @@ mod secret_renders {
     /// function of that name, or, when several carry it, those in the files
     /// that hold an `impl` of `Type`. Any other method call is not followed,
     /// since its receiver's type is unknown.
-    /// Whether offset `at` of `body` sits inside a `"…"` string literal,
-    /// read by counting the quotes before it that open or close one (an
-    /// escaped `\"` and a `'"'` character literal are neither), so the
-    /// `DELETE {url}` of a format string is no struct literal.
-    fn inside_a_string(body: &str, at: usize) -> bool {
-        let bytes = body.as_bytes();
-        let mut inside = false;
-        let mut i = 0;
-        while i < at {
-            match bytes[i] {
-                b'\\' if inside => i += 1,
-                b'\''
-                    if !inside
-                        && bytes.get(i + 1) == Some(&b'"')
-                        && bytes.get(i + 2) == Some(&b'\'') =>
-                {
-                    i += 2
-                }
-                b'"' => inside = !inside,
-                _ => {}
-            }
-            i += 1;
-        }
-        inside
-    }
-
     struct PrintScan {
         kind: Printed,
         fields: BTreeSet<String>,
@@ -6111,56 +6119,109 @@ mod secret_renders {
         out
     }
 
+    /// The name endings of a field that holds a URL whatever its doc says:
+    /// a registry, a repository, a documentation or homepage link, a source,
+    /// a bug tracker, a changelog page or a `Referer` header.
+    const URL_NAME_ENDINGS: &[&str] = &[
+        "_url",
+        "url",
+        "endpoint",
+        "registry",
+        "repository",
+        "documentation",
+        "homepage",
+        "source",
+        "_repo",
+        "bugs",
+        "changelog",
+        "referer",
+    ];
+
     /// Every `Struct.field` of the config whose type holds a `String` and
-    /// whose value reads as a URL: its doc comment, or the body of its
-    /// `#[serde(default = "…")]` function, holds `://`.
+    /// whose value reads as a URL: its doc comment holds `://` or names a
+    /// URL as a word (`URL`, `url`, `URLs`), the body of its
+    /// `#[serde(default = "…")]` function holds `://`, or its name ends the
+    /// way a URL field's name does ([`URL_NAME_ENDINGS`]).
     fn config_fields_valued_as_url() -> BTreeSet<String> {
         let core = workspace_crate_dirs()
             .into_iter()
             .find(|d| d.ends_with("core"))
             .expect("the core crate");
         let (config, signing) = (core.join("src/config"), core.join("src/signing.rs"));
+        production_corpus()
+            .iter()
+            .filter(|s| s.path.starts_with(&config) || s.path == signing)
+            .flat_map(|source| url_valued_fields_in(&source.text, &source.bodies))
+            .collect()
+    }
+
+    /// [`config_fields_valued_as_url`] over one source: its text and its
+    /// function bodies, where a `serde(default)` function is looked up.
+    fn url_valued_fields_in(text: &str, bodies: &[String]) -> BTreeSet<String> {
         let field = cached_regex(r"^\s*pub ([a-z_0-9]+)\s*:\s*(.+)$");
         let strukt = cached_regex(r"^pub struct ([A-Za-z0-9_]+)");
         let default_fn = cached_regex(r#"default\s*=\s*"([A-Za-z0-9_:]+)""#);
+        let url_word = cached_regex(r"\b(?:URL|url)s?\b");
+        let string_type = cached_regex(r"^(Option<)?String>?,?$");
+        let default_holds_a_url = |name: &str| {
+            let name = name.rsplit("::").next().unwrap_or(name);
+            bodies
+                .iter()
+                .any(|b| b.contains(&format!("fn {name}(")) && b.contains("://"))
+        };
         let mut out = BTreeSet::new();
-        for source in production_corpus()
-            .iter()
-            .filter(|s| s.path.starts_with(&config) || s.path == signing)
-        {
-            let default_holds_a_url = |name: &str| {
-                let name = name.rsplit("::").next().unwrap_or(name);
-                source
-                    .bodies
-                    .iter()
-                    .any(|b| b.contains(&format!("fn {name}(")) && b.contains("://"))
-            };
-            let mut current = String::new();
-            let mut above: Vec<&str> = Vec::new();
-            for line in source.text.lines() {
-                let trimmed = line.trim_start();
-                if let Some(cap) = strukt.captures(line) {
-                    current = cap[1].to_string();
-                    above.clear();
-                } else if trimmed.starts_with("///") || trimmed.starts_with("#[") {
-                    above.push(trimmed);
-                } else {
-                    if let Some(cap) = field.captures(line)
-                        && cached_regex(r"^(Option<)?String>?,?$").is_match(cap[2].trim())
-                        && above.iter().any(|l| {
-                            (l.starts_with("///") && l.contains("://"))
+        let mut current = String::new();
+        let mut above: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if let Some(cap) = strukt.captures(line) {
+                current = cap[1].to_string();
+                above.clear();
+            } else if trimmed.starts_with("///") || trimmed.starts_with("#[") {
+                above.push(trimmed);
+            } else {
+                if let Some(cap) = field.captures(line)
+                    && string_type.is_match(cap[2].trim())
+                    && (URL_NAME_ENDINGS.iter().any(|end| cap[1].ends_with(end))
+                        || above.iter().any(|l| {
+                            (l.starts_with("///") && (l.contains("://") || url_word.is_match(l)))
                                 || default_fn
                                     .captures(l)
                                     .is_some_and(|d| default_holds_a_url(&d[1]))
-                        })
-                    {
-                        out.insert(format!("{current}.{}", &cap[1]));
-                    }
-                    above.clear();
+                        }))
+                {
+                    out.insert(format!("{current}.{}", &cap[1]));
                 }
+                above.clear();
             }
         }
         out
+    }
+
+    #[test]
+    fn a_url_valued_field_is_found_by_its_doc_its_default_or_its_name() {
+        let text = "pub struct Mirror {\n    /// The download URL.\n    pub mirror: Option<String>,\n    \
+                    /// Where the release is fetched, as `https://host/path`.\n    pub fetch: String,\n    \
+                    #[serde(default = \"default_base\")]\n    pub base: String,\n    \
+                    /// A bug tracker.\n    pub bugs: Option<String>,\n    \
+                    pub changelog: Option<String>,\n    pub source: String,\n    \
+                    pub docs_repo: Option<String>,\n    \
+                    /// The display name, passed through urlencode.\n    pub name: String,\n    \
+                    /// The number of URLs.\n    pub count: u32,\n}\n";
+        let bodies = vec!["fn default_base() -> String {\n    \"https://x\".into()\n}".to_string()];
+        let found: Vec<String> = url_valued_fields_in(text, &bodies).into_iter().collect();
+        assert_eq!(
+            found,
+            [
+                "Mirror.base",
+                "Mirror.bugs",
+                "Mirror.changelog",
+                "Mirror.docs_repo",
+                "Mirror.fetch",
+                "Mirror.mirror",
+                "Mirror.source",
+            ]
+        );
     }
 
     /// The labels every production render of a credential passes to
@@ -6944,6 +7005,8 @@ mod secret_renders {
         assert!(inside_a_string(r#"x("a {b}")"#, 5));
         assert!(!inside_a_string(r#"x('"', B {c})"#, 9));
         assert!(!inside_a_string(r#"x("a\"b", B {c})"#, 11));
+        assert!(inside_a_string(r##"x(r#"a " {b}"#)"##, 10));
+        assert!(!inside_a_string(r#"x(/* " */ B {c})"#, 12));
     }
 
     fn fixture_prints(kind: Printed, bodies: &[&str]) -> Vec<String> {

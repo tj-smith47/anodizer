@@ -2899,3 +2899,58 @@ fn a_rendered_url_in_any_spelling_is_printed_through_its_display_form() {
     );
     assert_eq!(redact_rendered("no url here", &literal), "no url here");
 }
+
+/// A URL anywhere in a template's literal text is masked in the render
+/// error, its scheme written literally or by a block, and the source
+/// excerpt still points at the block that failed; a render for a URL field
+/// masks the template whole, and a template holding no URL is quoted as
+/// written.
+#[test]
+fn every_url_a_failed_render_quotes_is_masked_and_the_caret_keeps_its_block() {
+    let vars = crate::template::TemplateVars::new();
+    let message = |t: &str| format!("{:#}", crate::template::render(t, &vars).unwrap_err());
+    let cases = [
+        (
+            "{{ .ProjectName }}https://u:LITPASS@h/x?token=LITTOK {{ .Version",
+            "failed to parse template: {{ .ProjectName }}https://<redacted>@h/x?token=<redacted> {{ .Version: error: Found `.` but expected one of: integer, float, string, bool, ident, `-`, `not`, `<`, `{`, `[` or `(`\n --> __inline__:1:61\n  |\n1 | {{ ProjectName }}https://<redacted>@h/x?token=<redacted> {{ .Version\n  |                                                             ^\n",
+        ),
+        (
+            "{{ .Env.SCHEME }}://u:LITPASS@h/{{ .Tag | nosuchfilter }}",
+            "failed to parse template: {{ .Env.SCHEME }}://<redacted>@h/{{ .Tag | nosuchfilter }}: error: Unknown filter `nosuchfilter`\n --> __inline__:1:42\n  |\n1 | {{ Env.SCHEME }}://<redacted>@h/{{ Tag | nosuchfilter }}\n  |                                          ^^^^^^^^^^^^\n",
+        ),
+        (
+            "{{ if .IsSnapshot }}https://u:LITPASS@h/{{ .Tag | nosuchfilter }}?t=LITTOK&page=2#LITFRAG{{ end }}",
+            "failed to parse template: {{ if .IsSnapshot }}https://<redacted>@h/{{ .Tag | nosuchfilter }}?t=<redacted>&page=2#<redacted>{{ end }}: error: Unknown filter `nosuchfilter`\n --> __inline__:1:50\n  |\n1 | {% if IsSnapshot %}https://<redacted>@h/{{ Tag | nosuchfilter }}?t=<redacted>&page=2#<redacted>{% endif %}\n  |                                                  ^^^^^^^^^^^^\n",
+        ),
+    ];
+    for (template, expected) in cases {
+        assert_eq!(
+            message(template).trim_end(),
+            expected.trim_end(),
+            "{template}"
+        );
+    }
+
+    // Masking took away what failed (an unclosed block in a query value),
+    // so the masked forms are put in place of the quoted ones.
+    let shown = message("https://h/x?t=LITTOK{{ .Version");
+    assert!(!shown.contains("LIT"), "{shown}");
+    assert!(shown.contains("https://h/x?t=<redacted>"), "{shown}");
+
+    // A render for a URL field reads the whole template as a URL.
+    let err = crate::template::render_url(
+        "{{ .Env.BASE }}/{{ .Tag | nosuchfilter }}?token=LITTOK&page=2",
+        &vars,
+    )
+    .unwrap_err();
+    let shown = format!("{err:#}");
+    assert!(!shown.contains("LIT"), "{shown}");
+    assert!(
+        shown.contains("1 | {{ Env.BASE }}/{{ Tag | nosuchfilter }}?token=<redacted>&page=2"),
+        "{shown}"
+    );
+
+    let plain = "note ci:LIT {{ .Tag | nosuchfilter }}";
+    assert!(message(plain).contains("1 | note ci:LIT {{ Tag | nosuchfilter }}"));
+    assert!(message(plain).contains(plain));
+}

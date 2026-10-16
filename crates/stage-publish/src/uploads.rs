@@ -2249,6 +2249,75 @@ mod live_http_tests {
         );
     }
 
+    /// The rollback lines `publish/upload.md` and `publish/artifactory.md`
+    /// quote: a DELETE the server refuses on a target that read a variable,
+    /// and a recorded target whose variable this run does not set.
+    #[test]
+    fn the_rollback_warnings_quoted_in_the_upload_and_artifactory_docs_are_what_the_rollback_prints()
+     {
+        use anodizer_core::test_helpers::docs_pages::read_docs_page;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let path = "/tok3n/1.0.0/app.tar.gz?key=k3y";
+        let (_addr, requests) = spawn_scripted_responder_on(listener, move |_| {
+            vec![ScriptedRoute {
+                method: "DELETE",
+                path_pattern: path,
+                response: "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            }]
+        });
+        let origin = format!("http://{addr}");
+        let recorded = format!("{origin}/{{{{ .Env.TOKEN }}}}/1.0.0/app.tar.gz?key=k3y");
+        let evidence_for = |name: &str| {
+            let mut evidence = anodizer_core::PublishEvidence::new(name);
+            evidence.artifact_paths = vec![std::path::PathBuf::from(&recorded)];
+            evidence.extra = crate::artifactory::encode_artifactory_targets(&[ArtifactoryTarget {
+                entry: "releases".into(),
+                url: recorded.clone(),
+                url_carries_secret: true,
+            }]);
+            evidence
+        };
+        let warnings = |token: Option<&str>, name: &str| {
+            let mut ctx = Context::new(Config::default(), ContextOptions::default());
+            if let Some(token) = token {
+                ctx.template_vars_mut().set_env("TOKEN", token);
+            }
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let evidence = evidence_for(name);
+            if name == "uploads" {
+                UploadsPublisher::new().rollback(&mut ctx, &evidence)
+            } else {
+                crate::artifactory::ArtifactoryPublisher::new().rollback(&mut ctx, &evidence)
+            }
+            .expect("rollback is best-effort");
+            capture
+                .all_messages()
+                .into_iter()
+                .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Warn)
+                .map(|(_, m)| m.replace(&origin, "https://uploads.example.com"))
+                .collect::<Vec<_>>()
+        };
+        for (page, name) in [
+            ("publish/upload.md", "uploads"),
+            ("publish/artifactory.md", "artifactory"),
+        ] {
+            let mut produced = warnings(Some("tok3n"), name);
+            produced.extend(warnings(None, name));
+            let quoted: Vec<String> = read_docs_page(page)
+                .lines()
+                .filter_map(|line| line.trim_start().strip_prefix("Warning "))
+                .filter(|line| !line.contains('\u{2026}'))
+                .map(str::to_string)
+                .collect();
+            assert_eq!(quoted.len(), 2, "the warnings {page} quotes");
+            assert_eq!(produced, quoted, "{page}");
+        }
+        assert_eq!(count_calls(&requests.lock().unwrap(), "DELETE", path), 2);
+    }
+
     /// Rollback DELETEs every recorded upload URL, resolves basic-auth for the
     /// URL whose entry survives in config, and classifies each response into
     /// the deleted / already-absent / failed buckets — best-effort, never

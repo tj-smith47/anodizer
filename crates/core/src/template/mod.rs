@@ -32,6 +32,7 @@ mod engine_adapter;
 mod guard;
 mod render;
 mod static_render;
+mod url_mask;
 mod vars;
 
 #[cfg(test)]

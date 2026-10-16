@@ -65,6 +65,34 @@ fn a_literal_is_emptied_to_its_delimiters() {
     );
 }
 
+/// `literal_spans` names each string, raw string and character literal
+/// whole, its prefix included: an escaped `\"`, a `"` inside a raw string
+/// or a `'"'` closes none, and a `"` inside a comment opens none.
+#[test]
+fn every_literal_is_spanned_and_a_quote_in_a_comment_opens_none() {
+    let body = "a \"b\\\"c\" r#\"d \" e\"# '\"' // \"f\n/* \" */ br\"g\" b'h' 'i' x";
+    let spans: Vec<&str> = literal_spans(body).into_iter().map(|r| &body[r]).collect();
+    assert_eq!(
+        spans,
+        vec![
+            "\"b\\\"c\"",
+            "r#\"d \" e\"#",
+            "'\"'",
+            "br\"g\"",
+            "'h'",
+            "'i'"
+        ]
+    );
+    let multibyte = "\u{2026} \"\u{2192}\" x";
+    assert_eq!(
+        literal_spans(multibyte)
+            .into_iter()
+            .map(|r| &multibyte[r])
+            .collect::<Vec<_>>(),
+        vec!["\"\u{2192}\""]
+    );
+}
+
 /// The renderer internals a documented-render test needs are re-exported
 /// only under the `test-helpers` feature. Ungated they are permanent
 /// public API of a consumer-facing library, and un-promising them later is

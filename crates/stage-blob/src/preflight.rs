@@ -119,8 +119,24 @@ fn collect_targets(
         let Some(blob_configs) = krate.blobs.as_ref() else {
             continue;
         };
+        // The addressing renders under the crate's own tag, as the upload
+        // renders it.
+        let vars = match anodizer_core::crate_scope::crate_scoped_vars(ctx, &krate.name) {
+            Ok(vars) => vars,
+            Err(e) => {
+                *acc = merge(
+                    acc.clone(),
+                    PreflightCheck::Warning(format!(
+                        "blob preflight: could not scope crate '{}' to its tag ({e:#}); \
+                         skipping live probe for its destinations",
+                        krate.name
+                    )),
+                );
+                continue;
+            }
+        };
         for blob_cfg in blob_configs {
-            if config_inactive(ctx, blob_cfg)? {
+            if config_inactive(&vars, blob_cfg)? {
                 continue;
             }
             // Empty required fields fail the validate stage with a precise
@@ -130,7 +146,7 @@ fn collect_targets(
                 continue;
             }
 
-            let provider_str = match ctx.render_template(&blob_cfg.provider) {
+            let provider_str = match anodizer_core::template::render(&blob_cfg.provider, &vars) {
                 Ok(s) => s,
                 Err(e) => {
                     *acc = merge(
@@ -150,7 +166,7 @@ fn collect_targets(
                 continue;
             };
             let Some(bucket) = render_addr_field(
-                ctx,
+                &vars,
                 acc,
                 &krate.name,
                 "bucket",
@@ -163,14 +179,19 @@ fn collect_targets(
                 .expect("bucket addr field is Some")
                 .as_str()
                 .to_string();
-            let Some(region) =
-                render_addr_field(ctx, acc, &krate.name, "region", blob_cfg.region.as_deref())?
+            let Some(region) = render_addr_field(
+                &vars,
+                acc,
+                &krate.name,
+                "region",
+                blob_cfg.region.as_deref(),
+            )?
             else {
                 continue;
             };
             let region = region.map(|r| r.as_str().to_string());
             let Some(endpoint) = render_addr_field(
-                ctx,
+                &vars,
                 acc,
                 &krate.name,
                 "endpoint",
@@ -203,7 +224,8 @@ fn collect_targets(
     Ok(targets)
 }
 
-/// Render one optional addressing field (`bucket` / `region` / `endpoint`).
+/// Render one optional addressing field (`bucket` / `region` / `endpoint`)
+/// against `vars`, the crate's own scope.
 ///
 /// Return shape:
 /// - `Ok(Some(Some(s)))` — field set and rendered to `s`.
@@ -211,7 +233,7 @@ fn collect_targets(
 /// - `Ok(None)`          — render failed; an indeterminate Warning was merged
 ///   into `acc` and the caller skips this destination.
 fn render_addr_field(
-    ctx: &Context,
+    vars: &anodizer_core::template::TemplateVars,
     acc: &mut PreflightCheck,
     crate_name: &str,
     field: &str,
@@ -220,7 +242,7 @@ fn render_addr_field(
     let Some(raw) = raw else {
         return Ok(Some(None));
     };
-    match ctx.render_url(raw) {
+    match anodizer_core::template::render_url(raw, vars) {
         Ok(s) => Ok(Some(Some(s))),
         Err(e) => {
             *acc = merge(
@@ -236,17 +258,21 @@ fn render_addr_field(
 }
 
 /// Whether a blob config is gated off for this run via `skip:` or a falsy
-/// `if:` condition. Evaluated without logging — preflight is a silent gate.
-fn config_inactive(ctx: &Context, blob_cfg: &BlobConfig) -> Result<bool> {
+/// `if:` condition, rendered against `vars`, the crate's own scope.
+/// Evaluated without logging — preflight is a silent gate.
+fn config_inactive(
+    vars: &anodizer_core::template::TemplateVars,
+    blob_cfg: &BlobConfig,
+) -> Result<bool> {
     if let Some(skip) = blob_cfg.skip.as_ref()
-        && skip.try_evaluates_to_true(|s| ctx.render_template(s))?
+        && skip.try_evaluates_to_true(|s| anodizer_core::template::render(s, vars))?
     {
         return Ok(true);
     }
     let proceed = anodizer_core::config::evaluate_if_condition(
         blob_cfg.if_condition.as_deref(),
         "blob preflight",
-        |t| ctx.render_template(t),
+        |t| anodizer_core::template::render(t, vars),
     )?;
     Ok(!proceed)
 }
@@ -278,8 +304,15 @@ fn probe_target(ctx: &Context, rt: &tokio::runtime::Runtime, target: &ProbeTarge
         max_delay: HumanDuration(policy.max_delay),
         max_elapsed: None,
     };
-    let store = build_store_with_retry(target.provider, &target.cfg, &target.bucket, ctx, &retry)
-        .context("construct object store")?;
+    let store = build_store_with_retry(
+        target.provider,
+        &target.cfg,
+        &target.bucket,
+        target.endpoint.as_ref(),
+        ctx,
+        &retry,
+    )
+    .context("construct object store")?;
     let key = canary_key();
     canary_roundtrip(rt, store.as_ref(), &key)
 }

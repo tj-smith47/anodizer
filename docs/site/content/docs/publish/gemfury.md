@@ -110,6 +110,15 @@ and only require the wider API token in the rollback flow.
 - Authenticates with HTTP Basic auth (token as username, empty password).
 - Format detection is by file extension: `.deb`, `.rpm`, `.apk`.
 - Idempotency probe: `GET https://api.fury.io/<account>/packages/<name>/versions/<version>` before push; if already present, the push is skipped (matches the immutable-releases policy).
+- Per-crate versions: when the crates tag their own versions (a per-crate
+  `workspaces:` config, or several crates whose `tag_template`s differ),
+  each entry runs once per crate that built a package, over that crate's
+  packages only, so the package name, the idempotency probe, the push and
+  the rollback `DELETE` use that crate's version (`app` at `2.0.0` beside
+  `core` at `1.0.0`), and `account`, `skip` and `if` render under that
+  crate's tag. A single crate and a lockstep workspace have one version.
+  A snapshot or nightly run uses its one synthesized version, and a dry run
+  uses the run's own version for a crate that has no tag yet.
 - Multi-format archive guard: when an `archives:` block declares
   multiple formats AND more than one extension ends up in the configured
   gemfury formats filter, the publisher hard-errors with the offending

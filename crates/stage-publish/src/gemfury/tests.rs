@@ -1494,3 +1494,109 @@ fn a_package_push_outlasts_the_api_request_limit() {
         1
     );
 }
+
+/// Each crate's packages are checked and pushed under its own version when
+/// the crates tag separately, and under the one release version in a single
+/// crate and a lockstep workspace.
+#[test]
+fn every_crates_packages_are_pushed_under_its_own_version_in_every_config_mode() {
+    use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
+
+    let probe_404 = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+    let push_200 = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    let crate_cfg = |name: &str, tag_template: &str| CrateConfig {
+        name: name.to_string(),
+        path: format!("crates/{name}"),
+        tag_template: Some(tag_template.to_string()),
+        ..Default::default()
+    };
+    type Mode<'a> = (&'a str, Vec<CrateConfig>, &'a [(&'a str, &'a str)]);
+    let modes: [Mode; 3] = [
+        (
+            "single",
+            vec![crate_cfg("app", "v{{ .Version }}")],
+            &[("app", "1.0.0")],
+        ),
+        (
+            "lockstep",
+            vec![
+                crate_cfg("core", "v{{ .Version }}"),
+                crate_cfg("app", "v{{ .Version }}"),
+            ],
+            &[("core", "1.0.0"), ("app", "1.0.0")],
+        ),
+        (
+            "per-crate",
+            vec![
+                crate_cfg("core", "core-v{{ .Version }}"),
+                crate_cfg("app", "app-v{{ .Version }}"),
+            ],
+            &[("core", "1.0.0"), ("app", "2.0.0")],
+        ),
+    ];
+    for (mode, crates, expected) in modes {
+        let tmp = tempfile::tempdir().unwrap();
+        let probes = vec![probe_404; expected.len()];
+        let pushes = vec![push_200; expected.len()];
+        let (api_addr, _) = spawn_oneshot_http_responder(probes);
+        let (push_addr, _) = spawn_oneshot_http_responder(pushes);
+        let mut ctx = TestContextBuilder::new()
+            .project_name("demo")
+            .tag(if mode == "per-crate" {
+                "core-v1.0.0"
+            } else {
+                "v1.0.0"
+            })
+            .build();
+        ctx.config = Config {
+            project_name: "demo".to_string(),
+            crates,
+            gemfury: Some(vec![basic_cfg()]),
+            ..Default::default()
+        };
+        ctx.template_vars_mut().set("Version", "1.0.0");
+        if mode == "per-crate" {
+            ctx.planned_crate_versions = [("core", "1.0.0"), ("app", "2.0.0")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+        }
+        ctx.options.parallelism = 1;
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("FURY_PUSH_TOKEN", "fake-token")
+                .with("ANODIZE_GEMFURY_API_BASE", format!("http://{api_addr}"))
+                .with("ANODIZE_GEMFURY_PUSH_BASE", format!("http://{push_addr}")),
+        );
+        for (krate, version) in expected {
+            let name = format!("{krate}_{version}_amd64.deb");
+            let path = tmp.path().join(&name);
+            std::fs::write(&path, b"fake-deb").unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::LinuxPackage,
+                path,
+                name,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.to_string(),
+                metadata: std::collections::HashMap::new(),
+                size: None,
+            });
+        }
+        let evidence = GemFuryPublisher::new()
+            .run(&mut ctx)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let pushed: Vec<(String, String)> = match &evidence.extra {
+            anodizer_core::PublishEvidenceExtra::GemFury(g) => g
+                .gemfury_targets
+                .iter()
+                .map(|t| (t.package.clone(), t.version.clone()))
+                .collect(),
+            other => panic!("{mode}: {other:?}"),
+        };
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(pushed, expected, "{mode}");
+    }
+}

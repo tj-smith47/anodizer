@@ -66,7 +66,10 @@ pub fn build_reqwest_client(
 // render_artifact_url
 
 /// Render a target URL template with the artifact context bound
-/// (Os, Arch, Target, ArtifactName, ArtifactExt).
+/// (Os, Arch, Target, ArtifactName, ArtifactExt), in the scope of the
+/// artifact's own crate when the crates tag separately
+/// ([`crate_scoped_vars`](anodizer_core::crate_scope::crate_scoped_vars)),
+/// so `{{ .Tag }}` and `{{ .Version }}` are that crate's.
 ///
 /// When `custom_artifact_name` is false and the template does not already
 /// reference `ArtifactName`, the artifact name is appended to the rendered
@@ -79,7 +82,7 @@ pub fn render_artifact_url(
     artifact: &Artifact,
     custom_artifact_name: bool,
 ) -> Result<RenderedUrl> {
-    let mut vars = ctx.template_vars().clone();
+    let mut vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &artifact.crate_name)?;
     let art_name = artifact.name();
     vars.set("ArtifactName", art_name);
     vars.set("ArtifactExt", &artifact.ext());

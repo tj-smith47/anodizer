@@ -84,15 +84,21 @@ impl Stage for ArchiveStage {
                     continue;
                 }
 
-                plans.push(plan_crate(
-                    ctx,
-                    &log,
-                    &run_inputs,
-                    crate_name,
-                    crate_dir,
-                    archive_cfgs,
-                    &all_binaries,
-                )?);
+                // Crates tagged separately name their archives under their
+                // own `Version` and `Tag`, not the first crate's.
+                let plan =
+                    anodizer_core::crate_scope::with_own_crate_scope(ctx, crate_name, |ctx| {
+                        plan_crate(
+                            ctx,
+                            &log,
+                            &run_inputs,
+                            crate_name,
+                            crate_dir,
+                            archive_cfgs,
+                            &all_binaries,
+                        )
+                    })?;
+                plans.push(plan);
             }
 
             for claim in plans.iter().flat_map(|plan| plan.claims()) {
@@ -103,7 +109,9 @@ impl Stage for ArchiveStage {
                 if multi_crate {
                     ctx.template_vars_mut().set("ProjectName", &plan.crate_name);
                 }
-                write_crate_archives(ctx, &log, &dist, dry_run, plan, &mut new_artifacts)?;
+                anodizer_core::crate_scope::with_own_crate_scope(ctx, &plan.crate_name, |ctx| {
+                    write_crate_archives(ctx, &log, &dist, dry_run, plan, &mut new_artifacts)
+                })?;
             }
             Ok(())
         })();

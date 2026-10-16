@@ -522,6 +522,18 @@ pub fn publish_to_gemfury(
     log: &StageLogger,
     pushed: &mut Vec<GemFuryTarget>,
 ) -> Result<()> {
+    publish_crate_to_gemfury(ctx, log, pushed, None)
+}
+
+/// [`publish_to_gemfury`] limited to the artifacts of `only_crate` when it
+/// is set, so a per-crate run pushes each crate's packages under its own
+/// `Version` ([`anodizer_core::crate_scope::for_each_artifact_crate`]).
+pub(crate) fn publish_crate_to_gemfury(
+    ctx: &Context,
+    log: &StageLogger,
+    pushed: &mut Vec<GemFuryTarget>,
+    only_crate: Option<&str>,
+) -> Result<()> {
     let entries = match ctx.config.gemfury {
         Some(ref v) if !v.is_empty() => v,
         _ => return Ok(()),
@@ -576,6 +588,7 @@ pub fn publish_to_gemfury(
             .all()
             .iter()
             .filter(|a| matches!(a.kind, ArtifactKind::LinuxPackage | ArtifactKind::Archive))
+            .filter(|a| only_crate.is_none_or(|name| a.crate_name == name))
             .filter(|a| crate::util::matches_id_filter(a, cfg.ids.as_deref()))
             // Keep only artifacts whose extension is in the configured
             // formats filter. The shared case-folding matcher subsumes the

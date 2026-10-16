@@ -3,11 +3,15 @@ use crate::publisher_helpers::count_noun;
 
 /// Uploads every selected package, writing each uploaded package into `uploaded`
 /// as it is uploaded so a failure on a later artifact still leaves the caller the
-/// packages uploaded before it.
+/// packages uploaded before it. With `only_crate` set, only that crate's
+/// artifacts are uploaded, so a per-crate run renders each entry and prunes
+/// under the crate's own `Version`
+/// ([`anodizer_core::crate_scope::for_each_artifact_crate`]).
 pub(crate) fn publish_to_cloudsmith_into(
     ctx: &Context,
     log: &StageLogger,
     uploaded: &mut Vec<CloudsmithTarget>,
+    only_crate: Option<&str>,
 ) -> Result<()> {
     let entries = match ctx.config.cloudsmiths {
         Some(ref v) if !v.is_empty() => v,
@@ -136,7 +140,7 @@ pub(crate) fn publish_to_cloudsmith_into(
             .filter(|a| {
                 let valid_kind =
                     matches!(a.kind, ArtifactKind::LinuxPackage | ArtifactKind::Archive);
-                if !valid_kind {
+                if !valid_kind || only_crate.is_some_and(|name| a.crate_name != name) {
                     return false;
                 }
                 if !cloudsmith_format_matches(a.name(), &formats) {
@@ -684,6 +688,6 @@ pub(crate) fn publish_to_cloudsmith(
     log: &StageLogger,
 ) -> Result<Vec<CloudsmithTarget>> {
     let mut uploaded: Vec<CloudsmithTarget> = Vec::new();
-    publish_to_cloudsmith_into(ctx, log, &mut uploaded)?;
+    publish_to_cloudsmith_into(ctx, log, &mut uploaded, None)?;
     Ok(uploaded)
 }

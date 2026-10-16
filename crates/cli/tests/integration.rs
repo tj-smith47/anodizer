@@ -7325,3 +7325,276 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
         );
     }
 }
+
+/// A server standing in for an S3 bucket and two HTTP upload targets: a
+/// `PUT` or `POST` is accepted with an `ETag`, a `DELETE` succeeds and
+/// anything else is a 404. Every request line (`METHOD target`) is recorded.
+fn spawn_object_store_server() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            // A client holds several connections open at once (blob parts,
+            // uploads in parallel), so each is served on its own thread.
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                loop {
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_string();
+                    let target = parts.next().unwrap_or_default().to_string();
+                    log.lock().unwrap().push(format!("{method} {target}"));
+                    let status = match method.as_str() {
+                        "PUT" | "POST" => "200 OK\r\nETag: \"e\"",
+                        "DELETE" => "204 No Content",
+                        _ => "404 Not Found",
+                    };
+                    if write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// Each crate's blob, uploads and artifactory destination renders under its
+/// own tag and version (two crates tagged at HEAD in a per-crate
+/// configuration, one tag in a single crate and a lockstep workspace), and
+/// a `tag rollback` run without the variable its recorded endpoints and
+/// targets read sends no request at all: every publisher warns, naming the
+/// template as written, and counts the objects failed.
+#[test]
+fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_never_sent() {
+    const SECRET: &str = "ghp_PROBESECRETvalue0123456789";
+    type Mode<'a> = (&'a str, &'a [(&'a str, &'a str, &'a str)]);
+    let modes: [Mode; 3] = [
+        ("single", &[("app", "v{{ Version }}", "1.0.0")]),
+        (
+            "lockstep",
+            &[
+                ("core", "v{{ Version }}", "1.0.0"),
+                ("app", "v{{ Version }}", "1.0.0"),
+            ],
+        ),
+        (
+            "per-crate",
+            &[
+                ("core", "core-v{{ Version }}", "1.0.0"),
+                ("app", "app-v{{ Version }}", "2.0.0"),
+            ],
+        ),
+    ];
+    let (addr, requests) = spawn_object_store_server();
+    let out_dir = std::env::var_os("ANODIZER_PROBE_LOG_DIR").map(std::path::PathBuf::from);
+    for (mode, crates) in modes {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let members: Vec<String> = crates
+            .iter()
+            .map(|(name, _, _)| format!("\"crates/{name}\""))
+            .collect();
+        let mut manifest = format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+            members.join(", ")
+        );
+        if mode == "lockstep" {
+            manifest.push_str("[workspace.package]\nversion = \"1.0.0\"\n");
+        }
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        let workspace = mode == "per-crate";
+        let indent = if workspace { "    " } else { "" };
+        let mut yaml = String::from(
+            "project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\n",
+        );
+        if workspace {
+            yaml.push_str("workspaces:\n  - name: ws\n    crates:\n");
+        } else {
+            yaml.push_str("crates:\n");
+        }
+        let mut tags = Vec::new();
+        for (name, template, version) in crates {
+            fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+            fs::write(
+                dir.join(format!("crates/{name}/src/main.rs")),
+                "fn main() {}\n",
+            )
+            .unwrap();
+            let version_line = if mode == "lockstep" {
+                "version.workspace = true".to_string()
+            } else {
+                format!("version = \"{version}\"")
+            };
+            fs::write(
+                dir.join(format!("crates/{name}/Cargo.toml")),
+                format!("[package]\nname = \"{name}\"\n{version_line}\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            yaml.push_str(&format!(
+                "{indent}  - name: {name}\n{indent}    path: crates/{name}\n{indent}    tag_template: \"{template}\"\n{indent}    archives:\n{indent}      - name_template: \"{name}_{{{{ .Version }}}}_{{{{ .Os }}}}_{{{{ .Arch }}}}\"\n{indent}    blobs:\n{indent}      - provider: s3\n{indent}        bucket: b\n{indent}        region: us-east-1\n{indent}        directory: \"{{{{ .Tag }}}}/{{{{ .Version }}}}\"\n{indent}        endpoint: \"http://{addr}/{{{{ .Env.PROBE_TOKEN }}}}\"\n"
+            ));
+            tags.push((
+                name.to_string(),
+                template.replace("{{ Version }}", version),
+                version.to_string(),
+            ));
+        }
+        yaml.push_str(&format!(
+            "uploads:\n  - name: probe\n    target: \"http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/{{{{ .Version }}}}/\"\n    username: u\n    password: p\nartifactories:\n  - name: art\n    target: \"http://{addr}/art/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/\"\n    username: u\n    password: p\n",
+        ));
+        fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+        fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+        anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
+        anodizer_core::test_helpers::git_test_ok(
+            dir,
+            &["remote", "add", "origin", "https://github.com/o/demo.git"],
+        );
+        anodizer_core::test_helpers::git_test_ok(dir, &["add", "-A"]);
+        anodizer_core::test_helpers::git_test_ok(dir, &["commit", "-qm", "init"]);
+        let mut tag_names: Vec<&str> = tags.iter().map(|(_, t, _)| t.as_str()).collect();
+        tag_names.dedup();
+        for tag in &tag_names {
+            anodizer_core::test_helpers::git_test_ok(dir, &["tag", tag]);
+        }
+        let scope: &[&str] = if workspace {
+            &["--workspace", "ws"]
+        } else {
+            &[]
+        };
+        let mut release = vec!["release"];
+        release.extend_from_slice(scope);
+        release.extend_from_slice(&[
+            "--single-target",
+            "--skip=sign,sbom,announce,verify-release,preflight,release",
+            "--publishers=blob,uploads,artifactory",
+            "--verbose",
+        ]);
+        let rollback = ["tag", "rollback", "--no-push", "--force", "--verbose"];
+        let run = |args: &[&str], token: bool| {
+            requests.lock().unwrap().clear();
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_anodizer"));
+            cmd.args(args)
+                .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+                .env("AWS_SECRET_ACCESS_KEY", "probe")
+                .env("GITHUB_TOKEN", "x")
+                .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+                .env_remove("GH_TOKEN")
+                .env_remove("ANODIZER_GITHUB_TOKEN")
+                .current_dir(dir);
+            if token {
+                cmd.env("PROBE_TOKEN", SECRET);
+            } else {
+                cmd.env_remove("PROBE_TOKEN");
+            }
+            let output = cmd.output().unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (
+                output.status.success(),
+                text,
+                requests.lock().unwrap().clone(),
+            )
+        };
+
+        let (ok, text, seen) = run(&release, true);
+        assert!(ok, "{mode}: the release failed:\n{text}");
+        let puts: Vec<&String> = seen.iter().filter(|r| r.starts_with("PUT ")).collect();
+        for (name, tag, version) in &tags {
+            let archive = |put: &&&String| put.contains(&format!("/{name}_{version}_"));
+            let mut prefixes = vec![
+                format!("PUT /{SECRET}/b/{tag}/{version}/"),
+                format!("PUT /up/{SECRET}/{tag}/{version}/"),
+                format!("PUT /art/{SECRET}/{tag}/"),
+            ];
+            prefixes.sort();
+            for prefix in prefixes {
+                assert!(
+                    puts.iter()
+                        .filter(archive)
+                        .any(|put| put.starts_with(&prefix)),
+                    "{mode}: no archive of {name} put under {prefix}: {puts:#?}\n{text}"
+                );
+            }
+            for put in puts.iter().filter(archive) {
+                for (other, other_tag, _) in &tags {
+                    assert!(
+                        other == name
+                            || other_tag == tag
+                            || !put.contains(&format!("/{other_tag}/")),
+                        "{mode}: an archive of {name} was put under {other}'s tag: {put}"
+                    );
+                }
+            }
+        }
+
+        let (ok, text, seen) = run(&rollback, false);
+        if let Some(out) = &out_dir {
+            fs::write(
+                out.join(format!("rollback-unset-{mode}.log")),
+                format!("requests: {seen:#?}\n\n{text}"),
+            )
+            .unwrap();
+        }
+        assert!(ok, "{mode}: the rollback failed:\n{text}");
+        assert_eq!(
+            seen,
+            Vec::<String>::new(),
+            "{mode}: the rollback sent requests:\n{text}"
+        );
+        let unset = "PROBE_TOKEN not set in this run";
+        let warnings: Vec<&str> = text
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("Warning ") && l.contains(unset))
+            .collect();
+        for publisher in [
+            "blob rollback skipped",
+            "uploads rollback",
+            "artifactory rollback",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(publisher)),
+                "{mode}: no `{publisher}` warning naming `{unset}`:\n{text}"
+            );
+        }
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.contains("{{ .Env.PROBE_TOKEN }}") && !w.contains(SECRET)),
+            "{mode}: a warning does not name the template as written:\n{warnings:#?}"
+        );
+    }
+}

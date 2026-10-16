@@ -163,8 +163,9 @@ pub(crate) fn render_custom_headers(
     artifact: &Artifact,
 ) -> Result<Vec<(String, String)>> {
     let mut rendered_headers: Vec<(String, String)> = Vec::with_capacity(custom_headers.len());
+    let scoped = anodizer_core::crate_scope::crate_scoped_vars(ctx, &artifact.crate_name)?;
     for (k, v) in custom_headers {
-        let mut vars = ctx.template_vars().clone();
+        let mut vars = scoped.clone();
         vars.set("ArtifactName", artifact.name());
         vars.set("ArtifactExt", &artifact.ext());
         anodizer_core::archive_name::seed_artifact_target_vars(

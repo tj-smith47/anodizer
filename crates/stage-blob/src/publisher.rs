@@ -302,10 +302,9 @@ fn rollback_via_object_store(
     // / endpoint scope. The grouping key is deliberately lossless: two
     // targets that differ in `endpoint` (e.g. one cross-account R2
     // upload alongside an AWS bucket) get their own store handle.
-    /// `(provider, bucket, region, endpoint, endpoint carries a secret)` —
-    /// the addressing tuple `build_store` needs to construct a unique
-    /// `ObjectStore` handle, and how its endpoint may be printed.
-    type StoreGroupKey = (String, String, Option<String>, Option<String>, bool);
+    /// `(provider, bucket, region, endpoint)` — the addressing tuple
+    /// `build_store` needs to construct a unique `ObjectStore` handle.
+    type StoreGroupKey = (String, String, Option<String>, Option<String>);
     let mut groups: std::collections::BTreeMap<StoreGroupKey, Vec<&BlobTarget>> =
         std::collections::BTreeMap::new();
     for t in targets {
@@ -315,7 +314,6 @@ fn rollback_via_object_store(
                 t.bucket.clone(),
                 t.region.clone(),
                 t.endpoint.clone(),
-                t.endpoint_carries_secret,
             ))
             .or_default()
             .push(t);
@@ -335,13 +333,23 @@ fn rollback_via_object_store(
     let mut failed = 0usize;
     let mut overwritten = 0usize;
 
-    for ((provider_str, bucket, region, endpoint, carries_secret), group_targets) in &groups {
+    for ((provider_str, bucket, region, _), group_targets) in &groups {
+        // A recorded template whose variable is unset in this run would
+        // render to another URL, so the group is refused before any store
+        // is built and nothing is sent.
+        let endpoint_url = match group_targets[0].endpoint_url(ctx.template_vars()) {
+            None => None,
+            Some(Ok(url)) => Some(url),
+            Some(Err(e)) => {
+                log.warn(&format!(
+                    "blob rollback skipped {provider_str}://{bucket}: {e:#} (manual cleanup may be required)"
+                ));
+                failed += group_targets.len();
+                continue;
+            }
+        };
         // object_store names the request URL in its errors, which starts
-        // with the endpoint as rendered. `build_store` renders the recorded
-        // template itself and fails naming it when it does not render.
-        let endpoint_url = endpoint
-            .as_deref()
-            .map(|e| recorded_endpoint(e, *carries_secret, ctx));
+        // with the endpoint as rendered.
         let redact = |text: String| match &endpoint_url {
             Some(e) => anodizer_core::http::redact_rendered(&text, e),
             None => text,
@@ -351,14 +359,13 @@ fn rollback_via_object_store(
         // are upload-side concerns and intentionally omitted — the delete
         // operation only needs auth + addressing. `disable_ssl` is dropped
         // here too, but that's not an upload-side concern: an http://
-        // endpoint (the addressing tuple above) still yields the right
-        // `allow_http` on its own, since `build_s3_store` derives it from
-        // the endpoint scheme as well as the explicit flag.
+        // endpoint still yields the right `allow_http` on its own, since
+        // `build_s3_store` derives it from the endpoint scheme as well as
+        // the explicit flag.
         let cfg = BlobConfig {
             provider: provider_str.clone(),
             bucket: bucket.clone(),
             region: region.clone(),
-            endpoint: endpoint.clone(),
             ..Default::default()
         };
 
@@ -374,7 +381,7 @@ fn rollback_via_object_store(
             }
         };
 
-        let store = match build_store(provider, &cfg, bucket, ctx) {
+        let store = match build_store(provider, &cfg, bucket, endpoint_url.as_ref(), ctx) {
             Ok(s) => s,
             Err(e) => {
                 log.warn(&redact(format!(
@@ -431,24 +438,6 @@ fn rollback_via_object_store(
     Ok(())
 }
 
-/// The endpoint a record kept, rendered again for the redaction of a store
-/// error. A template that does not render is kept as written, which is all
-/// `build_store`'s own error then names.
-fn recorded_endpoint(
-    recorded: &str,
-    carries_secret: bool,
-    ctx: &Context,
-) -> anodizer_core::http::RenderedUrl {
-    anodizer_core::template::render_recorded_url(recorded, carries_secret, ctx.template_vars())
-        .unwrap_or_else(|_| {
-            anodizer_core::http::RenderedUrl::rendered(
-                recorded.to_string(),
-                recorded,
-                carries_secret,
-            )
-        })
-}
-
 /// Whether the object a [`BlobTargetSnapshot`] points at exists in its
 /// bucket, via a `HEAD` through the SAME `ObjectStore` backend (and ambient
 /// credential chain) the upload used — the strongest honest post-publish
@@ -476,18 +465,16 @@ pub fn blob_object_exists(
         provider: target.provider.clone(),
         bucket: target.bucket.clone(),
         region: target.region.clone(),
-        endpoint: target.endpoint.clone(),
         ..Default::default()
     };
-    let endpoint_url = target
-        .endpoint
-        .as_deref()
-        .map(|e| recorded_endpoint(e, target.endpoint_carries_secret, ctx));
+    // A recorded template that does not render in this run is an error
+    // before any store is built, so the HEAD is never sent to another URL.
+    let endpoint_url = target.endpoint_url(ctx.template_vars()).transpose()?;
     let redact = |text: String| match &endpoint_url {
         Some(e) => anodizer_core::http::redact_rendered(&text, e),
         None => text,
     };
-    let store = build_store(provider, &cfg, &target.bucket, ctx)
+    let store = build_store(provider, &cfg, &target.bucket, endpoint_url.as_ref(), ctx)
         .map_err(|e| anyhow::anyhow!(redact(format!("{e:#}"))))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1028,6 +1015,69 @@ mod publisher_tests {
                 .iter()
                 .any(|m| m.starts_with("blob rollback complete — 1 deleted")),
             "{lines:?}"
+        );
+    }
+
+    /// A recorded endpoint template whose variable is unset in the rollback's
+    /// run is refused: no request reaches any server, the warning names the
+    /// template as written, and the object is counted failed. The landing
+    /// HEAD refuses it the same way.
+    #[test]
+    #[serial_test::serial(aws_env)]
+    fn a_recorded_endpoint_whose_variable_is_unset_is_refused_and_not_sent() {
+        const VAR: &str = "ANODIZER_TEST_UNSET_BLOB_ENDPOINT_TOKEN";
+        let _skip_signature =
+            anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+        let _var = anodizer_core::test_helpers::env::EnvGuard::remove(VAR);
+        let (addr, requests) =
+            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+                vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()]
+            });
+        let capture = anodizer_core::log::LogCapture::new();
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.with_log_capture(capture.clone());
+        let target = BlobTarget {
+            provider: "s3".to_string(),
+            bucket: "b".to_string(),
+            key: "app/v1.0.0/app.tar.gz".to_string(),
+            region: Some("us-east-1".to_string()),
+            endpoint: Some(format!(
+                "http://{addr}/{{{{ .Env.{VAR} }}}}/ep?sig={{{{ .Env.{VAR} }}}}"
+            )),
+            endpoint_carries_secret: true,
+            overwrote: false,
+        };
+        let mut evidence = PublishEvidence::new("blob");
+        evidence.extra = encode_blob_targets(std::slice::from_ref(&target));
+        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let err = blob_object_exists(&ctx, &target).expect_err("an unrendered endpoint");
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "{:?}",
+            requests.lock().unwrap()
+        );
+        assert_eq!(
+            capture.warn_messages(),
+            vec![format!(
+                "blob rollback skipped s3://b: render the recorded URL http://{addr}/{{{{ .Env.{VAR} }}}}/ep?sig=<redacted>: {VAR} not set in this run (manual cleanup may be required)"
+            )]
+        );
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "render the recorded URL http://{addr}/{{{{ .Env.{VAR} }}}}/ep?sig=<redacted>: {VAR} not set in this run"
+            )
+        );
+        let statuses: Vec<String> = capture
+            .all_messages()
+            .into_iter()
+            .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
+            .map(|(_, m)| m)
+            .collect();
+        assert!(
+            statuses.iter().any(|m| m
+                == "blob rollback complete — 0 deleted, 0 already absent, 0 overwritten (left in place), 1 failed"),
+            "{statuses:?}"
         );
     }
 

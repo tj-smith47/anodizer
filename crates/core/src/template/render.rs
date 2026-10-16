@@ -155,7 +155,8 @@ pub fn render(template: &str, vars: &TemplateVars) -> Result<String> {
 /// `1.0.0`), and each block that reads one, or that does not render alone
 /// (a `{% if %}`), kept as written.
 pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::RenderedUrl> {
-    let url = render(template, vars)?;
+    let url = render_with_env_unmasked(template, vars, &ProcessEnvSource)
+        .map_err(|e| mask_url_template_error(template, vars, &ProcessEnvSource, e, true))?;
     let carries_secret = reads_a_variable_value(template);
     let written = if carries_secret {
         let mut written = String::with_capacity(template.len());
@@ -272,31 +273,49 @@ pub fn render_with_env(
     host_env: &dyn EnvSource,
 ) -> Result<String> {
     render_with_env_unmasked(template, vars, host_env)
-        .map_err(|e| mask_url_template_error(template, e))
+        .map_err(|e| mask_url_template_error(template, vars, host_env, e, false))
 }
 
-/// `err`, a failure to render `template`, with each copy of a URL template
-/// it quotes (as written, and as the engine read it after the Go-syntax
-/// translation) printed through
-/// [`display_written_url`](crate::http::display_written_url): the engine
-/// quotes the template whole, so a token written literally into its userinfo
-/// or query would otherwise print. A template that is not a URL is quoted as
-/// it is.
-fn mask_url_template_error(template: &str, err: anyhow::Error) -> anyhow::Error {
-    let head = template.trim_start();
-    let is_url = head.split_once("://").is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    });
-    if !is_url {
+/// `err`, a failure to render `template`, with every URL it quotes masked
+/// ([`url_mask::mask_template_urls`](super::url_mask::mask_template_urls)):
+/// the engine quotes the template whole, as written and as it read it after
+/// the Go-syntax translation, in its message and its source excerpt, so a
+/// token written literally into a userinfo, a query or a fragment would
+/// otherwise print. The masked template keeps every block, so it is
+/// rendered again and its error, whose excerpt points at the same block, is
+/// the one returned; when masking took away what failed, the masked forms
+/// are put in place of the quoted ones instead. `whole` reads the whole
+/// template as one URL (a render for a URL field); otherwise a URL is a
+/// `scheme://` anywhere in its text. A template holding no URL is quoted
+/// as it is.
+fn mask_url_template_error(
+    template: &str,
+    vars: &TemplateVars,
+    host_env: &dyn EnvSource,
+    err: anyhow::Error,
+    whole: bool,
+) -> anyhow::Error {
+    let masked = super::url_mask::mask_template_urls(template, whole);
+    if masked == template {
         return err;
     }
-    let read = preprocess(template);
+    if let Err(again) = render_with_env_unmasked(&masked, vars, host_env) {
+        return again;
+    }
     let mut text = format!("{err:#}");
-    for form in [template, read.as_ref()] {
-        text = text.replace(form, &crate::http::display_written_url(form));
+    for (form, shown) in [
+        (template.to_string(), masked.clone()),
+        (preprocess(template), preprocess(&masked)),
+    ] {
+        text = text.replace(&form, &shown);
+        // The excerpt quotes one line of a multi-line template.
+        if form.lines().count() == shown.lines().count() {
+            for (line, shown_line) in form.lines().zip(shown.lines()) {
+                if line != shown_line && !line.trim().is_empty() {
+                    text = text.replace(line, shown_line);
+                }
+            }
+        }
     }
     anyhow::anyhow!(text)
 }

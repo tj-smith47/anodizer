@@ -21,7 +21,7 @@ use std::time::Duration;
 use anodizer_core::context::Context;
 
 use super::publish::{
-    GemFuryTarget, api_base_from, api_token_env_var, delete_version, publish_to_gemfury,
+    GemFuryTarget, api_base_from, api_token_env_var, delete_version, publish_crate_to_gemfury,
     resolve_api_token, resolve_push_token,
 };
 
@@ -250,7 +250,10 @@ impl anodizer_core::Publisher for GemFuryPublisher {
         // a failed push leaves no half-published packages on the Fury repo
         // and its `Failed` row has nothing left to withdraw.
         let mut pushed: Vec<GemFuryTarget> = Vec::new();
-        if let Err(err) = publish_to_gemfury(ctx, &log, &mut pushed) {
+        let result = anodizer_core::crate_scope::for_each_artifact_crate(ctx, |ctx, only| {
+            publish_crate_to_gemfury(ctx, &log, &mut pushed, only)
+        });
+        if let Err(err) = result {
             if !pushed.is_empty() {
                 log.warn(&format!(
                     "gemfury push failed after {} — rolling back \

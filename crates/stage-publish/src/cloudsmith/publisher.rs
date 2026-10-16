@@ -225,7 +225,9 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         // already on Cloudsmith with matching md5) are NOT in `targets`
         // because rollback only undoes what THIS run did.
         let mut targets = Vec::new();
-        let uploaded = publish_to_cloudsmith_into(ctx, &log, &mut targets);
+        let uploaded = anodizer_core::crate_scope::for_each_artifact_crate(ctx, |ctx, only| {
+            publish_to_cloudsmith_into(ctx, &log, &mut targets, only)
+        });
         crate::publisher_helpers::keep_committed_on_failure(ctx, uploaded, |_| {
             (!targets.is_empty()).then(|| cloudsmith_evidence(&targets))
         })?;
