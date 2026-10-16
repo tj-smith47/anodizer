@@ -493,7 +493,10 @@ fn publish_to_dockerhub_into(
 /// password value never crosses
 /// [`PublishEvidence::extra`](anodizer_core::PublishEvidence::extra). A target
 /// whose snapshot was entirely `None` (rare — neither field was
-/// readable at publish time) is a no-op: there is nothing to restore.
+/// readable at publish time) sends nothing and is
+/// [`RestoreOutcome::Unrecorded`]: no run can tell what to restore. A repository
+/// that answers the PATCH with 404 no longer exists, so the description the
+/// release set is gone with it ([`RestoreOutcome::RepositoryGone`]).
 fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
     policy: &RetryPolicy,
@@ -501,7 +504,7 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
     target: &DockerhubTarget,
     env: &E,
     log: &StageLogger,
-) -> Result<()> {
+) -> Result<RestoreOutcome> {
     let mut patch_body = serde_json::Map::new();
     if let Some(ref d) = target.snapshot_description {
         patch_body.insert(
@@ -516,7 +519,7 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
         );
     }
     if patch_body.is_empty() {
-        return Ok(());
+        return Ok(RestoreOutcome::Unrecorded);
     }
 
     let password = env
@@ -557,7 +560,7 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
         .ok_or_else(|| anyhow!("dockerhub: no token in rollback login response"))?;
 
     let label = format!("dockerhub: rollback PATCH {}", target.target);
-    retry_http_blocking_best_effort_deadline(
+    let patched = retry_http_blocking_best_effort_deadline(
         RetryLog::new(&label, log),
         policy,
         deadline,
@@ -577,8 +580,25 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
                 redact_bearer_tokens(body)
             )
         },
-    )?;
-    Ok(())
+    );
+    match patched {
+        Ok(_) => Ok(RestoreOutcome::Restored),
+        Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
+            Ok(RestoreOutcome::RepositoryGone)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What restoring one Docker Hub target did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreOutcome {
+    /// The recorded descriptions were written back.
+    Restored,
+    /// The repository no longer exists, and the release's description with it.
+    RepositoryGone,
+    /// The record holds no earlier description to write back.
+    Unrecorded,
 }
 
 // Wraps [`publish_to_dockerhub`] in the [`anodizer_core::Publisher`] trait so
@@ -756,13 +776,29 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         let env = ctx.env_source();
 
         let mut restored = 0usize;
+        let mut absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("dockerhub");
         for t in &targets {
             match restore_dockerhub_target_with_env(&client, &policy, deadline, t, env, &log) {
-                Ok(()) => {
+                Ok(RestoreOutcome::Restored) => {
                     restored += 1;
                     log.status(&format!(
                         "restored dockerhub description for '{}'",
+                        t.target
+                    ));
+                }
+                Ok(RestoreOutcome::RepositoryGone) => {
+                    absent += 1;
+                    log.status(&format!(
+                        "dockerhub repository '{}' is gone, and the release's description with it",
+                        t.target
+                    ));
+                }
+                Ok(RestoreOutcome::Unrecorded) => {
+                    outcome.left_by_design(t.target.clone());
+                    log.warn(&format!(
+                        "dockerhub rollback left the description of '{}' as the release set it: \
+                         the record holds no earlier description; restore it via the Docker Hub UI",
                         t.target
                     ));
                 }
@@ -777,9 +813,11 @@ impl anodizer_core::Publisher for DockerhubPublisher {
             }
         }
         log.status(&format!(
-            "dockerhub rollback restored {}, {}",
+            "dockerhub rollback restored {}, {} gone, {} left in place by design, {}",
             count_noun(restored, "description", "descriptions"),
-            count_noun(outcome.left_count(), "failure", "failures")
+            count_noun(absent, "repository", "repositories"),
+            count_noun(outcome.by_design_count(), "description", "descriptions"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

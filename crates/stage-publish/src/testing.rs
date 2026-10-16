@@ -30,6 +30,9 @@ pub enum FakeOutcome {
 pub enum FakeRollback {
     Succeed,
     Fail(String),
+    /// Leaves the named target in place by design
+    /// ([`anodizer_core::RollbackOutcome::left_by_design`]).
+    LeftByDesign(String),
 }
 
 /// Minimal [`Publisher`] implementation that records its identity and
@@ -81,6 +84,11 @@ impl Publisher for FakePublisher {
         match &self.rollback_outcome {
             FakeRollback::Succeed => Ok(()),
             FakeRollback::Fail(msg) => anyhow::bail!("{}", msg),
+            FakeRollback::LeftByDesign(target) => {
+                let mut outcome = anodizer_core::RollbackOutcome::new(&self.name);
+                outcome.left_by_design(target.clone());
+                outcome.into_result()
+            }
         }
     }
     fn rollback_scope_needed(&self) -> Option<&'static str> {

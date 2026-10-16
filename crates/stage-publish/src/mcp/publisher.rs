@@ -7,11 +7,11 @@
 //! `{registry}/v0/publish`); rollback PATCHes the published server-version
 //! status to `"deleted"` via `PATCH {registry}/v0/servers/{name}/versions/{version}/status`.
 //!
-//! Graceful degradation: when the registry returns 501 (status mutation not
-//! supported), 403 (insufficient permissions), or 404 (server/version not
-//! found), the per-target outcome becomes `DegradedToWarn` — a warn is emitted
-//! and rollback continues without propagating an error, so sibling publishers
-//! can still roll back.
+//! A 404 (server/version not found) is already absent, so a retried rollback
+//! converges. A 501 (status mutation not supported) leaves the version in
+//! place by design: no run of this registry can undo it. A 403 (insufficient
+//! permissions) and every other error leave the version in place as a
+//! failure, which a retry with a credential that may mark it deleted undoes.
 //!
 //! CREDENTIAL HANDLING: `McpTarget` stores no auth material. The
 //! registry token is re-rendered from `ctx.config.mcp.auth.token` at
@@ -50,8 +50,10 @@ simple_publisher!(
 enum RollbackOutcome {
     /// PATCH returned 2xx; the registry has marked the version deleted.
     Restored,
-    /// Registry returned 501/403/404; a warn was emitted. Not an error.
-    DegradedToWarn,
+    /// Registry returned 404: the version is already gone.
+    AlreadyAbsent,
+    /// Registry returned 501: it cannot mark a version deleted.
+    Unsupported,
 }
 
 /// Decode the `mcp_targets` array from
@@ -69,10 +71,10 @@ fn decode_mcp_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<McpTar
 /// `ctx.config.mcp.auth.token` — so token rotation between publish and
 /// rollback shows up as a per-target warn.
 ///
-/// Returns `Ok(RollbackOutcome::DegradedToWarn)` when the registry
-/// indicates status mutation is unsupported (501), permissions are
-/// insufficient (403), or the server/version no longer exists (404). All
-/// other errors propagate as `Err`.
+/// Returns `Ok(RollbackOutcome::AlreadyAbsent)` when the server/version no
+/// longer exists (404) and `Ok(RollbackOutcome::Unsupported)` when the
+/// registry cannot mutate a status (501). Every other error, a 403 included,
+/// propagates as `Err`.
 fn rollback_one_target(
     ctx: &Context,
     target: &McpTarget,
@@ -150,24 +152,21 @@ fn rollback_one_target(
             ));
             Ok(RollbackOutcome::Restored)
         }
-        Err(err) => {
-            let status = http_status(&err);
-
-            let reason = match status {
-                501 => format!("registry at {shown} does not support status mutation (HTTP 501)"),
-                403 => format!(
-                    "insufficient permissions to mark '{}@{}' as deleted on {} (HTTP 403)",
+        Err(err) => match http_status(&err) {
+            404 => {
+                log.status(&format!(
+                    "mcp '{}@{}' already absent on {} (HTTP 404)",
                     target.server_name, target.version, shown
-                ),
-                404 => format!(
-                    "server version '{}@{}' not found on {} (HTTP 404; already deleted?)",
-                    target.server_name, target.version, shown
-                ),
-                _ => return Err(err),
-            };
-            log.warn(&format!("mcp rollback degraded to warn — {}", reason));
-            Ok(RollbackOutcome::DegradedToWarn)
-        }
+                ));
+                Ok(RollbackOutcome::AlreadyAbsent)
+            }
+            501 => Ok(RollbackOutcome::Unsupported),
+            403 => Err(err.context(format!(
+                "insufficient permissions to mark '{}@{}' as deleted on {} (HTTP 403)",
+                target.server_name, target.version, shown
+            ))),
+            _ => Err(err),
+        },
     }
 }
 
@@ -288,12 +287,23 @@ impl anodizer_core::Publisher for McpPublisher {
             return Ok(());
         }
         let mut deleted = 0usize;
-        let mut degraded = 0usize;
+        let mut absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("mcp");
         for t in &targets {
             match rollback_one_target(ctx, t, &log) {
                 Ok(RollbackOutcome::Restored) => deleted += 1,
-                Ok(RollbackOutcome::DegradedToWarn) => degraded += 1,
+                Ok(RollbackOutcome::AlreadyAbsent) => absent += 1,
+                Ok(RollbackOutcome::Unsupported) => {
+                    outcome.left_by_design(format!("{}@{}", t.server_name, t.version));
+                    log.warn(&format!(
+                        "mcp rollback left '{}@{}' in place: the registry at {} does not \
+                         support status mutation (HTTP 501); mark it deleted via the \
+                         registry admin UI",
+                        t.server_name,
+                        t.version,
+                        t.shown_registry()
+                    ));
+                }
                 Err(e) => {
                     outcome.left_in_place(format!("{}@{}", t.server_name, t.version));
                     log.warn(&format!(
@@ -308,10 +318,11 @@ impl anodizer_core::Publisher for McpPublisher {
             }
         }
         log.status(&format!(
-            "mcp rollback marked {} as deleted, {} degraded-to-warn, {}",
+            "mcp rollback marked {} as deleted, {} already absent, {} left in place by design, {}",
             count_noun(deleted, "version", "versions"),
-            degraded,
-            count_noun(outcome.left_count(), "failure", "failures")
+            count_noun(absent, "version", "versions"),
+            count_noun(outcome.by_design_count(), "version", "versions"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }
@@ -800,7 +811,7 @@ mod publisher_tests {
     }
 
     #[test]
-    fn mcp_rollback_degrades_to_warn_on_501() {
+    fn mcp_rollback_leaves_a_version_in_place_by_design_on_501() {
         // retry_http_blocking retries 5xx, so enough 501s are needed to exhaust
         // the 3-attempt budget.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
@@ -813,14 +824,17 @@ mod publisher_tests {
         let evidence = evidence_for("io.github.user/weather", "1.0.0", &registry);
 
         let p = McpPublisher::new();
-        // Must not return Err; 501 degrades to warn.
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
+        let err = p.rollback(&mut ctx, &evidence).expect_err("left by design");
+        let by_design = err
+            .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .expect("a registry that cannot mutate a status leaves it by design");
+        assert_eq!(by_design.targets, ["io.github.user/weather@1.0.0"]);
         // All 3 attempts were consumed by the retry budget.
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]
-    fn mcp_rollback_degrades_to_warn_on_403() {
+    fn mcp_rollback_fails_a_version_it_may_not_mark_deleted_on_403() {
         // 4xx fast-fails after one attempt.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
@@ -830,7 +844,18 @@ mod publisher_tests {
         let evidence = evidence_for("io.github.user/weather", "1.0.0", &registry);
 
         let p = McpPublisher::new();
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
+        let err = p
+            .rollback(&mut ctx, &evidence)
+            .expect_err("a refused PATCH leaves the version in place");
+        assert!(
+            err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+                .is_none(),
+            "a 403 is a failure a retry with another credential undoes: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("io.github.user/weather@1.0.0"),
+            "{err:#}"
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -869,13 +894,13 @@ mod publisher_tests {
         assert!(
             lines
                 .iter()
-                .any(|m| m.contains(&format!("not found on http://{addr} "))),
+                .any(|m| m.contains(&format!("already absent on http://{addr} "))),
             "{lines:?}"
         );
     }
 
     #[test]
-    fn mcp_rollback_degrades_to_warn_on_404() {
+    fn mcp_rollback_of_an_already_deleted_version_converges() {
         // 404 fast-fails after one attempt.
         let (addr, calls) = spawn_oneshot_http_responder(vec![
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",

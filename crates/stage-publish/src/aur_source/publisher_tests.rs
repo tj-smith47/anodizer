@@ -235,8 +235,13 @@ fn aur_source_rollback_warns_per_target_when_evidence_present() {
         },
     );
     let p = AurSourcePublisher::new();
-    assert!(p.rollback(&mut ctx, &evidence).is_ok());
-    assert_eq!(decode_aur_source_targets(&evidence.extra).len(), 2);
+    let err = p
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a force-push is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .expect("the row is left in place by design");
+    assert_eq!(by_design.targets, ["demo at 1.2.3", "widget at 1.2.3"]);
 }
 
 #[test]

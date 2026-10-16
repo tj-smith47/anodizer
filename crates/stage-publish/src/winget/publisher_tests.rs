@@ -1291,40 +1291,167 @@ fn winget_rollback_warns_when_no_targets_recorded() {
     );
 }
 
-#[test]
-fn winget_rollback_warns_per_target_when_evidence_present() {
-    let mut ctx = TestContextBuilder::new().build();
+fn winget_rollback_evidence() -> PublishEvidence {
     let mut evidence = PublishEvidence::new("winget");
     evidence.extra =
         anodizer_core::PublishEvidenceExtra::Winget(anodizer_core::publish_evidence::WingetExtra {
-            winget_targets: vec![
-                WingetTarget {
-                    pr_url: None,
-                    target: "AcmeCo.demo".into(),
-                    crate_name: "demo".into(),
-                    package_id: "AcmeCo.demo".into(),
-                    version: "1.2.3".into(),
-                    upstream_owner: "microsoft".into(),
-                    upstream_repo: "winget-pkgs".into(),
-                    fork_owner: "acme".into(),
-                    branch: "AcmeCo.demo-1.2.3".into(),
-                },
-                WingetTarget {
-                    pr_url: None,
-                    target: "AcmeCo.widget".into(),
-                    crate_name: "widget".into(),
-                    package_id: "AcmeCo.widget".into(),
-                    version: "1.2.3".into(),
-                    upstream_owner: "microsoft".into(),
-                    upstream_repo: "winget-pkgs".into(),
-                    fork_owner: "acme".into(),
-                    branch: "AcmeCo.widget-1.2.3".into(),
-                },
-            ],
+            winget_targets: vec![WingetTarget {
+                pr_url: None,
+                target: "AcmeCo.demo".into(),
+                crate_name: "demo".into(),
+                package_id: "AcmeCo.demo".into(),
+                version: "1.2.3".into(),
+                upstream_owner: "microsoft".into(),
+                upstream_repo: "winget-pkgs".into(),
+                fork_owner: "acme".into(),
+                branch: "AcmeCo.demo-1.2.3".into(),
+            }],
         });
-    let p = WingetPublisher::new();
-    assert!(p.rollback(&mut ctx, &evidence).is_ok());
-    assert_eq!(decode_winget_targets(&evidence.extra).len(), 2);
+    evidence
+}
+
+const WINGET_OPEN_PRS: &str =
+    "/repos/microsoft/winget-pkgs/pulls?state=open&head=acme:AcmeCo.demo-1.2.3&per_page=100";
+const WINGET_CLOSED_PRS: &str =
+    "/repos/microsoft/winget-pkgs/pulls?state=closed&head=acme:AcmeCo.demo-1.2.3&per_page=100";
+
+/// Run the winget rollback against `routes` with `WINGET_PKGS_TOKEN` set.
+fn run_winget_rollback(
+    routes: Vec<anodizer_core::test_helpers::scripted_responder::ScriptedRoute>,
+) -> (
+    anyhow::Result<()>,
+    anodizer_core::log::LogCapture,
+    Vec<anodizer_core::test_helpers::scripted_responder::RequestLog>,
+) {
+    let (addr, log) =
+        anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(routes);
+    let capture = anodizer_core::log::LogCapture::new();
+    let mut ctx = TestContextBuilder::new()
+        .sealed_env()
+        .env("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
+        .env("WINGET_PKGS_TOKEN", "winget-tok")
+        .build();
+    ctx.with_log_capture(capture.clone());
+    let result = WingetPublisher::new().rollback(&mut ctx, &winget_rollback_evidence());
+    let reqs = log.lock().unwrap().clone();
+    (result, capture, reqs)
+}
+
+/// An open winget PR is closed with the submission's token.
+#[test]
+fn winget_rollback_closes_the_open_pr() {
+    use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
+    let (result, capture, reqs) = run_winget_rollback(vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: WINGET_OPEN_PRS,
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n[{\"number\":5}]",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "PATCH",
+            path_pattern: "/repos/microsoft/winget-pkgs/pulls/5",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+    ]);
+    result.expect("the PR is closed");
+    let close = reqs.iter().find(|r| r.method == "PATCH").expect("close");
+    assert!(
+        close.body.contains("\"state\":\"closed\""),
+        "{}",
+        close.body
+    );
+    assert_eq!(close.header("authorization"), Some("Bearer winget-tok"));
+    assert!(
+        capture.all_messages().iter().any(|(_, m)| m
+            == "winget rollback closed 1 pull request, 0 pull requests already closed, \
+                0 pull requests left in place by design, 0 failures"),
+        "{:?}",
+        capture.all_messages()
+    );
+}
+
+/// No open PR and none merged: the PR was already closed, so a retried
+/// rollback converges without a PATCH.
+#[test]
+fn winget_rollback_of_a_closed_pr_converges() {
+    use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
+    let (result, capture, reqs) = run_winget_rollback(vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: WINGET_OPEN_PRS,
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: WINGET_CLOSED_PRS,
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+            times: None,
+        },
+    ]);
+    result.expect("an already closed PR converges");
+    assert!(!reqs.iter().any(|r| r.method == "PATCH"), "{reqs:?}");
+    assert_eq!(capture.warn_count(), 0, "{:?}", capture.warn_messages());
+}
+
+/// A merged winget PR put the manifest in the index, which a close cannot
+/// undo: the row is left in place by design.
+#[test]
+fn winget_rollback_of_a_merged_pr_is_left_by_design() {
+    use anodizer_core::test_helpers::scripted_responder::ScriptedRoute;
+    let (result, capture, reqs) = run_winget_rollback(vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: WINGET_OPEN_PRS,
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: WINGET_CLOSED_PRS,
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n[{\"number\":5,\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
+            times: None,
+        },
+    ]);
+    let err = result.expect_err("a merged PR is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .expect("the row is left in place by design");
+    assert_eq!(by_design.targets, ["AcmeCo.demo 1.2.3"]);
+    assert!(!reqs.iter().any(|r| r.method == "PATCH"), "{reqs:?}");
+    assert!(
+        capture
+            .warn_messages()
+            .iter()
+            .any(|m| m.contains("winget PR #5 for 'AcmeCo.demo 1.2.3' was merged")),
+        "{:?}",
+        capture.warn_messages()
+    );
+}
+
+/// With no token resolvable the PR cannot be closed: the row fails and no
+/// request is made.
+#[test]
+fn winget_rollback_without_a_token_leaves_the_pr_in_place() {
+    let dead = anodizer_core::test_helpers::refusing_addr::refusing_addr();
+    let mut ctx = TestContextBuilder::new()
+        .sealed_env()
+        .env("ANODIZER_GITHUB_API_BASE", format!("http://{dead}"))
+        .build();
+    let err = WingetPublisher::new()
+        .rollback(&mut ctx, &winget_rollback_evidence())
+        .expect_err("a PR left open for want of a token fails the row");
+    assert!(
+        err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .is_none()
+    );
+    assert!(
+        format!("{err:#}")
+            .starts_with("winget rollback left 1 target in place: AcmeCo.demo 1.2.3; "),
+        "{err:#}"
+    );
 }
 
 #[test]

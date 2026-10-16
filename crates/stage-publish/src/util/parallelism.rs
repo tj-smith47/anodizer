@@ -26,36 +26,80 @@ use super::git_revert::{RevertOutcome, RevertTarget, run_git_revert_and_push};
 // call sites in sibling publisher modules keep compiling without a path change.
 pub(crate) use anodizer_core::parallel::lock_recover;
 
-/// Join a scoped worker thread, logging a warn line on panic instead
-/// of silently dropping the join error.
+/// Join a scoped worker thread, warning on a panic instead of silently
+/// dropping the join error, and report whether it panicked.
 ///
 /// `label` names the publisher / phase so operators can correlate the
-/// log with the surrounding "closed N, failed M" summary. The panic
-/// payload's most common shapes (`&'static str` / `String`) are
-/// downcast to a readable message; other payload types fall
-/// back to `{:?}`, so no payload is lost.
+/// log with the surrounding summary. The panic payload's most common
+/// shapes (`&'static str` / `String`) are downcast to a readable message;
+/// other payload types fall back to `{:?}`, so no payload is lost.
+///
+/// A rollback caller records each target the panicked worker had not
+/// settled as left in place: the worker never reported what became of it,
+/// so the target may still be published.
 ///
 /// Accepts [`ScopedJoinHandle`]
 /// because every caller drives workers through [`std::thread::scope`]
 /// — that's what makes it safe to borrow `&Mutex` / `&StageLogger`
 /// across thread boundaries without a `'static` bound.
-pub(crate) fn join_or_warn<'scope, T>(
+#[must_use = "a panicked rollback worker leaves its unsettled targets in place"]
+pub(crate) fn join_or_panicked<'scope, T>(
     h: ScopedJoinHandle<'scope, T>,
     log: &StageLogger,
     label: &str,
-) {
-    if let Err(panic_payload) = h.join() {
-        // Try the two common payload types first so the warn line
-        // shows a readable string.
-        let msg = if let Some(s) = panic_payload.downcast_ref::<&'static str>() {
-            (*s).to_string()
-        } else if let Some(s) = panic_payload.downcast_ref::<String>() {
-            s.clone()
-        } else {
-            format!("{:?}", panic_payload)
-        };
-        log.warn(&format!("{label} worker thread panicked: {msg}"));
+) -> bool {
+    match h.join() {
+        Ok(_) => false,
+        Err(panic_payload) => {
+            let msg = if let Some(s) = panic_payload.downcast_ref::<&'static str>() {
+                (*s).to_string()
+            } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                format!("{:?}", panic_payload)
+            };
+            log.warn(&format!("{label} worker thread panicked: {msg}"));
+            true
+        }
     }
+}
+
+/// Run `work` on every job, at most [`ROLLBACK_PARALLELISM`] at a time, each
+/// on its own thread inheriting the caller's retry scope, and return the
+/// index of every job whose worker panicked (each warned about through
+/// [`join_or_panicked`]).
+///
+/// A rollback records the target of each returned job as left in place, so
+/// a crashed worker never drops a target from its outcome.
+pub(crate) fn fan_out_rollback_jobs<J: Sync>(
+    jobs: &[J],
+    log: &StageLogger,
+    label: &str,
+    work: impl Fn(&J) + Sync,
+) -> Vec<usize> {
+    let retry_scope = anodizer_core::retry::current_scope();
+    let work = &work;
+    let mut panicked = Vec::new();
+    for (chunk_index, chunk) in jobs.chunks(ROLLBACK_PARALLELISM).enumerate() {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|job| {
+                    let retry_scope = retry_scope.clone();
+                    s.spawn(move || {
+                        let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
+                        work(job);
+                    })
+                })
+                .collect();
+            for (i, h) in handles.into_iter().enumerate() {
+                if join_or_panicked(h, log, label) {
+                    panicked.push(chunk_index * ROLLBACK_PARALLELISM + i);
+                }
+            }
+        });
+    }
+    panicked
 }
 
 /// Maximum concurrent rollback workers per publisher.
@@ -69,13 +113,36 @@ pub(crate) fn join_or_warn<'scope, T>(
 pub(crate) const ROLLBACK_PARALLELISM: usize = 4;
 
 /// What a fan-out did, per target.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct RevertCounts {
     pub reverted: usize,
-    /// Targets whose commit could not be reverted safely (see
-    /// [`super::git_revert::RevertOutcome::Skipped`]); each is warned about.
-    pub skipped: usize,
-    pub failed: usize,
+    /// Targets already undone: the recorded commit is no longer on the
+    /// branch, or a revert of it already is (see
+    /// [`super::git_revert::RevertOutcome::AlreadyUndone`]).
+    pub already_undone: usize,
+    /// Each target left in place, as `<target> (<repo>)`: the revert failed,
+    /// its credential did not resolve, or its worker panicked.
+    pub failed: Vec<String>,
+    /// Each target whose record names no pushed commit, as
+    /// `<target> (<repo>)`: no rollback can tell which commit to revert.
+    pub unrecorded: Vec<String>,
+}
+
+impl RevertCounts {
+    /// Name every target the fan-out could not undo in `outcome`.
+    pub(crate) fn record_into(&self, outcome: &mut anodizer_core::RollbackOutcome) {
+        for t in &self.failed {
+            outcome.left_in_place(t.clone());
+        }
+        for t in &self.unrecorded {
+            outcome.left_by_design(t.clone());
+        }
+    }
+}
+
+/// How a revert target is named in a rollback's outcome.
+pub(crate) fn revert_label(target: &str, repo_url: &str) -> String {
+    format!("{target} ({repo_url})")
 }
 
 /// Fan out [`run_git_revert_and_push`] across `targets` under the
@@ -102,75 +169,77 @@ pub(crate) fn run_revert_targets_parallel(
     deadline: Option<Instant>,
     log: &StageLogger,
 ) -> RevertCounts {
-    let mut groups: Vec<Vec<&RevertTarget>> = Vec::new();
-    for target in targets {
-        match groups
-            .iter_mut()
-            .find(|g| g[0].repo_url == target.repo_url && g[0].branch == target.branch)
-        {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, target) in targets.iter().enumerate() {
+        match groups.iter_mut().find(|g| {
+            targets[g[0]].repo_url == target.repo_url && targets[g[0]].branch == target.branch
+        }) {
             // Newest first: the record lists pushes in the order made.
-            Some(group) => group.insert(0, target),
-            None => groups.push(vec![target]),
+            Some(group) => group.insert(0, i),
+            None => groups.push(vec![i]),
         }
     }
-    let counts = Mutex::new(RevertCounts::default());
-    let retry_scope = anodizer_core::retry::current_scope();
-    for chunk in groups.chunks(ROLLBACK_PARALLELISM) {
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(chunk.len());
-            for group in chunk {
-                let log = log.clone();
-                let counts = &counts;
-                let retry_scope = retry_scope.clone();
-                handles.push(s.spawn(move || {
-                    let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
-                    for target in group {
-                        log.status(&format!(
-                            "reverting and pushing {} for {} ({})",
-                            target.target, publisher, target.repo_url
-                        ));
-                        match run_git_revert_and_push(target, retry, deadline, &log) {
-                            Ok(RevertOutcome::Reverted) => {
-                                lock_recover(counts, &log, publisher).reverted += 1;
-                            }
-                            Ok(RevertOutcome::Skipped(why)) => {
-                                lock_recover(counts, &log, publisher).skipped += 1;
-                                log.warn(&format!(
-                                    "{publisher} rollback skipped {} ({}): {why}",
-                                    target.target, target.repo_url
-                                ));
-                            }
-                            Err(err) => {
-                                lock_recover(counts, &log, publisher).failed += 1;
-                                log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
-                                    publisher,
-                                    &target.target,
-                                    &target.repo_url,
-                                    &err,
-                                    env_var_hint,
-                                ));
-                            }
-                        }
-                    }
-                }));
-            }
-            for h in handles {
-                join_or_warn(h, log, publisher);
-            }
-        });
-    }
-    // `into_inner` consumes the Mutex — poison here would mean a worker
-    // panicked while holding the guard. Counters are still readable, so
-    // recover them and keep the operator-facing summary.
-    match counts.into_inner() {
-        Ok(c) => c,
-        Err(poisoned) => {
-            log.warn(&format!(
-                "{publisher} mutex poisoned by worker panic; reporting counters as-of poison"
+    // The flags mark each target a worker reported on, so a panicked
+    // worker's remaining targets are recorded as left in place.
+    let state = Mutex::new((RevertCounts::default(), vec![false; targets.len()]));
+    let panicked = fan_out_rollback_jobs(&groups, log, publisher, |group| {
+        for &i in group {
+            let target = &targets[i];
+            let label = revert_label(&target.target, &target.repo_url);
+            log.status(&format!(
+                "reverting and pushing {} for {} ({})",
+                target.target, publisher, target.repo_url
             ));
-            poisoned.into_inner()
+            let result = run_git_revert_and_push(target, retry, deadline, log);
+            let mut st = lock_recover(&state, log, publisher);
+            match result {
+                Ok(RevertOutcome::Reverted) => st.0.reverted += 1,
+                Ok(RevertOutcome::AlreadyUndone(why)) => {
+                    st.0.already_undone += 1;
+                    log.status(&format!(
+                        "{publisher} rollback found {} ({}) already undone: {why}",
+                        target.target, target.repo_url
+                    ));
+                }
+                Ok(RevertOutcome::Unrecorded(why)) => {
+                    st.0.unrecorded.push(label);
+                    log.warn(&format!(
+                        "{publisher} rollback left {} ({}) in place: {why}",
+                        target.target, target.repo_url
+                    ));
+                }
+                Err(err) => {
+                    st.0.failed.push(label);
+                    log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
+                        publisher,
+                        &target.target,
+                        &target.repo_url,
+                        &err,
+                        env_var_hint,
+                    ));
+                }
+            }
+            st.1[i] = true;
+        }
+    });
+    {
+        let mut st = lock_recover(&state, log, publisher);
+        for g in panicked {
+            for &i in &groups[g] {
+                if !st.1[i] {
+                    st.1[i] = true;
+                    let t = &targets[i];
+                    st.0.failed.push(revert_label(&t.target, &t.repo_url));
+                }
+            }
         }
     }
+    // A worker that panicked holding the guard poisons it; its group's
+    // targets were already counted as failed above, so the counts stand.
+    state
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .0
 }
 
 /// Read-only view of a token-authenticated git-revert rollback target.
@@ -233,17 +302,14 @@ impl_token_revert_target!(anodizer_core::publish_evidence::NixTargetSnapshot);
 ///
 /// `noun` is the singular unit (`tap`, `bucket`, `overlay`, `repo`); its
 /// plural is formed with a plain `s`, which every revert unit takes.
-pub(crate) fn revert_summary_line(
-    publisher: &str,
-    noun: &str,
-    reverted: usize,
-    skipped: usize,
-    failed: usize,
-) -> String {
+pub(crate) fn revert_summary_line(publisher: &str, noun: &str, counts: &RevertCounts) -> String {
+    let plural = format!("{noun}s");
     format!(
-        "{publisher} rollback reverted {}, {skipped} skipped, {}",
-        count_noun(reverted, noun, &format!("{noun}s")),
-        count_noun(failed, "failure", "failures")
+        "{publisher} rollback reverted {}, {} already undone, {} with no recorded commit, {}",
+        count_noun(counts.reverted, noun, &plural),
+        count_noun(counts.already_undone, noun, &plural),
+        count_noun(counts.unrecorded.len(), noun, &plural),
+        count_noun(counts.failed.len(), "failure", "failures")
     )
 }
 
@@ -286,7 +352,7 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
     // Resolve auth tokens at rollback time — never persisted in evidence.
     // `token_env_var` is only the NAME of the env var; the value lives in
     // the injected env source.
-    let mut unresolved = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
     let prepared: Vec<RevertTarget> = deduped_targets
         .iter()
         .filter_map(|t| {
@@ -297,7 +363,7 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
                         "{publisher} rollback of '{}' failed — {e:#}",
                         t.target()
                     ));
-                    unresolved += 1;
+                    unresolved.push(revert_label(t.target(), t.repo_url()));
                     return None;
                 }
             };
@@ -321,11 +387,7 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
     // Resolved on the dispatching thread: the wall-clock budget is anchored in
     // a thread-local the fan-out's worker threads cannot see, so reading it
     // inside a worker would silently restart the budget per target.
-    let RevertCounts {
-        reverted,
-        skipped,
-        mut failed,
-    } = run_revert_targets_parallel(
+    let mut counts = run_revert_targets_parallel(
         &prepared,
         publisher,
         Some(env_hint),
@@ -333,30 +395,11 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
         ctx.retry_deadline(),
         &log,
     );
-    failed += unresolved;
-    log.status(&revert_summary_line(
-        publisher,
-        reverted_noun,
-        reverted,
-        skipped,
-        failed,
-    ));
-    // A per-target git-revert failure must be returned as `Err` here so
-    // `execute_rollback_step` maps this publisher's row to
-    // `RollbackFailed`/`RollbackDisposition::Failed`
-    // — otherwise the outer `rollback complete — N rolled back, M failed`
-    // summary miscounts an unreverted index repo as a success.
-    if failed > 0 {
-        anyhow::bail!(
-            "{publisher} rollback: {failed} of {} failed to revert (see per-target warnings above)",
-            count_noun(
-                deduped_targets.len(),
-                reverted_noun,
-                &format!("{reverted_noun}s")
-            )
-        );
-    }
-    Ok(())
+    counts.failed.extend(unresolved);
+    log.status(&revert_summary_line(publisher, reverted_noun, &counts));
+    let mut outcome = anodizer_core::RollbackOutcome::new(publisher);
+    counts.record_into(&mut outcome);
+    outcome.into_result()
 }
 
 /// The token a rollback pushes to `repo_url` with: the push token of the
@@ -545,8 +588,9 @@ mod tests {
             counts,
             RevertCounts {
                 reverted: 2,
-                skipped: 1,
-                failed: 0
+                already_undone: 0,
+                failed: Vec::new(),
+                unrecorded: vec![format!("old ({url})")],
             }
         );
         let warns: Vec<String> = cap
@@ -556,7 +600,7 @@ mod tests {
             .collect();
         assert_eq!(warns.len(), 1, "{warns:?}");
         assert!(
-            warns[0].starts_with("homebrew rollback skipped old (")
+            warns[0].starts_with("homebrew rollback left old (")
                 && warns[0].contains("names no pushed commit"),
             "{}",
             warns[0]
@@ -621,8 +665,8 @@ mod tests {
             counts.reverted, 3,
             "all three targets should report success"
         );
-        assert_eq!(
-            counts.failed, 0,
+        assert!(
+            counts.failed.is_empty(),
             "no failures expected on clean bare remotes"
         );
 
@@ -686,7 +730,8 @@ mod tests {
         );
         assert_eq!(counts.reverted, 1, "the good target must still complete");
         assert_eq!(
-            counts.failed, 1,
+            counts.failed,
+            ["bad (/this/path/must/not/exist/anywhere/zzz.git)"],
             "the bad target must register as a failure"
         );
 
@@ -733,36 +778,36 @@ mod tests {
             counts.reverted, n,
             "every chunk's targets must be processed"
         );
-        assert_eq!(counts.failed, 0);
+        assert!(counts.failed.is_empty());
     }
 
-    /// `join_or_warn` on a worker that returned normally must NOT emit
+    /// `join_or_panicked` on a worker that returned normally must NOT emit
     /// a warn — the join-error path is reserved for thread panics.
     #[test]
-    fn join_or_warn_silent_on_clean_return() {
+    fn join_or_panicked_silent_on_clean_return() {
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
         let counter = AtomicUsize::new(0);
         std::thread::scope(|s| {
             let h = s.spawn(|| {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
-            join_or_warn(h, &log, "publisher-X");
+            assert!(!join_or_panicked(h, &log, "publisher-X"));
         });
         assert_eq!(counter.load(Ordering::SeqCst), 1, "worker must have run");
         assert_eq!(cap.warn_count(), 0, "clean join must not warn");
     }
 
-    /// `join_or_warn` on a panicking worker must emit one warn line
+    /// `join_or_panicked` on a panicking worker must emit one warn line
     /// naming the publisher label AND printing the panic payload as a
     /// readable string (the `Any { .. }` placeholder is a failure).
     #[test]
-    fn join_or_warn_logs_string_panic_payload() {
+    fn join_or_panicked_logs_string_panic_payload() {
         let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
         std::thread::scope(|s| {
             let h = s.spawn(|| {
                 panic!("boom-from-worker");
             });
-            join_or_warn(h, &log, "publisher-Y");
+            assert!(join_or_panicked(h, &log, "publisher-Y"));
         });
         let warns: Vec<String> = cap
             .all_messages()
@@ -779,6 +824,26 @@ mod tests {
             msg.contains("boom-from-worker"),
             "warn must print the panic payload, got: {msg}"
         );
+    }
+
+    /// A worker that panics is reported by its job's index across chunks,
+    /// so the artifactory, krew and git-revert rollbacks record its target as
+    /// left in place, and every other job still runs.
+    #[test]
+    fn a_panicked_rollback_worker_is_reported_by_its_job_index() {
+        let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
+        let jobs: Vec<usize> = (0..ROLLBACK_PARALLELISM + 3).collect();
+        let crash = [1, ROLLBACK_PARALLELISM + 1];
+        let done = Mutex::new(Vec::new());
+        let panicked = fan_out_rollback_jobs(&jobs, &log, "demo", |&j| {
+            if crash.contains(&j) {
+                panic!("job {j} crashed");
+            }
+            done.lock().unwrap().push(j);
+        });
+        assert_eq!(panicked, crash);
+        assert_eq!(done.into_inner().unwrap().len(), jobs.len() - crash.len());
+        assert_eq!(cap.warn_count(), 2);
     }
 
     /// `run_token_revert_rollback` delegates to the shared fan-out: every
@@ -866,7 +931,7 @@ mod tests {
         assert!(
             status
                 .iter()
-                .any(|m| m == "scoop rollback reverted 2 buckets, 0 skipped, 0 failures"),
+                .any(|m| m == "scoop rollback reverted 2 buckets, 0 buckets already undone, 0 buckets with no recorded commit, 0 failures"),
             "expected the canonical summary line, got: {status:?}"
         );
     }
@@ -944,8 +1009,10 @@ mod tests {
         )
         .expect_err("a per-target git-revert failure must be returned as Err so the caller's rollback summary counts it as failed");
         assert!(
-            format!("{err:#}").contains("1 of 1"),
-            "error should report the failure count: {err:#}"
+            format!("{err:#}").starts_with(
+                "scoop rollback left 1 target in place: bad (/this/path/must/not/exist/anywhere/zzz.git); "
+            ),
+            "error should name the target left in place: {err:#}"
         );
 
         let warns: Vec<String> = cap

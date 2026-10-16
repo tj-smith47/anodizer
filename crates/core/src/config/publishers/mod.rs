@@ -323,17 +323,22 @@ pub struct PublishConfig {
     /// for a failed publisher, does not cover). A publisher whose
     /// rollback was attempted but could not complete fires this too, with
     /// `{{ .RollbackFailed }}` set to `true` so the hook can escalate the
-    /// orphaned-artifact case. Each entry is a standard hook (`cmd` / `dir` /
+    /// orphaned-artifact case, and so does one whose work no rollback can
+    /// remove (a version a registry never deletes, a merged pull request),
+    /// with `{{ .RollbackStatus }}` set to `left-in-place-by-design`. Each entry is a standard hook (`cmd` / `dir` /
     /// `env` / `output`); the template variables add `{{ .Publisher }}`,
     /// `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}`
     /// (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RollbackFailed }}`
-    /// (`true` when the revert itself failed), `{{ .Error }}` (the rollback
-    /// failure message, empty on a clean revert), and `{{ .Reason }}` (the
+    /// (`true` when the revert itself failed or could not be attempted),
+    /// `{{ .RollbackStatus }}` (`rolled-back`, `rollback-failed` or
+    /// `left-in-place-by-design`), `{{ .Error }}` (the rollback failure
+    /// message or the targets left in place by design, empty on a clean
+    /// revert), and `{{ .Reason }}` (the
     /// trigger cause, distinct from `{{ .Error }}` — empty here, because the
     /// unwind replays state a prior process persisted). The same values are
     /// exported to the hook process as `ANODIZER_PUBLISHER`, `ANODIZER_VERSION`,
     /// `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`,
-    /// `ANODIZER_ROLLBACK_FAILED`, `ANODIZER_ERROR`, and
+    /// `ANODIZER_ROLLBACK_FAILED`, `ANODIZER_ROLLBACK_STATUS`, `ANODIZER_ERROR`, and
     /// `ANODIZER_ROLLBACK_REASON`. A hook's own failure is
     /// logged as a warning and never changes the release outcome or aborts the
     /// remaining rollbacks. It is independent of `on_error`: a publisher that

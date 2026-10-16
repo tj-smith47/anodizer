@@ -185,11 +185,8 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
 
         // Build (url, auth) pairs honouring structured evidence first,
         // falling back to URL-only deletion against the bearer ladder for
-        // legacy / pruned-config rollbacks.
-        let by_url: std::collections::HashMap<String, String> = structured
-            .iter()
-            .map(|t| (t.url.clone(), t.entry.clone()))
-            .collect();
+        // legacy / pruned-config rollbacks. An upload that sent no
+        // credential is deleted without one.
         let mut outcome = anodizer_core::RollbackOutcome::new("artifactory");
         let jobs: Vec<RollbackJob> = evidence
             .artifact_paths
@@ -207,9 +204,16 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                         return None;
                     }
                 };
-                let basic_auth = by_url
-                    .get(&url)
-                    .and_then(|entry| resolve_rollback_credentials(ctx, entry))
+                let recorded = structured.iter().find(|t| t.url == url);
+                if recorded.is_some_and(|t| t.auth_used == Some(false)) {
+                    return Some(RollbackJob {
+                        url: rendered,
+                        basic_auth: None,
+                        bearer: None,
+                    });
+                }
+                let basic_auth = recorded
+                    .and_then(|t| resolve_rollback_credentials(ctx, &t.entry))
                     .filter(|(u, p)| !u.is_empty() && !p.is_empty());
                 let bearer = if basic_auth.is_none() {
                     token_env.clone()
@@ -231,8 +235,8 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
         log.status(&format!(
             "artifactory rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),
-            already_absent,
-            count_noun(outcome.left_count(), "failure", "failures")
+            count_noun(already_absent, "artifact", "artifacts"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

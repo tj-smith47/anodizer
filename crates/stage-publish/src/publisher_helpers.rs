@@ -1889,25 +1889,50 @@ mod tests {
     }
 
     /// The rollback paths of one source that lose a target they left in
-    /// place. A rollback path is a `fn rollback(` body with every function of
-    /// the same source it calls (one level). It is reported when it counts
-    /// failures without turning the count into an error (`RollbackOutcome`,
-    /// or `if failed > 0 { bail!(…) }`), or when it handles an `Err` by
-    /// returning `Ok(())` or by moving to the next target without recording
-    /// it (`left_in_place`, a `left` list, a failure count or a failure list).
+    /// place. A rollback path is a `fn rollback(` body, or any body that
+    /// builds a `RollbackOutcome`, with every function of the same source it
+    /// calls (one level). It is reported when:
+    ///
+    /// - it counts failures without turning the count into an error
+    ///   (`RollbackOutcome`, or `if failed > 0 { bail!(…) }`);
+    /// - a body that builds a `RollbackOutcome` does not return its
+    ///   `.into_result()`, or drops it (`drop(outcome); Ok(())` hands back
+    ///   success);
+    /// - an `Err(…)` arm returns `Ok(())`;
+    /// - an `Err(…)` arm, a `Failed(…)` arm or an `if !….is_success()`
+    ///   branch warns, or moves to the next target, without recording the
+    ///   target (`left_in_place`, `left_by_design`, a `left`, failure,
+    ///   unresolved or unrecorded list or count, a `Failed(…)` value) or
+    ///   returning an error or the targets left.
+    /// - a `fn rollback(` warns inside a loop over its targets and builds no
+    ///   `RollbackOutcome`, so a target it cannot undo reads as rolled back.
     fn rollback_paths_that_lose_a_target(shown: &str, bodies: &[String]) -> Vec<String> {
         use anodizer_core::test_helpers::test_sources::cached_regex;
         let counter =
             cached_regex(r"\b\w*fail\w*\s*\+=|let\s+mut\s+\w*fail\w*\s*(?::\s*usize\s*)?=\s*0\b");
         let count_to_error = cached_regex(r"if\s+\w*fail\w*\s*>\s*0\s*\{\s*(?:anyhow::)?bail!");
         let err_arm = cached_regex(r"Err\([^)]*\)\s*=>\s*\{");
-        let records = cached_regex(r"\bleft\w*(?:\.push)?\(|\w*fail\w*\s*\+=|\w*fail\w*\.push\(");
+        let failure_branch = cached_regex(
+            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.is_success\(\)\s*\{",
+        );
+        let bare_warn_arm =
+            cached_regex(r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*log\.warn\(");
+        let records = cached_regex(
+            r"\bleft\w*(?:\s*\.push)?\(|\w*fail\w*\s*\+=|\w*(?:fail|unresolved|unrecorded)\w*\s*\.push\(|\.\d+\s*\.push\(|\.\d+\s*\+=|return\s+Err\(|return\s+[a-z_]\w*|bail!|\bErr\(|\bFailed\(",
+        );
+        let outcome_dropped = cached_regex(r"drop\(\s*\w*outcome\b|let\s+_\s*=\s*\w*outcome\b");
+        let for_loop = cached_regex(r"\bfor\s+[^{;]*\{");
+        let builds_outcome = |b: &str| b.contains("RollbackOutcome::new(");
         let mut findings = Vec::new();
         for body in bodies {
             let Some((header, _)) = body.split_once('{') else {
                 continue;
             };
-            if !header.trim_start().starts_with("fn rollback(") || header.contains(';') {
+            if header.contains(';') {
+                continue;
+            }
+            let is_rollback = header.trim_start().starts_with("fn rollback(");
+            if !is_rollback && !builds_outcome(body) {
                 continue;
             }
             let mut path = vec![body.as_str()];
@@ -1916,6 +1941,7 @@ mod tests {
                     continue;
                 };
                 if name != "rollback"
+                    && !std::ptr::eq(other.as_str(), body.as_str())
                     && cached_regex(format!(r"(?:^|[^\w.]|self\.){name}\s*\(")).is_match(body)
                 {
                     path.push(other.as_str());
@@ -1930,20 +1956,59 @@ mod tests {
                     "{shown}: counts rollback failures without returning them as an error"
                 ));
             }
+            if builds_outcome(body)
+                && (!body.contains(".into_result()") || outcome_dropped.is_match(body))
+            {
+                findings.push(format!(
+                    "{shown}: `{}` builds a RollbackOutcome and does not return its `.into_result()`",
+                    declared_fn_name(body).unwrap_or("?")
+                ));
+            }
             for block in blocks_after(&joined, err_arm) {
                 if block.contains("return Ok(())") {
                     findings.push(format!(
                         "{shown}: an `Err` arm returns `Ok(())`: {}",
                         block.lines().next().unwrap_or_default().trim()
                     ));
-                } else if block.contains("continue;") && !records.is_match(block) {
+                }
+            }
+            for block in blocks_after(&joined, failure_branch) {
+                if block.contains("return Ok(())") {
+                    continue;
+                }
+                if (block.contains("continue;") || block.contains("log.warn("))
+                    && !records.is_match(block)
+                {
                     findings.push(format!(
-                        "{shown}: an `Err` arm moves on without recording the target: {}",
-                        block.lines().nth(1).unwrap_or_default().trim()
+                        "{shown}: a failure branch moves on without recording the target: {}",
+                        block
+                            .lines()
+                            .find(|l| l.contains("warn") || l.contains("continue"))
+                            .unwrap_or_default()
+                            .trim()
                     ));
                 }
             }
+            if is_rollback
+                && !joined.contains("RollbackOutcome")
+                && blocks_after(&joined, for_loop)
+                    .iter()
+                    .any(|b| b.contains("log.warn("))
+            {
+                findings.push(format!(
+                    "{shown}: warns per target without recording it in a RollbackOutcome \
+                     (`left_by_design` for a target no rollback can undo)"
+                ));
+            }
+            for m in bare_warn_arm.find_iter(&joined) {
+                findings.push(format!(
+                    "{shown}: a failure arm only warns: {}",
+                    m.as_str().trim()
+                ));
+            }
         }
+        findings.sort();
+        findings.dedup();
         findings
     }
 
@@ -1987,6 +2052,20 @@ mod tests {
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        delete_all(ctx)\n    }\n    fn delete_all(ctx: &Context) -> Result<()> {\n        let mut failures = 0;\n        failures += 1;\n        Ok(())\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let token = match token(ctx) {\n            Err(e) => {\n                log.warn(\"no token\");\n                return Ok(());\n            }\n            Ok(t) => t,\n        };\n        Ok(())\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            let r = match query(t) {\n                Err(e) => {\n                    log.warn(\"query failed\");\n                    continue;\n                }\n                Ok(r) => r,\n            };\n        }\n        outcome.into_result()\n    }\n",
+            // A `Failed(…)` arm that warns and records nothing.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match delete(t) {\n                DeleteOutcome::Deleted => {}\n                DeleteOutcome::Failed(why) => {\n                    log.warn(&format!(\"DELETE {} failed: {why}\", t.url));\n                }\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // An outcome dropped and success returned.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            if unpublish(t).is_err() {\n                outcome.left_in_place(t.name.clone());\n            }\n        }\n        drop(outcome);\n        Ok(())\n    }\n",
+            // An `Err(…)` arm that warns without `continue` and records nothing.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match mark_deleted(t) {\n                Ok(()) => {}\n                Err(e) => {\n                    log.warn(&format!(\"failed to mark {}: {e:#}\", t.name));\n                }\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // A refused status that only warns.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            let resp = send(t)?;\n            if !resp.status().is_success() {\n                log.warn(&format!(\"DELETE {} refused\", t.url));\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // A single-expression arm that only warns.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match close(t) {\n                Ok(()) => {}\n                Err(e) => log.warn(&format!(\"close {} failed: {e:#}\", t.name)),\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // A warn-only rollback over its targets.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        for t in ts {\n            log.warn(&format!(\"cannot undo {}; remove it by hand\", t.name));\n        }\n        Ok(())\n    }\n",
+            // A helper that builds the outcome and drops it.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        crate::util::revert_all(ctx)\n    }\n    fn sweep(ts: &[T]) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        outcome.left_in_place(\"a\");\n        let _ = outcome;\n        Ok(())\n    }\n",
         ];
         for src in reported {
             assert_eq!(scan(src).len(), 1, "{src}");
@@ -1995,6 +2074,14 @@ mod tests {
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match del(t) {\n                Err(e) => {\n                    log.warn(\"x\");\n                    outcome.left_in_place(t.name.clone());\n                    continue;\n                }\n                Ok(()) => {}\n            }\n        }\n        outcome.into_result()\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut failed = 0usize;\n        failed += 1;\n        if failed > 0 {\n            anyhow::bail!(\"{failed} failed\");\n        }\n        Ok(())\n    }\n",
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        log.warn(\"warn-only: remove it by hand\");\n        Ok(())\n    }\n",
+            // Each failure spelling recorded, and the outcome returned.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match delete(t) {\n                DeleteOutcome::Deleted => {}\n                DeleteOutcome::Failed(why) => {\n                    log.warn(&format!(\"DELETE {} failed: {why}\", t.url));\n                    outcome.left_in_place(t.url.clone());\n                }\n            }\n            match mark_deleted(t) {\n                Ok(()) => {}\n                Err(e) => {\n                    log.warn(&format!(\"failed to mark {}: {e:#}\", t.name));\n                    outcome.left_in_place(t.name.clone());\n                }\n            }\n            let resp = send(t)?;\n            if !resp.status().is_success() {\n                log.warn(&format!(\"DELETE {} refused\", t.url));\n                outcome.left_in_place(t.url.clone());\n            }\n        }\n        outcome.into_result()\n    }\n",
+            // A warn-only rollback that records each target by design.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            outcome.left_by_design(t.name.clone());\n            log.warn(&format!(\"cannot undo {}; remove it by hand\", t.name));\n        }\n        outcome.into_result()\n    }\n",
+            // A tally field pushed on a line of its own, as rustfmt splits a long chain.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"k\");\n        for t in ts {\n            if close(t).is_err() {\n                log.warn(\"x\");\n                lock_recover(&counts, &log, \"k\")\n                    .2\n                    .push(t.url.clone());\n            }\n        }\n        tally(&mut outcome, counts);\n        outcome.into_result()\n    }\n",
+            // An `Err` arm that propagates.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        let r = match query() {\n            Ok(r) => r,\n            Err(e) => {\n                log.warn(\"query failed\");\n                return Err(e);\n            }\n        };\n        outcome.into_result()\n    }\n",
         ];
         for src in clean {
             assert!(scan(src).is_empty(), "{src}: {:?}", scan(src));

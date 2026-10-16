@@ -258,7 +258,7 @@ pub fn configured_publishers(ctx: &Context) -> Vec<Box<dyn Publisher>> {
         ));
     }
     // Submitter group (rollback closes the submission PR where one exists;
-    // warn-only otherwise).
+    // anything no request can remove is left in place by design).
     if is_homebrew_core_configured(ctx) {
         let (req, retain) = collapse_entry_overrides(ctx.config.homebrew_cores.as_ref());
         v.push(Box::new(

@@ -293,11 +293,70 @@ pub(crate) fn find_open_prs_for_head_with_env<E: EnvSource + ?Sized>(
     token_hint: &str,
     env: &E,
 ) -> Result<Vec<OpenPullRequest>, FindPrError> {
+    Ok(list_prs_for_head(
+        "open",
+        upstream_owner,
+        upstream_repo,
+        fork_owner,
+        branch,
+        token,
+        token_hint,
+        env,
+    )?
+    .into_iter()
+    .map(|(pr, _)| pr)
+    .collect())
+}
+
+/// The merged pull requests from `fork_owner:branch` against
+/// `upstream_owner/upstream_repo`, by their `html_url` (or the number when
+/// the body carried none).
+///
+/// A rollback that finds no open pull request for its head asks this to tell
+/// a merged one, which closing cannot undo, from one already closed.
+pub(crate) fn find_merged_prs_for_head_with_env<E: EnvSource + ?Sized>(
+    upstream_owner: &str,
+    upstream_repo: &str,
+    fork_owner: &str,
+    branch: &str,
+    token: Option<&str>,
+    token_hint: &str,
+    env: &E,
+) -> Result<Vec<String>, FindPrError> {
+    Ok(list_prs_for_head(
+        "closed",
+        upstream_owner,
+        upstream_repo,
+        fork_owner,
+        branch,
+        token,
+        token_hint,
+        env,
+    )?
+    .into_iter()
+    .filter(|(_, merged)| *merged)
+    .map(|(pr, _)| pr.html_url.unwrap_or_else(|| format!("#{}", pr.number)))
+    .collect())
+}
+
+/// The pull requests in `state` from `fork_owner:branch`, each with whether
+/// GitHub recorded a merge (`merged_at` set).
+#[allow(clippy::too_many_arguments)]
+fn list_prs_for_head<E: EnvSource + ?Sized>(
+    state: &str,
+    upstream_owner: &str,
+    upstream_repo: &str,
+    fork_owner: &str,
+    branch: &str,
+    token: Option<&str>,
+    token_hint: &str,
+    env: &E,
+) -> Result<Vec<(OpenPullRequest, bool)>, FindPrError> {
     const PAGE_CAP: usize = 10;
     let base = github_api_base(env);
     let head = format!("{}:{}", fork_owner, branch);
     let first_url = format!(
-        "{}/repos/{}/{}/pulls?state=open&head={}&per_page=100",
+        "{}/repos/{}/{}/pulls?state={state}&head={}&per_page=100",
         base, upstream_owner, upstream_repo, head
     );
 
@@ -309,7 +368,7 @@ pub(crate) fn find_open_prs_for_head_with_env<E: EnvSource + ?Sized>(
     })?;
 
     let mut next_url: Option<String> = Some(first_url);
-    let mut out: Vec<OpenPullRequest> = Vec::new();
+    let mut out: Vec<(OpenPullRequest, bool)> = Vec::new();
     for _page in 0..PAGE_CAP {
         let Some(url) = next_url.take() else {
             break;
@@ -351,13 +410,17 @@ pub(crate) fn find_open_prs_for_head_with_env<E: EnvSource + ?Sized>(
         })?;
         if let Some(arr) = body.as_array() {
             out.extend(arr.iter().filter_map(|pr| {
-                Some(OpenPullRequest {
-                    number: pr.get("number")?.as_u64()?,
-                    html_url: pr
-                        .get("html_url")
-                        .and_then(|u| u.as_str())
-                        .map(str::to_string),
-                })
+                let merged = pr.get("merged_at").is_some_and(|m| !m.is_null());
+                Some((
+                    OpenPullRequest {
+                        number: pr.get("number")?.as_u64()?,
+                        html_url: pr
+                            .get("html_url")
+                            .and_then(|u| u.as_str())
+                            .map(str::to_string),
+                    },
+                    merged,
+                ))
             }));
         }
         next_url = link_header.as_deref().and_then(parse_link_header_next);

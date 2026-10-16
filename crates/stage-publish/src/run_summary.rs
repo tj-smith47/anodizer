@@ -37,6 +37,18 @@ pub struct RunSummary {
     #[serde(alias = "anodize_version")]
     pub anodizer_version: String,
     pub tag: String,
+    /// Every release tag the run cut, when its crates tag their own
+    /// versions (`core-v1.0.0`, `app-v2.0.0`); empty for a single crate or
+    /// a lockstep workspace, whose one tag is [`tag`](Self::tag). One
+    /// workspace run writes one summary, named after `tag`, so `anodizer
+    /// tag rollback` reads this list to find the run that cut each crate's
+    /// tag. The run's publisher rows are not split by crate, so a one-way
+    /// door any crate of the run passed counts against every tag listed.
+    ///
+    /// `#[serde(default)]` keeps summaries written by older anodizer
+    /// versions parseable by newer readers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub submitter_gated: bool,
     pub announce_gated: bool,
     /// Count of publishers whose outcome left durable published state
@@ -223,6 +235,7 @@ impl RunSummary {
             .unwrap_or_default();
 
         let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();
+        let tags = crate_tags(ctx);
 
         let (compile_time, runtime) = match ctx.determinism.as_ref() {
             Some(state) => (
@@ -275,6 +288,7 @@ impl RunSummary {
             schema_version: Self::CURRENT_SCHEMA_VERSION,
             anodizer_version: env!("CARGO_PKG_VERSION").to_string(),
             tag,
+            tags,
             submitter_gated: report.is_some_and(|r| r.submitter_gated),
             announce_gated: report.is_some_and(|r| r.announce_gated),
             publishers_succeeded,
@@ -299,7 +313,30 @@ impl RunSummary {
     }
 }
 
+/// The release tag of each selected crate, for a run whose crates tag
+/// separately; empty otherwise. See [`RunSummary::tags`].
+fn crate_tags(ctx: &Context) -> Vec<String> {
+    if !anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        return Vec::new();
+    }
+    let mut tags: Vec<String> = ctx
+        .config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter_map(|c| anodizer_core::release_tag::known_tag_for_crate(ctx, c))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
 impl RunSummary {
+    /// Whether this run cut `tag`: its own [`tag`](Self::tag) or one of the
+    /// per-crate [`tags`](Self::tags).
+    pub fn covers_tag(&self, tag: &str) -> bool {
+        self.tag == tag || self.tags.iter().any(|t| t == tag)
+    }
+
     /// Names of Submitter-group publishers whose publish action published —
     /// the version-burning set behind
     /// [`irreversibly_published`](Self::irreversibly_published).
@@ -336,9 +373,10 @@ fn status_landed(result: &RunSummaryResult) -> bool {
 ///
 /// "Succeeded" means durable published state exists somewhere in the
 /// world that a destructive recovery (tag delete, revert push) would
-/// orphan. `RollbackFailed` and `RollbackSkippedNoScope` count as
-/// succeeded for that reason: the publish succeeded and nothing withdrew
-/// it, so the published state is presumed live. `RolledBack` does NOT
+/// orphan. `RollbackFailed`, `RollbackSkippedNoScope` and
+/// `LeftInPlaceByDesign` count as succeeded for that reason: the publish
+/// succeeded and nothing withdrew it, so the published state is presumed
+/// live. `RolledBack` does NOT
 /// count — the state was published and then verifiably withdrawn.
 fn count_publish_state(results: &[anodizer_core::publish_report::PublisherResult]) -> (u32, u32) {
     let mut succeeded = 0u32;
@@ -350,7 +388,8 @@ fn count_publish_state(results: &[anodizer_core::publish_report::PublisherResult
             | PublisherOutcome::PendingValidation
             | PublisherOutcome::PublishedNoRollback
             | PublisherOutcome::RollbackFailed(_)
-            | PublisherOutcome::RollbackSkippedNoScope => succeeded += 1,
+            | PublisherOutcome::RollbackSkippedNoScope
+            | PublisherOutcome::LeftInPlaceByDesign(_) => succeeded += 1,
             PublisherOutcome::Failed(_) => failed += 1,
             PublisherOutcome::Skipped(_) | PublisherOutcome::RolledBack => {}
         }
@@ -400,6 +439,7 @@ fn outcome_to_status_string(outcome: &PublisherOutcome) -> String {
         PublisherOutcome::RolledBack => "rolled-back".into(),
         PublisherOutcome::RollbackFailed(_) => "rollback-failed".into(),
         PublisherOutcome::RollbackSkippedNoScope => "rollback-skipped-no-scope".into(),
+        PublisherOutcome::LeftInPlaceByDesign(_) => "left-in-place-by-design".into(),
         PublisherOutcome::PendingModeration => "pending-moderation".into(),
         PublisherOutcome::PendingValidation => "pending-validation".into(),
         PublisherOutcome::PublishedNoRollback => "published-no-rollback".into(),
@@ -522,6 +562,7 @@ pub(crate) fn mark_withdrawn_in_summary(
                 PublisherOutcome::RolledBack
                     | PublisherOutcome::RollbackFailed(_)
                     | PublisherOutcome::RollbackSkippedNoScope
+                    | PublisherOutcome::LeftInPlaceByDesign(_)
             )
         });
     let mut changed = false;
@@ -810,6 +851,7 @@ mod tests {
             schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: "v1.2.3".to_string(),
+            tags: Vec::new(),
             submitter_gated: true,
             announce_gated: false,
             publishers_succeeded: 1,
@@ -1032,7 +1074,10 @@ mod tests {
             PublisherOutcome::Failed(_) => PublisherOutcome::RolledBack,
             PublisherOutcome::RolledBack => PublisherOutcome::RollbackFailed("boom".into()),
             PublisherOutcome::RollbackFailed(_) => PublisherOutcome::RollbackSkippedNoScope,
-            PublisherOutcome::RollbackSkippedNoScope => PublisherOutcome::PendingModeration,
+            PublisherOutcome::RollbackSkippedNoScope => {
+                PublisherOutcome::LeftInPlaceByDesign("boom".into())
+            }
+            PublisherOutcome::LeftInPlaceByDesign(_) => PublisherOutcome::PendingModeration,
             PublisherOutcome::PendingModeration => PublisherOutcome::PendingValidation,
             PublisherOutcome::PendingValidation => PublisherOutcome::PublishedNoRollback,
             PublisherOutcome::PublishedNoRollback => return None,
@@ -1058,6 +1103,7 @@ mod tests {
             | PublisherOutcome::RolledBack
             | PublisherOutcome::RollbackFailed(_)
             | PublisherOutcome::RollbackSkippedNoScope
+            | PublisherOutcome::LeftInPlaceByDesign(_)
             | PublisherOutcome::PendingModeration
             | PublisherOutcome::PendingValidation
             | PublisherOutcome::PublishedNoRollback => true,
@@ -1101,6 +1147,7 @@ mod tests {
             PublisherOutcome::RolledBack => "rolled-back",
             PublisherOutcome::RollbackFailed(_) => "rollback-failed",
             PublisherOutcome::RollbackSkippedNoScope => "rollback-skipped-no-scope",
+            PublisherOutcome::LeftInPlaceByDesign(_) => "left-in-place-by-design",
             PublisherOutcome::PendingModeration => "pending-moderation",
             PublisherOutcome::PendingValidation => "pending-validation",
             PublisherOutcome::PublishedNoRollback => "published-no-rollback",
@@ -1307,7 +1354,8 @@ mod tests {
                 | PublisherOutcome::PendingValidation
                 | PublisherOutcome::PublishedNoRollback
                 | PublisherOutcome::RollbackFailed(_)
-                | PublisherOutcome::RollbackSkippedNoScope => (1, 0),
+                | PublisherOutcome::RollbackSkippedNoScope
+                | PublisherOutcome::LeftInPlaceByDesign(_) => (1, 0),
                 PublisherOutcome::Failed(_) => (0, 1),
                 PublisherOutcome::RolledBack | PublisherOutcome::Skipped(_) => (0, 0),
             };
@@ -1900,6 +1948,7 @@ mod tests {
             schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: "v0.0.0".to_string(),
+            tags: Vec::new(),
             submitter_gated: false,
             announce_gated: false,
             publishers_succeeded: 0,
@@ -1947,6 +1996,7 @@ mod tests {
             schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: "v0.0.0".to_string(),
+            tags: Vec::new(),
             submitter_gated: false,
             announce_gated: false,
             publishers_succeeded: 0,
@@ -1978,6 +2028,7 @@ mod tests {
             schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: "v0.0.0".to_string(),
+            tags: Vec::new(),
             submitter_gated: false,
             announce_gated: false,
             publishers_succeeded: 1,
@@ -2032,6 +2083,7 @@ mod tests {
             schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: "v0.0.0".to_string(),
+            tags: Vec::new(),
             submitter_gated: false,
             announce_gated: false,
             publishers_succeeded: 1,

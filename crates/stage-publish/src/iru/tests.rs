@@ -1370,7 +1370,7 @@ fn rollback_deletes_each_created_item_and_warns_on_one_already_gone() {
     assert!(warned, "{:?}", messages(&capture));
     assert!(has_message(
         &capture,
-        "iru rollback complete: 2 Custom Apps undone, 0 failed"
+        "iru rollback complete: 2 Custom Apps undone, 0 Custom Apps left in place by design, 0 failures"
     ));
 }
 
@@ -1434,7 +1434,7 @@ fn a_rejected_restore_warns_with_the_item_the_key_and_the_fields_left_changed() 
     );
     assert!(has_message(
         &capture,
-        "iru rollback complete: 0 Custom Apps undone, 1 failed"
+        "iru rollback complete: 0 Custom Apps undone, 0 Custom Apps left in place by design, 1 failure"
     ));
 }
 
@@ -2274,15 +2274,25 @@ fn create_mode_reconciles_unknown_when_no_item_of_the_name_reports_a_sha256() {
     );
 }
 
+/// An update whose record names no earlier file cannot be restored by any
+/// run: the item is left in place by design, so the row neither fails nor
+/// keeps the tags.
 #[test]
-fn rollback_of_an_update_with_no_recorded_file_warns_and_sends_nothing() {
-    let evidence = evidence_of(vec![snapshot("", "42", IruMode::Updated)]);
-    let (log, capture, _) = rollback(
-        base_cfg("http://iru.invalid"),
-        &evidence,
-        |_| Vec::new(),
-        Some("Custom App demo (42)"),
-    );
+fn rollback_of_an_update_with_no_recorded_file_leaves_it_by_design() {
+    let (addr, log) = spawn_scripted_responder_with(|_| Vec::new());
+    let evidence = evidence_of(vec![snapshot(
+        &format!("http://{addr}"),
+        "42",
+        IruMode::Updated,
+    )]);
+    let (mut ctx, capture) = ctx_with(base_cfg("http://iru.invalid"), Vec::new());
+    let err = IruPublisher::new()
+        .rollback(&mut ctx, &evidence)
+        .expect_err("the item stays as the release left it");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .unwrap_or_else(|| panic!("left by design, not failed: {err:#}"));
+    assert_eq!(by_design.targets, ["Custom App demo (42)"]);
     assert!(requests(&log).is_empty());
     assert!(warned(
         &capture,
@@ -2290,7 +2300,7 @@ fn rollback_of_an_update_with_no_recorded_file_warns_and_sends_nothing() {
     ));
     assert!(has_message(
         &capture,
-        "iru rollback complete: 0 Custom Apps undone, 1 failed"
+        "iru rollback complete: 0 Custom Apps undone, 1 Custom App left in place by design, 0 failures"
     ));
 }
 

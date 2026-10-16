@@ -7285,7 +7285,7 @@ fn a_token_rendered_into_an_upload_target_or_a_blob_endpoint_is_never_printed() 
                         "2 failures"
                     };
                     let summary = format!(
-                        "uploads rollback deleted 0 artifacts, 0 already absent, {failures}"
+                        "uploads rollback deleted 0 artifacts, 0 artifacts already absent, {failures}"
                     );
                     assert!(
                         text.contains(&summary),

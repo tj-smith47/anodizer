@@ -324,7 +324,7 @@ pub(super) fn check_not_irreversibly_published(
     let mut burned: Vec<(String, Vec<String>)> = Vec::new();
     let mut unsummarized: Vec<String> = Vec::new();
     for tag in tags {
-        let matching: Vec<_> = summaries.iter().filter(|s| s.tag == *tag).collect();
+        let matching: Vec<_> = summaries.iter().filter(|s| s.covers_tag(tag)).collect();
         if matching.is_empty() {
             unsummarized.push(tag.clone());
             continue;

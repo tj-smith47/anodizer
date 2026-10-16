@@ -478,8 +478,10 @@ fn gemfury_rollback_with_no_targets_emits_warn_not_err() {
 #[test]
 fn gemfury_rollback_without_api_token_falls_back_to_warn() {
     // No FURY_API_TOKEN in env, no `api_token` in cfg → rollback warns per
-    // target and reports the package left in place.
+    // target and reports the package left in place. The empty env source
+    // keeps a token exported in the test's own shell from reaching the API.
     let mut ctx = TestContextBuilder::new().build();
+    ctx.set_env_source(anodizer_core::MapEnvSource::new());
     let mut evidence = PublishEvidence::new("gemfury");
     evidence.extra = anodizer_core::PublishEvidenceExtra::GemFury(
         anodizer_core::publish_evidence::GemFuryExtra {
@@ -1329,7 +1331,7 @@ fn gemfury_rollback_deletes_recorded_version_with_basic_auth() {
     );
     assert!(
         all.iter()
-            .any(|(_, m)| m.contains("1 deleted") && m.contains("0 failures")),
+            .any(|(_, m)| m.contains("1 version deleted") && m.contains("0 failures")),
         "summary must report one delete and zero failures; got: {all:?}"
     );
 }
@@ -1382,9 +1384,62 @@ fn gemfury_rollback_delete_http_error_is_warned_not_raised() {
     let all = capture.all_messages();
     assert!(
         all.iter()
-            .any(|(_, m)| m.contains("0 deleted") && m.contains("1 failure")),
+            .any(|(_, m)| m.contains("0 versions deleted") && m.contains("1 failure")),
         "summary must report zero deletes and one failure; got: {all:?}"
     );
+}
+
+/// A rollback run again after an earlier pass deleted the version gets 404 or
+/// 410 from the Fury API: the version is already gone, so the row converges to
+/// rolled back instead of failing on every retry.
+#[test]
+fn gemfury_rollback_of_an_already_deleted_version_converges() {
+    use anodizer_core::log::LogCapture;
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+
+    for (status, response) in [
+        ("404", "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
+        ("410", "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n"),
+    ] {
+        let (api_addr, del_log) = spawn_scripted_responder(vec![ScriptedRoute {
+            method: "DELETE",
+            path_pattern: "/acme/packages/demo/versions/1.2.3",
+            response,
+            times: None,
+        }]);
+        let capture = LogCapture::new();
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("FURY_API_TOKEN", "api-secret")
+                .with("ANODIZE_GEMFURY_API_BASE", format!("http://{api_addr}")),
+        );
+        ctx.with_log_capture(capture.clone());
+        ctx.config.retry = Some(fast_retry());
+
+        GemFuryPublisher::new()
+            .rollback(&mut ctx, &gemfury_evidence_for("acme", "demo", "1.2.3"))
+            .unwrap_or_else(|e| panic!("{status}: an absent version converges: {e:#}"));
+        assert_eq!(
+            del_log.lock().unwrap().len(),
+            1,
+            "{status}: one DELETE, no retry"
+        );
+        let all = capture.all_messages();
+        assert!(
+            all.iter()
+                .any(|(_, m)| m.contains("gemfury package 'acme/demo@1.2.3' already absent")),
+            "{status}: {all:?}"
+        );
+        assert!(
+            all.iter().any(
+                |(_, m)| m.contains("0 versions deleted, 1 version already absent, 0 failures")
+            ),
+            "{status}: {all:?}"
+        );
+    }
 }
 
 /// Rollback resolves the API token from the per-entry `cfg.api_token`
@@ -1435,7 +1490,7 @@ fn gemfury_rollback_resolves_api_token_from_cfg_override() {
     );
     let all = capture.all_messages();
     assert!(
-        all.iter().any(|(_, m)| m.contains("1 deleted")),
+        all.iter().any(|(_, m)| m.contains("1 version deleted")),
         "cfg-token rollback must delete the recorded target; got: {all:?}"
     );
 }

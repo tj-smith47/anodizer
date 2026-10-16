@@ -11,7 +11,7 @@ Anodizer can upload deb, rpm, and apk packages to [Cloudsmith](https://cloudsmit
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package; a warn-only manual checklist when no API key is set | `CLOUDSMITH_TOKEN package_delete` (the publish token; `CLOUDSMITH_API_KEY` overrides it) |
+| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token; `CLOUDSMITH_API_KEY` overrides it) |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

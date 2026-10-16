@@ -199,6 +199,7 @@ fn withdrawn_beside(summary_path: &std::path::Path, publisher_name: &str) -> boo
                     PublisherOutcome::RolledBack
                         | PublisherOutcome::RollbackFailed(_)
                         | PublisherOutcome::RollbackSkippedNoScope
+                        | PublisherOutcome::LeftInPlaceByDesign(_)
                 )
         })
 }
@@ -2490,6 +2491,7 @@ mod tests {
             schema_version: crate::run_summary::RunSummary::CURRENT_SCHEMA_VERSION,
             anodizer_version: "0.0.0-test".to_string(),
             tag: tag.to_string(),
+            tags: Vec::new(),
             submitter_gated: false,
             announce_gated: false,
             publishers_succeeded: 1,
@@ -2616,6 +2618,7 @@ mod tests {
             PublisherOutcome::RolledBack,
             PublisherOutcome::RollbackFailed("x".into()),
             PublisherOutcome::RollbackSkippedNoScope,
+            PublisherOutcome::LeftInPlaceByDesign("x".into()),
         ] {
             let tmp = tempfile::tempdir().expect("tmpdir");
             write_ledger_summary(tmp.path(), "v0.0.0-test", "cargo", "succeeded", digests());

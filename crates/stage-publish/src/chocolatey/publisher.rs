@@ -12,8 +12,8 @@
 //! `(crate_name, package_id, version)` tuples in
 //! [`anodizer_core::PublishEvidence::extra`] so a `anodizer tag rollback`
 //! invocation can report the exact package page the operator needs to
-//! address manually. The `rollback` method itself is warn-only and does
-//! not call out to the gallery.
+//! address manually. The `rollback` method records each package as left in
+//! place by design and does not call out to the gallery.
 //!
 //! CREDENTIAL HANDLING: `ChocolateyTarget` stores no auth material.
 //! The chocolatey API key (resolved from `publish.chocolatey.api_key`
@@ -406,12 +406,12 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
             ));
             return Ok(());
         }
-        // Chocolatey has no programmatic withdraw endpoint. Report a
-        // warn per recorded target with the exact gallery URL the
-        // operator needs to address. This is intentionally NOT an
-        // error: a failed automated rollback should not gate the rest
-        // of the pipeline.
+        // Chocolatey has no programmatic withdraw endpoint, so each
+        // submission stays by design and the warning names the gallery
+        // page the package owner withdraws it from.
+        let mut outcome = anodizer_core::RollbackOutcome::new("chocolatey");
         for t in &targets {
+            outcome.left_by_design(format!("{} {}", t.package_id, t.version));
             log.warn(&format!(
                 "manual chocolatey withdrawal required for '{}' version '{}'; \
                  visit https://community.chocolatey.org/packages/{} and use the \
@@ -429,7 +429,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
                 "chocolatey packages require"
             )
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-tag gate. Chocolatey's community feed is a moderation-queue
@@ -1051,8 +1051,8 @@ mod publisher_tests {
 
     #[test]
     fn chocolatey_rollback_warns_per_target_when_evidence_present() {
-        // Warn-only when targets are recorded; assert it does NOT
-        // return Err so the dispatch chain continues.
+        // Each recorded submission is left in place by design, named in
+        // the typed outcome the engine reports as its own status.
         let mut ctx = TestContextBuilder::new().build();
         let mut evidence = PublishEvidence::new("chocolatey");
         evidence.extra = anodizer_core::PublishEvidenceExtra::Chocolatey(
@@ -1074,8 +1074,13 @@ mod publisher_tests {
             },
         );
         let p = ChocolateyPublisher::new();
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
-        assert_eq!(decode_chocolatey_targets(&evidence.extra).len(), 2);
+        let err = p
+            .rollback(&mut ctx, &evidence)
+            .expect_err("a submission is left in place by design");
+        let by_design = err
+            .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .expect("the row is left in place by design");
+        assert_eq!(by_design.targets, ["demo 1.2.3", "widget 1.2.3"]);
     }
 
     #[test]

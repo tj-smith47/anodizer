@@ -795,7 +795,10 @@ pub(crate) fn publish_crate_to_gemfury(
 /// Issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`
 /// against the Fury API — the call `GemFuryPublisher`'s
 /// [`Publisher::rollback`](anodizer_core::Publisher::rollback) issues per target.
-/// Returns Ok on 2xx; bubbles a 4xx/5xx error chain with a redacted body.
+/// Returns `Ok(true)` on 2xx and `Ok(false)` on 404 / 410: the version is
+/// already gone (an earlier rollback deleted it, or it was removed by hand),
+/// so a rollback run again over the same record converges. Bubbles any other
+/// 4xx/5xx error chain with a redacted body.
 #[allow(clippy::too_many_arguments)]
 pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
@@ -807,7 +810,7 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
     env: &E,
-) -> Result<()> {
+) -> Result<bool> {
     let url = format!(
         "{}/{}/packages/{}/versions/{}",
         api_base_from(env),
@@ -817,7 +820,7 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
     );
     log.verbose(&format!("DELETE {}", url));
     let scope = format!("gemfury delete for {}@{}", package, version);
-    retry_http_blocking_best_effort_deadline(
+    let sent = retry_http_blocking_best_effort_deadline(
         RetryLog::new(&scope, log),
         policy,
         deadline,
@@ -832,6 +835,10 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
                 redact_bearer_tokens(body.trim())
             )
         },
-    )?;
-    Ok(())
+    );
+    match sent {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(anodizer_core::retry::http_status(&e), 404 | 410) => Ok(false),
+        Err(e) => Err(e),
+    }
 }

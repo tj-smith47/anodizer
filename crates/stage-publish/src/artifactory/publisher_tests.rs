@@ -128,11 +128,13 @@ fn artifactory_rollback_target_extra_roundtrips() {
             entry: "prod".to_string(),
             url: "https://art.example.com/repo/foo.tar.gz".to_string(),
             url_carries_secret: false,
+            auth_used: None,
         },
         ArtifactoryTarget {
             entry: "staging".to_string(),
             url: "https://art.example.com/staging/bar.zip".to_string(),
             url_carries_secret: false,
+            auth_used: None,
         },
     ];
     let encoded = encode_artifactory_targets(&targets);
@@ -150,6 +152,7 @@ fn artifactory_target_extra_carries_no_secret_material() {
         entry: "prod".into(),
         url: "https://art.example.com/repo/foo.tar.gz".into(),
         url_carries_secret: false,
+        auth_used: None,
     }]);
     let s = serde_json::to_string(&e).expect("serialize");
     assert!(!s.contains("\"token\":"), "{s}");
@@ -377,6 +380,7 @@ fn rollback_issues_delete_for_recorded_url() {
         entry: "prod".to_string(),
         url: url.clone(),
         url_carries_secret: false,
+        auth_used: None,
     }]);
 
     let p = ArtifactoryPublisher::new();
@@ -442,6 +446,7 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         entry: "prod".to_string(),
         url: url.clone(),
         url_carries_secret: true,
+        auth_used: None,
     }];
     let capture = anodizer_core::log::LogCapture::new();
     let log =

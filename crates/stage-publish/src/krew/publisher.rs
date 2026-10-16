@@ -502,19 +502,50 @@ impl anodizer_core::Publisher for KrewPublisher {
                     // verify manually" previously fired here.
                     log.warn(&format!(
                         "failed to query krew upstream {}/{} for open PRs ({}); \
-                         {} — manual cleanup required",
-                        t.upstream_owner, t.upstream_repo, t.target, e
+                         {e:#} — manual cleanup required",
+                        t.upstream_owner, t.upstream_repo, t.target
                     ));
                     outcome.left_in_place(t.target.clone());
                     continue;
                 }
             };
             if pr_numbers.is_empty() {
-                log.warn(&format!(
-                    "no open krew PRs found for head={}:{} against {}/{}; \
-                     verify manually",
-                    t.fork_owner, t.branch, t.upstream_owner, t.upstream_repo,
-                ));
+                // No open pull request: either it was closed, which is the
+                // state the rollback wants, or merged, which a close cannot
+                // undo.
+                match crate::util::find_merged_prs_for_head_with_env(
+                    &t.upstream_owner,
+                    &t.upstream_repo,
+                    &t.fork_owner,
+                    &t.branch,
+                    Some(&token),
+                    &format!("${env_hint_for_target}"),
+                    env,
+                ) {
+                    Ok(merged) if merged.is_empty() => log.status(&format!(
+                        "no open krew PR for head={}:{} against {}/{}; nothing to close",
+                        t.fork_owner, t.branch, t.upstream_owner, t.upstream_repo,
+                    )),
+                    Ok(merged) => {
+                        log.warn(&format!(
+                            "krew PR {} for {} was merged; closing cannot undo it — open a \
+                             revert PR against {}/{}",
+                            merged.join(", "),
+                            t.target,
+                            t.upstream_owner,
+                            t.upstream_repo
+                        ));
+                        outcome.left_by_design(t.target.clone());
+                    }
+                    Err(e) => {
+                        log.warn(&format!(
+                            "failed to query krew upstream {}/{} for merged PRs ({}); \
+                             {e:#} — manual cleanup required",
+                            t.upstream_owner, t.upstream_repo, t.target
+                        ));
+                        outcome.left_in_place(t.target.clone());
+                    }
+                }
                 continue;
             }
             for n in pr_numbers {
@@ -542,81 +573,67 @@ impl anodizer_core::Publisher for KrewPublisher {
         // deleted). Re-running anodizer tag rollback after a partial
         // success must NOT report those as failures.
         let counts = std::sync::Mutex::new((0usize, 0usize, Vec::<String>::new()));
-        let retry_scope = anodizer_core::retry::current_scope();
-        for chunk in jobs.chunks(crate::util::ROLLBACK_PARALLELISM) {
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(chunk.len());
-                for job in chunk {
-                    let log = log.clone();
-                    let counts = &counts;
-                    let retry_scope = retry_scope.clone();
-                    handles.push(s.spawn(move || {
-                        let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
-                        let pr_url = format!(
-                            "https://github.com/{}/{}/pull/{}",
-                            job.upstream_owner, job.upstream_repo, job.pr_number
-                        );
-                        log.status(&format!(
-                            "closing krew PR {} ({})",
-                            job.target_label, pr_url
-                        ));
-                        let outcome = crate::util::close_pr_via_api_with_env(
-                            &job.upstream_owner,
-                            &job.upstream_repo,
-                            job.pr_number,
-                            &job.token,
-                            env,
-                        );
-                        match outcome {
-                            crate::util::CloseOutcome::Closed => {
-                                let mut c = crate::util::lock_recover(counts, &log, "krew");
-                                c.0 += 1;
-                            }
-                            crate::util::CloseOutcome::AlreadyClosed => {
-                                let mut c = crate::util::lock_recover(counts, &log, "krew");
-                                c.1 += 1;
-                                log.status(&format!(
-                                    "krew PR {} ({}) already closed/deleted upstream — \
-                                     rollback noticed the existing state",
-                                    job.target_label, pr_url
-                                ));
-                            }
-                            crate::util::CloseOutcome::Failed(err) => {
-                                log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
-                                    "krew",
-                                    &job.target_label,
-                                    &pr_url,
-                                    &err,
-                                    Some(env_hint),
-                                ));
-                                let mut c = crate::util::lock_recover(counts, &log, "krew");
-                                c.2.push(pr_url);
-                            }
-                        }
-                    }));
-                }
-                for h in handles {
-                    crate::util::join_or_warn(h, &log, "krew");
-                }
-            });
-        }
-        // `into_inner` consumes the Mutex; poison here means a worker
-        // panicked. Counter state is still valid (two counts and a list) so
-        // recover and emit the summary rather than abandon the operator.
-        let (closed, already_closed, failed) = match counts.into_inner() {
-            Ok(c) => c,
-            Err(poisoned) => {
-                log.warn("krew mutex poisoned by worker panic; reporting counters as-of poison");
-                poisoned.into_inner()
-            }
+        let pr_url_of = |job: &CloseJob| {
+            format!(
+                "https://github.com/{}/{}/pull/{}",
+                job.upstream_owner, job.upstream_repo, job.pr_number
+            )
         };
+        let panicked = crate::util::fan_out_rollback_jobs(&jobs, &log, "krew", |job| {
+            let pr_url = pr_url_of(job);
+            log.status(&format!(
+                "closing krew PR {} ({})",
+                job.target_label, pr_url
+            ));
+            let closed = crate::util::close_pr_via_api_with_env(
+                &job.upstream_owner,
+                &job.upstream_repo,
+                job.pr_number,
+                &job.token,
+                env,
+            );
+            match closed {
+                crate::util::CloseOutcome::Closed => {
+                    crate::util::lock_recover(&counts, &log, "krew").0 += 1;
+                }
+                crate::util::CloseOutcome::AlreadyClosed => {
+                    log.status(&format!(
+                        "krew PR {} ({}) already closed/deleted upstream — \
+                         rollback noticed the existing state",
+                        job.target_label, pr_url
+                    ));
+                    crate::util::lock_recover(&counts, &log, "krew").1 += 1;
+                }
+                crate::util::CloseOutcome::Failed(err) => {
+                    log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
+                        "krew",
+                        &job.target_label,
+                        &pr_url,
+                        &err,
+                        Some(env_hint),
+                    ));
+                    crate::util::lock_recover(&counts, &log, "krew")
+                        .2
+                        .push(pr_url);
+                }
+            }
+        });
+        let (closed, already_closed, mut failed) =
+            std::mem::take(&mut *crate::util::lock_recover(&counts, &log, "krew"));
+        failed.extend(panicked.into_iter().map(|i| pr_url_of(&jobs[i])));
         for pr_url in failed {
             outcome.left_in_place(pr_url);
         }
-        let failed = outcome.left_count();
-        // not-a-credential: three counts
         log.status(&format!(
-            "krew rollback closed {closed}, already-closed {already_closed}, failed {failed}"
+            "krew rollback closed {}, {} already closed, {} left in place by design, {}",
+            crate::publisher_helpers::count_noun(closed, "pull request", "pull requests"),
+            crate::publisher_helpers::count_noun(already_closed, "pull request", "pull requests"),
+            crate::publisher_helpers::count_noun(
+                outcome.by_design_count(),
+                "pull request",
+                "pull requests"
+            ),
+            crate::publisher_helpers::count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

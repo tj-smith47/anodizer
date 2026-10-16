@@ -222,13 +222,13 @@ A rollback after a successful re-run deletes all three: the re-run's report take
 
 ### Rollback scope
 
-The rollback deletes the objects this release created. An object that already existed at its key before the release and was uploaded over is left in place: deleting it would not bring the previous version back. Each such object is named in a warning, and the summary line counts it:
+The rollback deletes the objects this release created. An object that already existed at its key before the release and was uploaded over is left in place: deleting it would not bring the previous version back. Each such object is named in a warning, the summary line counts it, and the row is `left-in-place-by-design`, which does not keep the tags:
 
 ```text
 $ anodizer tag rollback
    • deleted s3://my-release-bucket/releases/v1.0.0/app.tar.gz
      Warning s3://my-release-bucket/releases/v1.0.0/checksums.txt overwrote an object that existed before this release; left in place (restore the previous version from the bucket's own versioning or a backup)
-   • blob rollback complete — 1 deleted, 0 already absent, 1 overwritten (left in place), 0 failed
+   • blob rollback complete — 1 object deleted, 0 objects already absent, 1 object overwritten (left in place by design), 0 failures
 ```
 
 The `blob_targets` entries of the run report carry `"overwrote": true` on those objects, so a rollback run later from the same report makes the same decision.

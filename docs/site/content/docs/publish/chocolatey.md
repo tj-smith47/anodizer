@@ -11,7 +11,7 @@ Anodizer generates Chocolatey `.nuspec` manifests and `chocolateyInstall.ps1` Po
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Submitter | false | warn-only (manual withdraw via community gallery) | n/a |
+| Submitter | false | none: the gallery never deletes a pushed version, so the row is `left-in-place-by-design` (withdraw it by hand through the community gallery) | n/a |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

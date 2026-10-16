@@ -165,9 +165,8 @@ fn krew_rollback_warns_and_skips_target_when_no_token_resolvable() {
     // No PR was queried or closed, and the target counts as failed.
     let all = capture.all_messages();
     assert!(
-        all.iter().any(|(_, m)| m.contains("closed 0")
-            && m.contains("already-closed 0")
-            && m.contains("failed 1")),
+        all.iter().any(|(_, m)| m
+            == "krew rollback closed 0 pull requests, 0 pull requests already closed, 0 pull requests left in place by design, 1 failure"),
         "no-token skip must count the target failed; got: {all:?}"
     );
 }
@@ -765,7 +764,7 @@ fn krew_rollback_closes_open_pr() {
     let all = cap.all_messages();
     assert!(
         all.iter()
-            .any(|(_, m)| m.contains("krew rollback closed 1, already-closed 0, failed 0")),
+            .any(|(_, m)| m == "krew rollback closed 1 pull request, 0 pull requests already closed, 0 pull requests left in place by design, 0 failures"),
         "one open PR PATCHed 200 must tally as a single fresh close: {all:?}"
     );
     let reqs = req_log.lock().unwrap();
@@ -776,30 +775,95 @@ fn krew_rollback_closes_open_pr() {
     );
 }
 
-/// No open PRs for the head ⇒ the empty-arm warn fires and NO PATCH is sent.
+/// No open PRs for the head ⇒ the PR is already closed: the rollback says so
+/// at status, sends NO PATCH and converges.
 #[test]
-fn krew_rollback_warns_when_no_open_pr_for_head() {
+fn krew_rollback_with_no_open_pr_for_head_converges() {
     let (cap, req_log) = run_krew_rollback_over(
-        vec![ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
-            times: None,
-        }],
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=closed&head=acme:demo-v1.2.3&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+                times: None,
+            },
+        ],
         None,
     );
+    let all = cap.all_messages();
     assert!(
-        cap.warn_messages()
-            .iter()
-            .any(|m| m.contains("no open krew PRs found") && m.contains("acme:demo-v1.2.3")),
-        "an empty PR list must warn without closing anything: {:?}",
-        cap.warn_messages()
+        all.iter().any(|(_, m)| m
+            == "no open krew PR for head=acme:demo-v1.2.3 against kubernetes-sigs/krew-index; nothing to close"),
+        "an empty PR list closes nothing: {all:?}"
     );
+    assert_eq!(cap.warn_count(), 0, "{all:?}");
     let reqs = req_log.lock().unwrap();
     assert!(
         !reqs.iter().any(|r| r.method == "PATCH"),
         "no PATCH may be issued when no PR is open: {reqs:?}"
     );
+}
+
+/// A merged krew PR cannot be undone by a close: the row is left in place by
+/// design, naming the merged PR, and no PATCH is sent.
+#[test]
+fn krew_rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
+    use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder;
+    let (addr, req_log) = spawn_scripted_responder(vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=open&head=acme:demo-v1.2.3&per_page=100",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/kubernetes-sigs/krew-index/pulls?state=closed&head=acme:demo-v1.2.3&per_page=100",
+            response: "HTTP/1.1 200 OK\r\nContent-Length: 49\r\n\r\n[{\"number\":8,\"merged_at\":\"2026-01-01T00:00:00Z\"}]",
+            times: None,
+        },
+    ]);
+    let capture = anodizer_core::log::LogCapture::new();
+    let mut ctx = TestContextBuilder::new()
+        .env("KREW_INDEX_TOKEN", "krew-tok")
+        .env("ANODIZER_GITHUB_API_BASE", format!("http://{addr}"))
+        .build();
+    ctx.with_log_capture(capture.clone());
+    let mut evidence = PublishEvidence::new("krew");
+    evidence.extra =
+        anodizer_core::PublishEvidenceExtra::Krew(anodizer_core::publish_evidence::KrewExtra {
+            krew_targets: vec![KrewPrTarget {
+                pr_url: None,
+                target: "demo".into(),
+                upstream_owner: "kubernetes-sigs".into(),
+                upstream_repo: "krew-index".into(),
+                fork_owner: "acme".into(),
+                branch: "demo-v1.2.3".into(),
+                token_env_var: Some("KREW_INDEX_TOKEN".into()),
+            }],
+        });
+    let err = KrewPublisher::new()
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a merged PR is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .expect("the row is left in place by design");
+    assert_eq!(by_design.targets, ["demo"]);
+    assert!(
+        capture
+            .warn_messages()
+            .iter()
+            .any(|m| m.contains("krew PR #8 for demo was merged")),
+        "{:?}",
+        capture.warn_messages()
+    );
+    assert!(!req_log.lock().unwrap().iter().any(|r| r.method == "PATCH"));
 }
 
 /// A 403 on the PR query ⇒ the actionable auth-failure warn (not the
@@ -853,7 +917,7 @@ fn krew_rollback_treats_gone_pr_as_already_closed() {
     let all = cap.all_messages();
     assert!(
         all.iter()
-            .any(|(_, m)| m.contains("krew rollback closed 0, already-closed 1, failed 0")),
+            .any(|(_, m)| m == "krew rollback closed 0 pull requests, 1 pull request already closed, 0 pull requests left in place by design, 0 failures"),
         "a 410 PATCH must tally as already-closed, not failed: {all:?}"
     );
     assert!(
@@ -887,7 +951,7 @@ fn krew_rollback_counts_failed_close_on_server_error() {
     let all = cap.all_messages();
     assert!(
         all.iter()
-            .any(|(_, m)| m.contains("krew rollback closed 0, already-closed 0, failed 1")),
+            .any(|(_, m)| m == "krew rollback closed 0 pull requests, 0 pull requests already closed, 0 pull requests left in place by design, 1 failure"),
         "a 500 PATCH must tally as a failure: {all:?}"
     );
     assert!(

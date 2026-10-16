@@ -485,37 +485,53 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                     let retry_scope = retry_scope.clone();
                     handles.push(s.spawn(move || {
                         let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
-                        let release_outcome = if let Some(id) = target.release_id {
-                            log.status(&format!(
-                                "deleting {} release {} (id={}) from {}/{}",
-                                GithubReleasePublisher::PUBLISHER_NAME,
-                                target.tag,
-                                id,
-                                target.owner,
-                                target.repo
-                            ));
-                            let params = DeleteReleaseParams {
-                                owner: target.owner.clone(),
-                                repo: target.repo.clone(),
-                                release_id: id,
-                            };
-                            match client.delete_release(&params) {
-                                Ok(()) => ReleaseDeleteOutcome::Deleted,
-                                Err(e) => classify_delete_err(&e),
+                        // A record with no captured id (the lookup at publish
+                        // time failed) is looked up by tag now, so a release
+                        // that exists is deleted and one that does not is
+                        // already absent.
+                        let id = match target.release_id {
+                            Some(id) => Ok(Some(id)),
+                            None => client
+                                .get_release_by_tag(&GetReleaseByTagParams {
+                                    owner: target.owner.clone(),
+                                    repo: target.repo.clone(),
+                                    tag: target.tag.clone(),
+                                })
+                                .map(|found| found.map(|info| info.id)),
+                        };
+                        let release_outcome = match id {
+                            Ok(Some(id)) => {
+                                log.status(&format!(
+                                    "deleting {} release {} (id={}) from {}/{}",
+                                    GithubReleasePublisher::PUBLISHER_NAME,
+                                    target.tag,
+                                    id,
+                                    target.owner,
+                                    target.repo
+                                ));
+                                let params = DeleteReleaseParams {
+                                    owner: target.owner.clone(),
+                                    repo: target.repo.clone(),
+                                    release_id: id,
+                                };
+                                match client.delete_release(&params) {
+                                    Ok(()) => ReleaseDeleteOutcome::Deleted,
+                                    Err(e) => classify_delete_err(&e),
+                                }
                             }
-                        } else {
-                            // No captured release_id — skip the release
-                            // delete (it would 404 anyway). Treat as
-                            // already-absent for the counter.
-                            log.status(&format!(
-                                "skipped release delete — no captured {} release id for {} \
-                                 on {}/{}",
-                                GithubReleasePublisher::PUBLISHER_NAME,
-                                target.tag,
-                                target.owner,
-                                target.repo,
-                            ));
-                            ReleaseDeleteOutcome::AlreadyAbsent
+                            Ok(None) => {
+                                log.status(&format!(
+                                    "{} release {} on {}/{} already absent",
+                                    GithubReleasePublisher::PUBLISHER_NAME,
+                                    target.tag,
+                                    target.owner,
+                                    target.repo,
+                                ));
+                                ReleaseDeleteOutcome::AlreadyAbsent
+                            }
+                            Err(e) => ReleaseDeleteOutcome::Failed(format!(
+                                "look up the release by tag: {e:#}"
+                            )),
                         };
 
                         // Print failure warns with the same wording
@@ -562,12 +578,12 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
         }
 
         log.status(&format!(
-            "{} rollback deleted {}, {} already-absent, {} failed \
+            "{} rollback deleted {}, {} already absent, {} \
              (tag refs untouched — tag rollback owns them)",
             Self::PUBLISHER_NAME,
             anodizer_core::text::count_noun(release_deleted, "release", "releases"),
-            release_already_absent,
-            outcome.left_count(),
+            anodizer_core::text::count_noun(release_already_absent, "release", "releases"),
+            anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures"),
         ));
         outcome.into_result()
     }
@@ -1503,37 +1519,62 @@ mod publisher_tests {
         );
     }
 
+    /// A target with no captured release_id is looked up by its tag at
+    /// rollback: a release the lookup finds is deleted, one it does not find
+    /// is already absent (a rollback run again converges), and a lookup that
+    /// fails leaves the release in place.
     #[test]
-    fn github_release_rollback_skips_delete_when_no_release_id() {
-        // A target with no captured release_id: rollback must NOT issue a
-        // release DELETE (it would 404), treat the row as already-absent, and
-        // still return Ok.
-        let mock = MockGitHubClient::new();
-        mock.set_delete_release_response(Ok(()));
-        let mock = Arc::new(mock);
-        let p = GithubReleasePublisher::with_client(mock.clone());
-
-        let target = GithubReleaseTarget {
-            crate_name: "demo".into(),
-            owner: "acme".into(),
-            repo: "widget".into(),
-            tag: "v1.0.0".into(),
-            release_id: None,
+    fn github_release_rollback_looks_up_a_release_with_no_captured_id() {
+        let run = |lookup: Result<Option<anodizer_core::github_client::ReleaseInfo>, String>| {
+            let mock = MockGitHubClient::new();
+            mock.set_delete_release_response(Ok(()));
+            mock.set_get_release_by_tag_response(lookup);
+            let mock = Arc::new(mock);
+            let p = GithubReleasePublisher::with_client(mock.clone());
+            let mut evidence = PublishEvidence::new("github-release");
+            evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
+                anodizer_core::publish_evidence::GithubReleaseExtra {
+                    github_release_targets: vec![GithubReleaseTarget {
+                        crate_name: "demo".into(),
+                        owner: "acme".into(),
+                        repo: "widget".into(),
+                        tag: "v1.0.0".into(),
+                        release_id: None,
+                    }],
+                },
+            );
+            let mut ctx = TestContextBuilder::new().build();
+            let result = p.rollback(&mut ctx, &evidence);
+            (result, mock.delete_release_calls())
         };
-        let mut evidence = PublishEvidence::new("github-release");
-        evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
-            anodizer_core::publish_evidence::GithubReleaseExtra {
-                github_release_targets: vec![target],
-            },
+
+        let (result, deletes) = run(Ok(Some(anodizer_core::github_client::ReleaseInfo {
+            id: 77,
+            html_url: "https://github.com/acme/widget/releases/77".into(),
+            tag_name: "v1.0.0".into(),
+            name: None,
+            draft: false,
+        })));
+        result.expect("the release found by tag is deleted");
+        assert_eq!(deletes.len(), 1);
+        assert_eq!(deletes[0].release_id, 77);
+
+        let (result, deletes) = run(Ok(None));
+        result.expect("a release the tag no longer has is already absent");
+        assert!(deletes.is_empty());
+
+        let (result, deletes) = run(Err("HTTP 503 Service Unavailable".into()));
+        let err = format!(
+            "{:#}",
+            result.expect_err("a failed lookup leaves the release")
         );
-        let mut ctx = TestContextBuilder::new().build();
-        p.rollback(&mut ctx, &evidence)
-            .expect("rollback with no captured id returns Ok");
-        assert_eq!(
-            mock.delete_release_call_count(),
-            0,
-            "no release_id => no DELETE is issued for this row"
+        assert!(
+            err.starts_with(
+                "github-release rollback left 1 target in place: release v1.0.0 on acme/widget; "
+            ),
+            "{err}"
         );
+        assert!(deletes.is_empty());
     }
 
     /// A crate whose release block trips `validate_release_flags` the moment

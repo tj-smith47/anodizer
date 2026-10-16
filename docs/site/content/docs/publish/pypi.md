@@ -65,7 +65,7 @@ The collision preflight honours the allowlist (a triple filtered out cannot coll
 |-------|--------------------|----------|-------|
 | Manager | `true` | **none — one-way door** | `PYPI_TOKEN` / `MATURIN_PYPI_TOKEN` |
 
-**PyPI uploads are a one-way door.** A published filename can never be re-uploaded — even after deleting the file or the release — so there is no programmatic rollback (rollback is warn-only). Like cargo, a failed release is fixed *forward* to the next version. Re-runs of an already-published tag are safe: `skip_existing` (default `true`) folds the index's "file already exists" rejection into an idempotent skip.
+**PyPI uploads are a one-way door.** A published filename can never be re-uploaded — even after deleting the file or the release — so there is no programmatic rollback: `anodizer tag rollback` names each uploaded file and records the row `left-in-place-by-design`. Like cargo, a failed release is fixed *forward* to the next version. Re-runs of an already-published tag are safe: `skip_existing` (default `true`) folds the index's "file already exists" rejection into an idempotent skip.
 
 ## Quick start
 

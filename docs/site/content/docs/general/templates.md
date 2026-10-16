@@ -474,7 +474,8 @@ These variables are bound **only** inside a publisher's `on_error` and
 |----------|-------------|-------|
 | `Publisher` | `ANODIZER_PUBLISHER` | Name of the failing / reverted publisher |
 | `Error` | `ANODIZER_ERROR` | This publisher's own error message; empty on a clean revert |
-| `RollbackFailed` | `ANODIZER_ROLLBACK_FAILED` | `true` when the revert itself failed (`on_rollback`) |
+| `RollbackFailed` | `ANODIZER_ROLLBACK_FAILED` | `true` when the revert itself failed or could not be attempted (`on_rollback`) |
+| `RollbackStatus` | `ANODIZER_ROLLBACK_STATUS` | The row's status after the revert: `rolled-back`, `rollback-failed` or `left-in-place-by-design` (`on_rollback`) |
 | `RolledBack` | `ANODIZER_ROLLED_BACK` | Always `false` (`on_error`) — a release run never withdraws anything on its own |
 | `Reason` | `ANODIZER_ROLLBACK_REASON` | Always empty (`on_rollback`) — the unwind replays state a prior process persisted, so the trigger cause is not available to it |
 

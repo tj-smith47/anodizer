@@ -445,7 +445,17 @@ impl anodizer_core::Publisher for CargoPublisher {
             if let Some((k, v)) = &env_pair {
                 command.env(k, v);
             }
-            let output = command.recorded_output()?;
+            let output = match command.recorded_output() {
+                Ok(output) => output,
+                Err(e) => {
+                    log.warn(&format!(
+                        "cargo yank could not run for {} {} on {target}: {e:#}",
+                        t.name, t.version
+                    ));
+                    outcome.left_in_place(format!("{} {}", t.name, t.version));
+                    continue;
+                }
+            };
             if output.status.success() {
                 yanked += 1;
             } else {
@@ -462,7 +472,7 @@ impl anodizer_core::Publisher for CargoPublisher {
         log.status(&format!(
             "cargo rollback yanked {}, {}",
             count_noun(yanked, "crate", "crates"),
-            count_noun(outcome.left_count(), "failure", "failures")
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
 
         // An issued OIDC token was kept live so this yank could run; revoke it

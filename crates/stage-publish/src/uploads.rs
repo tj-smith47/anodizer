@@ -646,20 +646,31 @@ impl anodizer_core::Publisher for UploadsPublisher {
             }
         };
 
-        let by_url: std::collections::HashMap<String, String> = structured
-            .iter()
-            .map(|t| (t.url.clone(), t.entry.clone()))
-            .collect();
-
         let mut deleted = 0usize;
         let mut already_absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("uploads");
         for p in &evidence.artifact_paths {
             let url = p.display().to_string();
-            let basic_auth = by_url
-                .get(&url)
-                .and_then(|entry| resolve_rollback_credentials(ctx, entry))
-                .filter(|(u, pw)| !u.is_empty() && !pw.is_empty());
+            let recorded = structured.iter().find(|t| t.url == url);
+            let basic_auth = match recorded.map(|t| (t.entry.as_str(), t.auth_used)) {
+                Some((_, Some(false))) => None,
+                Some((entry, _)) => resolve_rollback_credentials(ctx, entry)
+                    .filter(|(u, pw)| !u.is_empty() && !pw.is_empty()),
+                None => None,
+            };
+            if basic_auth.is_none()
+                && let Some(t) = recorded.filter(|t| t.auth_used == Some(true))
+            {
+                let shown = t.shown_url();
+                log.warn(&format!(
+                    "uploads rollback could not delete {shown}: the upload authenticated and no \
+                     credential for entry '{}' resolves (UPLOAD_<NAME>_USERNAME / \
+                     UPLOAD_<NAME>_SECRET or the entry's username/password)",
+                    t.entry
+                ));
+                outcome.left_in_place(shown);
+                continue;
+            }
             let rendered = match crate::artifactory::recorded_url(
                 &structured,
                 &url,
@@ -715,8 +726,8 @@ impl anodizer_core::Publisher for UploadsPublisher {
         log.status(&format!(
             "uploads rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),
-            already_absent,
-            count_noun(outcome.left_count(), "failure", "failures")
+            count_noun(already_absent, "artifact", "artifacts"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }
@@ -833,21 +844,34 @@ impl anodizer_core::Publisher for UploadsPublisher {
 
     /// The DELETE authenticates per entry through the publish path's own
     /// credential cascade (`UPLOAD_<NAME>_{USERNAME,SECRET}` or the entry's
-    /// `username`/`password`); the label names the pattern, never a
-    /// variable that exists. The scope is missing only when some active
-    /// entry resolves no credential.
-    fn missing_rollback_scope(&self, ctx: &Context) -> Option<&'static str> {
+    /// `username`/`password`), and only when the upload did, so the
+    /// credential a rollback needs is the one the publish used. Before a
+    /// publish nothing is missing: an entry with no credential uploads
+    /// without one and is deleted without one.
+    fn missing_rollback_scope(&self, _ctx: &Context) -> Option<&'static str> {
+        None
+    }
+
+    /// The scope is missing when some recorded upload sent a credential and
+    /// its entry resolves none now. A record written before the uploads
+    /// recorded that is deleted with whatever resolves, and requires none.
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &Context,
+        evidence: &anodizer_core::PublishEvidence,
+    ) -> Option<&'static str> {
         if self.retain_on_rollback() {
             return None;
         }
-        let every_entry_resolves = active_upload_configs(ctx)
-            .iter()
-            .filter_map(|entry| entry.name.as_deref())
-            .all(|name| {
-                resolve_rollback_credentials(ctx, name)
-                    .is_some_and(|(u, pw)| !u.is_empty() && !pw.is_empty())
-            });
-        if every_entry_resolves {
+        let every_authenticated_entry_resolves =
+            crate::artifactory::decode_artifactory_targets(&evidence.extra)
+                .iter()
+                .filter(|t| t.auth_used == Some(true))
+                .all(|t| {
+                    resolve_rollback_credentials(ctx, &t.entry)
+                        .is_some_and(|(u, pw)| !u.is_empty() && !pw.is_empty())
+                });
+        if every_authenticated_entry_resolves {
             return None;
         }
         Self::ROLLBACK_SCOPE
@@ -2330,6 +2354,7 @@ mod live_http_tests {
             entry: "jarvispro".into(),
             url: url.clone(),
             url_carries_secret: true,
+            auth_used: None,
         }]);
         let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
@@ -2352,7 +2377,7 @@ mod live_http_tests {
         assert!(
             lines
                 .iter()
-                .any(|m| m.contains("0 artifacts, 0 already absent, 1 failure")),
+                .any(|m| m.contains("0 artifacts, 0 artifacts already absent, 1 failure")),
             "{lines:?}"
         );
     }
@@ -2384,6 +2409,7 @@ mod live_http_tests {
                 entry: "releases".into(),
                 url: recorded.clone(),
                 url_carries_secret: true,
+                auth_used: None,
             }]);
             evidence
         };
@@ -2494,6 +2520,7 @@ mod live_http_tests {
             entry: "jarvispro".to_string(),
             url: url_a.clone(),
             url_carries_secret: false,
+            auth_used: None,
         }]);
 
         let err = UploadsPublisher::new()
@@ -2922,6 +2949,80 @@ mod live_http_tests {
         let leaked: Vec<&String> = lines.iter().filter(|l| l.contains(SECRET)).collect();
         assert!(leaked.is_empty(), "a line prints the secret: {leaked:#?}");
     }
+
+    /// The rollback needs a credential only for an upload that sent one: an
+    /// anonymous upload records `auth_used: false` and is deleted without
+    /// one, an authenticated upload records `true` and its rollback needs
+    /// the entry's credential, and a record without the field needs none.
+    #[test]
+    fn a_rollback_needs_a_credential_only_where_the_upload_sent_one() {
+        use anodizer_core::Publisher;
+        let creds = || {
+            MapEnvSource::new()
+                .with("UPLOAD_JARVISPRO_USERNAME", "deployer")
+                .with("UPLOAD_JARVISPRO_SECRET", "tok")
+        };
+        for (env, authenticated) in [(MapEnvSource::new(), false), (creds(), true)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (_addr, req_log) = spawn_scripted_responder_on(listener, |_| {
+                let mut routes = published_entry_routes();
+                routes.push(ScriptedRoute {
+                    method: "DELETE",
+                    path_pattern: "/repo/app-1.0.0.tar.gz",
+                    response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                });
+                routes
+            });
+            let (_dir, mut ctx, _checksum, _name) = live_ctx(addr, env, |_| {});
+            let p = UploadsPublisher::new();
+            let evidence = p.run(&mut ctx).expect("the upload lands");
+            let targets = crate::artifactory::decode_artifactory_targets(&evidence.extra);
+            assert_eq!(targets.len(), 1, "{targets:?}");
+            assert_eq!(targets[0].auth_used, Some(authenticated), "{targets:?}");
+            assert_eq!(p.missing_rollback_scope(&ctx), None);
+            assert_eq!(p.missing_rollback_scope_for(&ctx, &evidence), None);
+
+            if authenticated {
+                ctx.set_env_source(MapEnvSource::new());
+                assert_eq!(
+                    p.missing_rollback_scope_for(&ctx, &evidence),
+                    Some("UPLOAD_<NAME>_SECRET delete"),
+                );
+                let err = p
+                    .rollback(&mut ctx, &evidence)
+                    .expect_err("an authenticated upload with no credential stays in place");
+                assert!(
+                    format!("{err:#}").starts_with("uploads rollback left 1 target in place: "),
+                    "{err:#}"
+                );
+                let entries = req_log.lock().unwrap();
+                assert_eq!(count_calls(&entries, "DELETE", "/repo/app-1.0.0.tar.gz"), 0);
+                drop(entries);
+
+                let mut legacy = evidence.clone();
+                let mut old = targets.clone();
+                old[0].auth_used = None;
+                legacy.extra = crate::artifactory::encode_artifactory_targets(&old);
+                assert_eq!(p.missing_rollback_scope_for(&ctx, &legacy), None);
+                ctx.set_env_source(creds());
+            }
+            p.rollback(&mut ctx, &evidence)
+                .expect("the upload is deleted the way it was made");
+            let entries = req_log.lock().unwrap();
+            let del = entries
+                .iter()
+                .find(|e| e.method == "DELETE")
+                .expect("one DELETE");
+            assert_eq!(
+                del.header("Authorization").is_some(),
+                authenticated,
+                "{:?}",
+                del.headers
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3007,7 +3108,6 @@ mod dryrun_and_pure_tests {
     use anodizer_core::config::{Config, UploadConfig};
     use anodizer_core::context::{Context, ContextOptions};
     use anodizer_core::log::{StageLogger, Verbosity};
-    use anodizer_core::{MapEnvSource, Publisher};
     use std::collections::HashMap;
 
     /// A dry-run context whose single `uploads:` entry sets every optional
@@ -3179,39 +3279,5 @@ mod dryrun_and_pure_tests {
         assert_eq!(target_origin("://host/x"), None);
         // Scheme but empty authority ⇒ None.
         assert_eq!(target_origin("http:///path-only"), None);
-    }
-
-    /// Regression: an entry with `skip: false` but `if: false` is DESELECTED
-    /// by `publish_uploads` and therefore uploads nothing — so its URL must NOT
-    /// appear in the rollback checklist, or a rollback would DELETE a resource
-    /// this run never created. Guards against `collect_upload_targets` honoring
-    /// only `skip` while ignoring the `if:` gate (divergence from
-    /// `should_skip_publisher_with_if`).
-    /// The rollback scope is the per-entry credential cascade, never a
-    /// variable literally named `UPLOAD_<NAME>_SECRET`: an entry whose pair
-    /// resolves has its scope, one whose pair is absent does not.
-    #[test]
-    fn the_per_entry_credential_satisfies_the_rollback_scope() {
-        let config = Config {
-            uploads: Some(vec![UploadConfig {
-                name: Some("my-mirror".to_string()),
-                target: "https://uploads.example.com/".to_string(),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let mut ctx = Context::new(config, ContextOptions::default());
-        ctx.set_env_source(MapEnvSource::new());
-        let p = UploadsPublisher::new();
-        assert_eq!(
-            p.missing_rollback_scope(&ctx),
-            Some("UPLOAD_<NAME>_SECRET delete")
-        );
-
-        ctx.template_vars_mut()
-            .set_env("UPLOAD_MY_MIRROR_USERNAME", "deployer");
-        ctx.template_vars_mut()
-            .set_env("UPLOAD_MY_MIRROR_SECRET", "tok");
-        assert_eq!(p.missing_rollback_scope(&ctx), None);
     }
 }

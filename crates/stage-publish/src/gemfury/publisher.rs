@@ -107,6 +107,7 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
     let cfg_entries = ctx.config.gemfury.clone().unwrap_or_default();
 
     let mut deleted = 0usize;
+    let mut absent = 0usize;
     let mut left: Vec<GemFuryTarget> = Vec::new();
     for t in targets {
         // Prefer the cfg-supplied api_token when an entry declares one for
@@ -156,12 +157,19 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
             &log,
             env.as_ref(),
         ) {
-            Ok(()) => {
+            Ok(true) => {
                 log.status(&format!(
                     "deleted gemfury package '{}/{}@{}'",
                     t.account, t.package, t.version
                 ));
                 deleted += 1;
+            }
+            Ok(false) => {
+                log.status(&format!(
+                    "gemfury package '{}/{}@{}' already absent (404/410)",
+                    t.account, t.package, t.version
+                ));
+                absent += 1;
             }
             Err(e) => {
                 log.warn(&format!(
@@ -173,8 +181,9 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
         }
     }
     log.status(&format!(
-        "gemfury rollback complete — {} deleted, {}",
-        deleted,
+        "gemfury rollback complete — {} deleted, {} already absent, {}",
+        count_noun(deleted, "version", "versions"),
+        count_noun(absent, "version", "versions"),
         count_noun(left.len(), "failure", "failures")
     ));
     left

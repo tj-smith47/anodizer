@@ -473,6 +473,28 @@ pub struct HomebrewCoreTargetSnapshot {
     /// one it accepts, it prints every value as a variable, and a spelling
     /// that names a real variable would make it read that variable.
     pub token_source: Option<TokenSource>,
+    /// The file a `direct_commit` bump rewrote, with the blob before and
+    /// after it, so a rollback can write the earlier formula back. Absent on
+    /// the pull-request path and in a record written before it existed; such
+    /// a direct commit is left in place by design. Written only for a direct
+    /// commit, so a pull-request record keeps the shape every earlier release
+    /// reads.
+    pub direct_commit_file: Option<DirectCommitFile>,
+}
+
+/// The formula file a homebrew-core `direct_commit` bump rewrote on the base
+/// branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DirectCommitFile {
+    /// Repository-relative path of the formula file.
+    pub path: String,
+    /// The base branch the commit reached.
+    pub branch: String,
+    /// Git blob SHA of the file before the bump.
+    pub previous_sha: String,
+    /// Git blob SHA of the file the bump wrote.
+    pub bumped_sha: String,
 }
 
 /// The `token_env_var` spelling of each source that is not a variable.
@@ -515,6 +537,8 @@ struct HomebrewCoreTargetWire {
     pr_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_env_var: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct_commit_file: Option<DirectCommitFile>,
 }
 
 impl From<HomebrewCoreTargetWire> for HomebrewCoreTargetSnapshot {
@@ -529,6 +553,7 @@ impl From<HomebrewCoreTargetWire> for HomebrewCoreTargetSnapshot {
             direct_commit: w.direct_commit,
             pr_url: w.pr_url,
             token_source: w.token_env_var.map(token_source_from_wire),
+            direct_commit_file: w.direct_commit_file,
         }
     }
 }
@@ -545,6 +570,7 @@ impl From<HomebrewCoreTargetSnapshot> for HomebrewCoreTargetWire {
             direct_commit: s.direct_commit,
             pr_url: s.pr_url,
             token_env_var: s.token_source.map(token_source_to_wire),
+            direct_commit_file: s.direct_commit_file,
         }
     }
 }

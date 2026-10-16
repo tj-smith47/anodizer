@@ -64,6 +64,11 @@ pub enum PublisherOutcome {
     /// (per `Publisher::rollback_scope_needed`) is not set in the
     /// environment.
     RollbackSkippedNoScope,
+    /// The rollback ran and left targets no rollback can remove (a one-way
+    /// registry upload, an object the run overwrote, a record written before
+    /// the publisher recorded enough to undo it). The carried `String` names
+    /// them. Not retried, and it does not keep the tags.
+    LeftInPlaceByDesign(String),
     /// Publisher succeeded but the version is queued for moderation (chocolatey, AUR-like).
     PendingModeration,
     /// Publisher succeeded but a downstream validation step is still polling (winget).
@@ -94,6 +99,7 @@ impl PublisherOutcome {
             | PublisherOutcome::Skipped(_)
             | PublisherOutcome::RolledBack
             | PublisherOutcome::RollbackSkippedNoScope
+            | PublisherOutcome::LeftInPlaceByDesign(_)
             | PublisherOutcome::PendingModeration
             | PublisherOutcome::PendingValidation
             | PublisherOutcome::PublishedNoRollback => false,
@@ -593,6 +599,9 @@ mod tests {
         assert!(!PublisherOutcome::Succeeded.is_required_release_failure());
         assert!(!PublisherOutcome::RolledBack.is_required_release_failure());
         assert!(!PublisherOutcome::RollbackSkippedNoScope.is_required_release_failure());
+        assert!(
+            !PublisherOutcome::LeftInPlaceByDesign("pypi".into()).is_required_release_failure()
+        );
         assert!(!PublisherOutcome::PendingModeration.is_required_release_failure());
         assert!(!PublisherOutcome::PendingValidation.is_required_release_failure());
         assert!(!PublisherOutcome::PublishedNoRollback.is_required_release_failure());

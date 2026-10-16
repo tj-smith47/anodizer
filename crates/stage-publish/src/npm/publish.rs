@@ -942,17 +942,27 @@ where
     result
 }
 
-/// `npm unpublish <package>@<version> --force` invocation used by rollback.
-/// Within the 72h window this returns Ok; outside it npm returns non-zero and
-/// the call reports the "cannot unpublish past 72h" error (warn-only at the
-/// caller).
+/// What `npm unpublish` did with one version.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unpublish {
+    /// The registry removed the version.
+    Removed,
+    /// The registry does not hold the version (`E404`), so an earlier
+    /// rollback already removed it.
+    Absent,
+    /// The registry refuses to remove it by policy (`E405`: past the 72-hour
+    /// window, or the version has dependents), which no later run changes.
+    Refused(String),
+}
+
+/// Run `npm unpublish <package>@<version> --force` for a rollback.
 pub(crate) fn run_npm_unpublish(
     package: &str,
     version: &str,
     cfg_dir: &Path,
     registry: &RenderedUrl,
     log: &StageLogger,
-) -> Result<()> {
+) -> Result<Unpublish> {
     let mut cmd = npm_command(cfg_dir, registry.as_str());
     cmd.arg("unpublish")
         .arg(format!("{}@{}", package, version))
@@ -968,14 +978,23 @@ pub(crate) fn run_npm_unpublish(
         .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        // npm's own error code for a version the registry does not hold: an
+        // earlier rollback unpublished it, so a rollback run again converges.
+        if stderr.contains("code E404") {
+            return Ok(Unpublish::Absent);
+        }
+        let shown = redacting_registry(log, registry)
+            .redact(&anodizer_core::redact::redact_bearer_tokens(stderr.trim()));
+        if stderr.contains("code E405") {
+            return Ok(Unpublish::Refused(shown));
+        }
         bail!(
             "npm: `npm unpublish` exited with status {}: {}",
             out.status,
-            redacting_registry(log, registry)
-                .redact(&anodizer_core::redact::redact_bearer_tokens(stderr.trim()))
+            shown
         );
     }
-    Ok(())
+    Ok(Unpublish::Removed)
 }
 
 #[cfg(test)]

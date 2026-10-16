@@ -227,14 +227,17 @@ impl anodizer_core::Publisher for BlobPublisher {
             ));
             return Ok(());
         }
+        let mut outcome = anodizer_core::RollbackOutcome::new("blob");
         for path in &evidence.artifact_paths {
-            log.warn(&blob_manual_cleanup_msg(&path.display().to_string()));
+            let shown = path.display().to_string();
+            log.warn(&blob_manual_cleanup_msg(&shown));
+            outcome.left_by_design(shown);
         }
         log.status(&format!(
             "blob rollback emitted manual-cleanup checklist for {} (legacy evidence)",
             anodizer_core::text::count_noun(evidence.artifact_paths.len(), "object", "objects")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live object-store probe, run before any tag is cut: construct the same
@@ -336,7 +339,6 @@ fn rollback_via_object_store(
 
     let mut deleted = 0usize;
     let mut already_absent = 0usize;
-    let mut overwritten = 0usize;
     let mut outcome = anodizer_core::RollbackOutcome::new("blob");
     let left_group = |outcome: &mut anodizer_core::RollbackOutcome, group: &[&BlobTarget]| {
         for t in group {
@@ -414,7 +416,7 @@ fn rollback_via_object_store(
                 log.warn(&format!(
                     "{url}{OVERWRITE_WARNING} (restore the previous version from the bucket's own versioning or a backup)"
                 ));
-                overwritten += 1;
+                outcome.left_by_design(url);
                 continue;
             }
             match rt.block_on(store.delete(&path)) {
@@ -442,11 +444,11 @@ fn rollback_via_object_store(
     }
 
     log.status(&format!(
-        "blob rollback complete — {} deleted, {} already absent, {} overwritten (left in place), {} failed",
-        deleted,
-        already_absent,
-        overwritten,
-        outcome.left_count()
+        "blob rollback complete — {} deleted, {} already absent, {} overwritten (left in place by design), {}",
+        anodizer_core::text::count_noun(deleted, "object", "objects"),
+        anodizer_core::text::count_noun(already_absent, "object", "objects"),
+        anodizer_core::text::count_noun(outcome.by_design_count(), "object", "objects"),
+        anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
     ));
     outcome.into_result()
 }
@@ -789,8 +791,13 @@ mod publisher_tests {
         ];
         evidence.primary_ref = Some("s3://legacy-bucket/myapp/v0.1.0/legacy.tar.gz".to_string());
         let p = BlobPublisher::new();
-        // Must not panic; must return Ok (best-effort warn-only).
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
+        // A legacy record names no object a DELETE can address, so each
+        // path is left in place by design behind its cleanup warning.
+        let err = p.rollback(&mut ctx, &evidence).expect_err("left by design");
+        let by_design = err
+            .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .expect("the row is left in place by design");
+        assert_eq!(by_design.targets.len(), 2, "{by_design:?}");
     }
 
     /// When `extra.blob_targets` is populated, rollback dispatches into
@@ -950,7 +957,17 @@ mod publisher_tests {
             target("releases/v1.0.0/checksums.txt", true),
             target("releases/v1.0.0/app.tar.gz", false),
         ]);
-        assert!(BlobPublisher::new().rollback(&mut ctx, &evidence).is_ok());
+        let err = BlobPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .expect_err("the overwritten object is left in place by design");
+        let by_design = err
+            .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .expect("the row is left in place by design");
+        assert_eq!(by_design.targets.len(), 1, "{by_design:?}");
+        assert!(
+            by_design.targets[0].contains("checksums.txt"),
+            "{by_design:?}"
+        );
 
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1, "{requests:?}");
@@ -974,10 +991,11 @@ mod publisher_tests {
             .filter(|(level, _)| *level == anodizer_core::log::LogLevel::Status)
             .map(|(_, m)| m)
             .collect();
+        let closing = "blob rollback complete — 1 object deleted, 0 objects already absent, 1 object overwritten (left in place by design), 0 failures";
+        assert!(statuses.iter().any(|m| m == closing), "{statuses:?}");
         assert!(
-            statuses.iter().any(|m| m
-                == "blob rollback complete — 1 deleted, 0 already absent, 1 overwritten (left in place), 0 failed"),
-            "{statuses:?}"
+            page.contains(&format!("   • {closing}\n")),
+            "the page quotes the closing line"
         );
     }
 
@@ -1035,7 +1053,7 @@ mod publisher_tests {
         assert!(
             lines
                 .iter()
-                .any(|m| m.starts_with("blob rollback complete — 1 deleted")),
+                .any(|m| m.starts_with("blob rollback complete — 1 object deleted")),
             "{lines:?}"
         );
     }
@@ -1105,7 +1123,7 @@ mod publisher_tests {
             .collect();
         assert!(
             statuses.iter().any(|m| m
-                == "blob rollback complete — 0 deleted, 0 already absent, 0 overwritten (left in place), 1 failed"),
+                == "blob rollback complete — 0 objects deleted, 0 objects already absent, 0 objects overwritten (left in place by design), 1 failure"),
             "{statuses:?}"
         );
     }

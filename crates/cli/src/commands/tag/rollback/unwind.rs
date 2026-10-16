@@ -164,8 +164,14 @@ pub(super) fn unwind_published_state(
 /// layouts. Returns targets in a deterministic order (dist root before
 /// per-crate subdirs, tags in the caller's order) so the unwind sequence
 /// is reproducible across runs.
+///
+/// A workspace whose crates tag separately writes one run dir per release,
+/// named after the run's own tag, with every crate tag it cut listed in its
+/// `summary.json` (`tags`). Such a run is found from any of those tags and
+/// unwound once, under its own run id: the tags share the bump commit this
+/// rollback reverts.
 fn discover_unwind_targets(dist_root: &Path, tags: &[String]) -> Vec<UnwindTarget> {
-    let mut out = Vec::new();
+    let mut out: Vec<UnwindTarget> = Vec::new();
     for root in anodizer_core::dist::layout_roots(dist_root) {
         for tag in tags {
             let run_dir = root.join(format!("{}{tag}", anodizer_core::dist::RUN_DIR_PREFIX));
@@ -175,6 +181,33 @@ fn discover_unwind_targets(dist_root: &Path, tags: &[String]) -> Vec<UnwindTarge
                     dist: root.clone(),
                 });
             }
+        }
+    }
+    for path in anodizer_stage_publish::run_summary::collect_run_summary_paths(dist_root) {
+        let Some(run_dir) = path.parent() else {
+            continue;
+        };
+        let (Some(root), Some(run_id)) = (
+            run_dir.parent(),
+            run_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix(anodizer_core::dist::RUN_DIR_PREFIX)),
+        ) else {
+            continue;
+        };
+        if out.iter().any(|t| t.tag == run_id && t.dist == root) {
+            continue;
+        }
+        let covers = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| anodizer_stage_publish::run_summary::parse_run_summary_lenient(&text))
+            .is_some_and(|summary| tags.iter().any(|t| summary.covers_tag(t)));
+        if covers {
+            out.push(UnwindTarget {
+                tag: run_id.to_string(),
+                dist: root.to_path_buf(),
+            });
         }
     }
     out
@@ -285,6 +318,50 @@ mod tests {
             found.iter().all(|t| t.tag == "v1.2.3"),
             "every target must carry the tag it was discovered for"
         );
+    }
+
+    /// A workspace whose crates tag separately writes one run dir, named
+    /// after its first crate's tag, that lists every tag it cut; a rollback
+    /// that names only another crate's tag still finds that run and unwinds
+    /// it once under its own run id.
+    #[test]
+    fn discovery_finds_a_workspace_run_from_any_tag_it_cut() {
+        use anodizer_stage_publish::run_summary::{
+            DeterminismAllowlist, RunSummary, write_summary_json,
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dist = tmp.path().join("dist");
+        let summary = RunSummary {
+            schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
+            anodizer_version: "0.0.0-test".to_string(),
+            tag: "core-v1.0.0".to_string(),
+            tags: vec!["app-v2.0.0".to_string(), "core-v1.0.0".to_string()],
+            submitter_gated: false,
+            announce_gated: false,
+            publishers_succeeded: 0,
+            publishers_failed: 0,
+            irreversibly_published: false,
+            verify_release: None,
+            retry_backoff_secs: 0.0,
+            retry_by_scope: vec![],
+            results: vec![],
+            determinism_allowlist: DeterminismAllowlist::default(),
+        };
+        write_summary_json(&summary, &dist.join("run-core-v1.0.0").join("summary.json"))
+            .expect("summary");
+        for tags in [
+            vec!["app-v2.0.0".to_string()],
+            vec!["core-v1.0.0".to_string(), "app-v2.0.0".to_string()],
+        ] {
+            let found = discover_unwind_targets(&dist, &tags);
+            let got: Vec<(String, PathBuf)> = found.into_iter().map(|t| (t.tag, t.dist)).collect();
+            assert_eq!(
+                got,
+                vec![("core-v1.0.0".to_string(), dist.clone())],
+                "{tags:?}"
+            );
+        }
+        assert!(discover_unwind_targets(&dist, &["app-v1.9.0".to_string()]).is_empty());
     }
 
     /// A missed run dir must be LOUD. The tag and its GitHub release are

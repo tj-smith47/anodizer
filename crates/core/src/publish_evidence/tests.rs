@@ -523,6 +523,7 @@ fn a_homebrew_core_report_from_this_build_decodes_in_0_28_1() {
                 direct_commit: false,
                 pr_url: Some("https://github.com/Homebrew/homebrew-core/pull/1".into()),
                 token_source: source.clone(),
+                direct_commit_file: None,
             }],
         };
         let json = serde_json::to_string(&extra).expect("serialize");

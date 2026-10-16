@@ -156,24 +156,23 @@ impl GithubApi {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
-        // The contents API base64-encodes with line wrapping; strip all
-        // whitespace before decoding.
-        let raw: String = body
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(raw)
-            .context("homebrew-core: base64-decode formula content")?;
         Ok(Some(RepoFile {
-            content: String::from_utf8(bytes)
-                .context("homebrew-core: formula content is not UTF-8")?,
+            content: decode_content(&body)?,
             sha,
             path: file_path.to_string(),
         }))
+    }
+
+    /// `GET /repos/{owner}/{repo}/git/blobs/{sha}` — the text of a blob, so a
+    /// rollback can write back the formula a direct commit replaced.
+    pub(crate) fn get_blob(&self, owner: &str, repo: &str, sha: &str) -> Result<String> {
+        let path = format!("/repos/{}/{}/git/blobs/{}", owner, repo, sha);
+        let resp = self.send_ok(self.get(&path), &format!("GET {path}"))?;
+        let body: serde_json::Value = resp
+            .json()
+            .map_err(anodizer_core::http::redacted)
+            .context("homebrew-core: parse blob JSON")?;
+        decode_content(&body)
     }
 
     /// `GET /repos/{owner}/{repo}/git/ref/heads/{branch}` — the commit SHA a
@@ -264,7 +263,7 @@ impl GithubApi {
         content: &str,
         prev_sha: &str,
         author: Option<(&str, &str)>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let path = format!("/repos/{}/{}/contents/{}", owner, repo, file_path);
         let mut payload = serde_json::json!({
             "message": message,
@@ -278,8 +277,15 @@ impl GithubApi {
             payload["committer"] = identity;
         }
         let req = self.request(reqwest::Method::PUT, &path).json(&payload);
-        self.send_ok(req, &format!("PUT {path}"))?;
-        Ok(())
+        let resp = self.send_ok(req, &format!("PUT {path}"))?;
+        // The new blob SHA lets a rollback tell the bumped file from one
+        // changed after it; an answer without it is no reason to fail a
+        // commit that was made.
+        let body: serde_json::Value = resp.json().unwrap_or_default();
+        Ok(body
+            .pointer("/content/sha")
+            .and_then(|v| v.as_str())
+            .map(str::to_string))
     }
 
     /// `POST /repos/{owner}/{repo}/forks` — create (or fetch the existing)
@@ -356,6 +362,23 @@ impl GithubApi {
             body
         );
     }
+}
+
+/// The base64 `content` of a contents or blobs answer, as UTF-8 text.
+fn decode_content(body: &serde_json::Value) -> Result<String> {
+    // The API base64-encodes with line wrapping; strip all whitespace
+    // before decoding.
+    let raw: String = body
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .context("homebrew-core: base64-decode formula content")?;
+    String::from_utf8(bytes).context("homebrew-core: formula content is not UTF-8")
 }
 
 /// Download `url` and return the hex SHA-256 of the body — the digest

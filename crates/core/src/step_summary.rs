@@ -92,6 +92,7 @@ fn published_evidence(row: &PublisherResult) -> Option<&PublishEvidence> {
         | PublisherOutcome::PendingValidation
         | PublisherOutcome::RollbackFailed(_)
         | PublisherOutcome::RollbackSkippedNoScope
+        | PublisherOutcome::LeftInPlaceByDesign(_)
         | PublisherOutcome::PublishedNoRollback => true,
         PublisherOutcome::Failed(_) => evidence.records_published_work(),
         PublisherOutcome::Skipped(_) | PublisherOutcome::RolledBack => false,
@@ -587,6 +588,7 @@ mod tests {
                     entry: s("production"),
                     url: s("https://artifactory.example/repo/app.tar.gz"),
                     url_carries_secret: false,
+                    auth_used: None,
                 }],
             })),
             evidence(E::Cloudsmith(CloudsmithExtra {

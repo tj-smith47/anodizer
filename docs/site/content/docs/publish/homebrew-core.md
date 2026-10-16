@@ -24,9 +24,9 @@ Most projects use a tap. Reach for `homebrew_cores` only once your tool is popul
 
 | Group | Required (default) | Rollback | One-way door | Token |
 |-------|--------------------|----------|--------------|-------|
-| Submitter | `false` | close the opened PR | **NEVER** | `HOMEBREW_CORE_GITHUB_TOKEN` / `COMMITTER_TOKEN` / `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` |
+| Submitter | `false` | close the opened PR, or write the earlier formula back over a direct commit | **NEVER** | `HOMEBREW_CORE_GITHUB_TOKEN` / `COMMITTER_TOKEN` / `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` |
 
-The bump is **fully reversible** — it opens a pull request, which `anodizer tag rollback`'s publisher-unwind step closes when you deliberately withdraw the release. Nothing about it consumes a version or crosses a one-way door, so `required` defaults to `false`: a failed bump PR is fixed by hand and must never abort the release. A re-run of the same release also reconciles cleanly — it finds the already-open PR and skips, so no duplicate is opened.
+The bump is **fully reversible** — it opens a pull request, which `anodizer tag rollback`'s publisher-unwind step closes when you deliberately withdraw the release (a PR already merged is `left-in-place-by-design`). Nothing about it consumes a version or crosses a one-way door, so `required` defaults to `false`: a failed bump PR is fixed by hand and must never abort the release. A re-run of the same release also reconciles cleanly — it finds the already-open PR and skips, so no duplicate is opened.
 
 ## Quick start
 
@@ -134,7 +134,7 @@ homebrew_cores:
     direct_commit: true
 ```
 
-This is **only honored for repositories you can push to**. A bump targeting `Homebrew/homebrew-core` is always forced through a fork + PR regardless of `direct_commit`, because homebrew-core never accepts direct pushes. A `direct_commit` bump has no PR, so a triggered rollback is warn-only (revert the commit by hand).
+This is **only honored for repositories you can push to**. A bump targeting `Homebrew/homebrew-core` is always forced through a fork + PR regardless of `direct_commit`, because homebrew-core never accepts direct pushes. A `direct_commit` bump has no PR: the release records the formula's blob before and after the commit, and `anodizer tag rollback` writes the earlier formula back with the push token. A formula already back at the earlier blob (or deleted) counts as reverted; one changed by a later commit is `left-in-place-by-design`, so a newer bump is never overwritten.
 
 ## Idempotency and re-runs
 

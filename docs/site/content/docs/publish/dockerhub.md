@@ -11,7 +11,7 @@ Anodizer can sync short and full descriptions to your Docker Hub repositories. T
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | manual cleanup checklist (description PATCH cannot be programmatically reverted) | `DOCKER_TOKEN write` |
+| Assets | false | PATCH the description recorded before the release back; a repository deleted since counts as restored, and one recorded with no earlier description is `left-in-place-by-design` | `DOCKER_TOKEN write` |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

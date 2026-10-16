@@ -210,25 +210,23 @@ pub(crate) fn submit_winget_manifests(
 // WinGet is structurally a Submitter publisher: each successful per-crate
 // publish opens a PR against `microsoft/winget-pkgs` (or the upstream the
 // `repository.pull_request.base` override names). That PR then goes
-// through *automated validation* + *manual maintainer review*. Auto-closing
-// a PR mid-validation is unreliable — the validation pipeline interacts
-// with PR state in ways that can interfere with `gh pr close` — so unlike
-// the krew publisher this one does NOT close the PR programmatically on
-// rollback. Instead, the rollback path warns per recorded target with
-// the upstream coordinates and the operator's fork branch so a human
-// can close the PR via the GitHub UI.
+// through *automated validation* + *manual maintainer review*. Until a
+// maintainer merges it the PR can be closed through the API whatever stage
+// validation is at, so the rollback closes each open PR it finds for the
+// recorded fork branch; a merged PR has put the manifest in the index and
+// is left in place by design.
 //
 // CREDENTIAL HANDLING: [`WingetTarget`] stores no auth material. The
 // GitHub token feeding the publish path (resolved through
 // `repository.token` / `WINGET_PKGS_TOKEN` / the run token /
-// `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`) is irrelevant to a warn-only rollback — only the env
-// var operators are expected to have set to re-run publish is named,
-// not the resolved value.
+// `ANODIZER_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`) is resolved again by
+// the rollback and never recorded; a message names the env var, not the
+// resolved value.
 
 // Submitter-group `Publisher` for winget. Wraps the existing per-crate
-// `publish_to_winget` entrypoint. Rollback is warn-only — winget PRs
-// require manual operator action against `microsoft/winget-pkgs`
-// (or the configured `repository.pull_request.base` upstream).
+// `publish_to_winget` entrypoint. Rollback closes the open PR against
+// `microsoft/winget-pkgs` (or the configured `repository.pull_request.base`
+// upstream).
 simple_publisher!(
     WingetPublisher,
     "winget",
@@ -705,24 +703,135 @@ impl anodizer_core::Publisher for WingetPublisher {
             ));
             return Ok(());
         }
-        // WinGet PRs go through automated validation; auto-close
-        // mid-validation is unreliable. Report a warn per recorded
-        // target with the fork-branch query so the operator can find
-        // and close the PR manually.
+        // Close each pull request the run opened, with the token the
+        // submission opened it with. A merged one put the manifest in the
+        // index, which a close cannot undo.
+        let env = ctx.env_source();
+        let (mut closed, mut already_closed) = (0usize, 0usize);
+        let mut outcome = anodizer_core::RollbackOutcome::new("winget");
         for t in &targets {
-            log.warn(&format!(
-                "manual winget PR closure required for '{}' version '{}'; \
-                 visit https://github.com/{}/{}/pulls?q=is%3Apr+head%3A{}%3A{} \
-                 and close the PR (winget validation cannot be reliably \
-                 cancelled programmatically mid-flight)",
-                t.package_id, t.version, t.upstream_owner, t.upstream_repo, t.fork_owner, t.branch
-            ));
+            let label = format!("{} {}", t.package_id, t.version);
+            let upstream = format!("{}/{}", t.upstream_owner, t.upstream_repo);
+            let repository = crate::util::find_crate_in_universe(ctx, &t.crate_name)
+                .and_then(|c| c.publish.as_ref())
+                .and_then(|p| p.winget.as_ref())
+                .and_then(|w| w.repository.as_ref());
+            let token = match util::resolve_pr_token(ctx, repository, Some("WINGET_PKGS_TOKEN")) {
+                Ok(Some(token)) => token,
+                Ok(None) => {
+                    log.warn(&format!(
+                        "skipped rollback for winget '{label}' — no token resolvable for \
+                         {upstream} (the rollback read {}); close it via \
+                         https://github.com/{upstream}/pulls?q=is%3Apr+head%3A{}%3A{}",
+                        crate::util::token_order_hint(
+                            ctx,
+                            crate::util::PR_TOKEN_ORDER,
+                            "winget",
+                            &["WINGET_PKGS_TOKEN"],
+                        ),
+                        t.fork_owner,
+                        t.branch
+                    ));
+                    outcome.left_in_place(label);
+                    continue;
+                }
+                Err(e) => {
+                    log.warn(&format!(
+                        "skipped rollback for winget '{label}' — {e:#}; manual cleanup required"
+                    ));
+                    outcome.left_in_place(label);
+                    continue;
+                }
+            };
+            let prs = match crate::util::find_open_pr_numbers_for_head_with_env(
+                &t.upstream_owner,
+                &t.upstream_repo,
+                &t.fork_owner,
+                &t.branch,
+                Some(&token),
+                "$WINGET_PKGS_TOKEN",
+                env,
+            ) {
+                Ok(prs) => prs,
+                Err(e) => {
+                    log.warn(&format!(
+                        "failed to query {upstream} for the open winget PR of '{label}': {e:#}; \
+                         manual cleanup required"
+                    ));
+                    outcome.left_in_place(label);
+                    continue;
+                }
+            };
+            if prs.is_empty() {
+                match crate::util::find_merged_prs_for_head_with_env(
+                    &t.upstream_owner,
+                    &t.upstream_repo,
+                    &t.fork_owner,
+                    &t.branch,
+                    Some(&token),
+                    "$WINGET_PKGS_TOKEN",
+                    env,
+                ) {
+                    Ok(merged) if merged.is_empty() => {
+                        already_closed += 1;
+                        log.status(&format!(
+                            "no open winget PR for '{label}' against {upstream}; nothing to close"
+                        ));
+                    }
+                    Ok(merged) => {
+                        log.warn(&format!(
+                            "winget PR {} for '{label}' was merged; closing cannot undo it — \
+                             open a PR removing the manifest from {upstream}",
+                            merged.join(", ")
+                        ));
+                        outcome.left_by_design(label);
+                    }
+                    Err(e) => {
+                        log.warn(&format!(
+                            "failed to query {upstream} for the merged winget PR of '{label}': \
+                             {e:#}; manual cleanup required"
+                        ));
+                        outcome.left_in_place(label);
+                    }
+                }
+                continue;
+            }
+            for n in prs {
+                let pr_url = format!("https://github.com/{upstream}/pull/{n}");
+                log.status(&format!("closing winget PR for '{label}' ({pr_url})"));
+                match crate::util::close_pr_via_api_with_env(
+                    &t.upstream_owner,
+                    &t.upstream_repo,
+                    n,
+                    &token,
+                    env,
+                ) {
+                    crate::util::CloseOutcome::Closed => closed += 1,
+                    crate::util::CloseOutcome::AlreadyClosed => {
+                        already_closed += 1;
+                        log.status(&format!("winget PR {pr_url} already closed"));
+                    }
+                    crate::util::CloseOutcome::Failed(err) => {
+                        log.warn(&crate::publisher_helpers::rollback_failure_warning_msg(
+                            "winget",
+                            &label,
+                            &pr_url,
+                            &err,
+                            Some("WINGET_PKGS_TOKEN"),
+                        ));
+                        outcome.left_in_place(label.clone());
+                    }
+                }
+            }
         }
         log.status(&format!(
-            "{} manual closure",
-            count_noun(targets.len(), "winget PR requires", "winget PRs require")
+            "winget rollback closed {}, {} already closed, {} left in place by design, {}",
+            count_noun(closed, "pull request", "pull requests"),
+            count_noun(already_closed, "pull request", "pull requests"),
+            count_noun(outcome.by_design_count(), "pull request", "pull requests"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Probe every active winget-pkgs fork for existence + push scope before

@@ -7,7 +7,8 @@
 //! * **Required default**: `false` — a failed bump PR is recoverable by
 //!   hand and must not abort the release.
 //! * **Rollback scope**: PR close (`pull_request:write`). Rollback closes
-//!   the PRs this run opened; a `direct_commit` bump is warn-only.
+//!   the PRs this run opened and writes back the formula a `direct_commit`
+//!   bump replaced, while the file is still the one the bump wrote.
 //!
 //! Evidence: one `HomebrewCoreTargetSnapshot` per bumped formula — the
 //! upstream, head owner, branch, and PR URL — so `anodizer tag rollback`
@@ -37,6 +38,72 @@ simple_publisher!(
 /// slot to fill.
 pub(crate) type HomebrewCoreTargetSnapshot =
     anodizer_core::publish_evidence::HomebrewCoreTargetSnapshot;
+
+/// Write back the formula a `direct_commit` bump replaced, while the file on
+/// the base branch is still the blob the bump wrote. A file already back at
+/// its earlier blob, or gone, is already undone; a file changed after the
+/// bump is left in place by design, since writing the old formula over it
+/// would drop that change.
+fn revert_direct_commit(
+    env: &dyn anodizer_core::EnvSource,
+    token: &str,
+    t: &HomebrewCoreTargetSnapshot,
+    file: &anodizer_core::publish_evidence::DirectCommitFile,
+    log: &anodizer_core::log::StageLogger,
+    outcome: &mut anodizer_core::RollbackOutcome,
+) {
+    let (owner, repo) = (&t.upstream_owner, &t.upstream_repo);
+    let at = format!("{owner}/{repo}@{}:{}", file.branch, file.path);
+    let reverted = (|| -> anyhow::Result<Option<bool>> {
+        let api = GithubApi::new(env, token)?;
+        let Some(current) = api.get_file(owner, repo, &file.path, &file.branch)? else {
+            return Ok(Some(false));
+        };
+        if current.sha == file.previous_sha {
+            return Ok(Some(false));
+        }
+        if current.sha != file.bumped_sha {
+            return Ok(None);
+        }
+        let previous = api.get_blob(owner, repo, &file.previous_sha)?;
+        api.put_file(
+            owner,
+            repo,
+            &file.path,
+            &file.branch,
+            &format!("Revert {} {}", t.formula, t.version),
+            &previous,
+            &current.sha,
+            None,
+        )?;
+        Ok(Some(true))
+    })();
+    match reverted {
+        Ok(Some(true)) => log.status(&format!(
+            "reverted the direct commit bumping '{}' to {} ({at})",
+            t.formula, t.version
+        )),
+        Ok(Some(false)) => log.status(&format!(
+            "the direct commit bumping '{}' to {} is already undone ({at})",
+            t.formula, t.version
+        )),
+        Ok(None) => {
+            log.warn(&format!(
+                "homebrew-core rollback left the direct commit bumping '{}' to {} in place: \
+                 {at} changed after the bump — revert the commit manually",
+                t.formula, t.version
+            ));
+            outcome.left_by_design(t.formula.clone());
+        }
+        Err(e) => {
+            log.warn(&format!(
+                "failed to revert the direct commit bumping '{}' to {} ({at}): {e:#}",
+                t.formula, t.version
+            ));
+            outcome.left_in_place(t.formula.clone());
+        }
+    }
+}
 
 /// Decode this publisher's targets back out of persisted evidence.
 fn decode_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<HomebrewCoreTargetSnapshot> {
@@ -226,8 +293,10 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
     }
 
     /// Close every PR this run opened (find-by-head + PATCH close — the
-    /// krew/schemastore rollback shape). `direct_commit` bumps have no PR;
-    /// those are warn-only with the published branch named.
+    /// krew/schemastore rollback shape), and write back the formula a
+    /// `direct_commit` bump replaced. A merged PR, a direct commit recorded
+    /// without its file, and a formula changed after the bump are left in
+    /// place by design.
     fn rollback(
         &self,
         ctx: &mut Context,
@@ -246,12 +315,13 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
         let env = ctx.env_source();
         let mut outcome = anodizer_core::RollbackOutcome::new("homebrew-core");
         for t in &targets {
-            if t.direct_commit {
+            if t.direct_commit && t.direct_commit_file.is_none() {
                 log.warn(&format!(
                     "homebrew-core rollback cannot undo the direct commit bumping \
-                     '{}' to {} on {}/{} — revert the commit manually",
+                     '{}' to {} on {}/{}: the record names no file — revert the commit manually",
                     t.formula, t.version, t.upstream_owner, t.upstream_repo
                 ));
+                outcome.left_by_design(t.formula.clone());
                 continue;
             }
             // The entry that bumped this formula opened the pull request, so
@@ -269,8 +339,15 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                             == (t.upstream_owner.clone(), t.upstream_repo.clone())
                 })
                 .unwrap_or(&fallback);
-            let token = match resolve_pr_token(ctx, entry) {
-                Ok(token) => token.map(|t| t.token),
+            // A direct commit was pushed with the bump token; a pull request
+            // was opened with the pull-request token, which closes it.
+            let resolved = if t.direct_commit {
+                resolve_token(ctx, entry)
+            } else {
+                resolve_pr_token(ctx, entry)
+            };
+            let token = match resolved {
+                Ok(token) => token.map(|resolved| resolved.token),
                 Err(e) => {
                     log.warn(&format!(
                         "skipped rollback for formula '{}' — {e:#}; manual cleanup required",
@@ -285,6 +362,10 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                 outcome.left_in_place(t.formula.clone());
                 continue;
             };
+            if let Some(file) = &t.direct_commit_file {
+                revert_direct_commit(env, &token, t, file, &log, &mut outcome);
+                continue;
+            }
             let token_hint = t
                 .token_source
                 .as_ref()
@@ -310,11 +391,43 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
                 }
             };
             if pr_numbers.is_empty() {
-                log.warn(&format!(
-                    "no open PR found for {}:{} against {}/{} — nothing to close \
-                     (already closed or merged)",
-                    t.head_owner, t.branch, t.upstream_owner, t.upstream_repo
-                ));
+                // No open pull request: either it was closed, which is the
+                // state the rollback wants, or merged, which a close cannot
+                // undo.
+                match crate::util::find_merged_prs_for_head_with_env(
+                    &t.upstream_owner,
+                    &t.upstream_repo,
+                    &t.head_owner,
+                    &t.branch,
+                    Some(&token),
+                    &token_hint,
+                    env,
+                ) {
+                    Ok(merged) if merged.is_empty() => log.status(&format!(
+                        "no open PR for {}:{} against {}/{}; nothing to close",
+                        t.head_owner, t.branch, t.upstream_owner, t.upstream_repo
+                    )),
+                    Ok(merged) => {
+                        // not-a-credential: the merged pull requests' URLs, which the token only authorized reading
+                        log.warn(&format!(
+                            "bump PR {} for formula '{}' was merged; closing cannot undo it — \
+                             open a revert PR against {}/{}",
+                            merged.join(", "),
+                            t.formula,
+                            t.upstream_owner,
+                            t.upstream_repo
+                        ));
+                        outcome.left_by_design(t.formula.clone());
+                    }
+                    Err(e) => {
+                        log.warn(&format!(
+                            "failed to query {}/{} for merged bump PRs ({:#}); manual cleanup \
+                             required",
+                            t.upstream_owner, t.upstream_repo, e
+                        ));
+                        outcome.left_in_place(t.formula.clone());
+                    }
+                }
                 continue;
             }
             for n in pr_numbers {

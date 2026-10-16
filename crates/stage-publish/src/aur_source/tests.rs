@@ -1749,8 +1749,13 @@ fn aur_source_publisher_run_pushes_and_records_target() {
     let pkgbuild = aur_show(std::path::Path::new(&bare_url), "PKGBUILD");
     assert!(pkgbuild.contains("pkgname='mytool'"), "{pkgbuild}");
 
-    // Rollback is warn-only (force-push is irreversible); must not error.
-    p.rollback(&mut ctx, &evidence).expect("rollback ok");
+    // A force-push cannot be undone, so the row is left in place by design.
+    let err = p.rollback(&mut ctx, &evidence).expect_err("left by design");
+    assert!(
+        err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .is_some(),
+        "{err:#}"
+    );
     drop(bare);
 }
 

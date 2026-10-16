@@ -20,6 +20,7 @@ use super::resolve::{
     resolve_download_url, resolve_formula_name, resolve_token, resolve_upstream, token_order_hint,
 };
 use crate::util::TokenSource;
+use anodizer_core::publish_evidence::DirectCommitFile;
 
 /// Top-level publish entrypoint. Iterates each `homebrew_cores[]` entry and
 /// bumps its formula. `targets` is an out-param so a mid-loop error still
@@ -259,7 +260,7 @@ pub(crate) fn publish_to_homebrew_core(
                     up_repo
                 );
             }
-            api.put_file(
+            let bumped_sha = api.put_file(
                 &up_owner,
                 &up_repo,
                 &file.path,
@@ -285,6 +286,14 @@ pub(crate) fn publish_to_homebrew_core(
                 None,
                 token_source.clone(),
             );
+            if let (Some(last), Some(bumped_sha)) = (targets.last_mut(), bumped_sha) {
+                last.direct_commit_file = Some(DirectCommitFile {
+                    path: file.path.clone(),
+                    branch: base_branch.clone(),
+                    previous_sha: file.sha.clone(),
+                    bumped_sha,
+                });
+            }
             continue;
         }
 
@@ -476,5 +485,6 @@ fn push_target(
         direct_commit,
         pr_url,
         token_source,
+        direct_commit_file: None,
     });
 }

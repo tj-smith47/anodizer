@@ -96,9 +96,15 @@ anodizer_core::debug_redacted!(RevertTarget { target, repo_url, branch, commit, 
 pub(crate) enum RevertOutcome {
     /// A revert commit for the recorded commit was pushed.
     Reverted,
-    /// Nothing was pushed, for the reason given: no commit recorded, the
-    /// commit is not on the branch, or it was already reverted.
-    Skipped(String),
+    /// Nothing was pushed because the commit is already undone, for the
+    /// reason given: it is not in the repository or not on the branch
+    /// (force-pushed away, or the branch deleted), or a revert of it is
+    /// already on the branch. A rollback run again converges here.
+    AlreadyUndone(String),
+    /// Nothing was pushed because the record names no pushed commit (it was
+    /// written by an earlier anodizer), so no rollback can tell which commit
+    /// to revert.
+    Unrecorded(String),
 }
 
 /// Re-clone the publisher-owned repo, create a `git revert <commit>
@@ -111,10 +117,9 @@ pub(crate) enum RevertOutcome {
 /// 2. `git revert <commit> --no-edit` fails (conflict with a later commit).
 /// 3. `git push` fails (branch protection, race, auth revoked).
 ///
-/// A target whose recorded commit cannot be reverted safely is
-/// [`RevertOutcome::Skipped`], never an error: no commit recorded, the
-/// commit absent from the repository or not on the branch (force-pushed
-/// away, or the branch deleted), or a revert of it already on the branch.
+/// A target whose commit is already undone is [`RevertOutcome::AlreadyUndone`]
+/// and one whose record names no commit is [`RevertOutcome::Unrecorded`],
+/// never an error.
 pub(crate) fn run_git_revert_and_push(
     target: &RevertTarget,
     retry: &RetryPolicy,
@@ -122,7 +127,7 @@ pub(crate) fn run_git_revert_and_push(
     log: &StageLogger,
 ) -> Result<RevertOutcome> {
     let Some(commit) = target.commit.as_deref() else {
-        return Ok(RevertOutcome::Skipped(
+        return Ok(RevertOutcome::Unrecorded(
             "the record names no pushed commit (written by an earlier anodizer); nothing reverted"
                 .into(),
         ));
@@ -162,17 +167,17 @@ pub(crate) fn run_git_revert_and_push(
         repo_path,
         &["cat-file", "-e", &format!("{commit}^{{commit}}")],
     )? {
-        return Ok(RevertOutcome::Skipped(format!(
+        return Ok(RevertOutcome::AlreadyUndone(format!(
             "commit {commit} is not in the repository; nothing reverted"
         )));
     }
     if !git_succeeds(repo_path, &["merge-base", "--is-ancestor", commit, "HEAD"])? {
-        return Ok(RevertOutcome::Skipped(format!(
+        return Ok(RevertOutcome::AlreadyUndone(format!(
             "commit {commit} is not on {branch_label}; nothing reverted"
         )));
     }
     if let Some(by) = existing_revert_of(repo_path, commit)? {
-        return Ok(RevertOutcome::Skipped(format!(
+        return Ok(RevertOutcome::AlreadyUndone(format!(
             "commit {commit} was already reverted by {by}; nothing reverted"
         )));
     }
@@ -593,7 +598,7 @@ mod tests {
         let none =
             run_git_revert_and_push(&target_for(&url, None), &TEST_PUSH_RETRY, None, &log).unwrap();
         assert!(
-            matches!(&none, RevertOutcome::Skipped(why) if why.contains("names no pushed commit")),
+            matches!(&none, RevertOutcome::Unrecorded(why) if why.contains("names no pushed commit")),
             "{none:?}"
         );
 
@@ -602,7 +607,7 @@ mod tests {
             run_git_revert_and_push(&target_for(&url, Some(gone)), &TEST_PUSH_RETRY, None, &log)
                 .unwrap();
         assert!(
-            matches!(&absent, RevertOutcome::Skipped(why) if why.contains("is not in the repository")),
+            matches!(&absent, RevertOutcome::AlreadyUndone(why) if why.contains("is not in the repository")),
             "{absent:?}"
         );
         assert_eq!(subjects(&url), before, "a skip pushes nothing");
@@ -623,7 +628,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(&again, RevertOutcome::Skipped(why) if why.contains("was already reverted by")),
+            matches!(&again, RevertOutcome::AlreadyUndone(why) if why.contains("was already reverted by")),
             "{again:?}"
         );
         assert_eq!(subjects(&url).len(), before.len() + 1, "reverted once");
@@ -649,7 +654,7 @@ mod tests {
             run_git_revert_and_push(&target_for(&url, Some(&side)), &TEST_PUSH_RETRY, None, &log)
                 .unwrap();
         assert!(
-            matches!(&outcome, RevertOutcome::Skipped(why) if why.contains("is not on master")),
+            matches!(&outcome, RevertOutcome::AlreadyUndone(why) if why.contains("is not on master")),
             "{outcome:?}"
         );
     }

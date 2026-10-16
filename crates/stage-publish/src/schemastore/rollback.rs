@@ -4,11 +4,9 @@
 //! Mirrors krew's PR-close rollback (`crate::krew::rollback`): decode the
 //! recorded PR targets from evidence, dedup, resolve the close-PR token at
 //! rollback time (never from evidence), find the open PR number for each
-//! `fork_owner:branch` head, and `PATCH state=closed` it. The whole path is
-//! best-effort — a per-target failure warns and continues rather than aborting
-//! the rollback chain, and the function always returns `Ok(())` (matching
-//! krew's contract) so a partial rollback failure never masks the original
-//! failure being rolled back.
+//! `fork_owner:branch` head, and `PATCH state=closed` it. A per-target failure
+//! warns and the sweep goes on; the targets left open fail the row, and a
+//! merged pull request, which closing cannot undo, is left in place by design.
 
 use anodizer_core::context::Context;
 use anodizer_core::{PublishEvidence, PublishEvidenceExtra};
@@ -90,10 +88,10 @@ fn rollback_no_token_warning(ctx: &Context, t: &SchemastoreTargetSnapshot) -> St
 
 /// Roll back a SchemaStore publish by closing the registration PRs it opened.
 ///
-/// Best-effort: closing a PR does not undo a merge, so an already-merged PR
-/// (which never appears in the open-PR query) shows up as an actionable warn
-/// telling the operator a manual revert PR is required. Per-target failures
-/// (no resolvable token, query error, close error) warn and continue.
+/// Closing a PR does not undo a merge, so a merged PR is left in place by
+/// design with a warning asking for a revert PR, and a PR already closed
+/// counts as closed. Per-target failures (no resolvable token, query error,
+/// close error) warn, continue, and fail the row.
 pub(crate) fn rollback_publish(
     ctx: &mut Context,
     evidence: &PublishEvidence,
@@ -161,17 +159,44 @@ pub(crate) fn rollback_publish(
             }
         };
 
-        // An empty open-PR set means either the PR was already closed/deleted,
-        // OR it was MERGED — a merged PR is no longer `state=open`, and a close
-        // cannot undo a merge. Either way there is nothing to PATCH; tell the
-        // operator a manual revert PR is needed in the merged case.
+        // No open pull request: either it was closed, which is the state the
+        // rollback wants, or merged, which a close cannot undo.
         if pr_numbers.is_empty() {
-            log.warn(&format!(
-                "no open schemastore PR found for head {}:{} against {label}; if it was \
-                 merged, closing cannot undo it — open a manual revert PR; otherwise verify \
-                 it was already closed",
-                t.fork_owner, t.branch
-            ));
+            match crate::util::find_merged_prs_for_head_with_env(
+                &t.upstream_owner,
+                &t.upstream_repo,
+                &t.fork_owner,
+                &t.branch,
+                Some(&token),
+                &format!("${env_hint}"),
+                env,
+            ) {
+                Ok(merged) if merged.is_empty() => {
+                    already_closed += 1;
+                    log.status(&format!(
+                        "no open schemastore PR for head {}:{} against {label}; nothing to close",
+                        t.fork_owner, t.branch
+                    ));
+                }
+                Ok(merged) => {
+                    log.warn(&format!(
+                        "schemastore PR {} for head {}:{} was merged; closing cannot undo it — \
+                         open a revert PR against {label}",
+                        merged.join(", "),
+                        t.fork_owner,
+                        t.branch
+                    ));
+                    outcome.left_by_design(label.clone());
+                }
+                Err(e) => {
+                    log.warn(&format!(
+                        "failed to query schemastore upstream {label} for merged PRs (head \
+                         {}:{}): {e:#}; manual cleanup required",
+                        t.fork_owner, t.branch
+                    ));
+                    outcome.left_in_place(label.clone());
+                }
+            }
             continue;
         }
 
@@ -208,8 +233,11 @@ pub(crate) fn rollback_publish(
     }
 
     log.status(&format!(
-        "schemastore rollback closed {closed}, already-closed {already_closed}, failed {}",
-        outcome.left_count()
+        "schemastore rollback closed {}, {} already closed, {} left in place by design, {}",
+        anodizer_core::text::count_noun(closed, "pull request", "pull requests"),
+        anodizer_core::text::count_noun(already_closed, "pull request", "pull requests"),
+        anodizer_core::text::count_noun(outcome.by_design_count(), "pull request", "pull requests"),
+        anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
     ));
     outcome.into_result()
 }
@@ -359,43 +387,88 @@ mod tests {
 
         let all = capture.all_messages();
         assert!(
-            all.iter().any(|(_, m)| m.contains("closed 1")
-                && m.contains("already-closed 0")
-                && m.contains("failed 0")),
+            all.iter().any(|(_, m)| m == "schemastore rollback closed 1 pull request, 0 pull requests already closed, 0 pull requests left in place by design, 0 failures"),
             "summary must report exactly one close; got: {all:?}"
         );
     }
 
-    /// An empty open-PR list means the PR was already closed OR merged. A
-    /// merged PR cannot be undone by a close, so the operator must be told a
-    /// manual revert is needed — and NO PATCH is fired.
+    /// No open pull request and none merged: the pull request was already
+    /// closed, so the rollback converges and fires no PATCH.
     #[test]
-    fn rollback_warns_no_open_pr_and_skips_close() {
+    fn rollback_of_a_closed_pr_converges_without_a_close() {
         let capture = LogCapture::new();
-        let (addr, log) = spawn_scripted_responder(vec![ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/SchemaStore/schemastore/pulls?state=open&head=acme:schemastore-v2.0.0&per_page=100",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
-            times: None,
-        }]);
+        let (addr, log) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/SchemaStore/schemastore/pulls?state=open&head=acme:schemastore-v2.0.0&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/SchemaStore/schemastore/pulls?state=closed&head=acme:schemastore-v2.0.0&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 31\r\n\r\n[{\"number\":3,\"merged_at\":null}]",
+                times: None,
+            },
+        ]);
         let mut ctx = ctx_pointing_at(addr, &capture);
 
         rollback_publish(&mut ctx, &evidence_with_target("schemastore-v2.0.0"))
-            .expect("rollback Ok");
+            .expect("a closed pull request is the state the rollback wants");
 
         let entries = log.lock().unwrap();
-        assert_eq!(
-            entries.len(),
-            1,
-            "only the list GET fires — no PATCH on an empty set"
+        assert_eq!(entries.len(), 2, "two list GETs and no PATCH: {entries:?}");
+        assert!(
+            capture.warn_messages().is_empty(),
+            "{:?}",
+            capture.warn_messages()
         );
+        let all = capture.all_messages();
+        assert!(
+            all.iter().any(|(_, m)| m == "schemastore rollback closed 0 pull requests, 1 pull request already closed, 0 pull requests left in place by design, 0 failures"),
+            "{all:?}"
+        );
+    }
 
+    /// A merged pull request cannot be undone by a close: the row is left in
+    /// place by design, with a warning asking for a revert PR.
+    #[test]
+    fn rollback_of_a_merged_pr_leaves_it_in_place_by_design() {
+        let capture = LogCapture::new();
+        let (addr, log) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/SchemaStore/schemastore/pulls?state=open&head=acme:schemastore-v2.0.0&per_page=100",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/SchemaStore/schemastore/pulls?state=closed&head=acme:schemastore-v2.0.0&per_page=100",
+                response: concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 112\r\n\r\n",
+                    r#"[{"number":4,"html_url":"https://github.com/SchemaStore/schemastore/pull/4","merged_at":"2026-01-01T00:00:00Z"}]"#
+                ),
+                times: None,
+            },
+        ]);
+        let mut ctx = ctx_pointing_at(addr, &capture);
+
+        let err = rollback_publish(&mut ctx, &evidence_with_target("schemastore-v2.0.0"))
+            .expect_err("a merged pull request is left in place by design");
+        let by_design = err
+            .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .expect("the row is left in place by design");
+        assert_eq!(by_design.targets, ["SchemaStore/schemastore"]);
+        assert_eq!(log.lock().unwrap().len(), 2, "no PATCH");
         let warns = capture.warn_messages();
         assert!(
-            warns.iter().any(|m| m.contains("no open schemastore PR")
-                && m.contains("merged")
-                && m.contains("manual revert PR")),
-            "merged/closed PR must warn about a manual revert; got: {warns:?}"
+            warns.iter().any(
+                |m| m.contains("https://github.com/SchemaStore/schemastore/pull/4")
+                    && m.contains("was merged")
+                    && m.contains("revert PR")
+            ),
+            "{warns:?}"
         );
     }
 
@@ -457,9 +530,7 @@ mod tests {
 
         let all = capture.all_messages();
         assert!(
-            all.iter().any(|(_, m)| m.contains("closed 0")
-                && m.contains("already-closed 1")
-                && m.contains("failed 0")),
+            all.iter().any(|(_, m)| m == "schemastore rollback closed 0 pull requests, 1 pull request already closed, 0 pull requests left in place by design, 0 failures"),
             "a 404 close must count as already-closed; got: {all:?}"
         );
     }
@@ -494,9 +565,7 @@ mod tests {
 
         let all = capture.all_messages();
         assert!(
-            all.iter().any(|(_, m)| m.contains("closed 0")
-                && m.contains("already-closed 0")
-                && m.contains("failed 1")),
+            all.iter().any(|(_, m)| m == "schemastore rollback closed 0 pull requests, 0 pull requests already closed, 0 pull requests left in place by design, 1 failure"),
             "a 500 close must count as failed; got: {all:?}"
         );
         let warns = capture.warn_messages();
@@ -543,9 +612,7 @@ mod tests {
         );
         let all = capture.all_messages();
         assert!(
-            all.iter().any(|(_, m)| m.contains("closed 0")
-                && m.contains("already-closed 0")
-                && m.contains("failed 1")),
+            all.iter().any(|(_, m)| m == "schemastore rollback closed 0 pull requests, 0 pull requests already closed, 0 pull requests left in place by design, 1 failure"),
             "a PR left open for want of a token counts as failed; got: {all:?}"
         );
     }

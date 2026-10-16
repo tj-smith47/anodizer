@@ -16,7 +16,8 @@
 //!   half-shipped.
 //! * **Rollback scope**: `NPM_TOKEN unpublish` — the 72h-window `npm
 //!   unpublish` is a best-effort rollback capability (like cargo's `yank`),
-//!   not a reason to treat the slot as reclaimable for a re-cut.
+//!   not a reason to treat the slot as reclaimable for a re-cut. Past the
+//!   window npm answers `E405` and the version is left in place by design.
 //!
 //! Evidence: one [`NpmTargetSnapshot`](anodizer_core::publish_evidence::NpmTargetSnapshot)
 //! per published package (per-platform
@@ -433,11 +434,13 @@ impl anodizer_core::Publisher for NpmPublisher {
         }
 
         // For each recorded target, attempt `npm unpublish`. Within the 72h
-        // window this succeeds; outside it npm exits non-zero and the caller
-        // prints a manual-cleanup warning. Every target is attempted, and
-        // each one still published fails the row.
+        // window this succeeds; past it npm refuses with `E405`, which no
+        // later run changes, so that version is left in place by design.
+        // Every target is attempted, and each one still published for any
+        // other reason fails the row.
         let env = ctx.env_source();
         let mut succeeded = 0usize;
+        let mut absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("npm");
         for t in &targets {
             let registry = match t.registry_url(ctx.template_vars()) {
@@ -500,9 +503,24 @@ impl anodizer_core::Publisher for NpmPublisher {
                 &registry,
                 &log,
             ) {
-                Ok(()) => {
+                Ok(super::publish::Unpublish::Removed) => {
                     log.status(&format!("unpublished '{}@{}'", t.package, t.version));
                     succeeded += 1;
+                }
+                Ok(super::publish::Unpublish::Refused(why)) => {
+                    log.warn(&format!(
+                        "npm refuses to unpublish '{}@{}' ({why}); deprecate it with \
+                         `npm deprecate {}@{} \"<message>\"`",
+                        t.package, t.version, t.package, t.version
+                    ));
+                    outcome.left_by_design(format!("{}@{}", t.package, t.version));
+                }
+                Ok(super::publish::Unpublish::Absent) => {
+                    log.status(&format!(
+                        "'{}@{}' already absent from the registry",
+                        t.package, t.version
+                    ));
+                    absent += 1;
                 }
                 Err(e) => {
                     log.warn(&format!(
@@ -516,9 +534,11 @@ impl anodizer_core::Publisher for NpmPublisher {
             }
         }
         log.status(&format!(
-            "npm rollback complete — {} unpublished, {}",
-            succeeded,
-            count_noun(outcome.left_count(), "failure", "failures")
+            "npm rollback complete — {} unpublished, {} already absent, {} left in place by design, {}",
+            count_noun(succeeded, "package", "packages"),
+            count_noun(absent, "package", "packages"),
+            count_noun(outcome.by_design_count(), "package", "packages"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

@@ -17,11 +17,18 @@ pub struct ArtifactoryTargetSnapshot {
     /// origin alone.
     #[serde(default = "carries_secret_by_default")]
     pub url_carries_secret: bool,
+    /// Whether the upload sent credentials. The rollback's DELETE sends
+    /// them, and needs them, only when the upload did. `None` on a record
+    /// written before the field existed: the DELETE then sends whatever
+    /// credential resolves and requires none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_used: Option<bool>,
 }
 
 crate::redact::debug_redacted!(ArtifactoryTargetSnapshot {
     entry,
     url_carries_secret,
+    auth_used,
 } redact { url });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
@@ -32,6 +39,7 @@ impl Default for ArtifactoryTargetSnapshot {
             entry: Default::default(),
             url: Default::default(),
             url_carries_secret: carries_secret_by_default(),
+            auth_used: None,
         }
     }
 }

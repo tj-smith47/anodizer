@@ -48,6 +48,7 @@ pub(crate) fn evaluate_gate(report: Option<&PublishReport>, gate: AnnounceGate) 
                 | PublisherOutcome::Skipped(SkipReason::EntriesSkipped)
                 | PublisherOutcome::RolledBack
                 | PublisherOutcome::RollbackSkippedNoScope
+                | PublisherOutcome::LeftInPlaceByDesign(_)
                 | PublisherOutcome::PendingModeration
                 | PublisherOutcome::PendingValidation
                 | PublisherOutcome::PublishedNoRollback => false,

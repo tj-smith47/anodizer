@@ -313,7 +313,7 @@ anodizer also guards against duplicate submissions of the same version: before p
 
 ## Rollback
 
-If the release fails after the SchemaStore PR is opened, anodizer closes it (`PATCH state=closed`). Rollback is best-effort: if the PR was merged within the release window, closing cannot undo it. In that case a follow-up revert PR is required — anodizer logs a recommendation to open one manually (it does not open the revert PR for you).
+If the release fails after the SchemaStore PR is opened, anodizer closes it (`PATCH state=closed`). A PR already closed counts as closed. If the PR was merged within the release window, closing cannot undo it: the row is `left-in-place-by-design`, and a follow-up revert PR is required — anodizer logs a recommendation to open one manually (it does not open the revert PR for you).
 
 ## Dry-run
 

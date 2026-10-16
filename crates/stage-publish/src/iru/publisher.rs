@@ -303,7 +303,7 @@ impl anodizer_core::Publisher for IruPublisher {
                         log.warn(&format!(
                             "could not restore {item}: the file it held before was not recorded; point it back by hand in Iru"
                         ));
-                        outcome.left_in_place(item.clone());
+                        outcome.left_by_design(item.clone());
                         continue;
                     };
                     let mut form = vec![("file_key".to_string(), previous.to_string())];
@@ -337,9 +337,10 @@ impl anodizer_core::Publisher for IruPublisher {
             }
         }
         log.status(&format!(
-            "iru rollback complete: {} undone, {} failed",
+            "iru rollback complete: {} undone, {} left in place by design, {}",
             count_noun(undone, "Custom App", "Custom Apps"),
-            outcome.left_count()
+            count_noun(outcome.by_design_count(), "Custom App", "Custom Apps"),
+            count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

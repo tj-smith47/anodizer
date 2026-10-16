@@ -1233,6 +1233,7 @@ fn write_summary(
         schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
         anodizer_version: "0.0.0-test".to_string(),
         tag: tag.to_string(),
+        tags: Vec::new(),
         submitter_gated: false,
         announce_gated: false,
         publishers_succeeded: 0,
@@ -1538,6 +1539,65 @@ fn guard_reads_per_crate_summary_layout() {
     )
     .expect_err("per-crate summary must be found and must block");
     assert!(err.to_string().contains("version burned at cargo"));
+}
+
+/// The run summary the release writes is found for every tag the run cut,
+/// in each config mode: a workspace whose crates tag separately writes one
+/// summary named after its first crate's tag and lists the others in it, so
+/// a rollback of `app-v2.0.0` alone, or of both tags, reads that summary and
+/// passes the guard on a clean release. The gh stub answers a published
+/// release, which refuses any tag the guard cannot find a summary for.
+#[test]
+#[cfg(unix)]
+fn guard_finds_the_run_summary_of_every_tag_a_release_cut_in_every_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    use anodizer_stage_publish::run_summary::{RunSummary, write_summary_json};
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        run_git(
+            repo.path(),
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+        let gh = write_gh_stub(repo.path(), r#"echo '{"id": 1, "draft": false}'"#);
+        let config = scope_mode_config(mode, |_| {});
+        let ctx = scope_mode_ctx(repo.path(), config.clone(), Default::default());
+        let summary = RunSummary::from_context(&ctx);
+        write_summary_json(
+            &summary,
+            &repo
+                .path()
+                .join("dist")
+                .join(format!("run-{}", summary.tag))
+                .join("summary.json"),
+        )
+        .expect("write summary");
+        let rollbacks: Vec<Vec<String>> = if mode == "per-crate" {
+            assert_eq!(summary.tag, "core-v1.0.0", "{mode}");
+            assert_eq!(summary.tags, vec!["app-v2.0.0", "core-v1.0.0"], "{mode}");
+            vec![
+                vec!["app-v2.0.0".to_string()],
+                vec!["core-v1.0.0".to_string(), "app-v2.0.0".to_string()],
+            ]
+        } else {
+            assert_eq!(summary.tag, "v1.0.0", "{mode}");
+            assert!(summary.tags.is_empty(), "{mode}: {:?}", summary.tags);
+            vec![vec!["v1.0.0".to_string()]]
+        };
+        for tags in rollbacks {
+            let unsummarized = check_not_irreversibly_published(
+                repo.path(),
+                &gh,
+                &tags,
+                &config,
+                &probes_with_crates_io(&|_, _| Ok(false)),
+                &quiet_log(),
+            )
+            .unwrap_or_else(|e| panic!("{mode} {tags:?}: the guard must pass: {e:#}"));
+            assert!(unsummarized.is_empty(), "{mode} {tags:?}: {unsummarized:?}");
+        }
+    }
 }
 
 #[test]

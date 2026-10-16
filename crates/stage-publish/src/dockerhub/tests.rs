@@ -1643,6 +1643,7 @@ mod live_http_tests {
             &env,
             anodizer_core::test_helpers::test_logger(),
         )
+        .map(|o| assert_eq!(o, RestoreOutcome::Restored))
         .expect("rollback restores snapshot");
 
         let entries = log.lock().expect("log");
@@ -1658,6 +1659,55 @@ mod live_http_tests {
         let patch: serde_json::Value = serde_json::from_str(&entries[1].body).expect("patch json");
         assert_eq!(patch["description"], "prior short");
         assert_eq!(patch["full_description"], "# Prior README");
+    }
+
+    /// A repository deleted since the release answers the rollback PATCH with
+    /// 404: the description the release set is gone with it, so a retried
+    /// rollback converges instead of failing the row again.
+    #[test]
+    fn restore_of_a_deleted_repository_converges() {
+        let (addr, _log) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "POST",
+                path_pattern: "/v2/users/login/",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PATCH",
+                path_pattern: "/v2/repositories/myorg/myapp/",
+                response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            },
+        ]);
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("client");
+        let policy = fast_retry().to_policy();
+        let target = DockerhubTarget {
+            target: "myorg/myapp".into(),
+            repo_url: format!("http://{addr}/v2/repositories/myorg/myapp/"),
+            namespace: "myorg".into(),
+            name: "myapp".into(),
+            username: "ci-bot".into(),
+            secret_env_var: "DOCKER_PASSWORD".into(),
+            snapshot_description: Some("prior".into()),
+            snapshot_full_description: None,
+        };
+        let mut env = MapEnvSource::new();
+        env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
+        env.set("DOCKER_PASSWORD", "pw");
+        let outcome = restore_dockerhub_target_with_env(
+            &client,
+            &policy,
+            None,
+            &target,
+            &env,
+            anodizer_core::test_helpers::test_logger(),
+        )
+        .expect("a deleted repository is no failure");
+        assert_eq!(outcome, RestoreOutcome::RepositoryGone);
     }
 
     /// Rollback login 403 returns an error naming the rollback-auth
@@ -1836,7 +1886,7 @@ mod live_http_tests {
         assert!(
             statuses
                 .iter()
-                .any(|(_, m)| m.contains("0 descriptions, 1 failure")),
+                .any(|(_, m)| m.contains("0 descriptions left in place by design, 1 failure")),
             "tally must report 1 failure: {statuses:?}"
         );
     }
@@ -2126,6 +2176,7 @@ mod publisher_tests {
             &env,
             anodizer_core::test_helpers::test_logger(),
         )
+        .map(|o| assert_eq!(o, RestoreOutcome::Unrecorded))
         .expect("no-op when snapshot empty");
     }
 

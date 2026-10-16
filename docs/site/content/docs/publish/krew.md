@@ -11,7 +11,7 @@ Anodizer generates [Krew](https://krew.sigs.k8s.io/) plugin manifest YAML files 
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Manager | false | close PR (list open PRs by head=`<fork>:<branch>`, PATCH `state=closed` per match) | `GITHUB_TOKEN pull_request:write` |
+| Manager | false | close PR (list open PRs by head=`<fork>:<branch>`, PATCH `state=closed` per match); a PR already closed counts as closed, a merged one is `left-in-place-by-design` | `GITHUB_TOKEN pull_request:write` |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

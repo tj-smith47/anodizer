@@ -1377,7 +1377,7 @@ fn run_direct_commit_to_personal_repo_when_can_push() {
         ScriptedRoute {
             method: "PUT",
             path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb",
-            response: leak_resp("200 OK", "{}"),
+            response: leak_resp("200 OK", r#"{"content":{"sha":"bump222"}}"#),
             times: None,
         },
     ];
@@ -1397,6 +1397,16 @@ fn run_direct_commit_to_personal_repo_when_can_push() {
     assert_eq!(targets.len(), 1);
     assert!(targets[0].direct_commit, "direct commit recorded");
     assert!(targets[0].pr_url.is_none(), "no PR opened on direct commit");
+    assert_eq!(
+        targets[0].direct_commit_file,
+        Some(anodizer_core::publish_evidence::DirectCommitFile {
+            path: "Formula/m/my-tool.rb".into(),
+            branch: "main".into(),
+            previous_sha: "blob123".into(),
+            bumped_sha: "bump222".into(),
+        }),
+        "the rewritten file is recorded so a rollback can write it back"
+    );
     let reqs = logged(&log);
     assert_eq!(reqs.len(), 3, "repo + locate + commit only; no PR");
     let put = find(
@@ -1659,6 +1669,7 @@ fn rollback_decodes_evidence_and_closes_the_pr() {
                     direct_commit: false,
                     pr_url: Some("https://github.com/Homebrew/homebrew-core/pull/42".into()),
                     token_source: Some(TokenSource::EnvVar(TOKEN_ENV_VARS[0].into())),
+                    direct_commit_file: None,
                 },
             ],
         },
@@ -1697,6 +1708,7 @@ fn hbc_target(
         pr_url: (!direct_commit)
             .then(|| "https://github.com/Homebrew/homebrew-core/pull/42".to_string()),
         token_source,
+        direct_commit_file: None,
     }
 }
 
@@ -1712,16 +1724,25 @@ fn hbc_evidence(
     evidence
 }
 
+/// What a homebrew-core rollback must end in.
+enum Expect {
+    /// Every target undone or already undone.
+    Converged,
+    /// The named target left in place as a failure.
+    Left(&'static str),
+    /// The named target left in place by design.
+    ByDesign(&'static str),
+}
+
 /// Drive `rollback` against `routes` with a log capture attached. `token` is
 /// the `(var, value)` pair injected into the Context env source, or `None` to
-/// leave every token source unset (the unresolvable-token path). `left` is
-/// the target the rollback must report left in place, or `None` when it must
-/// succeed.
+/// leave every token source unset (the unresolvable-token path). `expect`
+/// is how the rollback must end.
 fn run_hbc_rollback(
     routes: Vec<ScriptedRoute>,
     targets: Vec<anodizer_core::publish_evidence::HomebrewCoreTargetSnapshot>,
     token: Option<(&str, &str)>,
-    left: Option<&str>,
+    expect: Expect,
 ) -> (anodizer_core::log::LogCapture, Vec<RequestLog>) {
     let (addr, req_log) = spawn_scripted_responder(routes);
     let mut builder = TestContextBuilder::new()
@@ -1736,9 +1757,9 @@ fn run_hbc_rollback(
     let capture = anodizer_core::log::LogCapture::new();
     ctx.with_log_capture(capture.clone());
     let result = HomebrewCorePublisher::new().rollback(&mut ctx, &hbc_evidence(targets));
-    match left {
-        None => result.expect("nothing is left in place, so the rollback succeeds"),
-        Some(label) => {
+    match expect {
+        Expect::Converged => result.expect("nothing is left in place, so the rollback succeeds"),
+        Expect::Left(label) => {
             let err = format!(
                 "{:#}",
                 result.expect_err("a target left in place fails the row")
@@ -1749,6 +1770,13 @@ fn run_hbc_rollback(
                 )),
                 "{err}"
             );
+        }
+        Expect::ByDesign(label) => {
+            let err = result.expect_err("a target left by design is reported as such");
+            let by_design = err
+                .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+                .unwrap_or_else(|| panic!("left in place by design: {err:#}"));
+            assert_eq!(by_design.targets, [label]);
         }
     }
     (capture, logged(&req_log))
@@ -1761,7 +1789,7 @@ fn rollback_warns_when_no_bump_prs_recorded() {
         vec![],
         vec![],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        None,
+        Expect::Converged,
     );
     assert!(
         cap.warn_messages()
@@ -1776,10 +1804,11 @@ fn rollback_warns_when_no_bump_prs_recorded() {
     );
 }
 
-/// A `direct_commit` bump has no PR ⇒ warn-only naming the manual revert; no
-/// query/close is attempted.
+/// A `direct_commit` bump recorded without its file (a record written before
+/// the file was kept) is left in place by design, naming the manual revert;
+/// no request is made.
 #[test]
-fn rollback_direct_commit_target_is_warn_only() {
+fn rollback_of_a_direct_commit_recorded_without_its_file_is_left_by_design() {
     let (cap, reqs) = run_hbc_rollback(
         vec![],
         vec![hbc_target(
@@ -1787,7 +1816,7 @@ fn rollback_direct_commit_target_is_warn_only() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        None,
+        Expect::ByDesign("my-tool"),
     );
     assert!(
         cap.warn_messages()
@@ -1796,9 +1825,152 @@ fn rollback_direct_commit_target_is_warn_only() {
         "a direct-commit target must warn to revert manually: {:?}",
         cap.warn_messages()
     );
+    assert!(reqs.is_empty(), "{reqs:?}");
+}
+
+/// A direct-commit target that recorded the file it rewrote.
+fn direct_target() -> anodizer_core::publish_evidence::HomebrewCoreTargetSnapshot {
+    let mut t = hbc_target(
+        true,
+        Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
+    );
+    t.upstream_owner = "myorg".into();
+    t.upstream_repo = "tap".into();
+    t.direct_commit_file = Some(anodizer_core::publish_evidence::DirectCommitFile {
+        path: "Formula/m/my-tool.rb".into(),
+        branch: "main".into(),
+        previous_sha: "prev111".into(),
+        bumped_sha: "bump222".into(),
+    });
+    t
+}
+
+/// The formula file on the base branch, at blob `sha`.
+fn file_at(sha: &str) -> ScriptedRoute {
+    let b64 = base64::engine::general_purpose::STANDARD.encode("class MyTool < Formula\nend\n");
+    ScriptedRoute {
+        method: "GET",
+        path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb?ref=main",
+        response: leak_resp(
+            "200 OK",
+            &format!("{{\"sha\":\"{sha}\",\"content\":\"{b64}\"}}"),
+        ),
+        times: None,
+    }
+}
+
+/// While the file is still the blob the bump wrote, the rollback reads the
+/// earlier blob and commits it back over the bumped one.
+#[test]
+fn rollback_writes_back_the_formula_a_direct_commit_replaced() {
+    let previous = "class MyTool < Formula\n  version \"1.2.2\"\nend\n";
+    let b64 = base64::engine::general_purpose::STANDARD.encode(previous);
+    let (cap, reqs) = run_hbc_rollback(
+        vec![
+            file_at("bump222"),
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/myorg/tap/git/blobs/prev111",
+                response: leak_resp("200 OK", &format!("{{\"content\":\"{b64}\"}}")),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "PUT",
+                path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb",
+                response: leak_resp("200 OK", "{\"content\":{\"sha\":\"prev111\"}}"),
+                times: None,
+            },
+        ],
+        vec![direct_target()],
+        Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Expect::Converged,
+    );
+    let put = find(
+        &reqs,
+        "PUT",
+        "/repos/myorg/tap/contents/Formula/m/my-tool.rb",
+    )
+    .expect("the earlier formula is committed back");
+    let body: serde_json::Value = serde_json::from_str(&put.body).expect("json");
+    assert_eq!(body["sha"], "bump222", "{body}");
+    assert_eq!(body["branch"], "main", "{body}");
+    assert_eq!(body["content"], b64, "{body}");
+    assert_eq!(put.header("authorization"), Some("Bearer ghp_x"));
     assert!(
-        reqs.is_empty(),
-        "a direct-commit rollback must not query/close any PR: {reqs:?}"
+        cap.all_messages().iter().any(|(_, m)| m
+            == "reverted the direct commit bumping 'my-tool' to 1.2.3 (myorg/tap@main:Formula/m/my-tool.rb)"),
+        "{:?}",
+        cap.all_messages()
+    );
+}
+
+/// A file already back at its earlier blob, or gone, is already undone: a
+/// retried rollback converges and commits nothing.
+#[test]
+fn rollback_of_an_already_reverted_direct_commit_converges() {
+    for route in [
+        file_at("prev111"),
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/myorg/tap/contents/Formula/m/my-tool.rb?ref=main",
+            response: leak_resp("404 Not Found", "{}"),
+            times: None,
+        },
+    ] {
+        let (cap, reqs) = run_hbc_rollback(
+            vec![route],
+            vec![direct_target()],
+            Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+            Expect::Converged,
+        );
+        assert!(!reqs.iter().any(|r| r.method == "PUT"), "{reqs:?}");
+        assert!(
+            cap.all_messages()
+                .iter()
+                .any(|(_, m)| m.contains("is already undone")),
+            "{:?}",
+            cap.all_messages()
+        );
+    }
+}
+
+/// A formula changed after the bump is left in place by design: writing the
+/// earlier formula over it would drop that change.
+#[test]
+fn rollback_leaves_a_formula_changed_after_a_direct_commit_by_design() {
+    let (cap, reqs) = run_hbc_rollback(
+        vec![file_at("later333")],
+        vec![direct_target()],
+        Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Expect::ByDesign("my-tool"),
+    );
+    assert!(!reqs.iter().any(|r| r.method == "PUT"), "{reqs:?}");
+    assert!(
+        cap.warn_messages()
+            .iter()
+            .any(|m| m.contains("changed after the bump")),
+        "{:?}",
+        cap.warn_messages()
+    );
+}
+
+/// A refused write-back leaves the formula in place as a failure, which a
+/// retry undoes.
+#[test]
+fn rollback_reports_a_refused_direct_commit_revert_as_left_in_place() {
+    run_hbc_rollback(
+        vec![
+            file_at("bump222"),
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/myorg/tap/git/blobs/prev111",
+                response: leak_resp("500 Internal Server Error", "boom"),
+                times: None,
+            },
+        ],
+        vec![direct_target()],
+        Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Expect::Left("my-tool"),
     );
 }
 
@@ -1812,7 +1984,7 @@ fn rollback_warns_and_skips_when_no_token_resolvable() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         None,
-        Some("my-tool"),
+        Expect::Left("my-tool"),
     );
     assert!(
         cap.warn_messages()
@@ -1843,7 +2015,7 @@ fn rollback_warns_when_pr_query_fails() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        Some("my-tool"),
+        Expect::Left("my-tool"),
     );
     assert!(
         cap.warn_messages()
@@ -1860,34 +2032,81 @@ fn rollback_warns_when_pr_query_fails() {
     );
 }
 
-/// An empty open-PR list ⇒ the "nothing to close" warn; no PATCH issued.
+/// No open PR and none merged ⇒ the PR was already closed: the rollback
+/// converges with no PATCH.
 #[test]
-fn rollback_warns_when_no_open_pr_for_head() {
+fn rollback_of_a_closed_pr_converges() {
     let (cap, reqs) = run_hbc_rollback(
-        vec![ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repos/Homebrew/homebrew-core/pulls?state=open&head=forkuser:bump-my-tool-1.2.3&per_page=100",
-            response: leak_resp("200 OK", "[]"),
-            times: None,
-        }],
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core/pulls?state=open&head=forkuser:bump-my-tool-1.2.3&per_page=100",
+                response: leak_resp("200 OK", "[]"),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core/pulls?state=closed&head=forkuser:bump-my-tool-1.2.3&per_page=100",
+                response: leak_resp("200 OK", "[]"),
+                times: None,
+            },
+        ],
         vec![hbc_target(
             false,
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        None,
+        Expect::Converged,
     );
+    assert_eq!(cap.warn_count(), 0, "{:?}", cap.warn_messages());
     assert!(
-        cap.warn_messages()
-            .iter()
-            .any(|m| m.contains("no open PR found") && m.contains("nothing to close")),
-        "an empty PR list must warn without closing anything: {:?}",
-        cap.warn_messages()
+        cap.all_messages().iter().any(|(_, m)| m
+            == "no open PR for forkuser:bump-my-tool-1.2.3 against Homebrew/homebrew-core; nothing to close"),
+        "{:?}",
+        cap.all_messages()
     );
     assert!(
         !reqs.iter().any(|r| r.method == "PATCH"),
         "no PATCH may be issued when no PR is open: {reqs:?}"
     );
+}
+
+/// A merged bump PR cannot be undone by a close ⇒ left in place by design,
+/// naming the merged PR; no PATCH.
+#[test]
+fn rollback_of_a_merged_pr_is_left_by_design() {
+    let (cap, reqs) = run_hbc_rollback(
+        vec![
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core/pulls?state=open&head=forkuser:bump-my-tool-1.2.3&per_page=100",
+                response: leak_resp("200 OK", "[]"),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/repos/Homebrew/homebrew-core/pulls?state=closed&head=forkuser:bump-my-tool-1.2.3&per_page=100",
+                response: leak_resp(
+                    "200 OK",
+                    r#"[{"number":42,"html_url":"https://github.com/Homebrew/homebrew-core/pull/42","merged_at":"2026-01-01T00:00:00Z"}]"#,
+                ),
+                times: None,
+            },
+        ],
+        vec![hbc_target(
+            false,
+            Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
+        )],
+        Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
+        Expect::ByDesign("my-tool"),
+    );
+    assert!(
+        cap.warn_messages().iter().any(|m| m
+            .contains("bump PR https://github.com/Homebrew/homebrew-core/pull/42 for formula 'my-tool' was merged")),
+        "{:?}",
+        cap.warn_messages()
+    );
+    assert!(!reqs.iter().any(|r| r.method == "PATCH"), "{reqs:?}");
 }
 
 /// PATCH returns 410 ⇒ the desired end-state (PR not open) is already true;
@@ -1914,7 +2133,7 @@ fn rollback_treats_gone_pr_as_already_closed() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        None,
+        Expect::Converged,
     );
     assert!(
         cap.all_messages()
@@ -1959,7 +2178,7 @@ fn rollback_warns_on_failed_close() {
             Some(TokenSource::EnvVar("HOMEBREW_CORE_GITHUB_TOKEN".into())),
         )],
         Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-        Some("Homebrew/homebrew-core#42"),
+        Expect::Left("Homebrew/homebrew-core#42"),
     );
     assert!(
         cap.warn_messages()
@@ -1984,6 +2203,7 @@ fn snapshot_serde_round_trips_without_token_value() {
         direct_commit: false,
         pr_url: Some("https://x/42".into()),
         token_source: Some(TokenSource::EnvVar(TOKEN_ENV_VARS[0].into())),
+        direct_commit_file: None,
     };
     let json = serde_json::to_string(&snap).unwrap();
     // The env-var NAME is carried; no token VALUE field exists on the type.

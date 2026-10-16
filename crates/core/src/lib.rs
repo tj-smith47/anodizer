@@ -108,8 +108,8 @@ pub use publish_report::{
     PublishReport, PublisherGroup, PublisherOutcome, PublisherResult, SkipReason,
 };
 pub use publisher::{
-    PreflightCheck, Publisher, ReconcileState, RollbackOutcome, rollback_empty_warning_msg,
-    rollback_scope_label_available,
+    LeftInPlaceByDesign, PreflightCheck, Publisher, ReconcileState, RollbackOutcome,
+    rollback_empty_warning_msg, rollback_scope_label_available,
 };
 pub use publisher_kind::PublisherKind;
 pub use verify_release_summary::VerifyReleaseSummary;

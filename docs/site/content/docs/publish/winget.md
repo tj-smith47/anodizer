@@ -11,7 +11,7 @@ Anodizer generates [WinGet](https://learn.microsoft.com/en-us/windows/package-ma
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Submitter | false | warn-only (manual PR close against `microsoft/winget-pkgs`; upstream validation cannot be cancelled mid-flight) | `GITHUB_TOKEN pull_request:write` |
+| Submitter | false | close the open PR against `microsoft/winget-pkgs`; a PR already closed counts as closed, a merged one is `left-in-place-by-design` | `GITHUB_TOKEN pull_request:write` |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
@@ -247,7 +247,7 @@ crates:
 
 - **Non-zip archives**: WinGet only accepts `.zip` format for archive installers. `.tar.gz`, `.7z`, and other formats are rejected with a clear error.
 - **Mixed artifact types**: cannot mix zip archives and portable binaries in the same manifest. Anodizer errors if both types are detected.
-- **Validation pipeline lag**: WinGet PR validation runs in the `microsoft/winget-pkgs` CI pipeline, which can take hours to complete. Rollback is warn-only — the PR cannot be cancelled programmatically once validation has started.
+- **Validation pipeline lag**: WinGet PR validation runs in the `microsoft/winget-pkgs` CI pipeline, which can take hours to complete. `anodizer tag rollback` closes the PR while it is open, whatever stage validation is at; once the PR is merged the manifest is in the index, and the row is `left-in-place-by-design`.
 - **Duplicate PRs**: if a prior run pushed a PR for the same tag, use `update_existing_pr: true` to force-push the updated manifests, so no second PR is opened.
 
 ## Commit author

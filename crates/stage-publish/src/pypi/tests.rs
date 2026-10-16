@@ -2678,7 +2678,7 @@ fn rollback_warns_per_uploaded_file_skipping_idempotent_skips() {
     let capture = anodizer_core::log::LogCapture::new();
     ctx.with_log_capture(capture.clone());
 
-    PypiPublisher::new()
+    let err = PypiPublisher::new()
         .rollback(
             &mut ctx,
             &pypi_evidence(vec![
@@ -2686,7 +2686,11 @@ fn rollback_warns_per_uploaded_file_skipping_idempotent_skips() {
                 pypi_file("my_tool-1.2.3.tar.gz", true),
             ]),
         )
-        .expect("rollback is best-effort and returns Ok");
+        .expect_err("a one-way upload is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .expect("the row is left in place by design");
+    assert_eq!(by_design.targets.len(), 1, "{by_design:?}");
 
     let warns = capture.warn_messages();
     assert!(
@@ -2723,9 +2727,14 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
         .expect("an old record decodes");
     assert!(file.repository_carries_secret);
     assert!(anodizer_core::publish_evidence::PypiFileSnapshot::default().repository_carries_secret);
-    PypiPublisher::new()
+    let err = PypiPublisher::new()
         .rollback(&mut ctx, &pypi_evidence(vec![file]))
-        .expect("rollback is best-effort and returns Ok");
+        .expect_err("a one-way upload is left in place by design");
+    assert!(
+        err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+            .is_some_and(|d| d.targets.iter().all(|t| !t.contains("S3CRETpath42"))),
+        "{err:#}"
+    );
     let warns = capture.warn_messages();
     assert!(
         warns.iter().any(

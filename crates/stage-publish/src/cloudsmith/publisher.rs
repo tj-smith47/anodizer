@@ -269,15 +269,15 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         let mut deleted = 0usize;
         let mut already_absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new("cloudsmith");
-        let mut warn_only = 0usize;
 
         for target in &targets {
             // No slug for this target (older evidence, or step-3 response
             // shape change): no later run can name the package to delete
-            // either, so it is the warn-only manual-cleanup checklist.
+            // either, so it is left in place by design with the
+            // manual-cleanup checklist.
             let Some(slug) = target.slug.as_deref() else {
                 log.warn(&cloudsmith_manual_cleanup_msg(target));
-                warn_only += 1;
+                outcome.left_by_design(target.filename.clone());
                 continue;
             };
             let token = match resolve_rollback_token(ctx, Some((&target.org, &target.repo))) {
@@ -351,8 +351,12 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         }
 
         log.status(&format!(
-            "cloudsmith rollback complete — {} deleted, {} already absent, {} failed, {} warn-only (slug unavailable)",
-            deleted, already_absent, outcome.left_count(), warn_only
+            "cloudsmith rollback complete — {} deleted, {} already absent, {} left in place by \
+             design (slug unavailable), {}",
+            anodizer_core::text::count_noun(deleted, "package", "packages"),
+            anodizer_core::text::count_noun(already_absent, "package", "packages"),
+            anodizer_core::text::count_noun(outcome.by_design_count(), "package", "packages"),
+            anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()
     }

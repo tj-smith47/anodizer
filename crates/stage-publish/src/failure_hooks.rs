@@ -225,16 +225,17 @@ fn rollback_var_values(
     name: &str,
     group: PublisherGroup,
     required: bool,
-    rollback_failed: bool,
+    status: RollbackStatus,
     error: &str,
     reason: &str,
-) -> [(&'static str, String); 6] {
+) -> [(&'static str, String); 7] {
     let bool_str = |b: bool| (if b { "true" } else { "false" }).to_string();
     [
         ("Publisher", name.to_string()),
         ("Group", group_label(group).to_string()),
         ("Required", bool_str(required)),
-        ("RollbackFailed", bool_str(rollback_failed)),
+        ("RollbackFailed", bool_str(status == RollbackStatus::Failed)),
+        ("RollbackStatus", status.label().to_string()),
         ("Error", error.to_string()),
         // The trigger cause behind the unwind — distinct from `Error` (this
         // publisher's own revert failure). Empty from `anodizer tag rollback`,
@@ -244,20 +245,46 @@ fn rollback_var_values(
     ]
 }
 
+/// How one publisher's rollback ended, as an `on_rollback` hook sees it in
+/// `{{ .RollbackStatus }}` / `ANODIZER_ROLLBACK_STATUS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RollbackStatus {
+    /// Every target the publisher recorded is gone.
+    RolledBack,
+    /// A target is still in place for a reason a later run can remove, or
+    /// the rollback could not be attempted (a credential this run lacks).
+    Failed,
+    /// Every target left in place is one no rollback can remove.
+    LeftByDesign,
+}
+
+impl RollbackStatus {
+    /// The value the hook reads, the same spelling as the row's status in
+    /// the run summary.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::RolledBack => "rolled-back",
+            Self::Failed => "rollback-failed",
+            Self::LeftByDesign => "left-in-place-by-design",
+        }
+    }
+}
+
 /// Bind the on_rollback template variables ([`rollback_var_values`]) on top of
 /// the standard per-crate vars: `{{ .Publisher }}`, `{{ .Group }}`,
-/// `{{ .Required }}`, `{{ .RollbackFailed }}`, `{{ .Error }}`, `{{ .Reason }}`.
+/// `{{ .Required }}`, `{{ .RollbackFailed }}`, `{{ .RollbackStatus }}`,
+/// `{{ .Error }}`, `{{ .Reason }}`.
 fn bind_rollback_vars(
     base: &TemplateVars,
     name: &str,
     group: PublisherGroup,
     required: bool,
-    rollback_failed: bool,
+    status: RollbackStatus,
     error: &str,
     reason: &str,
 ) -> TemplateVars {
     let mut vars = base.clone();
-    for (key, value) in rollback_var_values(name, group, required, rollback_failed, error, reason) {
+    for (key, value) in rollback_var_values(name, group, required, status, error, reason) {
         vars.set(key, &value);
     }
     vars
@@ -267,13 +294,14 @@ fn bind_rollback_vars(
 /// Same construction and injection-safety rationale as [`FAILURE_ENV_VARS`]:
 /// `.Error` carries the rollback failure message (git stderr / API body), so
 /// hooks read `"$ANODIZER_ERROR"` rather than interpolating it into `cmd`.
-const ROLLBACK_ENV_VARS: [(&str, &str); 8] = [
+const ROLLBACK_ENV_VARS: [(&str, &str); 9] = [
     ("ANODIZER_PUBLISHER", "Publisher"),
     ("ANODIZER_VERSION", "Version"),
     ("ANODIZER_TAG", "Tag"),
     ("ANODIZER_GROUP", "Group"),
     ("ANODIZER_REQUIRED", "Required"),
     ("ANODIZER_ROLLBACK_FAILED", "RollbackFailed"),
+    ("ANODIZER_ROLLBACK_STATUS", "RollbackStatus"),
     ("ANODIZER_ERROR", "Error"),
     ("ANODIZER_ROLLBACK_REASON", "Reason"),
 ];
@@ -283,9 +311,12 @@ const ROLLBACK_ENV_VARS: [(&str, &str); 8] = [
 /// is final. This fires for a publisher that `Succeeded` and was reverted only
 /// because a sibling required publisher failed — the case [`fire_on_error`],
 /// which fires solely for the failed publisher, cannot reach. It also fires
-/// when the revert itself failed: `rollback_failed` is then `true` (exposed as
-/// `{{ .RollbackFailed }}`) and `error` carries the rollback failure message
-/// (`{{ .Error }}`, empty on a clean revert). `reason` is the trigger cause
+/// when the revert itself failed or could not be attempted: `status` is then
+/// [`RollbackStatus::Failed`] (`{{ .RollbackFailed }}` is `true`) and `error`
+/// carries the failure message (`{{ .Error }}`, empty on a clean revert). A
+/// revert that left only targets no rollback can remove is
+/// [`RollbackStatus::LeftByDesign`]: `{{ .RollbackFailed }}` is `false` and
+/// `error` names those targets. `{{ .RollbackStatus }}` carries the status. `reason` is the trigger cause
 /// behind the unwind, exposed as `{{ .Reason }}`; distinct from `error`, and
 /// empty from `anodizer tag rollback` (which replays state a prior process
 /// persisted, so the cause is not in scope here). Independent of `on_error`:
@@ -296,7 +327,7 @@ pub(crate) fn fire_on_rollback(
     name: &str,
     group: PublisherGroup,
     required: bool,
-    rollback_failed: bool,
+    status: RollbackStatus,
     error: &str,
     reason: &str,
     log: &StageLogger,
@@ -310,7 +341,7 @@ pub(crate) fn fire_on_rollback(
         name,
         group,
         required,
-        rollback_failed,
+        status,
         error,
         reason,
     );
@@ -835,7 +866,7 @@ mod tests {
 
     // on_rollback firing
 
-    /// A clean revert (`rollback_failed = false`) binds the publisher context
+    /// A clean revert (`RollbackStatus::RolledBack`) binds the publisher context
     /// in the template variables with `.RollbackFailed = false` and an empty
     /// `.Error`.
     #[test]
@@ -859,7 +890,7 @@ mod tests {
             "homebrew",
             PublisherGroup::Manager,
             true,
-            false,
+            RollbackStatus::RolledBack,
             "",
             "cargo: publish rejected",
             &log(),
@@ -873,7 +904,45 @@ mod tests {
         );
     }
 
-    /// A failed revert (`rollback_failed = true`) reports `.RollbackFailed`
+    /// A rollback that left only targets no rollback can remove reports
+    /// `.RollbackStatus = left-in-place-by-design`, `.RollbackFailed = false`
+    /// and names the targets in `.Error`.
+    #[test]
+    fn on_rollback_reports_a_target_left_by_design_as_its_own_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("fired.txt");
+        let publish = PublishConfig {
+            on_rollback: Some(vec![probe_hook(
+                &out,
+                "RF={{ .RollbackFailed }} RS={{ .RollbackStatus }} E={{ .Error }}",
+            )]),
+            ..Default::default()
+        };
+        let ctx = TestContextBuilder::new()
+            .tag("v1.0.0")
+            .crates(vec![crate_with_publish("app", publish)])
+            .build();
+
+        fire_on_rollback(
+            &ctx,
+            "pypi",
+            PublisherGroup::Manager,
+            true,
+            RollbackStatus::LeftByDesign,
+            "pypi rollback left 1 target in place by design: demo-1.0.0.tar.gz",
+            "",
+            &log(),
+        );
+
+        let body = read_output(&out).expect("hook must have written output");
+        assert_eq!(
+            body.trim(),
+            "RF=false RS=left-in-place-by-design E=pypi rollback left 1 target in place by \
+             design: demo-1.0.0.tar.gz"
+        );
+    }
+
+    /// A failed revert (`RollbackStatus::Failed`) reports `.RollbackFailed`
     /// and carries the rollback failure message in `.Error`.
     #[test]
     fn on_rollback_marks_rollback_failed_with_error_message() {
@@ -896,7 +965,7 @@ mod tests {
             "homebrew",
             PublisherGroup::Manager,
             true,
-            true,
+            RollbackStatus::Failed,
             "tap delete rejected",
             "",
             &log(),
@@ -906,13 +975,14 @@ mod tests {
         assert_eq!(body.trim(), "RF=true E=tap delete rejected");
     }
 
-    const ALL_ROLLBACK_ENV_KEYS: [&str; 8] = [
+    const ALL_ROLLBACK_ENV_KEYS: [&str; 9] = [
         "ANODIZER_PUBLISHER",
         "ANODIZER_VERSION",
         "ANODIZER_TAG",
         "ANODIZER_GROUP",
         "ANODIZER_REQUIRED",
         "ANODIZER_ROLLBACK_FAILED",
+        "ANODIZER_ROLLBACK_STATUS",
         "ANODIZER_ERROR",
         "ANODIZER_ROLLBACK_REASON",
     ];
@@ -935,7 +1005,7 @@ mod tests {
             "homebrew",
             PublisherGroup::Manager,
             true,
-            true,
+            RollbackStatus::Failed,
             "boom",
             "cargo: publish rejected",
             &log(),
@@ -949,6 +1019,7 @@ mod tests {
             "ANODIZER_GROUP=Manager",
             "ANODIZER_REQUIRED=true",
             "ANODIZER_ROLLBACK_FAILED=true",
+            "ANODIZER_ROLLBACK_STATUS=rollback-failed",
             "ANODIZER_ERROR=boom",
             "ANODIZER_ROLLBACK_REASON=cargo: publish rejected",
         ] {
@@ -971,7 +1042,7 @@ mod tests {
             "homebrew",
             PublisherGroup::Manager,
             true,
-            true,
+            RollbackStatus::Failed,
             "boom",
             "cargo: publish rejected",
         )
@@ -1024,7 +1095,7 @@ mod tests {
             "cargo",
             PublisherGroup::Submitter,
             true,
-            false,
+            RollbackStatus::RolledBack,
             "",
             "",
             &log,
@@ -1062,7 +1133,7 @@ mod tests {
             "homebrew",
             PublisherGroup::Manager,
             true,
-            false,
+            RollbackStatus::RolledBack,
             "",
             "",
             &log(),
@@ -1103,7 +1174,7 @@ mod tests {
             "cargo",
             PublisherGroup::Submitter,
             true,
-            false,
+            RollbackStatus::RolledBack,
             "",
             "",
             &log(),

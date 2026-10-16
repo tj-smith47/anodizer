@@ -6,11 +6,12 @@
 //! and re-invokes each `Publisher`'s rollback for every
 //! `rollback_candidates` row, writing the updated state back to
 //! `<dist>/run-<id>/rollback.json`. Re-invoking `run` against the same
-//! `run_id` is idempotent: a `RolledBack` entry from a prior pass matches
-//! no candidate arm, while a `RollbackFailed` or `RollbackSkippedNoScope`
-//! entry is re-attempted (the intended behavior — an operator who fixed a
-//! transient failure or exported a missing scope var re-runs
-//! `anodizer tag rollback` and expects those rows to retry).
+//! `run_id` is idempotent: a `RolledBack` or `LeftInPlaceByDesign` entry
+//! from a prior pass matches no candidate arm, while a `RollbackFailed`
+//! entry, or a `RollbackSkippedNoScope` one an earlier release persisted,
+//! is re-attempted (an operator who fixed a transient failure or exported a
+//! missing credential re-runs `anodizer tag rollback` and expects those rows
+//! to retry).
 //!
 //! Three kinds of target are reverted:
 //!
@@ -165,8 +166,8 @@ pub(crate) fn pass_with_publishers(
 
     let mut rolled_back = 0usize;
     let mut failed = 0usize;
+    let mut by_design = 0usize;
     let mut not_found = 0usize;
-    let mut skipped_no_scope = 0usize;
     let mut left_in_place: Vec<String> = Vec::new();
 
     for i in target_indices {
@@ -200,8 +201,8 @@ pub(crate) fn pass_with_publishers(
         match disposition {
             RollbackDisposition::RolledBack => rolled_back += 1,
             RollbackDisposition::Failed => failed += 1,
+            RollbackDisposition::LeftByDesign => by_design += 1,
             RollbackDisposition::NotFound => not_found += 1,
-            RollbackDisposition::SkippedNoScope => skipped_no_scope += 1,
             RollbackDisposition::Retained => {}
         }
         if let Some(why) = left_in_place_reason(&disposition) {
@@ -210,10 +211,7 @@ pub(crate) fn pass_with_publishers(
         report.results[i].outcome = outcome;
     }
 
-    log.status(&format!(
-        "rollback complete — {} rolled back, {} failed, {} not found, {} skipped-no-scope",
-        rolled_back, failed, not_found, skipped_no_scope,
-    ));
+    log.status(&closing_line(rolled_back, failed, by_design, not_found));
 
     report.carried_forward = report.results.split_off(own_rows);
 
@@ -243,14 +241,26 @@ pub(crate) fn pass_with_publishers(
     })
 }
 
-/// Why a row with `disposition` still has published work in place, or
-/// `None` when the pass withdrew it or `retain_on_rollback` keeps it.
+/// The line a pass closes with, one count per disposition the operator acts
+/// on. A row whose credential is unset counts as failed: its rollback could
+/// not be attempted and is retried by the next run.
+fn closing_line(rolled_back: usize, failed: usize, by_design: usize, not_found: usize) -> String {
+    format!(
+        "rollback complete — {rolled_back} rolled back, {failed} failed, {by_design} left in \
+         place by design, {not_found} not found"
+    )
+}
+
+/// Why a row with `disposition` still has published work in place that a
+/// later run can remove, or `None` when the pass withdrew it, the publisher
+/// cannot remove it by design, or `retain_on_rollback` keeps it.
 fn left_in_place_reason(disposition: &RollbackDisposition) -> Option<&'static str> {
     match disposition {
-        RollbackDisposition::RolledBack | RollbackDisposition::Retained => None,
+        RollbackDisposition::RolledBack
+        | RollbackDisposition::LeftByDesign
+        | RollbackDisposition::Retained => None,
         RollbackDisposition::Failed => Some("rollback failed"),
         RollbackDisposition::NotFound => Some("publisher not in current registry"),
-        RollbackDisposition::SkippedNoScope => Some("rollback credential unset"),
     }
 }
 
@@ -487,9 +497,12 @@ pub(crate) fn candidate_rows(rows: &[anodizer_core::PublisherResult]) -> Vec<usi
 /// mapping.
 pub(crate) enum RollbackDisposition {
     RolledBack,
+    /// The rollback failed, left a target a later run can remove, or could
+    /// not be attempted because its credential is unset.
     Failed,
+    /// Every target left is one no rollback can remove.
+    LeftByDesign,
     NotFound,
-    SkippedNoScope,
     Retained,
 }
 
@@ -506,6 +519,43 @@ pub(crate) enum RollbackDisposition {
 /// cause lived in the process that produced the persisted report, not
 /// this one.
 #[allow(clippy::too_many_arguments)]
+/// Rows a publish stage records outside the publisher registry whose work
+/// no rollback can remove, each with the reason. A partial upload such a row
+/// records is left in place by design instead of failing the rollback as an
+/// unknown publisher, which would keep the tags on every later run.
+const STAGE_ROWS_WITHOUT_ROLLBACK: &[(&str, &str)] = &[(
+    "snapcraft",
+    "the Snap Store keeps every uploaded revision, and no request deletes one",
+)];
+
+/// The uploads a stage row records, each named for the operator: a snap's
+/// package and revision, else the recorded paths.
+fn recorded_uploads(evidence: &anodizer_core::PublishEvidence) -> String {
+    let named: Vec<String> = match &evidence.extra {
+        anodizer_core::publish_evidence::PublishEvidenceExtra::Snapcraft(x) => x
+            .snapcraft_targets
+            .iter()
+            .filter_map(|t| {
+                let rev = t.revision.as_ref()?;
+                Some(match &t.arch {
+                    Some(arch) => format!("{} revision {rev} ({arch})", t.package_name),
+                    None => format!("{} revision {rev}", t.package_name),
+                })
+            })
+            .collect(),
+        _ => evidence
+            .artifact_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+    };
+    if named.is_empty() {
+        "every recorded upload".to_string()
+    } else {
+        named.join(", ")
+    }
+}
+
 pub(crate) fn execute_rollback_step(
     row: &anodizer_core::PublisherResult,
     evidence: &anodizer_core::PublishEvidence,
@@ -523,6 +573,24 @@ pub(crate) fn execute_rollback_step(
         .chain(aux.iter())
         .find(|p| p.name() == name)
     else {
+        if let Some((_, why)) = STAGE_ROWS_WITHOUT_ROLLBACK.iter().find(|(n, _)| *n == name) {
+            let msg = format!("{why}; left in place: {}", recorded_uploads(evidence));
+            log.warn(&format!("rollback for '{name}': {msg}"));
+            crate::failure_hooks::fire_on_rollback(
+                ctx,
+                name,
+                row.group,
+                row.required,
+                crate::failure_hooks::RollbackStatus::LeftByDesign,
+                &msg,
+                reason,
+                &log,
+            );
+            return (
+                PublisherOutcome::LeftInPlaceByDesign(msg),
+                RollbackDisposition::LeftByDesign,
+            );
+        }
         log.warn(&format!(
             "skipped rollback for '{name}' — publisher not in current registry"
         ));
@@ -540,13 +608,25 @@ pub(crate) fn execute_rollback_step(
         return (current.clone(), RollbackDisposition::Retained);
     }
 
-    if let Some(label) = publisher.missing_rollback_scope(ctx) {
-        log.warn(&crate::scope::warn_scope_unavailable_msg(
-            prefix, name, label,
-        ));
+    // A rollback that cannot be attempted left everything in place, so the
+    // row fails like any other rollback that left a target, and the next run
+    // retries it once the credential is exported.
+    if let Some(label) = publisher.missing_rollback_scope_for(ctx, evidence) {
+        let msg = crate::scope::warn_scope_unavailable_msg(prefix, name, label);
+        log.warn(&msg);
+        crate::failure_hooks::fire_on_rollback(
+            ctx,
+            name,
+            row.group,
+            row.required,
+            crate::failure_hooks::RollbackStatus::Failed,
+            &msg,
+            reason,
+            &log,
+        );
         return (
-            PublisherOutcome::RollbackSkippedNoScope,
-            RollbackDisposition::SkippedNoScope,
+            PublisherOutcome::RollbackFailed(format!("rollback credential unset: {label}")),
+            RollbackDisposition::Failed,
         );
     }
 
@@ -582,12 +662,34 @@ pub(crate) fn execute_rollback_step(
                 name,
                 row.group,
                 row.required,
-                false,
+                crate::failure_hooks::RollbackStatus::RolledBack,
                 "",
                 reason,
                 &log,
             );
             (outcome, RollbackDisposition::RolledBack)
+        }
+        Err(err)
+            if err
+                .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+                .is_some() =>
+        {
+            let msg = format!("{:#}", err);
+            log.warn(&format!("rollback for '{name}': {msg}"));
+            crate::failure_hooks::fire_on_rollback(
+                ctx,
+                name,
+                row.group,
+                row.required,
+                crate::failure_hooks::RollbackStatus::LeftByDesign,
+                &msg,
+                reason,
+                &log,
+            );
+            (
+                PublisherOutcome::LeftInPlaceByDesign(msg),
+                RollbackDisposition::LeftByDesign,
+            )
         }
         Err(err) => {
             let msg = format!("{:#}", err);
@@ -599,7 +701,7 @@ pub(crate) fn execute_rollback_step(
                 name,
                 row.group,
                 row.required,
-                true,
+                crate::failure_hooks::RollbackStatus::Failed,
                 &msg,
                 reason,
                 &log,
@@ -792,10 +894,12 @@ mod tests {
 
         let updated = run_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
 
-        assert!(matches!(
+        assert_eq!(
             updated.results[0].outcome,
-            PublisherOutcome::RollbackSkippedNoScope
-        ));
+            PublisherOutcome::RollbackFailed(
+                "rollback credential unset: SCOPE_MISSING_TOKEN write".into()
+            )
+        );
     }
 
     #[test]
@@ -1452,8 +1556,9 @@ mod tests {
         // Regression guard: when the scope check fires, the publisher's
         // `rollback()` must NOT be called. A fake with BOTH a non-None
         // scope AND a failing rollback lets the assertion distinguish
-        // "scope-check honored" (RollbackSkippedNoScope) from "scope-check
-        // skipped and rollback() actually ran" (RollbackFailed).
+        // "scope-check honored" (the credential named in the failure) from
+        // "scope-check skipped and rollback() actually ran" (the fake's own
+        // failure message).
         let (mut ctx, _tmp) = ctx_with_dist();
         ctx.set_env_source(anodizer_core::MapEnvSource::new());
         let mut report = PublishReport::default();
@@ -1476,13 +1581,12 @@ mod tests {
         })];
 
         let updated = run_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
-        assert!(
-            matches!(
-                updated.results[0].outcome,
-                PublisherOutcome::RollbackSkippedNoScope,
-            ),
-            "scope-check must short-circuit before rollback(); got {:?}",
+        assert_eq!(
             updated.results[0].outcome,
+            PublisherOutcome::RollbackFailed(
+                "rollback credential unset: SCOPE_GUARD_TOKEN write".into()
+            ),
+            "scope-check must short-circuit before rollback()"
         );
     }
 
@@ -1708,6 +1812,150 @@ mod tests {
         ));
         let body = std::fs::read_to_string(&out).expect("on_rollback hook must have run");
         assert_eq!(body.trim(), "homebrew rf=true");
+    }
+
+    /// A rollback that leaves only targets no rollback can remove is recorded
+    /// `LeftInPlaceByDesign`, counted on its own in the closing line, reported
+    /// to `on_rollback` with `RollbackFailed=false`, does not keep the tags,
+    /// and is not retried by the next pass.
+    #[test]
+    fn a_target_left_by_design_is_recorded_as_such_and_neither_retried_nor_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("rb.txt");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).expect("create dist dir");
+        let mut ctx = ctx_with_on_rollback_probe(&out, dist);
+        let publishers = vec![fake_with_rollback(
+            "pypi",
+            PublisherGroup::Manager,
+            true,
+            FakeOutcome::Succeed,
+            FakeRollback::LeftByDesign("demo-1.0.0.tar.gz".into()),
+        )];
+        let mut report = PublishReport::default();
+        report
+            .results
+            .push(succeeded("pypi", PublisherGroup::Manager, true));
+        write_fixture_report(&ctx, "fixt", &report);
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert_eq!(
+            pass.report.results[0].outcome,
+            PublisherOutcome::LeftInPlaceByDesign(
+                "pypi rollback left 1 target in place by design: demo-1.0.0.tar.gz; no \
+                 rollback can remove it"
+                    .into()
+            )
+        );
+        assert!(
+            pass.left_in_place.is_empty(),
+            "a by-design row does not keep the tags: {:?}",
+            pass.left_in_place
+        );
+        let body = std::fs::read_to_string(&out).expect("on_rollback hook must have run");
+        assert_eq!(body.trim(), "pypi rf=false");
+
+        let again = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert_eq!(
+            again.report.results[0].outcome, pass.report.results[0].outcome,
+            "the next pass leaves the by-design row as it is"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap().lines().count(),
+            1,
+            "the next pass does not run the rollback again"
+        );
+    }
+
+    /// A snapcraft row, recorded by its own stage outside the publisher
+    /// registry, names uploads the Snap Store never deletes: a failed upload
+    /// that left a revision is left in place by design, so it neither keeps
+    /// the tags as an unknown publisher nor is retried.
+    #[test]
+    fn a_snapcraft_upload_is_left_in_place_by_design() {
+        use anodizer_core::publish_evidence::{
+            PublishEvidenceExtra, SnapcraftExtra, SnapcraftTargetSnapshot,
+        };
+        let (mut ctx, _tmp) = ctx_with_dist();
+        let mut evidence = PublishEvidence::new("snapcraft");
+        evidence.extra = PublishEvidenceExtra::Snapcraft(SnapcraftExtra {
+            snapcraft_targets: vec![SnapcraftTargetSnapshot {
+                crate_name: "demo".into(),
+                package_name: "demo".into(),
+                channel: Some("stable".into()),
+                arch: Some("amd64".into()),
+                revision: Some("7".into()),
+                version: Some("1.0.0".into()),
+                held_for_review: false,
+            }],
+        });
+        let mut report = PublishReport::default();
+        report.results.push(PublisherResult {
+            name: "snapcraft".into(),
+            group: PublisherGroup::Submitter,
+            required: true,
+            outcome: PublisherOutcome::Failed("arm64 upload refused".into()),
+            evidence: Some(evidence),
+            entry_skips: Vec::new(),
+        });
+        write_fixture_report(&ctx, "fixt", &report);
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &[]).expect("rollback");
+        assert_eq!(
+            pass.report.results[0].outcome,
+            PublisherOutcome::LeftInPlaceByDesign(
+                "the Snap Store keeps every uploaded revision, and no request deletes one; \
+                 left in place: demo revision 7 (amd64)"
+                    .into()
+            )
+        );
+        assert!(pass.left_in_place.is_empty(), "{:?}", pass.left_in_place);
+        let again = pass_with_publishers(&mut ctx, "fixt", &[]).expect("rollback");
+        assert_eq!(
+            again.report.results[0].outcome,
+            pass.report.results[0].outcome
+        );
+    }
+
+    /// A row whose rollback credential is unset could not be attempted: it is
+    /// `RollbackFailed`, keeps the tags, counts as failed in the closing line,
+    /// and fires `on_rollback` with `RollbackFailed=true`.
+    #[test]
+    fn a_rollback_whose_credential_is_unset_fails_and_fires_the_hook() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("rb.txt");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).expect("create dist dir");
+        let mut ctx = ctx_with_on_rollback_probe(&out, dist);
+        ctx.set_env_source(anodizer_core::MapEnvSource::new());
+        let publishers = vec![fake_with_scope(
+            "uploads",
+            PublisherGroup::Assets,
+            true,
+            FakeOutcome::Succeed,
+            "UPLOADS_TOKEN delete",
+        )];
+        let mut report = PublishReport::default();
+        report
+            .results
+            .push(succeeded("uploads", PublisherGroup::Assets, true));
+        write_fixture_report(&ctx, "fixt", &report);
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert_eq!(
+            pass.left_in_place,
+            vec!["'uploads' (rollback failed)".to_string()]
+        );
+        let body = std::fs::read_to_string(&out).expect("on_rollback hook must have run");
+        assert_eq!(body.trim(), "uploads rf=true");
+    }
+
+    #[test]
+    fn the_closing_line_counts_each_disposition() {
+        assert_eq!(
+            closing_line(2, 1, 3, 0),
+            "rollback complete — 2 rolled back, 1 failed, 3 left in place by design, 0 not found"
+        );
     }
 
     /// A publisher with no `on_rollback` configured must roll back cleanly with

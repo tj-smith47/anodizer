@@ -14,13 +14,13 @@ use super::*;
 // covers the **upstream-AUR source-package** flow: it generates a
 // PKGBUILD/.SRCINFO and force-pushes them to an AUR git repo
 // (`ssh://aur@aur.archlinux.org/<package>.git`). The push is irreversible
-// without coordinating with the AUR maintainer, so rollback is
-// warn-only.
+// without coordinating with the AUR maintainer, so rollback names each push
+// and leaves it in place by design.
 //
 // CREDENTIAL HANDLING: [`AurSourceTarget`] stores no key material. The
 // SSH private key / `GIT_SSH_COMMAND` resolved at publish time
 // (`cfg.private_key`, `cfg.git_ssh_command`) is irrelevant to a
-// warn-only rollback. The env-var scope operators control
+// rollback that sends nothing. The env-var scope operators control
 // (`AUR_SSH_KEY write`) is named — never the resolved secret.
 
 // Submitter-group `Publisher` for the upstream-AUR force-push
@@ -398,7 +398,9 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             ));
             return Ok(());
         }
+        let mut outcome = anodizer_core::RollbackOutcome::new("upstream-aur");
         for t in &targets {
+            outcome.left_by_design(format!("{} at {}", t.package, t.tag));
             log.warn(&format!(
                 "upstream-aur force-push to '{}' at tag '{}' is irreversible \
                  without AUR maintainer coordination; verify state at \
@@ -410,7 +412,7 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             "upstream-aur recorded {}; irreversible",
             count_noun(targets.len(), "force-push", "force-pushes")
         ));
-        Ok(())
+        outcome.into_result()
     }
 
     /// Probe AUR maintainer-key reachability before any publisher runs. This

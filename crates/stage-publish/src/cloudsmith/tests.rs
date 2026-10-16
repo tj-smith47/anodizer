@@ -1658,8 +1658,8 @@ fn live_step3_slug_fallback_key() {
 }
 
 /// step-3 response with no recognizable slug field still records the
-/// target (slug = None) so the upload is counted; rollback degrades to
-/// the warn-only path for it.
+/// target (slug = None) so the upload is counted; rollback leaves it in
+/// place by design.
 #[test]
 fn live_step3_no_slug_records_target_without_slug() {
     let (result, _log) = run_deb_with_routes(

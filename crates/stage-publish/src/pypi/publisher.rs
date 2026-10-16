@@ -16,7 +16,7 @@
 //!   release is half-shipped.
 //! * **Rollback scope**: none. A published filename can NEVER be
 //!   re-uploaded, even after deletion — PyPI uploads are a one-way door
-//!   (like cargo and npm). Rollback is warn-only.
+//!   (like cargo and npm). Rollback leaves each file in place by design.
 //!
 //! Evidence: one `PypiFileSnapshot` per file offered to the index —
 //! uploaded files and `skip_existing` idempotent skips both appear (the
@@ -862,9 +862,9 @@ impl anodizer_core::Publisher for PypiPublisher {
         Ok(evidence)
     }
 
-    /// Warn-only: a published filename can never be re-uploaded (deleting a
-    /// file does not free its name), so there is nothing programmatic to
-    /// undo — the operator must fix forward to the next version.
+    /// Leave every uploaded file in place by design: a published filename can
+    /// never be re-uploaded (deleting a file does not free its name), so the
+    /// operator fixes forward to the next version.
     fn rollback(
         &self,
         ctx: &mut Context,
@@ -883,16 +883,16 @@ impl anodizer_core::Publisher for PypiPublisher {
             ));
             return Ok(());
         }
+        let mut outcome = anodizer_core::RollbackOutcome::new("pypi");
         for f in files.iter().filter(|f| !f.skipped_existing) {
+            let at = format!("'{}' on {}", f.filename, f.shown_repository());
             log.warn(&format!(
-                "pypi rollback cannot undo '{}' on {} — PyPI uploads are one-way \
-                 (a filename can never be re-uploaded, even after deletion); \
-                 fix forward to the next version",
-                f.filename,
-                f.shown_repository()
+                "pypi rollback cannot undo {at} — PyPI uploads are one-way: a filename \
+                 can never be re-uploaded, even after deletion; fix forward to the next version"
             ));
+            outcome.left_by_design(at);
         }
-        Ok(())
+        outcome.into_result()
     }
 
     /// Live pre-publish gate. Per active entry:

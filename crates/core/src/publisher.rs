@@ -151,6 +151,12 @@ pub trait Publisher: Send + Sync {
     /// Default is a no-op: most upstream registries are append-only or
     /// require human moderation to revoke, so the publisher opts in by
     /// overriding only when it actually has a rollback path.
+    ///
+    /// An override reports what it could not undo through
+    /// [`RollbackOutcome`]: `Ok` when every target is gone (a target already
+    /// absent counts as gone, so a second run over the same record
+    /// converges), an error naming the targets a later run could remove, or
+    /// a [`LeftInPlaceByDesign`] error naming the targets no run can remove.
     fn rollback(&self, _ctx: &mut Context, _evidence: &PublishEvidence) -> anyhow::Result<()> {
         Ok(())
     }
@@ -210,6 +216,20 @@ pub trait Publisher: Send + Sync {
         }
         self.rollback_scope_needed()
             .filter(|label| !rollback_scope_label_available(label, ctx.env_source()))
+    }
+
+    /// The rollback credential this context cannot reach for the work
+    /// `evidence` records, if any; `anodizer tag rollback` asks this before
+    /// it calls [`Publisher::rollback`]. Defaults to
+    /// [`Publisher::missing_rollback_scope`]. A publisher whose record says
+    /// whether the publish sent a credential overrides it, so work published
+    /// without one is rolled back without one.
+    fn missing_rollback_scope_for(
+        &self,
+        ctx: &Context,
+        _evidence: &crate::PublishEvidence,
+    ) -> Option<&'static str> {
+        self.missing_rollback_scope(ctx)
     }
 
     /// Environment requirements this publisher derives from the resolved
@@ -278,17 +298,24 @@ pub trait Publisher: Send + Sync {
 /// The targets one [`Publisher::rollback`] could not undo.
 ///
 /// A rollback names each target it leaves in place for a reason a later run
-/// can remove: a delete the server refused or never answered, a recorded URL
-/// that does not render in this run, a credential this run does not hold.
-/// [`RollbackOutcome::into_result`] turns any such target into an error, so
-/// `anodizer tag rollback` records the row `RollbackFailed`, counts it
-/// failed, fires `on_rollback` with `RollbackFailed=true`, keeps the tags
-/// and exits non-zero, and running it again retries the row.
+/// can remove with [`RollbackOutcome::left_in_place`]: a delete the server
+/// refused or never answered, a recorded URL that does not render in this
+/// run, a credential this run does not hold. [`RollbackOutcome::into_result`]
+/// turns any such target into an error, so `anodizer tag rollback` records
+/// the row `RollbackFailed`, counts it failed, fires `on_rollback` with
+/// `RollbackFailed=true`, keeps the tags and exits non-zero, and running it
+/// again retries the row.
 ///
-/// A target the publisher cannot undo by design (an object the run
-/// overwrote, a registry that refuses status changes, a record written
-/// before the publisher recorded enough to undo it) is warned about and not
-/// named here: no later run can remove it either.
+/// A target the publisher cannot undo by design (a registry upload that is
+/// one-way, an object the run overwrote, a registry that refuses status
+/// changes, a record written before the publisher recorded enough to undo
+/// it) is named with [`RollbackOutcome::left_by_design`]. No later run can
+/// remove it either, so it does not keep the tags: the row is recorded
+/// `LeftInPlaceByDesign`, counted on its own, and `on_rollback` sees
+/// `RollbackStatus=left-in-place-by-design`.
+///
+/// A target that is already gone (a 404 on the delete, a pull request no
+/// longer open) is neither: the rollback's goal holds, so it is not named.
 ///
 /// ```
 /// let mut outcome = anodizer_core::RollbackOutcome::new("uploads");
@@ -297,12 +324,18 @@ pub trait Publisher: Send + Sync {
 /// assert!(format!("{err:#}").starts_with(
 ///     "uploads rollback left 1 target in place: https://dl.example.com/app.tar.gz"
 /// ));
+///
+/// let mut outcome = anodizer_core::RollbackOutcome::new("pypi");
+/// outcome.left_by_design("demo-1.0.0.tar.gz on pypi");
+/// let err = outcome.into_result().unwrap_err();
+/// assert!(err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>().is_some());
 /// ```
 #[derive(Debug)]
 #[must_use = "a rollback reports what it left in place through into_result"]
 pub struct RollbackOutcome {
     publisher: String,
     left_in_place: Vec<String>,
+    left_by_design: Vec<String>,
 }
 
 impl RollbackOutcome {
@@ -311,39 +344,109 @@ impl RollbackOutcome {
         Self {
             publisher: publisher.to_string(),
             left_in_place: Vec::new(),
+            left_by_design: Vec::new(),
         }
     }
 
-    /// Record one target left in place, named the way the rollback's own
-    /// warning names it (a URL as displayed, `package@version`, …).
+    /// Record one target left in place for a reason a later run can remove,
+    /// named the way the rollback's own warning names it (a URL as
+    /// displayed, `package@version`, …).
     pub fn left_in_place(&mut self, target: impl Into<String>) {
         self.left_in_place.push(target.into());
     }
 
-    /// How many targets were left in place so far.
+    /// Record one target no rollback can remove, named the way the
+    /// rollback's own warning names it.
+    pub fn left_by_design(&mut self, target: impl Into<String>) {
+        self.left_by_design.push(target.into());
+    }
+
+    /// How many targets were left in place so far, by design or not.
     pub fn left_count(&self) -> usize {
+        self.left_in_place.len() + self.left_by_design.len()
+    }
+
+    /// How many targets were left in place so far for a reason a later run
+    /// can remove ([`RollbackOutcome::left_in_place`]).
+    pub fn failed_count(&self) -> usize {
         self.left_in_place.len()
     }
 
+    /// How many targets were left in place so far by design
+    /// ([`RollbackOutcome::left_by_design`]).
+    pub fn by_design_count(&self) -> usize {
+        self.left_by_design.len()
+    }
+
     /// `Ok` when every target was undone, else an error naming each target
-    /// left in place.
+    /// left in place. When every target left is left by design, the error
+    /// is a [`LeftInPlaceByDesign`].
     ///
     /// # Errors
     ///
     /// At least one target was left in place.
     pub fn into_result(self) -> anyhow::Result<()> {
-        if self.left_in_place.is_empty() {
-            return Ok(());
+        if !self.left_in_place.is_empty() {
+            let by_design = if self.left_by_design.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} also left in place by design: {})",
+                    crate::text::count_noun(self.left_by_design.len(), "target", "targets"),
+                    self.left_by_design.join(", ")
+                )
+            };
+            anyhow::bail!(
+                "{} rollback left {} in place: {}; remove the cause each warning names and run \
+                 `anodizer tag rollback` again{by_design}",
+                self.publisher,
+                crate::text::count_noun(self.left_in_place.len(), "target", "targets"),
+                self.left_in_place.join(", ")
+            )
         }
-        anyhow::bail!(
-            "{} rollback left {} in place: {}; remove the cause each warning names and run \
-             `anodizer tag rollback` again",
+        if !self.left_by_design.is_empty() {
+            return Err(LeftInPlaceByDesign {
+                publisher: self.publisher,
+                targets: self.left_by_design,
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// The error a [`Publisher::rollback`] returns when every target it could
+/// not undo is one no rollback can remove ([`RollbackOutcome::left_by_design`]).
+///
+/// `anodizer tag rollback` tells it apart from a failure by its type: the
+/// row is recorded `LeftInPlaceByDesign`, it is not retried, and it does not
+/// keep the tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftInPlaceByDesign {
+    /// The publisher whose rollback left the targets.
+    pub publisher: String,
+    /// Each target, named the way the rollback's warning names it.
+    pub targets: Vec<String>,
+}
+
+impl std::fmt::Display for LeftInPlaceByDesign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} rollback left {} in place by design: {}; no rollback can remove {}",
             self.publisher,
-            crate::text::count_noun(self.left_in_place.len(), "target", "targets"),
-            self.left_in_place.join(", ")
+            crate::text::count_noun(self.targets.len(), "target", "targets"),
+            self.targets.join(", "),
+            if self.targets.len() == 1 {
+                "it"
+            } else {
+                "them"
+            }
         )
     }
 }
+
+impl std::error::Error for LeftInPlaceByDesign {}
 
 /// Whether the env var a rollback-scope label opens with is set to a value
 /// that is not blank.
@@ -626,6 +729,39 @@ mod tests {
         fn retain_on_rollback(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn a_target_left_by_design_is_its_own_error_and_a_failure_outranks_it() {
+        let mut outcome = super::RollbackOutcome::new("pypi");
+        outcome.left_by_design("demo-1.0.0.tar.gz on https://upload.pypi.org/legacy/");
+        assert_eq!(outcome.left_count(), 1);
+        let err = outcome.into_result().unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<super::LeftInPlaceByDesign>(),
+            Some(&super::LeftInPlaceByDesign {
+                publisher: "pypi".into(),
+                targets: vec!["demo-1.0.0.tar.gz on https://upload.pypi.org/legacy/".into()],
+            })
+        );
+        assert_eq!(
+            format!("{err:#}"),
+            "pypi rollback left 1 target in place by design: demo-1.0.0.tar.gz on \
+             https://upload.pypi.org/legacy/; no rollback can remove it"
+        );
+
+        let mut outcome = super::RollbackOutcome::new("blob");
+        outcome.left_by_design("s3://b/a");
+        outcome.left_by_design("s3://b/b");
+        outcome.left_in_place("s3://b/c");
+        let err = outcome.into_result().unwrap_err();
+        assert!(err.downcast_ref::<super::LeftInPlaceByDesign>().is_none());
+        assert_eq!(
+            format!("{err:#}"),
+            "blob rollback left 1 target in place: s3://b/c; remove the cause each warning \
+             names and run `anodizer tag rollback` again (2 targets also left in place by \
+             design: s3://b/a, s3://b/b)"
+        );
     }
 
     #[test]

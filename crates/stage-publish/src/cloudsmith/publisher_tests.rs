@@ -239,11 +239,11 @@ fn cloudsmith_target_extra_carries_no_secret_material() {
 
 // Rollback against evidence whose targets all lack a slug
 // (older `anodizer tag rollback` replays, or step-3 responses
-// that omitted the slug field) returns Ok and never tries to issue
-// a DELETE against the Cloudsmith API. The `CLOUDSMITH_API_KEY` is
+// that omitted the slug field) leaves each package in place by design and
+// never tries to issue a DELETE against the Cloudsmith API. The `CLOUDSMITH_API_KEY` is
 // also absent here to make doubly sure no network call fires.
 #[test]
-fn cloudsmith_rollback_falls_back_to_warn_when_slug_missing() {
+fn cloudsmith_rollback_leaves_a_slugless_package_in_place_by_design() {
     // Inject an empty env source so `CLOUDSMITH_API_KEY` resolves
     // unset regardless of the ambient process env; the warn-only
     // path is forced for both the no-slug AND no-token reasons.
@@ -270,10 +270,25 @@ fn cloudsmith_rollback_falls_back_to_warn_when_slug_missing() {
         .map(|t| std::path::PathBuf::from(format!("{}/{}/{}", t.org, t.repo, t.filename)))
         .collect();
 
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
     let p = CloudsmithPublisher::new();
+    let err = p
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a slugless package is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .unwrap_or_else(|| panic!("left by design, not failed: {err:#}"));
+    assert_eq!(
+        by_design.targets,
+        ["widget_1.0.0_amd64.deb", "widget-1.0.0-1.x86_64.rpm"]
+    );
     assert!(
-        p.rollback(&mut ctx, &evidence).is_ok(),
-        "rollback must return Ok in warn-only fallback"
+        capture.all_messages().iter().any(|(_, m)| m
+            == "cloudsmith rollback complete — 0 packages deleted, 0 packages already absent, \
+                2 packages left in place by design (slug unavailable), 0 failures"),
+        "{:?}",
+        capture.all_messages()
     );
 
     // Check the exact warn-line shape so a refactor of
@@ -486,4 +501,50 @@ fn rollback_sends_the_env_key_trimmed() {
 
     assert_eq!(authorization_for("  key \n").as_deref(), Some("token key"));
     assert_eq!(authorization_for(" \t\n").as_deref(), Some("token pub"));
+}
+
+/// A rollback run again after an earlier pass deleted the package gets 404
+/// or 410: the package is already gone, so the row converges instead of
+/// failing on every retry.
+#[test]
+fn rollback_of_an_already_deleted_package_converges() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+    for response in [
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
+            method: "DELETE",
+            path_pattern: "/packages/acme/widget/slug-1/",
+            response,
+            times: None,
+        }]);
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
+                .with("CLOUDSMITH_API_KEY", "key"),
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let mut evidence = PublishEvidence::new("cloudsmith");
+        evidence.extra = encode_cloudsmith_targets(&[CloudsmithTarget {
+            org: "acme".to_string(),
+            repo: "widget".to_string(),
+            filename: "widget_1.0.0_amd64.deb".to_string(),
+            slug: Some("slug-1".to_string()),
+        }]);
+        CloudsmithPublisher::new()
+            .rollback(&mut ctx, &evidence)
+            .unwrap_or_else(|e| panic!("{response}: an absent package converges: {e:#}"));
+        assert!(
+            capture.all_messages().iter().any(|(_, m)| m
+                == "cloudsmith rollback complete — 0 packages deleted, 1 package already absent, \
+                    0 packages left in place by design (slug unavailable), 0 failures"),
+            "{:?}",
+            capture.all_messages()
+        );
+    }
 }

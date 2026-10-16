@@ -1,5 +1,4 @@
 use super::*;
-use crate::publisher_helpers::count_noun;
 
 // AurOurPublisher — Publisher trait wrapper (git-revert rollback)
 
@@ -24,7 +23,7 @@ use crate::publisher_helpers::count_noun;
 /// rotated SSH key is correctly picked up; if the user rotated and
 /// the new key lacks AUR push access, the failure shows clearly
 /// in the per-target warn line.
-use crate::util::{RevertCounts, RevertTarget, revert_summary_line, run_revert_targets_parallel};
+use crate::util::{RevertTarget, revert_label, revert_summary_line, run_revert_targets_parallel};
 use serde::{Deserialize, Serialize};
 
 /// AUR has a single branch convention: every package repo lives on
@@ -440,26 +439,29 @@ impl anodizer_core::Publisher for AurOurPublisher {
         // (`#[serde(skip)]`). Resolve them from the live config now
         // so the parallel workers each have their own clone of the
         // credential bundle.
+        let mut unresolved: Vec<String> = Vec::new();
         let prepared: Vec<RevertTarget> = unique
             .iter()
-            .map(|t| -> anyhow::Result<RevertTarget> {
-                let (pk, ssh_cmd) = resolve_aur_credentials_from_config(ctx, &t.git_url)?;
-                Ok(RevertTarget {
-                    target: t.target.clone(),
-                    repo_url: t.git_url.clone(),
-                    branch: Some(AUR_REPO_BRANCH.to_string()),
-                    token: None,
-                    private_key: pk,
-                    ssh_command: ssh_cmd,
-                    commit: t.commit.clone(),
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let RevertCounts {
-            reverted,
-            skipped,
-            failed,
-        } = run_revert_targets_parallel(
+            .filter_map(
+                |t| match resolve_aur_credentials_from_config(ctx, &t.git_url) {
+                    Ok((pk, ssh_cmd)) => Some(RevertTarget {
+                        target: t.target.clone(),
+                        repo_url: t.git_url.clone(),
+                        branch: Some(AUR_REPO_BRANCH.to_string()),
+                        token: None,
+                        private_key: pk,
+                        ssh_command: ssh_cmd,
+                        commit: t.commit.clone(),
+                    }),
+                    Err(e) => {
+                        log.warn(&format!("aur rollback of '{}' failed — {e:#}", t.target));
+                        unresolved.push(revert_label(&t.target, &t.git_url));
+                        None
+                    }
+                },
+            )
+            .collect();
+        let mut counts = run_revert_targets_parallel(
             &prepared,
             "aur",
             None,
@@ -467,19 +469,11 @@ impl anodizer_core::Publisher for AurOurPublisher {
             ctx.retry_deadline(),
             &log,
         );
-        log.status(&revert_summary_line(
-            "aur", "repo", reverted, skipped, failed,
-        ));
-        // See the matching comment in `run_token_revert_rollback`: without
-        // this, a failed AUR revert is silently folded into the outer
-        // `rollback complete` summary's success count instead of `failed`.
-        if failed > 0 {
-            anyhow::bail!(
-                "aur rollback: {failed} of {} failed to revert (see per-target warnings above)",
-                count_noun(prepared.len(), "repo", "repos")
-            );
-        }
-        Ok(())
+        counts.failed.extend(unresolved);
+        log.status(&revert_summary_line("aur", "repo", &counts));
+        let mut outcome = anodizer_core::RollbackOutcome::new("aur");
+        counts.record_into(&mut outcome);
+        outcome.into_result()
     }
 
     /// Probe AUR maintainer-key reachability before any publisher runs. The

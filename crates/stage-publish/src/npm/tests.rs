@@ -5702,8 +5702,97 @@ fn rollback_unpublishes_recorded_target_with_valid_token() {
     );
     assert!(
         msgs.iter()
-            .any(|(_, m)| m.contains("rollback complete") && m.contains("1 unpublished")),
+            .any(|(_, m)| m.contains("rollback complete") && m.contains("1 package unpublished")),
         "the tally must report the successful unpublish: {msgs:?}"
+    );
+}
+
+/// A rollback run again after an earlier pass unpublished the version gets
+/// npm's `E404`: the version is already gone, so the row converges.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn rollback_of_an_already_unpublished_version_converges() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &bin_dir.join("npm"),
+        "#!/bin/sh\necho 'npm error code E404' >&2\necho 'npm error 404 Not Found - DELETE https://registry.npmjs.org/demo/-rev/1 - Not found' >&2\nexit 1\n",
+    );
+    let mut ctx = TestContextBuilder::new()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .env("NPM_TOKEN", "npm-rollback-tok")
+        .crates(vec![demo_crate()])
+        .build();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let _g = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
+
+    NpmPublisher::new()
+        .rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]))
+        .expect("an absent version converges");
+    let msgs = capture.all_messages();
+    assert!(
+        msgs.iter().any(|(_, m)| m
+            == "npm rollback complete — 0 packages unpublished, 1 package already absent, 0 packages left in place by design, 0 failures"),
+        "{msgs:?}"
+    );
+    assert_eq!(capture.warn_count(), 0, "{msgs:?}");
+}
+
+/// Past npm's 72-hour window the registry refuses the unpublish with
+/// `E405`, which no later run changes: the version is left in place by
+/// design, named with the deprecation command, and does not fail the row.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn rollback_past_the_unpublish_window_leaves_the_version_by_design() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    anodizer_core::test_helpers::fake_tool::write_executable_script(
+        &bin_dir.join("npm"),
+        "#!/bin/sh\necho 'npm error code E405' >&2\necho 'npm error 405 Method Not Allowed - DELETE https://registry.npmjs.org/demo/-rev/1 - You can no longer unpublish this package.' >&2\nexit 1\n",
+    );
+    let mut ctx = TestContextBuilder::new()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .env("NPM_TOKEN", "npm-rollback-tok")
+        .crates(vec![demo_crate()])
+        .build();
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let _g = anodizer_core::test_helpers::env::env_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
+
+    let err = NpmPublisher::new()
+        .rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]))
+        .expect_err("a refused unpublish is left in place by design");
+    let by_design = err
+        .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+        .unwrap_or_else(|| panic!("left in place by design: {err:#}"));
+    assert_eq!(by_design.targets.len(), 1, "{by_design:?}");
+    let msgs = capture.all_messages();
+    assert!(
+        msgs.iter().any(|(_, m)| m
+            == "npm rollback complete — 0 packages unpublished, 0 packages already absent, 1 package left in place by design, 0 failures"),
+        "{msgs:?}"
+    );
+    assert!(
+        capture
+            .warn_messages()
+            .iter()
+            .any(|m| m.contains("npm deprecate ")),
+        "{msgs:?}"
     );
 }
 
