@@ -7,7 +7,7 @@ use super::{StringOrBool, deserialize_string_or_bool_opt};
 
 /// Docker Hub description sync configuration.
 /// Pushes image descriptions and README content to Docker Hub repositories.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DockerHubConfig {
     /// Docker Hub username for authentication.
@@ -49,6 +49,19 @@ pub struct DockerHubConfig {
     pub retain_on_rollback: Option<bool>,
 }
 
+crate::redact::debug_redacted!(DockerHubConfig {
+    username,
+    images,
+    description,
+    full_description,
+    skip,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    secret_name,
+});
+
 /// Full description source for Docker Hub: either from a URL or a local file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -60,7 +73,7 @@ pub struct DockerHubFullDescription {
 }
 
 /// Fetch Docker Hub full description content from a URL.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DockerHubFromUrl {
     /// URL to fetch the full description from.
@@ -70,6 +83,12 @@ pub struct DockerHubFromUrl {
     /// run with an error naming its header.
     pub headers: Option<HashMap<String, String>>,
 }
+
+crate::redact::debug_redacted!(DockerHubFromUrl {
+    url,
+} redact {
+    headers,
+});
 
 /// Read Docker Hub full description content from a local file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]

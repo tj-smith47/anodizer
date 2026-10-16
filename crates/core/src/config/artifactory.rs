@@ -9,7 +9,7 @@ use super::{ExtraFileSpec, StringOrBool, deserialize_string_or_bool_opt};
 
 /// Artifactory upload configuration.
 /// Uploads artifacts to JFrog Artifactory repositories.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ArtifactoryConfig {
     /// Human-readable name for this publisher (used in logs).
@@ -119,3 +119,35 @@ pub struct ArtifactoryConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(ArtifactoryConfig {
+    name,
+    target,
+    mode,
+    username,
+    ids,
+    exclude,
+    exts,
+    client_x509_cert,
+    client_x509_key,
+    deb_distributions,
+    deb_components,
+    deb_architecture,
+    checksum_header,
+    extra_files,
+    checksum,
+    signature,
+    meta,
+    custom_artifact_name,
+    extra_files_only,
+    method,
+    overwrite,
+    trusted_certificates,
+    skip,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    custom_headers,
+    password,
+});

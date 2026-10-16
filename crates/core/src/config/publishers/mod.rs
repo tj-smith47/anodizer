@@ -31,7 +31,7 @@ pub use schemastore::{SchemaEntry, SchemaMode, SchemastoreConfig};
 
 /// Shared repository configuration used by all git-based publishers
 /// (Homebrew, Scoop, Winget, Krew, Nix). A repository reference.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RepositoryConfig {
     /// Repository owner (GitHub user or organization).
@@ -61,6 +61,17 @@ pub struct RepositoryConfig {
     pub pull_request: Option<PullRequestConfig>,
 }
 
+crate::redact::debug_redacted!(RepositoryConfig {
+    owner,
+    name,
+    token_type,
+    branch,
+    git,
+    pull_request,
+} redact {
+    token,
+});
+
 /// Two references name the same repository with the same settings. Owner
 /// and name compare without regard to case, as GitHub resolves them, unless
 /// either side is a template (`{{`), whose rendered value is unknown here;
@@ -84,7 +95,7 @@ impl PartialEq for RepositoryConfig {
 }
 
 /// Git-specific repository settings for SSH-based publishing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitRepoConfig {
     /// Git URL (e.g. `ssh://git@github.com/owner/repo.git`).
@@ -99,8 +110,15 @@ pub struct GitRepoConfig {
     pub private_key: Option<String>,
 }
 
+crate::redact::debug_redacted!(GitRepoConfig {
+    ssh_command,
+} redact {
+    private_key,
+    url,
+});
+
 /// Pull request configuration for fork-based publisher workflows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PullRequestConfig {
     /// Open a pull request. When false, the commit is pushed directly.
@@ -132,6 +150,15 @@ pub struct PullRequestConfig {
     /// ```
     pub token: Option<String>,
 }
+
+crate::redact::debug_redacted!(PullRequestConfig {
+    enabled,
+    draft,
+    body,
+    base,
+} redact {
+    token,
+});
 
 /// Target base for pull requests (upstream repo to PR against).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
@@ -188,7 +215,7 @@ impl CommitAuthorConfig {
 }
 
 /// Commit signing configuration (GPG, x509, or SSH).
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommitSigningConfig {
     /// Enable commit signing.
@@ -200,6 +227,14 @@ pub struct CommitSigningConfig {
     /// Signing format: "openpgp" (default), "x509", or "ssh".
     pub format: Option<String>,
 }
+
+crate::redact::debug_redacted!(CommitSigningConfig {
+    enabled,
+    program,
+    format,
+} redact {
+    key,
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

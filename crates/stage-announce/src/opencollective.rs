@@ -264,6 +264,7 @@ pub fn send_opencollective(
         serde_json::from_str(&publish_text).with_context(|| {
             format!("opencollective: publishUpdate response was not valid JSON: {publish_text}")
         })?;
+    // not-a-credential: the errors the GraphQL server answered with
     decode_graphql_errors(&publish_json).map_err(|e| anyhow::anyhow!(e))?;
 
     Ok(())

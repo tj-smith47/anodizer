@@ -352,7 +352,7 @@ fn windows_assets_uniformly_zip(arch_entries: &[ArchEntry]) -> bool {
 /// `.tar.gz` is not mis-read as `gz`. `None` when no known archive extension
 /// matches.
 fn asset_url_extension(url: &str) -> Option<&'static str> {
-    let filename = url.rsplit('/').next().unwrap_or(url);
+    let filename = anodizer_core::http::url_file_name(url);
     SCOOP_PREFERRED_FORMATS
         .iter()
         .copied()

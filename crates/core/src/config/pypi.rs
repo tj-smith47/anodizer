@@ -22,7 +22,7 @@ use super::{Amd64Variant, StringOrBool, deserialize_string_or_bool_opt};
 ///     sdist: true
 ///     sdist_manifest: "pypi/"
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PypiConfig {
     /// Unique identifier for selecting this entry from the CLI (`--id=...`).
@@ -228,6 +228,38 @@ pub struct PypiConfig {
     /// flag suppresses even that warning.)
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(PypiConfig {
+    id,
+    ids,
+    targets,
+    name,
+    sdist,
+    sdist_manifest,
+    index_url,
+    skip_existing,
+    requires_python,
+    summary,
+    description,
+    description_content_type,
+    author,
+    author_email,
+    project_urls,
+    homepage,
+    license,
+    keywords,
+    classifiers,
+    platform_tag_overrides,
+    amd64_variant,
+    arm_variant,
+    auth,
+    skip,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    token,
+});
 
 impl Default for PypiConfig {
     fn default() -> Self {

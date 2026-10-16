@@ -23,6 +23,7 @@ use crate::publisher_helpers::count_noun;
 use std::time::Duration;
 
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{
     RetryLog, SuccessClass, http_status, retry_http_blocking_best_effort_deadline,
@@ -85,9 +86,11 @@ fn rollback_one_target(
     // One wall-clock budget for this target's auth exchange plus its PATCH, so
     // a wedged registry cannot stall the rollback sweep past the run's ceiling.
     let deadline = ctx.retry_deadline();
+    let registry = target.registry();
+    let shown = registry.display();
     let provider = provider_for(
         target.auth_method,
-        &target.registry_url,
+        &registry,
         &rendered_token,
         &policy,
         deadline,
@@ -103,12 +106,9 @@ fn rollback_one_target(
     // `1.0.0+sha.abc` → `1.0.0%2Bsha.abc`, both safe as URL path segments.
     let enc_name = percent_encode_unreserved(&target.server_name);
     let enc_version = percent_encode_unreserved(&target.version);
-    let patch_url = format!(
-        "{}/v0/servers/{}/versions/{}/status",
-        target.registry_url.trim_end_matches('/'),
-        enc_name,
-        enc_version,
-    );
+    let patch_url = registry.with_path(&format!(
+        "/v0/servers/{enc_name}/versions/{enc_version}/status"
+    ));
 
     let body = serde_json::json!({
         "status": "deleted",
@@ -126,7 +126,7 @@ fn rollback_one_target(
         SuccessClass::Strict,
         |_| {
             client
-                .patch(&patch_url)
+                .patch(patch_url.as_str())
                 .header("Content-Type", "application/json")
                 .header("Authorization", format!("Bearer {}", token))
                 .body(body.clone())
@@ -135,7 +135,7 @@ fn rollback_one_target(
         |status, body| {
             format!(
                 "mcp: PATCH {} returned HTTP {}: {}",
-                patch_url,
+                patch_url.display(),
                 status,
                 anodizer_core::redact::redact_bearer_tokens(body)
             )
@@ -146,7 +146,7 @@ fn rollback_one_target(
         Ok(_) => {
             log.status(&format!(
                 "marked mcp '{}@{}' as deleted on {}",
-                target.server_name, target.version, target.registry_url,
+                target.server_name, target.version, shown,
             ));
             Ok(RollbackOutcome::Restored)
         }
@@ -154,17 +154,14 @@ fn rollback_one_target(
             let status = http_status(&err);
 
             let reason = match status {
-                501 => format!(
-                    "registry at {} does not support status mutation (HTTP 501)",
-                    target.registry_url
-                ),
+                501 => format!("registry at {shown} does not support status mutation (HTTP 501)"),
                 403 => format!(
                     "insufficient permissions to mark '{}@{}' as deleted on {} (HTTP 403)",
-                    target.server_name, target.version, target.registry_url
+                    target.server_name, target.version, shown
                 ),
                 404 => format!(
                     "server version '{}@{}' not found on {} (HTTP 404; already deleted?)",
-                    target.server_name, target.version, target.registry_url
+                    target.server_name, target.version, shown
                 ),
                 _ => return Err(err),
             };
@@ -302,7 +299,10 @@ impl anodizer_core::Publisher for McpPublisher {
                     log.warn(&format!(
                         "failed to mark mcp '{}@{}' as deleted on {}: {:#}; \
                          verify and restore manually via the registry admin UI",
-                        t.server_name, t.version, t.registry_url, e
+                        t.server_name,
+                        t.version,
+                        t.registry().display(),
+                        e
                     ));
                 }
             }
@@ -330,12 +330,17 @@ impl anodizer_core::Publisher for McpPublisher {
         };
         // Best-effort pre-publish gate uses the shallow probe policy.
         let policy = anodizer_core::retry::RetryPolicy::PREFLIGHT;
-        let registry_url = ctx
-            .render_template(super::resolve_registry_url(&mcp_rendered))
-            .unwrap_or_else(|_| super::resolve_registry_url(&mcp_rendered).to_string());
+        let registry = ctx
+            .render_url(super::resolve_registry_url(&mcp_rendered))
+            .unwrap_or_else(|_| {
+                RenderedUrl::new(
+                    super::resolve_registry_url(&mcp_rendered).to_string(),
+                    false,
+                )
+            });
         let provider = provider_for(
             mcp_rendered.auth.method,
-            &registry_url,
+            &registry,
             &mcp_rendered.auth.token,
             &policy,
             ctx.retry_deadline(),
@@ -485,6 +490,7 @@ mod publisher_tests {
             target: server_name.to_string(),
             server_name: server_name.to_string(),
             registry_url: registry_url.to_string(),
+            registry_carries_secret: false,
             version: version.to_string(),
             auth_method: McpAuthMethod::None,
         };
@@ -542,6 +548,7 @@ mod publisher_tests {
             target: "io.github.user/weather".into(),
             server_name: "io.github.user/weather".into(),
             registry_url: "https://registry.modelcontextprotocol.io".into(),
+            registry_carries_secret: false,
             version: "1.2.3".into(),
             auth_method: McpAuthMethod::Github,
         }];
@@ -565,6 +572,7 @@ mod publisher_tests {
                     target: "io.github.user/weather".into(),
                     server_name: "io.github.user/weather".into(),
                     registry_url: "https://registry.modelcontextprotocol.io".into(),
+                    registry_carries_secret: false,
                     version: "1.2.3".into(),
                     auth_method: McpAuthMethod::Github,
                 }],
@@ -602,7 +610,9 @@ mod publisher_tests {
         ctx.config.mcp.name = None;
 
         let log = ctx.logger("mcp-test");
-        let target = publish_with_registry(&mut ctx, &log, &registry).expect("ok");
+        let target =
+            publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false))
+                .expect("ok");
         assert!(target.is_none(), "missing name must not produce a target");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -619,9 +629,10 @@ mod publisher_tests {
         let mut ctx = run_ctx("io.github.user/weather", &registry, false);
 
         let log = ctx.logger("mcp-test");
-        let target = publish_with_registry(&mut ctx, &log, &registry)
-            .expect("ok")
-            .expect("target present on success");
+        let target =
+            publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false))
+                .expect("ok")
+                .expect("target present on success");
         assert_eq!(target.server_name, "io.github.user/weather");
         assert_eq!(target.registry_url, registry);
         assert_eq!(target.version, "1.0.0");

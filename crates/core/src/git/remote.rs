@@ -117,6 +117,13 @@ fn split_scheme_url(url: &str) -> Option<(&str, &str)> {
 /// separator (which would make it a local path or a Windows drive) and names
 /// a host (`@` or `.`); `None` otherwise, or with an empty path.
 fn split_scp_url(url: &str) -> Option<(&str, &str)> {
+    scp_parts(url).map(|(host, path)| (ssh_web_host(host), path))
+}
+
+/// The host and path of a scp-style `user@host:path` or `host:path` URL as
+/// written, any userinfo dropped; `None` for any other shape (see
+/// [`split_scp_url`]).
+fn scp_parts(url: &str) -> Option<(&str, &str)> {
     // A bracketed IPv6 host carries colons of its own; the separating colon
     // is the first one after its closing bracket.
     let host_start = url.rfind('@').map_or(0, |at| at + 1);
@@ -133,10 +140,30 @@ fn split_scp_url(url: &str) -> Option<(&str, &str)> {
     {
         return None;
     }
-    Some((
-        ssh_web_host(before.rsplit('@').next().unwrap_or(before)),
-        path,
-    ))
+    Some((before.rsplit('@').next().unwrap_or(before), path))
+}
+
+/// A git remote URL as it may be printed. A URL with a scheme goes through
+/// [`display_url`](crate::http::display_url), which masks its userinfo,
+/// query values and fragment, except a `file://` URL, which prints as
+/// `file://<path>`; a scp-style `[user@]host:path` prints as `host:path`;
+/// anything else is a local path and prints as written. The scp form has no
+/// password syntax and a path names a directory, so neither carries a
+/// secret, and printing them names the remote the user has to fix.
+pub(crate) fn display_remote(url: &str) -> String {
+    let url = url.trim();
+    if url.contains("://") {
+        if let Ok(parsed) = reqwest::Url::parse(url)
+            && parsed.scheme() == "file"
+        {
+            return format!("file://{}", parsed.path());
+        }
+        return crate::http::display_url(url);
+    }
+    match scp_parts(url) {
+        Some((host, path)) => format!("{host}:{path}"),
+        None => url.to_string(),
+    }
 }
 
 /// The host a remote or API URL names, lower-cased, with any userinfo and
@@ -195,10 +222,9 @@ pub(crate) fn parse_github_remote(url: &str) -> Option<(String, String)> {
 pub(crate) fn detect_github_repo_in(cwd: &Path) -> Result<(String, String)> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_github_remote(&url).ok_or_else(|| {
-        let safe = crate::http::display_url(&url);
         anyhow::anyhow!(
-            "could not parse GitHub owner/repo from remote URL: {}",
-            safe
+            "could not parse GitHub owner/repo from the origin remote {}",
+            display_remote(&url)
         )
     })
 }
@@ -270,8 +296,10 @@ pub fn parse_remote_web_base(url: &str) -> Option<String> {
 pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_remote_web_base(&url).ok_or_else(|| {
-        let safe = crate::http::display_url(&url);
-        anyhow::anyhow!("could not parse web base from remote URL: {}", safe)
+        anyhow::anyhow!(
+            "could not parse a web base from the origin remote {}",
+            display_remote(&url)
+        )
     })
 }
 
@@ -283,7 +311,9 @@ pub fn detect_remote_web_base_in(cwd: &Path) -> Result<String> {
 pub(crate) fn detect_owner_repo_in(cwd: &Path) -> Result<(String, String)> {
     let url = git_output_in(cwd, &["remote", "get-url", "origin"])?;
     parse_remote_owner_repo(&url).ok_or_else(|| {
-        let safe = crate::http::display_url(&url);
-        anyhow::anyhow!("could not parse owner/repo from remote URL: {}", safe)
+        anyhow::anyhow!(
+            "could not parse owner/repo from the origin remote {}",
+            display_remote(&url)
+        )
     })
 }

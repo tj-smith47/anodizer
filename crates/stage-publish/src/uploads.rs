@@ -216,6 +216,7 @@ pub(crate) fn publish_uploads_recording(
             // A header value can carry a credential, so the preview names the
             // header only; its value renders per artifact below.
             for k in custom_headers.keys() {
+                // not-a-credential: the header name, never its value
                 log.status(&format!("(dry-run) would send custom header {k}"));
             }
             if entry.client_x509_cert.is_some() {
@@ -732,8 +733,8 @@ impl anodizer_core::Publisher for UploadsPublisher {
             let Some(origin_template) = target_origin(&entry.target) else {
                 continue;
             };
-            let url = match ctx.render_template(&origin_template) {
-                Ok(u) if !u.trim().is_empty() => u,
+            let url = match ctx.render_url(&origin_template) {
+                Ok(u) if !u.as_str().trim().is_empty() => u,
                 _ => continue,
             };
             let (username, password) = match crate::http_upload::resolve_http_credentials(
@@ -775,7 +776,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             let status = classify_http_endpoint(
                 &client,
                 ProbeMethod::Get,
-                &url,
+                url.as_str(),
                 &auth,
                 "preflight: uploads",
                 &policy,
@@ -786,7 +787,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
                 acc,
                 reachability_outcome(
                     status,
-                    &url,
+                    &url.display(),
                     "preflight: uploads",
                     fail,
                     ctx.preflight_is_strict(),
@@ -2484,7 +2485,15 @@ mod preflight_live_tests {
             .preflight(&ctx)
             .expect("preflight ok")
         {
-            anodizer_core::PreflightCheck::Warning(m) => assert!(m.contains("uploads"), "{m}"),
+            anodizer_core::PreflightCheck::Warning(m) => {
+                assert!(m.contains("uploads"), "{m}");
+                // The probe is the target's origin, printed through
+                // RenderedUrl::display.
+                assert!(
+                    m.contains(&format!("endpoint http://{addr} rejected")),
+                    "{m}"
+                );
+            }
             other => panic!("expected Warning, got {other:?}"),
         }
     }

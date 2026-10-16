@@ -380,7 +380,7 @@ impl ChangelogAiPromptSource {
 }
 
 /// Load content from a URL with optional headers.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ContentFromUrl {
     /// URL to fetch (supports templates).
@@ -388,6 +388,12 @@ pub struct ContentFromUrl {
     /// HTTP headers to send with the request.
     pub headers: Option<std::collections::HashMap<String, String>>,
 }
+
+crate::redact::debug_redacted!(ContentFromUrl {
+    url,
+} redact {
+    headers,
+});
 
 /// Load content from a local file.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]

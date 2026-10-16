@@ -186,6 +186,13 @@ fn secret_pairs(env: &[(String, String)]) -> Vec<(&str, &str)> {
     secrets
 }
 
+/// Whether `text` holds the value of a secret entry of `env` ([`is_secret_env`],
+/// the same test the log redaction applies), so a text built from a template
+/// can be told to hold a credential it was handed.
+pub fn holds_secret_value(text: &str, env: &[(String, String)]) -> bool {
+    secret_pairs(env).iter().any(|(_, v)| text.contains(v))
+}
+
 /// Redact secret values in a string, replacing them with `$KEY_NAME`.
 ///
 /// Longer values are replaced first to prevent partial matches. Only a secret
@@ -590,6 +597,73 @@ fn match_authorization_prefix(bytes: &[u8]) -> Option<usize> {
     }
     Some(KW.len())
 }
+
+/// Whether a config value is set: what a redacted `Debug` line keeps of a
+/// credential.
+pub trait Presence {
+    /// `true` when the value holds anything.
+    fn is_set(&self) -> bool;
+}
+
+impl<T> Presence for Option<T> {
+    fn is_set(&self) -> bool {
+        self.is_some()
+    }
+}
+
+impl Presence for String {
+    fn is_set(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl<T> Presence for Vec<T> {
+    fn is_set(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+/// A credential field as a redacted `Debug` impl prints it: `<redacted>`
+/// when set, `<unset>` otherwise.
+///
+/// ```
+/// use anodizer_core::redact::Redacted;
+/// assert_eq!(format!("{:?}", Redacted::of(&Some("glpat-x"))), "<redacted>");
+/// assert_eq!(format!("{:?}", Redacted::of(&None::<String>)), "<unset>");
+/// ```
+pub struct Redacted(bool);
+
+impl Redacted {
+    /// The redacted form of `value`.
+    pub fn of<T: Presence + ?Sized>(value: &T) -> Self {
+        Self(value.is_set())
+    }
+}
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0 { "<redacted>" } else { "<unset>" })
+    }
+}
+
+/// `Debug` for a config struct that holds a credential: each field after
+/// `redact` prints as [`Redacted`], every other field as a derived `Debug`
+/// prints it. The struct is destructured whole, so a field added later
+/// fails to compile until it is named in one of the two lists.
+macro_rules! debug_redacted {
+    ($ty:ident { $($field:ident),* $(,)? } redact { $($secret:ident),+ $(,)? }) => {
+        impl ::std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                let $ty { $($field,)* $($secret,)+ } = self;
+                f.debug_struct(stringify!($ty))
+                    $(.field(stringify!($field), $field))*
+                    $(.field(stringify!($secret), &$crate::redact::Redacted::of($secret)))+
+                    .finish()
+            }
+        }
+    };
+}
+pub(crate) use debug_redacted;
 
 #[cfg(test)]
 mod tests {

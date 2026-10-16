@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Instant;
 
-use anodizer_core::http::{TransferClient, UPLOAD_POLICY, request_limit};
+use anodizer_core::http::{RenderedUrl, TransferClient, UPLOAD_POLICY, request_limit};
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
@@ -77,6 +77,9 @@ struct Page {
 pub(crate) struct IruApi<'a> {
     pub(super) client: TransferClient<reqwest::blocking::Client>,
     pub(super) base: String,
+    /// Whether a secret value was rendered into `base`, so a message prints
+    /// the URLs built on it as their origin alone.
+    pub(super) base_carries_secret: bool,
     pub(super) token: String,
     pub(super) policy: RetryPolicy,
     pub(super) deadline: Option<Instant>,
@@ -133,7 +136,7 @@ impl<'a> IruApi<'a> {
     /// A client for the API at `base` (no trailing `/`), authenticating with
     /// `token`.
     pub(crate) fn new(
-        base: &str,
+        base: &RenderedUrl,
         token: &str,
         policy: RetryPolicy,
         deadline: Option<Instant>,
@@ -144,12 +147,18 @@ impl<'a> IruApi<'a> {
                 .blocking_builder(request_limit::IRU)
                 .build()
                 .context("build the Iru HTTP client")?,
-            base: base.to_string(),
+            base: base.as_str().to_string(),
+            base_carries_secret: base.carries_secret(),
             token: token.to_string(),
             policy,
             deadline,
             log,
         })
+    }
+
+    /// `url`, built on the API base, as a message may print it.
+    fn shown(&self, url: &str) -> String {
+        RenderedUrl::new(url.to_string(), self.base_carries_secret).display()
     }
 
     fn item_url(&self, id: &str) -> String {
@@ -297,7 +306,7 @@ impl<'a> IruApi<'a> {
         match self.get_text(&url, "iru get") {
             Ok(text) => serde_json::from_str(&text)
                 .map(Some)
-                .with_context(|| format!("invalid response from {url}")),
+                .with_context(|| format!("invalid response from {}", self.shown(&url))),
             Err(e) if http_status(&e) == 404 => Ok(None),
             Err(e) => Err(e),
         }
@@ -314,10 +323,9 @@ impl<'a> IruApi<'a> {
 
     /// [`Self::list`], reading at most `max_pages` pages.
     pub(crate) fn list_at_most(&self, max_pages: usize) -> Result<Vec<CustomApp>> {
-        let base =
-            Url::parse(&self.base).with_context(|| format!("invalid API url {}", self.base))?;
-        let mut url = Url::parse(&format!("{}{CUSTOM_APPS}", self.base))
-            .with_context(|| format!("invalid API url {}", self.base))?;
+        let invalid = || format!("invalid API url {}", self.shown(&self.base));
+        let base = Url::parse(&self.base).with_context(invalid)?;
+        let mut url = Url::parse(&format!("{}{CUSTOM_APPS}", self.base)).with_context(invalid)?;
         let mut read = HashSet::new();
         let mut items = Vec::new();
         loop {
@@ -330,17 +338,21 @@ impl<'a> IruApi<'a> {
             read.insert(url.clone());
             let text = self.get_text(url.as_str(), "iru list")?;
             let page: Page = serde_json::from_str(&text)
-                .with_context(|| format!("invalid response from {url}"))?;
+                .with_context(|| format!("invalid response from {}", self.shown(url.as_str())))?;
             items.extend(page.results);
             let Some(next) = page.next.filter(|n| !n.trim().is_empty()) else {
                 return Ok(items);
             };
-            let mut next = next_page(&base, &url, &next)?;
+            let mut next = next_page(&base, &url, &next, self.base_carries_secret)?;
             // A fragment is never sent, so two links that differ only in
             // theirs name the same page.
             next.set_fragment(None);
             if read.contains(&next) {
-                bail!("the listing page {url} links back to {next}, a page already read");
+                bail!(
+                    "the listing page {} links back to {}, a page already read",
+                    self.shown(url.as_str()),
+                    self.shown(next.as_str())
+                );
             }
             url = next;
         }
@@ -386,11 +398,17 @@ impl<'a> IruApi<'a> {
 /// The page a listing's `next` link names, resolved against `page`, the
 /// listing page that holds it, when it is relative. A link off the origin of
 /// the API url `base` (another scheme, host or port), or one carrying a user
-/// name or password, is refused, since the token would go with it.
-pub(crate) fn next_page(base: &Url, page: &Url, next: &str) -> Result<Url> {
-    let resolved = page
-        .join(next.trim())
-        .with_context(|| format!("the listing page {page} links to {next}, which is not a URL"))?;
+/// name or password, is refused, since the token would go with it. A
+/// message prints both URLs as [`RenderedUrl::display`] does, as their origin
+/// alone when `carries_secret`.
+pub(crate) fn next_page(base: &Url, page: &Url, next: &str, carries_secret: bool) -> Result<Url> {
+    let shown = |url: &str| RenderedUrl::new(url.to_string(), carries_secret).display();
+    let resolved = page.join(next.trim()).with_context(|| {
+        format!(
+            "the listing page {} links to a next page that is not a URL",
+            shown(page.as_str())
+        )
+    })?;
     let same_origin = resolved.scheme() == base.scheme()
         && resolved.host_str() == base.host_str()
         && resolved.port_or_known_default() == base.port_or_known_default()
@@ -398,7 +416,9 @@ pub(crate) fn next_page(base: &Url, page: &Url, next: &str) -> Result<Url> {
         && resolved.password().is_none();
     if !same_origin {
         bail!(
-            "the listing page {page} links to {next}, which is not on {}",
+            "the listing page {} links to {}, which is not on {}",
+            shown(page.as_str()),
+            shown(resolved.as_str()),
             base.origin().ascii_serialization()
         );
     }

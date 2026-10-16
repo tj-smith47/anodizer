@@ -621,6 +621,20 @@ fn url_origin(url: &reqwest::Url) -> String {
 /// and [`display_secret_url`] for one with no origin to print.
 pub const UNPRINTABLE_URL: &str = "<unparseable URL>";
 
+/// The last path segment of `url`, with its query and fragment cut: the
+/// file name an asset URL names, safe to print because a token templated
+/// into the query never reaches it.
+///
+/// ```
+/// use anodizer_core::http::url_file_name;
+/// assert_eq!(url_file_name("https://x.example/d/a.tar.gz?token=SECRET#f"), "a.tar.gz");
+/// assert_eq!(url_file_name("a.zip"), "a.zip");
+/// ```
+pub fn url_file_name(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// `url` as it may be printed: scheme, host, port and path, the userinfo
 /// replaced with `<redacted>`, each query value replaced with `<redacted>`
 /// (a parameter with no `=` is replaced whole) and a fragment replaced with
@@ -660,7 +674,15 @@ pub fn display_url(url: &str) -> String {
     if let Some(port) = parsed.port() {
         shown.push_str(&format!(":{port}"));
     }
-    shown.push_str(parsed.path());
+    // The parser adds the root path `/` to a bare origin; print it only
+    // where the URL was written with it.
+    let written_path = url
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['?', '#']).next().unwrap_or("").contains('/'));
+    if parsed.path() != "/" || written_path {
+        shown.push_str(parsed.path());
+    }
     if let Some(query) = parsed.query() {
         shown.push('?');
         let pairs: Vec<String> = query
@@ -701,6 +723,74 @@ pub fn display_secret_url(url: &str) -> String {
         .ok()
         .filter(|parsed| parsed.host_str().is_some_and(|h| !h.is_empty()))
         .map_or_else(|| UNPRINTABLE_URL.to_string(), |parsed| url_origin(&parsed))
+}
+
+/// A URL rendered from a config template, with whether the render put the
+/// value of a secret variable into it ([`crate::redact::holds_secret_value`]).
+///
+/// Built by [`Context::render_url`](crate::context::Context::render_url). It
+/// has no `Display`: a message prints it through [`display`](Self::display),
+/// and the request takes [`as_str`](Self::as_str).
+///
+/// ```
+/// use anodizer_core::http::RenderedUrl;
+/// let plain = RenderedUrl::new("https://host.example/a.md?ref=main".into(), false);
+/// assert_eq!(plain.display(), "https://host.example/a.md?ref=<redacted>");
+/// let secret = RenderedUrl::new("https://host.example/glpat-x/a.md".into(), true);
+/// assert_eq!(secret.display(), "https://host.example");
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct RenderedUrl {
+    url: String,
+    carries_secret: bool,
+}
+
+impl RenderedUrl {
+    /// `url` as rendered, `carries_secret` when a secret value was put into
+    /// it.
+    pub fn new(url: String, carries_secret: bool) -> Self {
+        Self {
+            url,
+            carries_secret,
+        }
+    }
+
+    /// The URL to send a request to.
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+
+    /// Whether a secret value was rendered into the URL.
+    pub fn carries_secret(&self) -> bool {
+        self.carries_secret
+    }
+
+    /// This URL with its trailing `/` cut and `path` appended, carrying the
+    /// same secret flag, so an endpoint built on a rendered base prints the
+    /// same way the base does.
+    ///
+    /// ```
+    /// use anodizer_core::http::RenderedUrl;
+    /// let base = RenderedUrl::new("https://registry.example/".into(), false);
+    /// assert_eq!(base.with_path("/v0/publish").as_str(), "https://registry.example/v0/publish");
+    /// ```
+    pub fn with_path(&self, path: &str) -> Self {
+        Self {
+            url: format!("{}{path}", self.url.trim_end_matches('/')),
+            carries_secret: self.carries_secret,
+        }
+    }
+
+    /// The URL as it may be printed: its origin alone
+    /// ([`display_secret_url`]) when a secret value was rendered into it,
+    /// since that value can sit in the path, and otherwise [`display_url`].
+    pub fn display(&self) -> String {
+        if self.carries_secret {
+            display_secret_url(&self.url)
+        } else {
+            display_url(&self.url)
+        }
+    }
 }
 
 /// Format an HTTP body-read failure as a descriptive placeholder string.
@@ -3414,6 +3504,12 @@ mod tests {
         assert_eq!(display_url("https://h/x#SECRET"), "https://h/x#<redacted>");
         assert_eq!(display_url("https://h/x?"), "https://h/x?");
         assert_eq!(display_url("https://h/x.yaml"), "https://h/x.yaml");
+        assert_eq!(display_url("https://h.example"), "https://h.example");
+        assert_eq!(display_url("https://h.example/"), "https://h.example/");
+        assert_eq!(
+            display_url("https://h.example?k=v"),
+            "https://h.example?k=<redacted>"
+        );
         assert_eq!(display_url("not a url?k=SECRET"), UNPRINTABLE_URL);
     }
 

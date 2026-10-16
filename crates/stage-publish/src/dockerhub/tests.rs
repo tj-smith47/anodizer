@@ -2239,3 +2239,40 @@ mod preflight_live_tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }
+
+/// A token templated into the full_description from_url query is masked in
+/// the status error the fetch returns.
+#[test]
+fn a_failed_full_description_fetch_masks_the_query_of_its_url() {
+    use std::time::Duration;
+
+    let (addr, _calls) =
+        spawn_oneshot_http_responder(vec!["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"]);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("client");
+    let desc = DockerHubFullDescription {
+        from_file: None,
+        from_url: Some(DockerHubFromUrl {
+            url: format!("http://{addr}/raw/README.md?private_token=SECRETQUERY"),
+            headers: None,
+        }),
+    };
+    let err = resolve_full_description(
+        &desc,
+        &render_ctx(),
+        &client,
+        &fast_policy(),
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect_err("404");
+    let chain = format!("{err:#}");
+    assert!(!chain.contains("SECRETQUERY"), "{chain}");
+    assert!(
+        chain.contains(&format!(
+            "dockerhub: GET http://{addr}/raw/README.md?private_token=<redacted> returned HTTP 404"
+        )),
+        "{chain}"
+    );
+}

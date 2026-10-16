@@ -202,6 +202,7 @@ pub(crate) fn publish_to_homebrew_core(
                 revision: if git_form { new_revision.clone() } else { None },
             },
         )?;
+        // not-a-credential: a file path and what was rewritten
         log.verbose(&format!(
             "rewrote {} (url={} sha256={} version={} tag={} revision={} revision_removed={})",
             file.path,
@@ -304,6 +305,7 @@ pub(crate) fn publish_to_homebrew_core(
         .map_err(|e| anyhow::anyhow!("{}", e))?;
         if !existing.is_empty() {
             if !update_existing_pr {
+                // not-a-credential: formula, version, repository and PR number
                 log.warn(&format!(
                     "open PR already bumps {} to {} in {}/{} (#{}) — skipping (set \
                      `update_existing_pr: true` to force-refresh the PR branch in place)",
@@ -327,6 +329,7 @@ pub(crate) fn publish_to_homebrew_core(
                 &file.sha,
                 identity_ref,
             )?;
+            // not-a-credential: formula, version, repository and PR number
             log.status(&format!(
                 "refreshed existing PR bumping {} to {} in {}/{} (#{}) — branch {} updated in place",
                 formula, version, up_owner, up_repo, existing[0].number, branch

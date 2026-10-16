@@ -189,6 +189,7 @@ pub(crate) fn publish_to_cloudsmith_into(
             if republish {
                 log.status("(dry-run) would republish existing versions");
             }
+            // not-a-credential: the name of the environment variable the key is read from
             log.status(&format!(
                 "(dry-run) would read credentials from {}",
                 secret_name_rendered
@@ -212,6 +213,7 @@ pub(crate) fn publish_to_cloudsmith_into(
             .ok_or_else(|| {
                 anyhow!(
                     "cloudsmith: environment variable '{}' not set (needed for org '{}' repo '{}')",
+                    // not-a-credential: the name of the environment variable the key is read from
                     secret_name_rendered,
                     organization,
                     repository

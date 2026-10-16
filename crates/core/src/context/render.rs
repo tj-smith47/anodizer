@@ -14,6 +14,22 @@ impl Context {
         crate::template::render(template, &self.template_vars)
     }
 
+    /// Render the URL template `template`, recording whether the render put
+    /// the value of a secret variable into it, so a message prints the URL
+    /// through [`RenderedUrl::display`](crate::http::RenderedUrl::display)
+    /// and never a token templated into its query or path.
+    pub fn render_url(&self, template: &str) -> anyhow::Result<crate::http::RenderedUrl> {
+        let url = self.render_template(template)?;
+        let env: Vec<(String, String)> = self
+            .template_vars
+            .all_env()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let carries_secret = crate::redact::holds_secret_value(&url, &env);
+        Ok(crate::http::RenderedUrl::new(url, carries_secret))
+    }
+
     /// [`render_template`](Self::render_template) with `pairs` overlaid as
     /// env for this one render. The closure shape
     /// [`crate::config::render_env_entries`] asks for.

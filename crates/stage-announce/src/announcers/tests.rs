@@ -168,6 +168,10 @@ fn a_mistyped_webhook_endpoint_prints_no_part_but_its_origin() {
             "ftp://hooks.example/services/SECRET?token=SECRET#SECRET",
             "announce.webhook: endpoint_url ftp://hooks.example must use http or https (got scheme \"ftp\")",
         ),
+        (
+            "mailto:SECRET@example.com",
+            "announce.webhook: endpoint_url has no host (scheme mailto)",
+        ),
     ] {
         let err = format!("{:#}", validate_webhook_endpoint_url(url).unwrap_err());
         assert_eq!(err, expected, "{url}");

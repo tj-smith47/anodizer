@@ -6,7 +6,7 @@ use super::CommitAuthorConfig;
 
 // AurConfig
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AurConfig {
     /// Override the package name (default: crate name + "-bin").
@@ -99,3 +99,36 @@ pub struct AurConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(AurConfig {
+    name,
+    ids,
+    commit_author,
+    commit_msg_template,
+    description,
+    homepage,
+    license,
+    skip_upload,
+    url_template,
+    maintainers,
+    contributors,
+    provides,
+    conflicts,
+    depends,
+    optdepends,
+    backup,
+    rel,
+    package,
+    git_url,
+    git_ssh_command,
+    directory,
+    skip,
+    install,
+    replaces,
+    amd64_variant,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    private_key,
+});

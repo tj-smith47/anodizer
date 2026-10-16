@@ -37,7 +37,7 @@ pub fn resolve_full_description(
     }
 
     if let Some(ref from_url) = desc.from_url {
-        let url = ctx.render_template(&from_url.url).with_context(|| {
+        let url = ctx.render_url(&from_url.url).with_context(|| {
             format!(
                 "dockerhub: render full_description from_url '{}'",
                 from_url.url
@@ -56,14 +56,15 @@ pub fn resolve_full_description(
                 Ok((k.clone(), value))
             })
             .collect::<Result<Vec<(String, String)>>>()?;
-        let label = format!("dockerhub: fetch full_description from {}", url);
+        let shown = url.display();
+        let label = format!("dockerhub: fetch full_description from {shown}");
         let (_, body) = retry_http_blocking_deadline(
             RetryLog::new(&label, log),
             policy,
             ctx.retry_deadline(),
             SuccessClass::Strict,
             |_| {
-                let mut req = client.get(&url);
+                let mut req = client.get(url.as_str());
                 for (key, value) in &headers {
                     req = req.header(key, value);
                 }
@@ -72,7 +73,7 @@ pub fn resolve_full_description(
             |status, body| {
                 format!(
                     "dockerhub: GET {} returned HTTP {}: {}",
-                    url,
+                    shown,
                     status,
                     redact_bearer_tokens(body)
                 )

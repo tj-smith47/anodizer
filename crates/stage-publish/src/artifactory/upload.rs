@@ -549,6 +549,7 @@ pub(crate) fn publish_to_artifactory_recording(
             // A header value can carry a credential, so the preview names the
             // header only; its value renders per artifact below.
             for k in custom_headers.keys() {
+                // not-a-credential: the header name, never its value
                 log.status(&format!("(dry-run) would send custom header {k}"));
             }
             if entry.client_x509_cert.is_some() {

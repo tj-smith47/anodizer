@@ -77,7 +77,7 @@ pub enum NpmAuthMode {
 /// matching the host. In `postinstall` mode a single package carries a
 /// `postinstall` script that downloads the matching release archive at
 /// `npm install` time. Each `npms[]` entry produces one publish.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NpmConfig {
     /// Unique identifier for selecting this entry from the CLI (`--id=...`).
@@ -357,6 +357,53 @@ pub struct NpmConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(NpmConfig {
+    id,
+    ids,
+    targets,
+    mode,
+    scope,
+    platform_name_template,
+    skip_metapackage,
+    metapackage,
+    bin,
+    bins,
+    platform_bin_dir,
+    shim_env,
+    libc_aware,
+    name,
+    description,
+    homepage,
+    keywords,
+    license,
+    author,
+    engines,
+    files,
+    provenance,
+    repository_url,
+    bugs,
+    man,
+    contributors,
+    access,
+    tag,
+    format,
+    url_template,
+    binary_version,
+    amd64_variant,
+    arm_variant,
+    extra_files,
+    templated_extra_files,
+    extra,
+    registry,
+    auth,
+    skip,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    token,
+});
 
 /// Default for [`NpmConfig::libc_aware`] — emit musl and glibc linux
 /// packages separately.

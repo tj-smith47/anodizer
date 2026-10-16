@@ -6,7 +6,7 @@ use super::{StringOrBool, deserialize_string_or_bool_opt};
 
 // AurSourceConfig
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AurSourceConfig {
     /// Override the package name (default: crate name, no -bin suffix).
@@ -109,6 +109,42 @@ pub struct AurSourceConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(AurSourceConfig {
+    name,
+    ids,
+    commit_author,
+    commit_msg_template,
+    description,
+    homepage,
+    license,
+    skip_upload,
+    url_template,
+    maintainers,
+    contributors,
+    provides,
+    conflicts,
+    depends,
+    optdepends,
+    makedepends,
+    backup,
+    rel,
+    prepare,
+    build,
+    package,
+    git_url,
+    git_ssh_command,
+    directory,
+    skip,
+    install,
+    arches,
+    amd64_variant,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    private_key,
+});
 
 /// `x86_64` micro-architecture level — `v1` (baseline), `v2`, `v3`, or `v4`.
 /// Typed so a typo fails at config-parse time and never flows on as an

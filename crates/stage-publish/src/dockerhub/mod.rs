@@ -261,6 +261,7 @@ fn publish_to_dockerhub_into(
                 .and_then(anodizer_core::git::non_blank_token)
                 .is_none()
         {
+            // not-a-credential: the name of the environment variable the secret is read from
             log.warn(&format!(
                 "dockerhub secret env '{}' is unset or blank; live mode will fail authentication",
                 secret_name
@@ -313,6 +314,7 @@ fn publish_to_dockerhub_into(
                 .as_deref()
                 .and_then(anodizer_core::git::non_blank_token)
                 .ok_or_else(|| {
+                    // not-a-credential: the name of the environment variable the secret is read from
                     anyhow!("dockerhub: environment variable '{}' not set", secret_name)
                 })?;
 
@@ -524,6 +526,7 @@ fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
         .ok_or_else(|| {
             anyhow!(
                 "dockerhub: env var '{}' is unset or blank; cannot re-authenticate to restore '{}'",
+                // not-a-credential: the name of the environment variable the secret is read from
                 target.secret_env_var,
                 target.target
             )

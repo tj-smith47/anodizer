@@ -31,6 +31,11 @@ pub struct IruTargetSnapshot {
     pub target: String,
     /// Iru API base URL, without a trailing `/`.
     pub url: String,
+    /// Whether a secret value was rendered into `url`. A record written
+    /// before the field existed reads `true`, so its URL prints as its
+    /// origin alone.
+    #[serde(default = "super::carries_secret_by_default")]
+    pub url_carries_secret: bool,
     /// ID of the Custom App library item.
     pub library_item_id: String,
     /// Name of the Custom App.
@@ -51,6 +56,15 @@ pub struct IruTargetSnapshot {
     /// Where the token came from: the variable NAME (`IRU_API_TOKEN`) or
     /// `iru.api_token`. NEVER the token VALUE.
     pub api_token_env_var: String,
+}
+
+impl IruTargetSnapshot {
+    /// The API base URL, for a request and, through
+    /// [`RenderedUrl::display`](crate::http::RenderedUrl::display), for a
+    /// message.
+    pub fn api_url(&self) -> crate::http::RenderedUrl {
+        crate::http::RenderedUrl::new(self.url.clone(), self.url_carries_secret)
+    }
 }
 
 /// Typed `extra` payload of the Iru publisher.

@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{
     RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
@@ -99,10 +100,10 @@ pub(crate) fn publish_to_mcp(ctx: &mut Context, log: &StageLogger) -> Result<Opt
         ));
         return Ok(None);
     }
-    let registry_url = ctx
-        .render_template(resolve_registry_url(&ctx.config.mcp))
+    let registry = ctx
+        .render_url(resolve_registry_url(&ctx.config.mcp))
         .context("mcp: render mcp.registry")?;
-    publish_with_registry(ctx, log, &registry_url)
+    publish_with_registry(ctx, log, &registry)
 }
 
 /// Decide whether the mcp publisher should run for the current crate
@@ -188,7 +189,7 @@ pub(crate) fn resolve_registry_url(mcp: &McpConfig) -> &str {
 pub(crate) fn publish_with_registry(
     ctx: &mut Context,
     log: &StageLogger,
-    registry_url: &str,
+    registry: &RenderedUrl,
 ) -> Result<Option<McpTarget>> {
     // Evaluate the name / `skip` / `if` gate exactly once via the shared
     // pipeline the schema validator also drives, then record the per-reason
@@ -214,7 +215,7 @@ pub(crate) fn publish_with_registry(
     if ctx.is_dry_run() {
         log.status(&format!(
             "(dry-run) would publish to MCP registry {} as '{}' (auth={})",
-            registry_url,
+            registry.display(),
             server.name,
             mcp_rendered.auth.method.as_str()
         ));
@@ -242,7 +243,7 @@ pub(crate) fn publish_with_registry(
 
     let provider = provider_for(
         mcp_rendered.auth.method,
-        registry_url,
+        registry,
         &mcp_rendered.auth.token,
         &policy,
         deadline,
@@ -261,7 +262,7 @@ pub(crate) fn publish_with_registry(
         deadline,
         log,
         &server.name,
-        registry_url,
+        registry,
     )? {
         McpPublishOutcome::Published => {
             // Only construct the target on the freshly-published path so
@@ -271,7 +272,8 @@ pub(crate) fn publish_with_registry(
             Ok(Some(McpTarget {
                 target: server.name.clone(),
                 server_name: server.name,
-                registry_url: registry_url.to_string(),
+                registry_url: registry.as_str().to_string(),
+                registry_carries_secret: registry.carries_secret(),
                 version: ctx.version(),
                 auth_method: mcp_rendered.auth.method,
             }))
@@ -806,11 +808,11 @@ fn publish_payload(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
     name: &str,
-    registry_url: &str,
+    registry: &RenderedUrl,
 ) -> Result<McpPublishOutcome> {
     use std::cell::RefCell;
 
-    let publish_url = format!("{}/v0/publish", registry_url.trim_end_matches('/'));
+    let publish_url = registry.with_path("/v0/publish");
     let client = build_client(Duration::from_secs(60))?;
 
     let request_body_len = body.len();
@@ -831,7 +833,7 @@ fn publish_payload(
         SuccessClass::Strict,
         |_| {
             client
-                .post(&publish_url)
+                .post(publish_url.as_str())
                 .header("Content-Type", "application/json")
                 .header("Authorization", format!("Bearer {}", token))
                 .body(body.to_string())
@@ -857,7 +859,12 @@ fn publish_payload(
             let hint = oci_rejection_hint(&scrubbed, name);
             format!(
                 "mcp: POST {} returned HTTP {} (request_body_len={}; response={}{}){}",
-                publish_url, status, request_body_len, snippet, truncated, hint
+                publish_url.display(),
+                status,
+                request_body_len,
+                snippet,
+                truncated,
+                hint
             )
         },
     );
@@ -874,11 +881,12 @@ fn publish_payload(
                 log.status(&format!(
                     "skipped mcp '{}' on {} — version already published (registry \
                      rejected duplicate version)",
-                    name, registry_url
+                    name,
+                    registry.display()
                 ));
                 return Ok(McpPublishOutcome::AlreadyPublished);
             }
-            return Err(err).with_context(|| format!("mcp: publish to {}", publish_url));
+            return Err(err).with_context(|| format!("mcp: publish to {}", publish_url.display()));
         }
     };
 
@@ -889,11 +897,13 @@ fn publish_payload(
         .and_then(|r| r.meta.official.map(|o| o.status))
         .unwrap_or_default();
     if status.is_empty() {
-        log.status(&format!("published '{}' to {}", name, registry_url));
+        log.status(&format!("published '{}' to {}", name, registry.display()));
     } else {
         log.status(&format!(
             "published '{}' to {} (status={})",
-            name, registry_url, status
+            name,
+            registry.display(),
+            status
         ));
     }
     Ok(McpPublishOutcome::Published)

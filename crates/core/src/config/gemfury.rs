@@ -18,7 +18,7 @@ use super::{StringOrBool, deserialize_string_or_bool_opt};
 /// Pushes deb / rpm / apk artifacts to `https://push.fury.io/<account>`.
 /// Authenticates via HTTP Basic auth using the push token as the username
 /// (empty password) — the conventional Fury push form.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct GemFuryConfig {
     /// Unique identifier for selecting this entry from the CLI (`--id=...`).
@@ -103,3 +103,20 @@ pub struct GemFuryConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(GemFuryConfig {
+    id,
+    ids,
+    exclude,
+    account,
+    formats,
+    skip,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    api_secret_name,
+    api_token,
+    secret_name,
+    token,
+});

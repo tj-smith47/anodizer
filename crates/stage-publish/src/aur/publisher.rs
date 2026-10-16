@@ -544,6 +544,7 @@ pub(crate) fn aur_ssh_auth_preflight(
             &format!("preflight: {publisher} ssh"),
             &log,
         ) {
+            // not-a-credential: ssh's stderr and the key file path, never the key
             log.verbose(&format!("{publisher} ssh auth probe failed: {e:#}"));
             acc = crate::publisher_preflight::merge(
                 acc,

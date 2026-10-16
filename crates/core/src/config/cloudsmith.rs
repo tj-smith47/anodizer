@@ -34,7 +34,7 @@ impl CloudSmithDistributions {
 
 /// Cloudsmith publisher configuration.
 /// Pushes packages to Cloudsmith repositories.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct CloudSmithConfig {
     /// Cloudsmith organization slug.
@@ -129,3 +129,21 @@ pub struct CloudSmithConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_versions: Option<u32>,
 }
+
+crate::redact::debug_redacted!(CloudSmithConfig {
+    organization,
+    repository,
+    ids,
+    exclude,
+    formats,
+    distributions,
+    component,
+    skip,
+    republish,
+    required,
+    if_condition,
+    retain_on_rollback,
+    keep_versions,
+} redact {
+    secret_name,
+});

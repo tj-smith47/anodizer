@@ -27,6 +27,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use anodizer_core::config::McpAuthMethod;
+use anodizer_core::http::RenderedUrl;
 
 /// Anything that can produce a bearer token for `Authorization: Bearer ...`.
 ///
@@ -76,21 +77,21 @@ struct GithubOidcBody<'a> {
 
 /// Build the auth provider for a given method.
 ///
-/// `registry_url` is the base URL (no trailing slash) — the providers append
-/// `/v0/auth/...` paths themselves. `token` is the static token, only
+/// `registry` is the rendered base URL; the providers append `/v0/auth/...`
+/// paths themselves and print each endpoint through its display form. `token` is the static token, only
 /// consumed by the `None` (anonymous override) and `Github` (PAT) variants;
 /// `GithubOidc` ignores it entirely (the id-token is fetched from the
 /// Actions runtime).
 pub fn provider_for(
     method: McpAuthMethod,
-    registry_url: &str,
+    registry: &RenderedUrl,
     token: &str,
     policy: &RetryPolicy,
     deadline: Option<Instant>,
 ) -> Box<dyn McpAuthProvider> {
     provider_for_with_env(
         method,
-        registry_url,
+        registry,
         token,
         policy,
         deadline,
@@ -105,7 +106,7 @@ pub fn provider_for(
 /// be exercised without mutating the process env.
 pub fn provider_for_with_env(
     method: McpAuthMethod,
-    registry_url: &str,
+    registry: &RenderedUrl,
     token: &str,
     policy: &RetryPolicy,
     deadline: Option<Instant>,
@@ -113,20 +114,20 @@ pub fn provider_for_with_env(
 ) -> Box<dyn McpAuthProvider> {
     match method {
         McpAuthMethod::None => Box::new(NoneAuthProvider {
-            registry_url: registry_url.to_string(),
+            registry: registry.clone(),
             token: token.to_string(),
             policy: *policy,
             deadline,
         }),
         McpAuthMethod::Github => Box::new(GithubAtAuthProvider {
-            registry_url: registry_url.to_string(),
+            registry: registry.clone(),
             token: token.to_string(),
             policy: *policy,
             deadline,
             env: Arc::clone(&env),
         }),
         McpAuthMethod::GithubOidc => Box::new(GithubOidcAuthProvider {
-            registry_url: registry_url.to_string(),
+            registry: registry.clone(),
             policy: *policy,
             deadline,
             env: Arc::clone(&env),
@@ -144,7 +145,7 @@ pub fn provider_for_with_env(
 /// - When `token` is empty, POST `/v0/auth/none` and return the
 ///   `registry_token` from the response.
 pub struct NoneAuthProvider {
-    pub registry_url: String,
+    pub registry: RenderedUrl,
     pub token: String,
     pub policy: RetryPolicy,
     /// Wall-clock retry budget shared with the publish call, so the auth
@@ -157,18 +158,18 @@ impl McpAuthProvider for NoneAuthProvider {
         if !self.token.is_empty() {
             return Ok(self.token.clone());
         }
-        let url = format!("{}/v0/auth/none", self.registry_url.trim_end_matches('/'));
+        let url = self.registry.with_path("/v0/auth/none");
         let client = build_client(Duration::from_secs(30))?;
         let (_, body) = retry_http_blocking_deadline(
             RetryLog::new("mcp: /v0/auth/none", log),
             &self.policy,
             self.deadline,
             SuccessClass::Strict,
-            |_| client.post(&url).send(),
+            |_| client.post(url.as_str()).send(),
             |status, body| {
                 format!(
                     "mcp: POST {} returned HTTP {}: {}",
-                    url,
+                    url.display(),
                     status,
                     anodizer_core::redact::redact_bearer_tokens(body)
                 )
@@ -192,7 +193,7 @@ impl McpAuthProvider for NoneAuthProvider {
 /// supported (no device-code flow). If `token` is empty it falls back to
 /// the `MCP_GITHUB_TOKEN` env var; both empty is a hard error.
 pub struct GithubAtAuthProvider {
-    pub registry_url: String,
+    pub registry: RenderedUrl,
     pub token: String,
     pub policy: RetryPolicy,
     /// Wall-clock retry budget shared with the publish call, so the auth
@@ -224,10 +225,7 @@ impl McpAuthProvider for GithubAtAuthProvider {
                  or the MCP_GITHUB_TOKEN environment variable; both were empty"
             );
         }
-        let url = format!(
-            "{}/v0/auth/github-at",
-            self.registry_url.trim_end_matches('/')
-        );
+        let url = self.registry.with_path("/v0/auth/github-at");
         let body_json = serde_json::to_string(&GithubAtBody {
             github_token: &github_token,
         })
@@ -240,7 +238,7 @@ impl McpAuthProvider for GithubAtAuthProvider {
             SuccessClass::Strict,
             |_| {
                 client
-                    .post(&url)
+                    .post(url.as_str())
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .body(body_json.clone())
@@ -249,7 +247,7 @@ impl McpAuthProvider for GithubAtAuthProvider {
             |status, body| {
                 format!(
                     "mcp: POST {} returned HTTP {}: {}",
-                    url,
+                    url.display(),
                     status,
                     anodizer_core::redact::redact_bearer_tokens(body)
                 )
@@ -277,7 +275,7 @@ impl McpAuthProvider for GithubAtAuthProvider {
 /// The audience is `scheme://lowercase-host` of the registry URL — mirrors
 /// the registry URL used as the OIDC audience.
 pub struct GithubOidcAuthProvider {
-    pub registry_url: String,
+    pub registry: RenderedUrl,
     pub policy: RetryPolicy,
     /// Wall-clock retry budget shared with the publish call, so the two-hop
     /// exchange cannot consume the run's whole retry allowance on its own.
@@ -293,7 +291,7 @@ impl McpAuthProvider for GithubOidcAuthProvider {
     fn get_token(&self, log: &anodizer_core::log::StageLogger) -> Result<String> {
         // Hop 1: fetch the Actions id-token for the registry-derived audience
         // (shared with every other OIDC publisher).
-        let audience = audience_from_registry_url(&self.registry_url)?;
+        let audience = audience_from_registry_url(self.registry.as_str())?;
         let oidc_value = crate::actions_oidc::request_id_token(
             |k| self.env.var(k),
             &audience,
@@ -305,10 +303,7 @@ impl McpAuthProvider for GithubOidcAuthProvider {
 
         // Hop 2: exchange the JWT at the MCP registry's github-oidc endpoint.
         let client = build_client(Duration::from_secs(30))?;
-        let exchange_url = format!(
-            "{}/v0/auth/github-oidc",
-            self.registry_url.trim_end_matches('/')
-        );
+        let exchange_url = self.registry.with_path("/v0/auth/github-oidc");
         let body_json = serde_json::to_string(&GithubOidcBody {
             oidc_token: &oidc_value,
         })
@@ -320,7 +315,7 @@ impl McpAuthProvider for GithubOidcAuthProvider {
             SuccessClass::Strict,
             |_| {
                 client
-                    .post(&exchange_url)
+                    .post(exchange_url.as_str())
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .body(body_json.clone())
@@ -329,7 +324,7 @@ impl McpAuthProvider for GithubOidcAuthProvider {
             |status, body| {
                 format!(
                     "mcp: POST {} returned HTTP {}: {}",
-                    exchange_url,
+                    exchange_url.display(),
                     status,
                     anodizer_core::redact::redact_bearer_tokens(body)
                 )
@@ -374,14 +369,14 @@ fn audience_from_registry_url(url: &str) -> Result<String> {
     if trimmed.is_empty() {
         anyhow::bail!("mcp: registry URL is empty");
     }
-    let parsed = reqwest::Url::parse(trimmed)
-        .with_context(|| format!("mcp: parse registry URL {:?}", trimmed))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).context("mcp: the registry URL is not a valid URL")?;
     let scheme = parsed.scheme();
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow::anyhow!("mcp: registry URL missing host: {}", trimmed))?;
+    let host = parsed.host_str().ok_or_else(|| {
+        anyhow::anyhow!("mcp: the registry URL is missing a host (scheme {scheme})")
+    })?;
     if scheme.is_empty() {
-        anyhow::bail!("mcp: registry URL must include a scheme: {}", trimmed);
+        anyhow::bail!("mcp: the registry URL must include a scheme");
     }
     let lower_host = host.to_ascii_lowercase();
     match parsed.port() {
@@ -439,7 +434,7 @@ mod tests {
         let err = audience_from_registry_url("data:text/plain,x")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("missing host"), "{err}");
+        assert!(err.contains("missing a host"), "{err}");
     }
 
     use std::sync::Arc;
@@ -477,7 +472,7 @@ mod tests {
     #[test]
     fn none_provider_returns_static_token_without_network() {
         let p = NoneAuthProvider {
-            registry_url: "http://127.0.0.1:1".to_string(),
+            registry: RenderedUrl::new("http://127.0.0.1:1".to_string(), false),
             token: "preissued-jwt".to_string(),
             policy: fast_policy(),
             deadline: None,
@@ -496,7 +491,7 @@ mod tests {
         });
         let p = NoneAuthProvider {
             // Trailing slash exercises the trim_end_matches('/') join.
-            registry_url: format!("http://{addr}/"),
+            registry: RenderedUrl::new(format!("http://{addr}/"), false),
             token: String::new(),
             policy: fast_policy(),
             deadline: None,
@@ -510,7 +505,7 @@ mod tests {
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "{}")]);
         let p = NoneAuthProvider {
-            registry_url: format!("http://{addr}"),
+            registry: RenderedUrl::new(format!("http://{addr}"), false),
             token: String::new(),
             policy: fast_policy(),
             deadline: None,
@@ -524,7 +519,7 @@ mod tests {
         let (addr, _calls) =
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "not-json")]);
         let p = NoneAuthProvider {
-            registry_url: format!("http://{addr}"),
+            registry: RenderedUrl::new(format!("http://{addr}"), false),
             token: String::new(),
             policy: fast_policy(),
             deadline: None,
@@ -542,7 +537,7 @@ mod tests {
             )]
         });
         let p = NoneAuthProvider {
-            registry_url: format!("http://{addr}"),
+            registry: RenderedUrl::new(format!("http://{addr}"), false),
             token: String::new(),
             policy: fast_policy(),
             deadline: None,
@@ -565,7 +560,7 @@ mod tests {
         });
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}/"),
+            &RenderedUrl::new(format!("http://{addr}/"), false),
             "ghp_config_token",
             &fast_policy(),
             None,
@@ -586,7 +581,7 @@ mod tests {
         let env = Arc::new(MapEnvSource::new().with("MCP_GITHUB_TOKEN", "ghp_env_token"));
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &fast_policy(),
             None,
@@ -600,7 +595,7 @@ mod tests {
     fn github_at_errors_when_no_token_anywhere() {
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            "http://127.0.0.1:1",
+            &RenderedUrl::new("http://127.0.0.1:1".into(), false),
             "",
             &fast_policy(),
             None,
@@ -617,7 +612,7 @@ mod tests {
             spawn_oneshot_http_responder_with(|_| vec![http_response("200 OK", "{}")]);
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "ghp_x",
             &fast_policy(),
             None,
@@ -637,7 +632,7 @@ mod tests {
         });
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "ghp_bad",
             &fast_policy(),
             None,
@@ -655,7 +650,7 @@ mod tests {
     fn oidc_requires_request_url_env() {
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            "http://127.0.0.1:1",
+            &RenderedUrl::new("http://127.0.0.1:1".into(), false),
             "",
             &fast_policy(),
             None,
@@ -672,7 +667,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            "http://127.0.0.1:1",
+            &RenderedUrl::new("http://127.0.0.1:1".into(), false),
             "",
             &fast_policy(),
             None,
@@ -691,7 +686,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            "http://127.0.0.1:1",
+            &RenderedUrl::new("http://127.0.0.1:1".into(), false),
             "",
             &fast_policy(),
             None,
@@ -721,7 +716,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "ignored-static-token",
             &fast_policy(),
             None,
@@ -749,7 +744,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &fast_policy(),
             None,
@@ -770,7 +765,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &fast_policy(),
             None,
@@ -798,7 +793,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &fast_policy(),
             None,
@@ -826,7 +821,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &fast_policy(),
             None,
@@ -870,7 +865,7 @@ mod tests {
     fn auth_none_stops_on_an_already_elapsed_deadline() {
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(10));
         let p = NoneAuthProvider {
-            registry_url: format!("http://{addr}"),
+            registry: RenderedUrl::new(format!("http://{addr}"), false),
             token: String::new(),
             policy: slow_policy(),
             deadline: Some(Instant::now()),
@@ -893,7 +888,7 @@ mod tests {
     fn auth_none_runs_the_full_ladder_without_a_deadline() {
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(3));
         let p = NoneAuthProvider {
-            registry_url: format!("http://{addr}"),
+            registry: RenderedUrl::new(format!("http://{addr}"), false),
             token: String::new(),
             policy: three_attempt_policy(),
             deadline: None,
@@ -911,7 +906,7 @@ mod tests {
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(10));
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "ghp_config_token",
             &slow_policy(),
             Some(Instant::now()),
@@ -929,7 +924,7 @@ mod tests {
         let (addr, calls) = spawn_oneshot_http_responder_with(|_| server_errors(3));
         let p = provider_for_with_env(
             McpAuthMethod::Github,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "ghp_config_token",
             &three_attempt_policy(),
             None,
@@ -960,7 +955,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &slow_policy(),
             Some(Instant::now()),
@@ -994,7 +989,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &three_attempt_policy(),
             None,
@@ -1020,7 +1015,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &slow_policy(),
             Some(Instant::now()),
@@ -1042,7 +1037,7 @@ mod tests {
         );
         let p = provider_for_with_env(
             McpAuthMethod::GithubOidc,
-            &format!("http://{addr}"),
+            &RenderedUrl::new(format!("http://{addr}"), false),
             "",
             &three_attempt_policy(),
             None,

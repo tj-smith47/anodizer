@@ -16,7 +16,7 @@ use super::{StringOrBool, deserialize_string_or_bool_opt};
 ///   name: "MyApp {{ Version }}"
 ///   ids: [macos-pkg]
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct IruConfig {
     /// Iru API base URL, e.g. `https://acme.api.kandji.io` (US) or
@@ -122,6 +122,30 @@ pub struct IruConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(IruConfig {
+    url,
+    name,
+    ids,
+    library_item_id,
+    install_type,
+    install_enforcement,
+    unzip_location,
+    audit_script,
+    preinstall_script,
+    postinstall_script,
+    show_in_self_service,
+    self_service_category_id,
+    self_service_recommended,
+    active,
+    restart,
+    skip,
+    if_condition,
+    required,
+    retain_on_rollback,
+} redact {
+    api_token,
+});
 
 /// Install type of an Iru Custom App.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]

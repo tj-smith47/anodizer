@@ -381,6 +381,7 @@ fn rollback_via_object_store(
             // the key would not bring the previous version back, so the
             // object this run wrote stays and the operator is told.
             if t.overwrote {
+                // not-a-credential: provider://bucket/key of the uploaded object
                 log.warn(&format!(
                     "{} overwrote an object that existed before this release; left in place (restore the previous version from the bucket's own versioning or a backup)",
                     url
@@ -390,6 +391,7 @@ fn rollback_via_object_store(
             }
             match rt.block_on(store.delete(&path)) {
                 Ok(()) => {
+                    // not-a-credential: provider://bucket/key of the uploaded object
                     log.status(&format!("deleted {}", url));
                     deleted += 1;
                 }
@@ -397,10 +399,12 @@ fn rollback_via_object_store(
                     // Object already gone — operator pre-deleted via the
                     // cloud console, or a prior partial rollback already
                     // ran. Idempotent: treat as success.
+                    // not-a-credential: provider://bucket/key of the uploaded object
                     log.status(&format!("{} already absent (treating as success)", url));
                     already_absent += 1;
                 }
                 Err(e) => {
+                    // not-a-credential: provider://bucket/key of the uploaded object
                     log.warn(&format!(
                         "DELETE {} failed: {} (manual cleanup may be required)",
                         url, e
@@ -459,6 +463,7 @@ pub fn blob_object_exists(
         Err(object_store::Error::NotFound { .. }) => Ok(false),
         Err(e) => Err(anyhow::anyhow!(
             "HEAD {} failed: {}",
+            // not-a-credential: provider://bucket/key of the uploaded object
             blob_target_url(target),
             e
         )),

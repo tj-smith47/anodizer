@@ -459,7 +459,7 @@ fn auto_bool_or_template_schema() -> schemars::Schema {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScmRepoConfig {
     /// Repository owner (user or organization). Omitted or empty: inferred
@@ -495,6 +495,13 @@ pub struct ScmRepoConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
 }
+
+crate::redact::debug_redacted!(ScmRepoConfig {
+    owner,
+    name,
+} redact {
+    token,
+});
 
 /// Backward-compatible alias — existing code can continue to use `GitHubConfig`.
 pub type GitHubConfig = ScmRepoConfig;

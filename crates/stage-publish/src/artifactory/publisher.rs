@@ -262,8 +262,8 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             let Some(origin_template) = crate::uploads::target_origin(target) else {
                 continue;
             };
-            let url = match ctx.render_template(&origin_template) {
-                Ok(u) if !u.trim().is_empty() => u,
+            let url = match ctx.render_url(&origin_template) {
+                Ok(u) if !u.as_str().trim().is_empty() => u,
                 _ => continue,
             };
             let (username, password) = match crate::http_upload::resolve_http_credentials(
@@ -304,7 +304,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             let status = classify_http_endpoint(
                 &client,
                 ProbeMethod::Get,
-                &url,
+                url.as_str(),
                 &auth,
                 "preflight: artifactory",
                 &policy,
@@ -315,7 +315,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                 acc,
                 reachability_outcome(
                     status,
-                    &url,
+                    &url.display(),
                     "preflight: artifactory",
                     fail,
                     ctx.preflight_is_strict(),

@@ -62,6 +62,7 @@ pub(super) fn run_cross_platform(
     // invokes rcodesign and upstream callers (incl. tests) commonly
     // point to placeholder paths.
     if !dry_run && !std::path::Path::new(&certificate).exists() {
+        // not-a-credential: a path; base64 content is written to a temp file first
         bail!("notarize: macos[{idx}] sign.certificate path does not exist: '{certificate}'");
     }
 
@@ -121,6 +122,7 @@ pub(super) fn run_cross_platform(
         // would have to be read. Skipped in dry-run for the same reason as
         // the cert check above.
         if !dry_run && !std::path::Path::new(&key).exists() {
+            // not-a-credential: a path; base64 content is written to a temp file first
             bail!("notarize: macos[{idx}] notarize.key path does not exist: '{key}'");
         }
         let key_id = ctx.render_template_opt(ncfg.key_id.as_deref())

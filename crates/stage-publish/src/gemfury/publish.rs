@@ -629,6 +629,7 @@ pub fn publish_to_gemfury(
                  Set `${}` or `gemfury[].token`.",
                 account,
                 label,
+                // not-a-credential: the name of the environment variable the token is read from
                 push_token_env
             );
         }

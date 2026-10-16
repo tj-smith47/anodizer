@@ -30,7 +30,15 @@ fn artifactory_preflight_warns_on_auth_rejected() {
         .preflight(&ctx)
         .expect("preflight ok")
     {
-        anodizer_core::PreflightCheck::Warning(m) => assert!(m.contains("artifactory"), "{m}"),
+        anodizer_core::PreflightCheck::Warning(m) => {
+            assert!(m.contains("artifactory"), "{m}");
+            // The probe is the target's origin, printed through
+            // RenderedUrl::display.
+            assert!(
+                m.contains(&format!("endpoint http://{addr} rejected")),
+                "{m}"
+            );
+        }
         other => panic!("expected Warning, got {other:?}"),
     }
 }

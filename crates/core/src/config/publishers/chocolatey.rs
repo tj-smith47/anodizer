@@ -8,7 +8,7 @@ use super::RepositoryConfig;
 
 // ChocolateyConfig
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChocolateyConfig {
     /// Override the package name (default: crate name).
@@ -127,6 +127,42 @@ pub struct ChocolateyConfig {
     /// place and does not try to undo it. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(ChocolateyConfig {
+    name,
+    ids,
+    repository,
+    package_source_url,
+    owners,
+    title,
+    authors,
+    project_url,
+    url_template,
+    icon_url,
+    copyright,
+    description,
+    license,
+    license_url,
+    require_license_acceptance,
+    project_source_url,
+    docs_url,
+    bug_tracker_url,
+    tags,
+    summary,
+    release_notes,
+    dependencies,
+    source_repo,
+    skip,
+    use_artifact,
+    amd64_variant,
+    post_publish_poll,
+    republish_in_moderation,
+    required,
+    if_condition,
+    retain_on_rollback,
+} redact {
+    api_key,
+});
 
 /// Chocolatey package dependency with optional version constraint.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]

@@ -116,7 +116,7 @@ impl MacOSSignNotarizeConfig {
 }
 
 /// P12-certificate signing configuration for `rcodesign sign`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct MacOSSignConfig {
     /// Path to .p12 certificate file or base64-encoded contents. Templates allowed.
@@ -130,6 +130,14 @@ pub struct MacOSSignConfig {
     /// behind a corporate proxy or when Apple's service is unreachable.
     pub timestamp_url: Option<String>,
 }
+
+crate::redact::debug_redacted!(MacOSSignConfig {
+    entitlements,
+    timestamp_url,
+} redact {
+    certificate,
+    password,
+});
 
 impl MacOSSignConfig {
     /// Apple's public RFC-3161 timestamp service. Used so the signature
@@ -150,7 +158,7 @@ impl MacOSSignConfig {
 }
 
 /// App Store Connect API key configuration for `rcodesign notary-submit`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct MacOSNotarizeApiConfig {
     /// App Store Connect API key issuer UUID. Templates allowed.
@@ -169,6 +177,15 @@ pub struct MacOSNotarizeApiConfig {
     /// `timeout` applies only while waiting.
     pub wait: Option<bool>,
 }
+
+crate::redact::debug_redacted!(MacOSNotarizeApiConfig {
+    key_id,
+    timeout,
+    wait,
+} redact {
+    issuer_id,
+    key,
+});
 
 impl MacOSNotarizeApiConfig {
     /// Default notarization wait window (10 minutes).

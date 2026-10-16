@@ -204,7 +204,9 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
             .map(|t| {
                 format!(
                     "Published `{}` {} to the MCP registry `{}`",
-                    t.server_name, t.version, t.registry_url
+                    t.server_name,
+                    t.version,
+                    t.registry().display()
                 )
             })
             .collect(),
@@ -292,7 +294,9 @@ fn evidence_lines(evidence: &PublishEvidence, ctx: &Context) -> Vec<String> {
                 };
                 format!(
                     "{verb} Custom App `{}` {place} Iru (`{}`), library item `{}`",
-                    t.name, t.url, t.library_item_id
+                    t.name,
+                    t.api_url().display(),
+                    t.library_item_id
                 )
             })
             .collect(),
@@ -714,6 +718,44 @@ mod tests {
                 "Published Custom App `MyApp 1.4.0` to Iru (`https://acme.api.kandji.io`), library item `0f3c`",
                 "Updated Custom App `MyApp 1.4.0` on Iru (`https://acme.api.kandji.io`), library item `0f3c`",
                 "Found Custom App `MyApp 1.4.0` already on Iru (`https://acme.api.kandji.io`), library item `0f3c`",
+            ]
+        );
+    }
+
+    /// A registry or API URL rendered from a secret variable is named by
+    /// its origin alone in the summary.
+    #[test]
+    fn a_url_carrying_a_secret_is_summarised_by_its_origin() {
+        let ctx = TestContextBuilder::new().build();
+        let mcp = evidence(PublishEvidenceExtra::Mcp(McpExtra {
+            mcp_targets: vec![McpTargetSnapshot {
+                server_name: "io.github.acme/app".into(),
+                registry_url: "https://registry.example/SECRETPATH".into(),
+                registry_carries_secret: true,
+                version: "1.2.3".into(),
+                ..Default::default()
+            }],
+        }));
+        let iru = evidence(PublishEvidenceExtra::Iru(IruExtra {
+            iru_targets: vec![IruTargetSnapshot {
+                name: "MyApp 1.4.0".into(),
+                url: "https://acme.api.kandji.io/SECRETPATH".into(),
+                url_carries_secret: true,
+                library_item_id: "0f3c".into(),
+                mode: IruMode::Created,
+                ..Default::default()
+            }],
+        }));
+        let lines: Vec<String> = [mcp, iru]
+            .iter()
+            .flat_map(|e| evidence_lines(e, &ctx))
+            .map(|l| l.trim().to_string())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Published `io.github.acme/app` 1.2.3 to the MCP registry `https://registry.example`",
+                "Published Custom App `MyApp 1.4.0` to Iru (`https://acme.api.kandji.io`), library item `0f3c`",
             ]
         );
     }

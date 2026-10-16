@@ -36,16 +36,19 @@ pub(super) fn validate_webhook_endpoint_url(url: &str) -> Result<()> {
     let parsed = reqwest::Url::parse(url).map_err(|e| {
         anyhow::anyhow!("announce.webhook: endpoint_url is not a valid URL (value redacted): {e}")
     })?;
-    let shown = anodizer_core::http::display_secret_url(url);
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if parsed.host_str().is_none_or(str::is_empty) {
         anyhow::bail!(
-            "announce.webhook: endpoint_url {shown} must use http or https \
-                 (got scheme {:?})",
+            "announce.webhook: endpoint_url has no host (scheme {})",
             parsed.scheme()
         );
     }
-    if parsed.host().is_none() {
-        anyhow::bail!("announce.webhook: endpoint_url {shown} must include a host");
+    if !matches!(parsed.scheme(), "http" | "https") {
+        anyhow::bail!(
+            "announce.webhook: endpoint_url {} must use http or https \
+                 (got scheme {:?})",
+            anodizer_core::http::display_secret_url(url),
+            parsed.scheme()
+        );
     }
     Ok(())
 }

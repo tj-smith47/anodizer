@@ -554,7 +554,7 @@ fn archive_layout<'a>(
     let mut linux = CpuSlots::default();
     let mut seen: Vec<String> = Vec::with_capacity(archives.len());
     for &(platform, url, sha256) in archives {
-        let file = url.rsplit('/').next().unwrap_or(url);
+        let file = anodizer_core::http::url_file_name(url);
         let skip = |why: &str| log.verbose(&format!("skipped archive '{file}' — {why}"));
         let (os, arch) = anodizer_core::target::map_target(platform);
         seen.push(format!("{file} ({os}/{arch})"));
@@ -576,7 +576,7 @@ fn archive_layout<'a>(
             }
         };
         if let Some(first) = slot {
-            let first = first.url.rsplit('/').next().unwrap_or(first.url);
+            let first = anodizer_core::http::url_file_name(first.url);
             skip(&format!(
                 "'{first}' already serves Homebrew on {os_name} for {cpu}"
             ));
@@ -586,7 +586,7 @@ fn archive_layout<'a>(
     }
     for (slots, os_name) in [(&macos, "macOS"), (&linux, "Linux")] {
         if let (Some(any), Some(_), Some(_)) = (slots.any, slots.arm, slots.intel) {
-            let file = any.url.rsplit('/').next().unwrap_or(any.url);
+            let file = anodizer_core::http::url_file_name(any.url);
             log.verbose(&format!(
                 "skipped archive '{file}' — the arm64 and x86_64 archives already serve Homebrew on {os_name}"
             ));

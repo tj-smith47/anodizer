@@ -5676,6 +5676,48 @@ fn test_formula_unknown_platform_is_left_out() {
     );
 }
 
+/// A skipped archive is named by its file name alone, so a token
+/// templated into its URL's query stays out of the `-v` line.
+#[test]
+fn test_formula_skipped_archive_line_leaves_the_query_out() {
+    let (log, capture) = StageLogger::with_capture("publish", Verbosity::Verbose);
+    generate_formula_with_opts(
+        &super::formula::FormulaCore {
+            name: "xtool",
+            version: "1.0.0",
+            description: "desc",
+            license: "MIT",
+        },
+        &[
+            (
+                "freebsd-amd64",
+                "https://example.com/xtool-freebsd-amd64.tar.gz?private_token=SECRETQUERY",
+                "bsdhash",
+            ),
+            (
+                "linux-amd64",
+                "https://example.com/xtool-linux-amd64.tar.gz",
+                "linuxhash",
+            ),
+        ],
+        &super::formula::FormulaCode {
+            install: "bin.install \"xtool\"",
+            test: "system \"#{bin}/xtool\"",
+        },
+        &FormulaOptions::default(),
+        &log,
+    )
+    .unwrap();
+    assert_eq!(
+        capture.all_messages(),
+        [(
+            anodizer_core::log::LogLevel::Verbose,
+            "skipped archive 'xtool-freebsd-amd64.tar.gz' — Homebrew has no freebsd variant"
+                .to_string()
+        )]
+    );
+}
+
 /// `download_strategy` + `custom_require` + `url_headers` all splice into
 /// the `url "..."` line on the single-archive layout.
 #[test]

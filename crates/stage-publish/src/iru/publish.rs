@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::{IruConfig, IruInstallEnforcement, IruInstallType, validate_iru};
 use anodizer_core::context::Context;
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::publish_evidence::{IruMode, IruTargetSnapshot};
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -33,7 +34,7 @@ const KINDS: [ArtifactKind; 5] = [
 /// The `iru:` block with its templates rendered and its token resolved.
 pub(crate) struct Resolved {
     /// API base URL, without a trailing `/`.
-    pub url: String,
+    pub url: RenderedUrl,
     /// The API token.
     pub token: String,
     /// Where the token came from: `iru.api_token` or `IRU_API_TOKEN`.
@@ -81,15 +82,15 @@ pub(crate) fn resolve_token(
 }
 
 /// The rendered `url`, without surrounding space or a trailing `/`.
-pub(crate) fn api_url(ctx: &Context, cfg: &IruConfig) -> Result<String> {
-    let url = ctx
-        .render_template(cfg.url.as_deref().unwrap_or(""))
+pub(crate) fn api_url(ctx: &Context, cfg: &IruConfig) -> Result<RenderedUrl> {
+    let rendered = ctx
+        .render_url(cfg.url.as_deref().unwrap_or(""))
         .context("could not apply templates")?;
-    let url = url.trim().trim_end_matches('/');
+    let url = rendered.as_str().trim().trim_end_matches('/');
     if url.is_empty() {
         bail!("url templated to an empty string");
     }
-    Ok(url.to_string())
+    Ok(RenderedUrl::new(url.to_string(), rendered.carries_secret()))
 }
 
 /// The rendered `library_item_id`, `None` when it is unset or empty. A
@@ -326,7 +327,7 @@ pub(crate) fn dry_run(log: &StageLogger, resolved: &Resolved, jobs: &[Job]) {
         log.status(&format!(
             "(dry-run) would upload {} to Iru {} as Custom App {} ({})",
             job.file,
-            resolved.url,
+            resolved.url.display(),
             job.name,
             plan_label(resolved)
         ));
@@ -334,7 +335,7 @@ pub(crate) fn dry_run(log: &StageLogger, resolved: &Resolved, jobs: &[Job]) {
     log.status(&format!(
         "(dry-run) would publish {} to Iru {}",
         count_noun(jobs.len(), "Custom App", "Custom Apps"),
-        resolved.url
+        resolved.url.display()
     ));
 }
 
@@ -509,7 +510,7 @@ pub(crate) fn publish_one(
     };
     log.status(&format!(
         "uploaded Custom App {name} to Iru {} ({} {id})",
-        resolved.url,
+        resolved.url.display(),
         if mode == IruMode::Created {
             "created"
         } else {
@@ -547,7 +548,8 @@ pub(crate) fn snapshot(
 ) -> IruTargetSnapshot {
     IruTargetSnapshot {
         target: format!("{name} ({id})"),
-        url: resolved.url.clone(),
+        url: resolved.url.as_str().to_string(),
+        url_carries_secret: resolved.url.carries_secret(),
         library_item_id: id.to_string(),
         name: name.to_string(),
         artifact: job.file.clone(),
@@ -619,10 +621,12 @@ pub(crate) fn publish_to_iru(
         // here lets a rollback put the old one back.
         if let Some(id) = &resolved.library_item_id {
             bail!(
+                // not-a-credential: the API error, which prints its URL through RenderedUrl::display
                 "could not read library item {id} before updating it, so a rollback could not restore its file: {reason}"
             );
         }
         log.verbose(&format!(
+            // not-a-credential: the API error, which prints its URL through RenderedUrl::display
             "could not read the Iru library to find Custom Apps already uploaded ({reason})"
         ));
     }
@@ -630,6 +634,7 @@ pub(crate) fn publish_to_iru(
     let mut pending = Vec::new();
     for (job, sha) in hashed {
         if let Some(app) = existing(&remote, &job, &sha) {
+            // not-a-credential: the library item id Iru answered with
             log.status(&format!(
                 "Custom App {} already on Iru ({})",
                 job.name, app.id
@@ -692,7 +697,7 @@ pub(crate) fn publish_to_iru(
     if let Some(err) = first_err {
         return Err(err);
     }
-    log.status(&closing_line(done, &resolved.url));
+    log.status(&closing_line(done, &resolved.url.display()));
     Ok(())
 }
 

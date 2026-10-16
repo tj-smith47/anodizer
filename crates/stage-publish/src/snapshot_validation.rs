@@ -359,7 +359,7 @@ fn validate_binstall(
         let rendered = ctx
             .render_template(pkg_url)
             .with_context(|| format!("binstall: render pkg_url for crate '{}'", crate_cfg.name))?;
-        let asset = asset_filename(&rendered);
+        let asset = anodizer_core::http::url_file_name(&rendered).to_string();
         if !produced.is_empty() {
             let tokened = asset.contains('{');
             let matched: Vec<&ProducedAsset> = produced
@@ -402,7 +402,7 @@ fn validate_binstall(
                     crate_cfg.name
                 )
             })?;
-            let asset = asset_filename(&rendered);
+            let asset = anodizer_core::http::url_file_name(&rendered).to_string();
             let for_triple: Vec<&ProducedAsset> = produced
                 .iter()
                 .filter(|p| p.target.as_deref() == Some(triple.as_str()))
@@ -674,11 +674,6 @@ fn configured_targets_str(set: &std::collections::BTreeSet<String>) -> String {
     set.iter().cloned().collect::<Vec<_>>().join(", ")
 }
 
-/// The final path segment of a (possibly templated) URL — the asset filename.
-fn asset_filename(url: &str) -> String {
-    url.rsplit('/').next().unwrap_or(url).to_string()
-}
-
 /// Decide whether a binstall-resolved asset filename matches a produced
 /// archive. cargo-binstall's own `{ target }` / `{ version }` / `{ name }`
 /// tokens (which anodizer deliberately leaves intact) are substituted with the
@@ -909,7 +904,7 @@ fn validate_nix(ctx: &mut Context, crate_cfg: &CrateConfig, log: &StageLogger) -
         produced.iter().map(|p| p.name.as_str()).collect();
 
     for (system, url, _hash) in &render.archives {
-        let asset = asset_filename(url);
+        let asset = anodizer_core::http::url_file_name(url).to_string();
         if !produced_assets.contains(asset.as_str()) {
             bail!(
                 "nix: crate '{}' derivation maps system '{}' to asset '{}' which the \
@@ -1065,6 +1060,37 @@ mod tests {
             "names the missing asset: {msg}"
         );
         assert!(msg.contains("404"), "explains the failure class: {msg}");
+    }
+
+    /// A token templated into the `pkg_url` query never reaches the
+    /// mismatch error, which names the asset by its file name alone.
+    #[test]
+    fn binstall_pkg_url_mismatch_names_the_asset_without_its_query() {
+        let cfg = binstall_crate(BinstallConfig {
+            enabled: Some(true),
+            pkg_url: Some(
+                "https://example.com/d/cfgd-linux-amd64.tar.gz?private_token=SECRETQUERY"
+                    .to_string(),
+            ),
+            ..Default::default()
+        });
+        let mut ctx = scoped_ctx(cfg.clone());
+        add_archive(
+            &mut ctx,
+            "cfgd",
+            "x86_64-unknown-linux-gnu",
+            "cfgd-1.0.0-x86_64-unknown-linux-gnu.tar.gz",
+        );
+        let bs = cfg.binstall.clone().unwrap();
+        let msg = format!(
+            "{:#}",
+            validate_binstall(&mut ctx, &cfg, &bs, &log()).expect_err("mismatch fails")
+        );
+        assert!(
+            msg.contains("cfgd-linux-amd64.tar.gz"),
+            "names the asset: {msg}"
+        );
+        assert!(!msg.contains("SECRETQUERY"), "the query stays out: {msg}");
     }
 
     /// Same produced archive, but a correct `pkg_url` whose asset name (after

@@ -32,6 +32,7 @@ pub fn run(opts: VocabularyOpts) -> Result<()> {
         for t in &vocab.tokens {
             println!(
                 "{:<20} {:<10} {}",
+                // not-a-credential: a --skip vocabulary word, not a token
                 t.token,
                 yes_no(t.is_publisher),
                 yes_no(t.is_publish_stage),

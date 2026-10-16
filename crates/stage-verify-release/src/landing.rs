@@ -250,6 +250,7 @@ fn probe_with_propagation(
     let ladder = ladder_log(log);
     let mut asks = 0usize;
     let outcome: Result<(), ProbeMiss> = anodizer_core::retry::retry_sync_deadline(
+        // not-a-credential: provider://bucket/key or a public download URL
         anodizer_core::retry::RetryLog::new(&desc, &ladder),
         &retry.policy,
         retry.sweep_deadline,
@@ -697,6 +698,7 @@ fn check_blob_landing(
         match outcome.landed {
             Landed::Yes => {
                 present += 1;
+                // not-a-credential: provider://bucket/key or a public download URL
                 log.verbose(&format!("{url} present"));
             }
             Landed::No => issues.push(format!(

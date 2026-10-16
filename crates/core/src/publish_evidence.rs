@@ -21,7 +21,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod iru;
+mod mcp;
 pub use iru::*;
+pub use mcp::*;
 
 /// One entry in [`HomebrewExtra::homebrew_targets`] — the operator-public
 /// snapshot of a single tap push. Mirrors the serialized field set of
@@ -216,25 +218,6 @@ pub struct AurSourceTargetSnapshot {
 #[serde(deny_unknown_fields)]
 pub struct AurSourceExtra {
     pub aur_source_targets: Vec<AurSourceTargetSnapshot>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct McpTargetSnapshot {
-    pub target: String,
-    pub server_name: String,
-    pub registry_url: String,
-    pub version: String,
-    /// MCP auth method — operator-public; carries no credential bytes.
-    /// Serializes as `"none"` / `"github"` / `"github-oidc"` per the
-    /// rename annotations on [`crate::config::McpAuthMethod`].
-    pub auth_method: crate::config::McpAuthMethod,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct McpExtra {
-    pub mcp_targets: Vec<McpTargetSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1343,6 +1326,7 @@ mod tests {
             iru_targets: vec![IruTargetSnapshot {
                 target: "MyApp 1.4.0 (0f3c)".into(),
                 url: "https://acme.api.kandji.io".into(),
+                url_carries_secret: false,
                 library_item_id: "0f3c".into(),
                 name: "MyApp 1.4.0".into(),
                 artifact: "myapp-1.4.0.pkg".into(),

@@ -54,7 +54,7 @@ pub fn resolve(
         }
         ContentSource::FromUrl { from_url, headers } => {
             let rendered_url = ctx
-                .render_template(from_url)
+                .render_url(from_url)
                 .with_context(|| format!("{kind}: render from_url '{from_url}'"))?;
 
             // Render header values (keys are literal).
@@ -96,15 +96,15 @@ pub fn resolve(
             // classifier, and stops once the invocation's wall-clock budget is
             // spent. Body-cap and label-formatting are applied on the returned
             // body string.
-            let label = format!("{kind} from_url {rendered_url}");
-            let rendered_url_for_err = rendered_url.clone();
+            let shown = rendered_url.display();
+            let label = format!("{kind} from_url {shown}");
             let (_status, body) = retry_http_blocking_deadline(
                 RetryLog::new(&label, log),
                 &POLICY,
                 ctx.retry_deadline(),
                 SuccessClass::Strict,
                 |_attempt| {
-                    let mut req = client.get(&rendered_url);
+                    let mut req = client.get(rendered_url.as_str());
                     for (k, v) in &rendered_headers {
                         req = req.header(k.as_str(), v.as_str());
                     }
@@ -116,7 +116,7 @@ pub fn resolve(
             if body.len() > MAX_BODY_BYTES {
                 anyhow::bail!(
                     "{kind} from_url {} body is {} bytes, exceeds {} KiB limit",
-                    rendered_url_for_err,
+                    shown,
                     body.len(),
                     MAX_BODY_BYTES / 1024,
                 );
@@ -317,6 +317,76 @@ mod tests {
         assert!(
             chain.contains("exceeds 256 KiB limit"),
             "expected body-cap error, got: {chain}"
+        );
+    }
+
+    /// A token templated into a from_url query never reaches the error
+    /// chain: a refused fetch and an oversize body both name the URL with
+    /// its query values masked.
+    #[test]
+    fn a_failed_from_url_fetch_masks_the_query_of_its_url() {
+        let src = ContentSource::FromUrl {
+            from_url: "http://127.0.0.1:1/raw/a.md?private_token=SECRETQUERY".to_string(),
+            headers: None,
+        };
+        let chain = format!(
+            "{:#}",
+            resolve(&src, "release header", &ctx(), tlog()).unwrap_err()
+        );
+        assert!(!chain.contains("SECRETQUERY"), "{chain}");
+        assert!(
+            chain.contains(
+                "release header from_url http://127.0.0.1:1/raw/a.md?private_token=<redacted>"
+            ),
+            "{chain}"
+        );
+
+        let oversize = "x".repeat(MAX_BODY_BYTES + 1);
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{oversize}",
+                oversize.len()
+            )
+            .into_boxed_str(),
+        );
+        let (addr, _calls) = spawn_oneshot_http_responder(vec![response]);
+        let src = ContentSource::FromUrl {
+            from_url: format!("http://{addr}/big.md?private_token=SECRETQUERY"),
+            headers: None,
+        };
+        let chain = format!(
+            "{:#}",
+            resolve(&src, "release header", &ctx(), tlog()).unwrap_err()
+        );
+        assert_eq!(
+            chain,
+            format!(
+                "release header from_url http://{addr}/big.md?private_token=<redacted> \
+                 body is {} bytes, exceeds 256 KiB limit",
+                MAX_BODY_BYTES + 1
+            )
+        );
+    }
+
+    /// A secret variable rendered anywhere into the URL, the path included,
+    /// leaves only the origin in the message.
+    #[test]
+    fn a_from_url_rendered_from_a_secret_variable_prints_its_origin_only() {
+        let mut ctx = ctx();
+        ctx.template_vars_mut()
+            .set_env("GIST_TOKEN", "SECRETPATHPART");
+        let src = ContentSource::FromUrl {
+            from_url: "http://127.0.0.1:1/{{ .Env.GIST_TOKEN }}/a.md".to_string(),
+            headers: None,
+        };
+        let chain = format!(
+            "{:#}",
+            resolve(&src, "release header", &ctx, tlog()).unwrap_err()
+        );
+        assert!(!chain.contains("SECRETPATHPART"), "{chain}");
+        assert!(
+            chain.contains("release header from_url http://127.0.0.1:1: "),
+            "{chain}"
         );
     }
 

@@ -1232,6 +1232,7 @@ fn snapshot(base: &str, id: &str, mode: IruMode) -> IruTargetSnapshot {
     IruTargetSnapshot {
         target: format!("demo ({id})"),
         url: base.to_string(),
+        url_carries_secret: false,
         library_item_id: id.to_string(),
         name: "demo".to_string(),
         artifact: "demo.pkg".to_string(),
@@ -1770,7 +1771,7 @@ fn next_page(next: &str) -> anyhow::Result<String> {
     let base = reqwest::Url::parse("https://acme.api.kandji.io").unwrap();
     let page =
         reqwest::Url::parse("https://acme.api.kandji.io/api/v1/library/custom-apps").unwrap();
-    super::api::next_page(&base, &page, next).map(|u| u.to_string())
+    super::api::next_page(&base, &page, next, false).map(|u| u.to_string())
 }
 
 #[test]
@@ -1915,7 +1916,7 @@ fn a_next_link_differing_only_in_its_fragment_is_a_page_already_read() {
         ]
     });
     let expected = format!(
-        "the listing page {base}{APPS}?page=1 links back to {base}{APPS}?page=1, a page already read"
+        "the listing page {base}{APPS}?page=<redacted> links back to {base}{APPS}?page=<redacted>, a page already read"
     );
     assert!(
         matches!(state, ReconcileState::Unknown { ref reason } if *reason == expected),
@@ -1955,7 +1956,7 @@ fn a_listing_longer_than_the_page_bound_stops() {
             .collect()
     });
     let api = super::api::IruApi::new(
-        &format!("http://{addr}"),
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}"), false),
         "tok",
         anodizer_core::retry::RetryPolicy::PREFLIGHT,
         None,
@@ -2312,6 +2313,7 @@ fn a_file_upload_outlasts_the_api_request_limit() {
             .build()
             .unwrap(),
         base: format!("http://{addr}"),
+        base_carries_secret: false,
         token: "tok".to_string(),
         policy: anodizer_core::retry::RetryPolicy::PREFLIGHT,
         deadline: None,
@@ -2325,4 +2327,28 @@ fn a_file_upload_outlasts_the_api_request_limit() {
     api.upload_file(&ticket, &path, "a.pkg")
         .expect("the upload keeps its own deadline, longer than the request limit");
     assert_eq!(calls(&log, "POST", "/s3").len(), 1);
+}
+
+/// An API base rendered from a secret variable prints its origin alone in
+/// the API's errors.
+#[test]
+fn an_api_base_carrying_a_secret_prints_its_origin_only() {
+    let (addr, _calls) =
+        anodizer_core::test_helpers::responder::spawn_oneshot_http_responder(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot json",
+        ]);
+    let api = super::api::IruApi::new(
+        &anodizer_core::http::RenderedUrl::new(format!("http://{addr}/SECRETPATH"), true),
+        "tok",
+        anodizer_core::retry::RetryPolicy::PREFLIGHT,
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .unwrap();
+    let err = format!("{:#}", api.get("0f3c").expect_err("not JSON"));
+    assert!(!err.contains("SECRETPATH"), "{err}");
+    assert!(
+        err.contains(&format!("invalid response from http://{addr}")),
+        "{err}"
+    );
 }

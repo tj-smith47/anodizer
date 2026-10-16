@@ -7,7 +7,7 @@ use super::{ExtraFileSpec, StringOrBool, deserialize_string_or_bool_opt};
 
 // UploadConfig (generic HTTP upload)
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct UploadConfig {
     /// Name of this upload entry. Required: an entry without one is skipped.
@@ -104,3 +104,32 @@ pub struct UploadConfig {
     /// place and sends no server-side DELETE. Default `false`.
     pub retain_on_rollback: Option<bool>,
 }
+
+crate::redact::debug_redacted!(UploadConfig {
+    name,
+    ids,
+    exclude,
+    exts,
+    target,
+    username,
+    method,
+    mode,
+    checksum_header,
+    trusted_certificates,
+    client_x509_cert,
+    client_x509_key,
+    checksum,
+    signature,
+    meta,
+    custom_artifact_name,
+    extra_files,
+    extra_files_only,
+    skip,
+    if_condition,
+    overwrite,
+    required,
+    retain_on_rollback,
+} redact {
+    custom_headers,
+    password,
+});

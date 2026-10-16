@@ -114,7 +114,7 @@ pub struct McpRepository {
 
 /// Authentication method + token for the MCP registry's `/v0/publish`
 /// endpoint.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpAuth {
     /// Auth provider: `none` (anonymous), `github` (PAT exchange via
@@ -130,6 +130,12 @@ pub struct McpAuth {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
 }
+
+crate::redact::debug_redacted!(McpAuth {
+    method,
+} redact {
+    token,
+});
 
 /// MCP auth method. Default is `none` (anonymous).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -235,7 +241,7 @@ impl McpRegistryType {
 
 /// Transport descriptor for
 /// upstream `model.Transport`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpTransport {
     /// Transport type: `stdio`, `streamable-http`, or `sse`.
@@ -258,6 +264,13 @@ pub struct McpTransport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<McpHeader>,
 }
+
+crate::redact::debug_redacted!(McpTransport {
+    kind,
+    url,
+} redact {
+    headers,
+});
 
 /// A single HTTP header attached to a remote MCP transport — mirrors the
 /// registry schema's `KeyValueInput` (`{ name, value }`).

@@ -599,7 +599,7 @@ pub struct NfpmIpkAlternative {
 /// `NFPMDebSignature`, `NFPMAPKSignature`) with overlapping but slightly
 /// different fields. Anodizer's union here avoids the 3-struct cascade
 /// when 90% of fields overlap.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NfpmSignatureConfig {
     /// Path to the signing key file.
@@ -615,6 +615,15 @@ pub struct NfpmSignatureConfig {
     #[serde(rename = "type")]
     pub type_: Option<String>,
 }
+
+crate::redact::debug_redacted!(NfpmSignatureConfig {
+    key_id,
+    key_name,
+    type_,
+} redact {
+    key_file,
+    key_passphrase,
+});
 
 impl NfpmSignatureConfig {
     /// This signature with its templated fields rendered by `render`, for

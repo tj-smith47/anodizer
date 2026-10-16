@@ -594,6 +594,27 @@ fn normalize_include_url(url: &str) -> String {
     }
 }
 
+/// An include URL as written, before `${VAR}` expansion, as it may be
+/// printed: [`display_url`](anodizer_core::http::display_url) with each
+/// variable reference kept as `${NAME}`. A variable expanded into the path
+/// (a secret gist id) is never printed, and the message names the variable
+/// to check.
+fn display_written_url(written: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    // A lower-case alphanumeric stand-in survives the URL parser in a host and
+    // a path unchanged; the trailing `x` keeps `var1x` from matching `var10x`.
+    let stand_in = |i: usize| format!("anodizervar{i}x");
+    let parsable = anodizer_core::env_expand::expand_with(written, |name| {
+        names.push(name.to_string());
+        Some(stand_in(names.len() - 1))
+    });
+    let mut shown = anodizer_core::http::display_url(&parsable);
+    for (i, name) in names.iter().enumerate() {
+        shown = shown.replace(&stand_in(i), &format!("${{{name}}}"));
+    }
+    shown
+}
+
 /// Maximum response body size for URL-fetched config files (10 MB).
 const MAX_INCLUDE_BODY_SIZE: u64 = 10 * 1024 * 1024;
 
@@ -605,10 +626,10 @@ const MAX_INCLUDE_BODY_SIZE: u64 = 10 * 1024 * 1024;
 /// feature flag provides no practical binary size savings.
 fn fetch_url_as_yaml(
     url: &str,
+    shown: &str,
     headers: Option<&std::collections::HashMap<String, String>>,
     config_path: &Path,
 ) -> Result<serde_yaml_ng::Value> {
-    let shown = anodizer_core::http::display_url(url);
     let client = anodizer_core::http::blocking_client(Duration::from_secs(30))
         .with_context(|| "failed to build HTTP client for include URL fetch")?;
 
@@ -773,18 +794,26 @@ fn resolve_include_recursive(
     let spec: IncludeSpec = serde_yaml_ng::from_value(entry.clone())
         .with_context(|| format!("includes: invalid entry in {}", config_path.display()))?;
 
-    let is_url = matches!(spec, IncludeSpec::FromUrl { .. });
-    // Resolve to (canonical key, raw YAML value, child base_dir, child config_path)
-    let (key, mut value, child_base_dir, child_config_path) = match spec {
+    // Resolve to (canonical key, raw YAML value, child base_dir, child config_path,
+    // the key as it may be printed)
+    let (key, mut value, child_base_dir, child_config_path, shown_key) = match spec {
         IncludeSpec::Path(path_str) => {
-            resolve_file_include_value(&path_str, base_dir, config_path)?
+            let (key, value, dir, path) =
+                resolve_file_include_value(&path_str, base_dir, config_path)?;
+            let shown = key.clone();
+            (key, value, dir, path, shown)
         }
         IncludeSpec::FromFile { from_file } => {
-            resolve_file_include_value(&from_file.path, base_dir, config_path)?
+            let (key, value, dir, path) =
+                resolve_file_include_value(&from_file.path, base_dir, config_path)?;
+            let shown = key.clone();
+            (key, value, dir, path, shown)
         }
         IncludeSpec::FromUrl { from_url } => {
-            let url = expand_env_vars(&normalize_include_url(&from_url.url));
-            let value = fetch_url_as_yaml(&url, from_url.headers.as_ref(), config_path)?;
+            let written = normalize_include_url(&from_url.url);
+            let url = expand_env_vars(&written);
+            let shown = display_written_url(&written);
+            let value = fetch_url_as_yaml(&url, &shown, from_url.headers.as_ref(), config_path)?;
             // URL includes have no on-disk base_dir; child file includes
             // are resolved relative to the ORIGINAL config_path's parent,
             // which is the closest analogue. URL-to-URL includes resolve
@@ -792,8 +821,8 @@ fn resolve_include_recursive(
             // if a URL include carries a relative file include — an
             // unusual mix that gets the same treatment as before.
             let child_base_dir = base_dir.to_path_buf();
-            let child_config_path = PathBuf::from(anodizer_core::http::display_url(&url));
-            (url, value, child_base_dir, child_config_path)
+            let child_config_path = PathBuf::from(&shown);
+            (url, value, child_base_dir, child_config_path, shown)
         }
     };
 
@@ -802,11 +831,6 @@ fn resolve_include_recursive(
     // root key pre-inserted into `visited` would silently dedup the
     // include into an empty mapping and the user would see no error for
     // a clearly malformed config.
-    let shown_key = if is_url {
-        anodizer_core::http::display_url(&key)
-    } else {
-        key.clone()
-    };
     if let Some(rk) = root_key
         && key == rk
     {
@@ -1981,8 +2005,13 @@ path = "shared.yaml"
                 "http://<redacted>@127.0.0.1:1/a.yaml",
             ),
         ] {
-            let err = fetch_url_as_yaml(url, None, Path::new("test-config.yaml"))
-                .expect_err("nothing listens on port 1");
+            let err = fetch_url_as_yaml(
+                url,
+                &display_written_url(url),
+                None,
+                Path::new("test-config.yaml"),
+            )
+            .expect_err("nothing listens on port 1");
             let msg = format!("{err:#}");
             assert!(!msg.contains("SECRET"), "{msg}");
             assert!(
@@ -1995,10 +2024,50 @@ path = "shared.yaml"
         }
     }
 
+    /// A variable expanded into an include URL's path is printed as the
+    /// reference the config holds, so a secret gist id never reaches a
+    /// message and the message names the variable to check.
+    #[test]
+    fn a_failed_include_fetch_prints_the_url_as_written() {
+        assert_eq!(
+            display_written_url(
+                "https://gist.githubusercontent.com/me/${GIST_ID}/raw/a.yaml?t=$TOKEN"
+            ),
+            "https://gist.githubusercontent.com/me/${GIST_ID}/raw/a.yaml?t=<redacted>"
+        );
+        let var = "ANODIZER_TEST_INCLUDE_GIST_ID";
+        let _lock = anodizer_core::test_helpers::env::env_mutex()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _env = anodizer_core::test_helpers::env::EnvGuard::set(var, "SECRETGISTID");
+        let entry: serde_yaml_ng::Value = serde_yaml_ng::from_str(&format!(
+            "from_url:\n  url: \"http://127.0.0.1:1/me/${{{var}}}/raw/a.yaml\""
+        ))
+        .unwrap();
+        let err = resolve_include_recursive(
+            &entry,
+            Path::new("."),
+            Path::new("test-config.yaml"),
+            &mut HashSet::new(),
+            0,
+            None,
+        )
+        .expect_err("nothing listens on port 1");
+        let msg = format!("{err:#}");
+        assert!(!msg.contains("SECRETGISTID"), "{msg}");
+        assert!(
+            msg.starts_with(&format!(
+                "failed to fetch include URL 'http://127.0.0.1:1/me/${{{var}}}/raw/a.yaml'"
+            )),
+            "{msg}"
+        );
+    }
+
     #[test]
     fn test_fetch_url_unreachable_returns_error() {
         // Use a clearly invalid URL that will fail to connect.
         let result = fetch_url_as_yaml(
+            "http://127.0.0.1:1/nonexistent.yaml",
             "http://127.0.0.1:1/nonexistent.yaml",
             None,
             Path::new("test-config.yaml"),

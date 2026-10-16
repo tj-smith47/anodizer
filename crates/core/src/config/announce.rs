@@ -221,7 +221,7 @@ pub struct MastodonAnnounce {
     pub message_template: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscordAnnounce {
     /// Enable Discord announcements (supports template expressions).
@@ -246,7 +246,17 @@ pub struct DiscordAnnounce {
     pub icon_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+crate::redact::debug_redacted!(DiscordAnnounce {
+    enabled,
+    message_template,
+    author,
+    color,
+    icon_url,
+} redact {
+    webhook_url,
+});
+
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebhookConfig {
     /// Enable generic webhook announcements (supports template expressions).
@@ -284,7 +294,18 @@ pub struct WebhookConfig {
     pub expected_status_codes: Vec<u16>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+crate::redact::debug_redacted!(WebhookConfig {
+    enabled,
+    content_type,
+    message_template,
+    skip_tls_verify,
+    expected_status_codes,
+} redact {
+    endpoint_url,
+    headers,
+});
+
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelegramAnnounce {
     /// Enable Telegram announcements. Requires bot_token and chat_id (supports template expressions).
@@ -308,6 +329,16 @@ pub struct TelegramAnnounce {
     pub message_thread_id: Option<String>,
 }
 
+crate::redact::debug_redacted!(TelegramAnnounce {
+    enabled,
+    chat_id,
+    message_template,
+    parse_mode,
+    message_thread_id,
+} redact {
+    bot_token,
+});
+
 /// Default Adaptive Card title for Teams announcements. Centralised so that a
 /// config-load round-trip (parse → serialise → re-parse) preserves the value
 /// and does not strip it back to `None`.
@@ -317,7 +348,7 @@ fn default_teams_title_template() -> Option<String> {
     Some(TEAMS_DEFAULT_TITLE_TEMPLATE.to_string())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TeamsAnnounce {
     /// Enable Microsoft Teams announcements (supports template expressions).
@@ -336,6 +367,16 @@ pub struct TeamsAnnounce {
     pub icon_url: Option<String>,
 }
 
+crate::redact::debug_redacted!(TeamsAnnounce {
+    enabled,
+    message_template,
+    title_template,
+    color,
+    icon_url,
+} redact {
+    webhook_url,
+});
+
 impl Default for TeamsAnnounce {
     fn default() -> Self {
         Self {
@@ -349,7 +390,7 @@ impl Default for TeamsAnnounce {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct MattermostAnnounce {
     /// Enable Mattermost announcements (supports template expressions).
@@ -372,6 +413,19 @@ pub struct MattermostAnnounce {
     /// Title template for the Mattermost attachment.
     pub title_template: Option<String>,
 }
+
+crate::redact::debug_redacted!(MattermostAnnounce {
+    enabled,
+    channel,
+    username,
+    icon_url,
+    icon_emoji,
+    color,
+    message_template,
+    title_template,
+} redact {
+    webhook_url,
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -445,7 +499,7 @@ pub struct RedditAnnounce {
     pub url_template: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SlackAnnounce {
     /// Enable Slack announcements (supports template expressions).
@@ -469,6 +523,19 @@ pub struct SlackAnnounce {
     /// Slack legacy attachments (typed for schema validation).
     pub attachments: Option<Vec<SlackAttachment>>,
 }
+
+crate::redact::debug_redacted!(SlackAnnounce {
+    enabled,
+    message_template,
+    channel,
+    username,
+    icon_emoji,
+    icon_url,
+    blocks,
+    attachments,
+} redact {
+    webhook_url,
+});
 
 /// A Slack Block Kit block element.
 /// Common fields are typed; additional block-type-specific fields are captured via flatten.

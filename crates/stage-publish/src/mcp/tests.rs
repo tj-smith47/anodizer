@@ -28,6 +28,7 @@ use super::{
     publish_with_registry, reset_experimental_warned_for_test, resolve_registry_url,
     truncate_response_snippet, warn_experimental_once, warn_once_lock,
 };
+use anodizer_core::http::RenderedUrl;
 use anodizer_core::test_helpers::responder::spawn_oneshot_http_responder;
 
 /// Build a minimal context with a sufficiently-configured `mcp:` block to
@@ -87,7 +88,7 @@ fn skip_when_no_name() {
         mcp.name = None;
     });
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "skip path must not error: {:?}", result);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -111,7 +112,7 @@ fn skip_when_skip_evaluates_true() {
         mcp.skip = Some(StringOrBool::String("{{ true }}".to_string()));
     });
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "skip=true must skip cleanly: {:?}", result);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -136,7 +137,7 @@ fn skip_true_records_skipped_outcome() {
         mcp.skip = Some(StringOrBool::String("{{ true }}".to_string()));
     });
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "skip=true must skip cleanly: {:?}", result);
     assert!(
         matches!(
@@ -162,7 +163,7 @@ fn if_falsy_records_skipped_outcome() {
         mcp.if_condition = Some("{{ false }}".to_string());
     });
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "if-falsy must skip cleanly: {:?}", result);
     assert!(
         matches!(
@@ -195,7 +196,7 @@ fn metadata_fallback_is_rendered_in_published_body() {
         ..Default::default()
     });
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "publish must succeed: {:?}", result);
 
     let body = captured.lock().unwrap().clone();
@@ -234,7 +235,7 @@ fn publish_stops_on_a_spent_wall_clock_budget() {
     });
     let log = ctx.logger("mcp-test");
     let start = std::time::Instant::now();
-    let err = publish_with_registry(&mut ctx, &log, &registry)
+    let err = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false))
         .expect_err("a wedged registry must return an error");
     assert!(format!("{err:#}").contains("503"), "{err:#}");
     assert_eq!(
@@ -267,7 +268,9 @@ fn publish_runs_the_full_ladder_under_an_ample_wall_clock_budget() {
         max_elapsed: Some(HumanDuration(Duration::from_secs(600))),
     });
     let log = ctx.logger("mcp-test");
-    assert!(publish_with_registry(&mut ctx, &log, &registry).is_err());
+    assert!(
+        publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false)).is_err()
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         3,
@@ -290,7 +293,7 @@ fn publish_retries_on_500_then_succeeds() {
 
     let mut ctx = mcp_ctx(|_| {});
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "5xx then 2xx must succeed: {:?}", result);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -314,7 +317,7 @@ fn publish_unrecoverable_on_400() {
 
     let mut ctx = mcp_ctx(|_| {});
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     let err = result.expect_err("400 must return an error");
     let chain = format!("{err:#}");
     assert!(
@@ -344,7 +347,7 @@ fn duplicate_version_400_is_idempotent_skip() {
 
     let mut ctx = mcp_ctx(|_| {});
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     let target = result.expect("duplicate version must be a clean skip");
     assert!(
         target.is_none(),
@@ -414,7 +417,7 @@ fn oci_annotation_rejection_appends_actionable_hint() {
 
     let mut ctx = mcp_ctx(|_| {});
     let log = ctx.logger("mcp-test");
-    let err = publish_with_registry(&mut ctx, &log, &registry)
+    let err = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false))
         .expect_err("422 annotation rejection must return an error");
     let chain = format!("{err:#}");
     assert!(
@@ -525,7 +528,7 @@ fn dry_run_short_circuits_before_network() {
     ctx.template_vars_mut().set("Version", "1.0.0");
 
     let log = ctx.logger("mcp-test");
-    let result = publish_with_registry(&mut ctx, &log, &registry);
+    let result = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry.clone(), false));
     assert!(result.is_ok(), "dry-run must return Ok(()): {:?}", result);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -1262,4 +1265,28 @@ fn render_strings_renders_the_auth_token_and_header_values_as_credentials() {
     let msg = format!("{:#}", super::render_strings(&ctx, &mut mcp).unwrap_err());
     assert!(msg.contains("mcp.auth.token does not render"), "{msg}");
     assert!(!msg.contains("hunter2"), "{msg}");
+}
+
+/// A registry URL rendered from a secret variable prints its origin alone,
+/// in the publish error and in every log line of the attempt.
+#[test]
+fn a_registry_url_carrying_a_secret_prints_its_origin_only() {
+    let _g = warn_once_lock();
+    let (addr, _calls) = spawn_oneshot_http_responder(vec![
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+    ]);
+    let registry = format!("http://{addr}/SECRETPATH");
+    let mut ctx = mcp_ctx(|_| {});
+    let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+        "mcp-test",
+        anodizer_core::log::Verbosity::Verbose,
+    );
+    let err = publish_with_registry(&mut ctx, &log, &RenderedUrl::new(registry, true))
+        .expect_err("a 400 fails the publish");
+    let chain = format!("{err:#}");
+    assert!(!chain.contains("SECRETPATH"), "{chain}");
+    assert!(chain.contains(&format!("http://{addr}")), "{chain}");
+    for (_, line) in capture.all_messages() {
+        assert!(!line.contains("SECRETPATH"), "{line}");
+    }
 }

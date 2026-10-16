@@ -1,6 +1,6 @@
 use super::remote::{
-    parse_github_remote, parse_remote_owner_repo, parse_remote_web_base, remote_host,
-    remote_identity,
+    display_remote, parse_github_remote, parse_remote_owner_repo, parse_remote_web_base,
+    remote_host, remote_identity,
 };
 use super::semver::{compare_prerelease, parse_semver, parse_semver_tag};
 use super::tags::{
@@ -196,6 +196,43 @@ fn test_is_prerelease() {
     assert!(!parse_semver("v1.0.0").unwrap().is_prerelease());
     // Build metadata only is NOT a prerelease
     assert!(!parse_semver("v1.0.0+build.42").unwrap().is_prerelease());
+}
+
+#[test]
+fn a_remote_prints_by_its_shape_and_never_its_secret() {
+    for (remote, shown) in [
+        ("git@github.com:org/repo.git", "github.com:org/repo.git"),
+        ("git@github.com:repo.git", "github.com:repo.git"),
+        ("/srv/git/repo.git", "/srv/git/repo.git"),
+        ("file:///srv/git/repo.git", "file:///srv/git/repo.git"),
+        (
+            "https://ci:SECRETPASS@gitlab.example.com/org/repo.git",
+            "https://<redacted>@gitlab.example.com/org/repo.git",
+        ),
+    ] {
+        assert_eq!(display_remote(remote), shown, "{remote}");
+    }
+}
+
+#[test]
+fn a_non_github_scp_origin_is_named_in_the_slug_error() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo_with_tags(dir.path(), &[]);
+    let add = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(["remote", "add", "origin", "git@gitlab.com:org/repo.git"])
+                .current_dir(dir.path());
+            cmd
+        },
+        "git",
+    );
+    assert!(add.status.success());
+    let err = super::slug::resolve_github_slug_in(None, None, dir.path()).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "could not parse GitHub owner/repo from the origin remote gitlab.com:org/repo.git"
+    );
 }
 
 #[test]
@@ -4273,19 +4310,60 @@ mod secret_renders {
     }
 
     /// The macros whose arguments reach a message: an error, a panic, a
-    /// line written to a stream or a tracing event. `format!` and
-    /// `format_args!` build a value, which is a print only once it reaches
-    /// one of these or a [`PRINT_METHODS`] call ([`secret_value`] reads
-    /// through it).
-    const PRINT_MACROS: &str = r"(?:^|[^\w!])(bail|anyhow|ensure|panic|println|eprintln|print|eprint|write|writeln|warn|info|debug|error|trace|unreachable|todo|unimplemented)!\s*\(";
+    /// line written to a stream, a tracing event or a failed assertion.
+    /// `format!` and `format_args!` build a value, which is a print only
+    /// once it reaches one of these or a [`PRINT_METHODS`] call
+    /// ([`PrintScan::value`] reads through it).
+    const PRINT_MACROS: &str = r"(?:^|[^\w!])(bail|anyhow|ensure|panic|println|eprintln|print|eprint|write|writeln|warn|info|debug|error|trace|unreachable|todo|unimplemented|assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne)!\s*\(";
 
-    /// The method calls whose argument reaches a message: the logger's
-    /// lines, an error's context and the error or panic text of an
+    /// The method calls whose argument reaches a message: every line of the
+    /// `StageLogger`, an error's context and the error or panic text of an
     /// adapter.
-    const PRINT_METHODS: &str = r"\.\s*(warn|status|verbose|error|info|debug|context|with_context|map_err|ok_or_else|ok_or|expect)\s*\(";
+    const PRINT_METHODS: &str = r"\.\s*(warn|status|verbose|error|info|debug|detail|success|failure|kv|step|group|heartbeat|context|with_context|map_err|ok_or_else|ok_or|expect)\s*\(";
+
+    /// The calls whose first argument is printed: the label of every retry
+    /// line and of the error a retry loop ends with, and a preflight
+    /// warning or blocker.
+    const PRINT_LABELS: &str =
+        r"\b(RetryLog::new|PreflightCheck::Warning|PreflightCheck::Blocker)\s*\(";
+
+    /// The calls whose last argument is a closure building the error
+    /// message of a failed request: the HTTP retry helpers.
+    const PRINT_MESSAGE_CLOSURES: &str = r"\bretry_http_[a-z_]*\s*\(";
+
+    /// The types `text` writes an `impl` block for: `Api` for `impl Api {`,
+    /// `impl<'a> Api<'a> {` and `impl Trait for Api {`.
+    fn implemented_types(text: &str) -> BTreeSet<String> {
+        cached_regex(r"\bimpl\b(?:<[^>{]*>)?\s+(?:[\w:]+(?:<[^>{]*>)?\s+for\s+)?([A-Z]\w*)")
+            .captures_iter(text)
+            .map(|c| c[1].to_string())
+            .collect()
+    }
+
+    /// The offset in the block text `block` just past its last top-level
+    /// `;`, where its tail expression starts (0 for a block with none).
+    fn top_level_statement_end(block: &str) -> usize {
+        let (mut depth, mut in_str, mut prev, mut cut) = (0usize, false, '\0', 0);
+        for (i, c) in block.char_indices() {
+            match c {
+                '"' if prev != '\\' => in_str = !in_str,
+                '(' | '[' | '{' if !in_str => depth += 1,
+                ')' | ']' | '}' if !in_str => depth = depth.saturating_sub(1),
+                ';' if !in_str && depth == 0 => cut = i + 1,
+                _ => {}
+            }
+            prev = c;
+        }
+        cut
+    }
 
     /// A value that is no text of the credential it is read from.
-    const NOT_TEXT: &str = r"\.(?:is_some|is_none|is_empty|is_ok|is_err|len)\(\)$";
+    const NOT_TEXT: &str =
+        r"\.(?:is_some|is_none|is_empty|is_ok|is_err|len|scheme|host_str|port|code)\(\)$";
+
+    /// The marker that names a line [`PrintScan::prints`] reads as a print
+    /// and that prints nothing secret, with its reason after the colon.
+    const NOT_A_CREDENTIAL_MARKER: &str = "// not-a-credential:";
 
     /// Whether `value` (an expression's [`value_part`]) is the result of a
     /// call that yields a credential: a secret renderer, or
@@ -4298,6 +4376,99 @@ mod secret_renders {
             .collect::<Vec<_>>()
             .join("|");
         cached_regex(format!(r"(?:^|[^\w])(?:{names})\s*\(")).is_match(value)
+    }
+
+    /// Whether `root` starts with a read of a credential variable from the
+    /// environment (`std::env::var("GITHUB_TOKEN")`, `ctx.env_var("NPM_TOKEN")`),
+    /// whose value is the credential itself.
+    fn reads_a_credential_variable(root: &str) -> bool {
+        cached_regex(
+            r#"^(?:[a-z_][a-z0-9_]*(?:::|\.))*(?:var|var_os|env_var)\s*\(\s*"([A-Za-z0-9_]+)"\s*\)"#,
+        )
+        .captures(root)
+        .is_some_and(|c| super::credential_env_reads::is_credential_name(&c[1]))
+    }
+
+    /// Whether `root` renders a URL from a config template: a plain render
+    /// (`render_template(&from_url.url)`, `.render(cfg.url_template…)`) whose
+    /// arguments name a field or variable holding `url`, or
+    /// `Context::render_url`, whose raw text (`as_str()`) is the rendered URL.
+    fn renders_a_url(root: &str) -> bool {
+        if cached_regex(r"(?:^|[^\w])render_url\s*\(").is_match(root) {
+            return true;
+        }
+        RENDER_CALLS.iter().any(|call| {
+            root.match_indices(call).any(|(idx, _)| {
+                is_whole_call(root, idx, call)
+                    && cached_regex(r"(?i)\b[a-z_0-9]*url[a-z_0-9]*\b")
+                        .is_match(call_arguments(&root[idx + call.len()..]))
+            })
+        })
+    }
+
+    /// The text inside the bracket `rest` follows the opening `open` of,
+    /// up to the matching close, string literals skipped.
+    fn bracketed(rest: &str, open: char) -> &str {
+        let close = match open {
+            '(' => ')',
+            '[' => ']',
+            _ => '}',
+        };
+        let (mut depth, mut in_str, mut prev) = (1usize, false, '\0');
+        for (i, c) in rest.char_indices() {
+            match c {
+                '"' if prev != '\\' => in_str = !in_str,
+                _ if in_str => {}
+                c if c == open => depth += 1,
+                c if c == close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..i];
+                    }
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        rest
+    }
+
+    /// The operands of a top-level `+` in `expr` (outside brackets, string
+    /// and char literals), so `"bad ".to_string() + t` is two.
+    fn sum_operands(expr: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let (mut depth, mut in_str, mut start, mut prev) = (0usize, false, 0usize, '\0');
+        for (i, c) in expr.char_indices() {
+            match c {
+                '"' if prev != '\\' => in_str = !in_str,
+                _ if in_str => {}
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                '+' if depth == 0 && prev != '\'' && !expr[i + 1..].starts_with('=') => {
+                    out.push(&expr[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+            prev = c;
+        }
+        out.push(&expr[start..]);
+        out
+    }
+
+    /// `expr` with any leading `&`, `&mut ` and `*` taken off.
+    fn without_references(expr: &str) -> &str {
+        let mut root = expr.trim();
+        loop {
+            let before = root;
+            root = root
+                .trim_start_matches("&mut ")
+                .trim_start_matches(['&', '*'])
+                .trim_start();
+            if root == before {
+                return root;
+            }
+        }
     }
 
     /// The expressions a format macro's argument list `args` prints: every
@@ -4329,186 +4500,649 @@ mod secret_renders {
         out
     }
 
-    /// Whether `expr`, read at offset `at` of the body `bindings` indexes,
-    /// is the text of a credential: a credential field read as a field
-    /// (`is_field`), the result of a call that [`yields_a_secret`], a
-    /// `format!` that prints one, a variable bound from any of those
-    /// (followed up to `hops` bindings back), or a parameter in `params`. A
-    /// value wrapped in `display_secret_url(…)` or any other call, and a
-    /// [`NOT_TEXT`] reading of one (`cfg.token.is_some()`), is not.
-    fn secret_value(
-        bindings: &Bindings<'_>,
-        at: usize,
-        expr: &str,
-        params: &BTreeSet<String>,
-        is_field: &dyn Fn(&str) -> bool,
-        hops: usize,
-    ) -> bool {
-        let mut root = expr.trim();
-        loop {
-            let before = root;
-            root = root
-                .trim_start_matches("&mut ")
-                .trim_start_matches(['&', '*'])
-                .trim_start();
-            if root == before {
-                break;
-            }
-        }
-        if let Some(rest) = cached_regex(r"^(?:std::|::std::)?(?:format|format_args)!\s*\(")
-            .find(root)
-            .map(|m| &root[m.end()..])
-        {
-            return printed_expressions(call_arguments(rest))
-                .iter()
-                .any(|e| secret_value(bindings, at, e, params, is_field, hops));
-        }
-        let value = value_part(root);
-        if yields_a_secret(&value) {
-            return true;
-        }
-        let value: String = value.split_whitespace().collect();
-        let path = cached_regex(
-            r"^([a-z_][a-z0-9_]*)(?:\.[a-z_][a-z0-9_]*(?:\(\))?|\.[0-9]+)*".to_string(),
-        );
-        let Some(found) = path.captures(&value) else {
-            return false;
+    /// The expressions a print macro `name` with the argument list `args`
+    /// prints: [`printed_expressions`], with the condition of `assert!`,
+    /// `debug_assert!` and `ensure!` left out (only its source text is
+    /// printed) and both operands of an `assert_eq!` or `assert_ne!` kept
+    /// (each is printed with `Debug` when they differ).
+    fn macro_printed_expressions(name: &str, args: &str) -> Vec<String> {
+        let items = top_level_items(args);
+        let (operands, rest) = match name {
+            "assert" | "debug_assert" | "ensure" => (0, 1),
+            "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => (2, 2),
+            _ => return printed_expressions(args),
         };
-        let (whole, head) = (&found[0], &found[1]);
-        if value[whole.len()..].starts_with(['(', '!', ':'])
-            || cached_regex(NOT_TEXT).is_match(whole)
-        {
-            return false;
+        let mut out: Vec<String> = items
+            .iter()
+            .take(operands)
+            .map(|i| i.trim().to_string())
+            .collect();
+        if items.len() > rest {
+            out.extend(printed_expressions(&items[rest..].join(",")));
         }
-        if is_field(whole) {
-            return true;
-        }
-        match bindings.bound(at, head) {
-            Some((start, bound)) => {
-                hops > 0 && secret_value(bindings, start, &bound, params, is_field, hops - 1)
-            }
-            None => params.contains(head),
-        }
+        out
     }
 
-    /// Every function parameter some caller hands the text of a credential
-    /// ([`secret_value`]), keyed by the function's name, followed until
-    /// nothing new is found. A call is matched to its function by name, so
-    /// only a name one function in the workspace carries is followed; a
-    /// secret renderer, `non_blank_token` and `display_secret_url` take a
-    /// credential where it belongs and are not followed.
-    fn secret_parameters(
-        bodies: &[String],
-        names: &BTreeSet<&str>,
-    ) -> BTreeMap<String, BTreeSet<String>> {
-        let is_field = field_matcher(names);
-        let call = cached_regex(r"(?:^|[^\w!])([a-z_][a-z0-9_]*)\(");
-        let skipped: BTreeSet<&str> = SECRET_RENDERERS
-            .iter()
-            .map(|c| c.trim_end_matches('('))
-            .chain(["non_blank_token", "display_secret_url", "display_url"])
-            .collect();
-        let signatures: BTreeMap<&str, Vec<Vec<Option<String>>>> =
-            bodies.iter().fold(BTreeMap::new(), |mut map, body| {
-                if let Some(name) = function_name(body) {
-                    map.entry(name)
-                        .or_default()
-                        .push(signature_parameters(body));
+    /// What a print scan looks for.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Printed {
+        /// The text of a credential: a credential field, a secret
+        /// renderer's result, a credential variable read from the
+        /// environment.
+        Credential,
+        /// A URL rendered from a config template, which holds whatever a
+        /// template put into it, a token in its query or path included.
+        RenderedUrl,
+    }
+
+    /// One print [`PrintScan::prints`] found: the source line holding the
+    /// printed expression, trimmed, and the sink with the expression.
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct FoundPrint {
+        line: String,
+        print: String,
+    }
+
+    /// A print scan over a set of function bodies, each with its source
+    /// file, with what it follows grown to a fixed point: the field names
+    /// that hold the text anywhere (the credential fields), the fields a
+    /// struct literal `Type { field: … }` fills from the text, read as
+    /// `self.<field>` in the file of the literal and as `<value>.<field>` in
+    /// a body that names `Type`, the free functions that return it, and the
+    /// parameters some caller hands it, keyed by body.
+    ///
+    /// A call is matched to its function by name. A free call `check(…)`
+    /// reaches the functions of that name in its own file, or every one of
+    /// that name when its file has none; `self.check(…)` and `Self::check(…)`
+    /// reach those of its own file; `Type::check(…)` reaches the one
+    /// function of that name, or, when several carry it, those in the files
+    /// that hold an `impl` of `Type`. Any other method call is not followed,
+    /// since its receiver's type is unknown.
+    struct PrintScan {
+        kind: Printed,
+        fields: BTreeSet<String>,
+        own_fields: BTreeMap<String, BTreeSet<String>>,
+        typed_fields: BTreeMap<String, BTreeSet<String>>,
+        functions: BTreeSet<String>,
+        parameters: BTreeMap<usize, BTreeSet<String>>,
+        names: Vec<Option<String>>,
+    }
+
+    impl PrintScan {
+        /// A scan of `kind` with the credential field names `names` (a
+        /// rendered URL starts from no field) and nothing followed yet.
+        fn new(kind: Printed, names: &BTreeSet<&str>) -> Self {
+            let fields = match kind {
+                Printed::Credential => names.iter().map(|n| n.to_string()).collect(),
+                Printed::RenderedUrl => BTreeSet::new(),
+            };
+            Self {
+                kind,
+                fields,
+                own_fields: BTreeMap::new(),
+                typed_fields: BTreeMap::new(),
+                functions: BTreeSet::new(),
+                parameters: BTreeMap::new(),
+                names: Vec::new(),
+            }
+        }
+
+        /// The parameters handed the text of every function named `name`.
+        fn parameters_of(&self, name: &str) -> BTreeSet<String> {
+            self.names
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.as_deref() == Some(name))
+                .flat_map(|(i, _)| self.parameters.get(&i).into_iter().flatten().cloned())
+                .collect()
+        }
+
+        /// [`new`](Self::new), grown over `sources` (each a file and a
+        /// function body) until nothing new is found.
+        fn over(
+            kind: Printed,
+            names: &BTreeSet<&str>,
+            sources: &[(String, String)],
+            impls: &BTreeMap<String, BTreeSet<String>>,
+        ) -> Self {
+            let mut scan = Self::new(kind, names);
+            scan.names = sources
+                .iter()
+                .map(|(_, body)| function_name(body).map(str::to_string))
+                .collect();
+            let call = cached_regex(r"(?:^|[^\w!])([a-z_][a-z0-9_]*)\(");
+            let struct_literal = cached_regex(r"\b([A-Z][A-Za-z0-9_]*)\s*\{");
+            let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+            for (i, name) in scan.names.iter().enumerate() {
+                if let Some(name) = name {
+                    by_name.entry(name.as_str()).or_default().push(i);
                 }
-                map
-            });
-        let mut tainted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut indexes: Vec<Option<Bindings<'_>>> = bodies.iter().map(|_| None).collect();
-        loop {
-            let mut grew = false;
-            for (n, body) in bodies.iter().enumerate() {
-                let empty = BTreeSet::new();
-                let own = function_name(body)
-                    .and_then(|n| tainted.get(n))
-                    .unwrap_or(&empty)
-                    .clone();
-                if own.is_empty() && !is_field(body) && !yields_a_secret(body) {
-                    continue;
-                }
-                for cap in call.captures_iter(body) {
-                    let callee = cap.get(1).expect("callee");
-                    let name = callee.as_str();
-                    if skipped.contains(name) || body[..callee.start()].ends_with("fn ") {
+            }
+            let shapes: Vec<Vec<Option<String>>> = sources
+                .iter()
+                .map(|(_, body)| signature_parameters(body))
+                .collect();
+            let empty = BTreeSet::new();
+            loop {
+                let mut found_params: Vec<(usize, String)> = Vec::new();
+                let mut found_fields: Vec<(String, String, String)> = Vec::new();
+                let mut found_functions: Vec<String> = Vec::new();
+                for (index, (file, body)) in sources.iter().enumerate() {
+                    let own = scan.parameters.get(&index).unwrap_or(&empty);
+                    if !scan.mentions(body, file, own) {
                         continue;
                     }
-                    let Some(shapes) = signatures.get(name).filter(|s| s.len() == 1) else {
-                        continue;
-                    };
-                    let args = call_arguments(&body[callee.end() + 1..]);
-                    let bindings = indexes[n].get_or_insert_with(|| Bindings::new(body));
-                    for (i, arg) in top_level_items(args).into_iter().enumerate() {
-                        if !secret_value(bindings, callee.start(), arg, &own, &is_field, MAX_HOPS) {
+                    let bindings = Bindings::in_file(body, file);
+                    for cap in call.captures_iter(body) {
+                        let callee = cap.get(1).expect("callee");
+                        let called = callee.as_str();
+                        let before = &body[..callee.start()];
+                        if scan.hides(called) || before.ends_with("fn ") {
                             continue;
                         }
-                        for shape in shapes {
-                            if let Some(Some(param)) = shape.get(i) {
-                                grew |= tainted
-                                    .entry(name.to_string())
-                                    .or_default()
-                                    .insert(param.clone());
+                        let Some(defs) = by_name.get(called) else {
+                            continue;
+                        };
+                        let same_file: Vec<usize> = defs
+                            .iter()
+                            .copied()
+                            .filter(|&d| sources[d].0 == *file)
+                            .collect();
+                        let reached: Vec<usize> = if before.ends_with('.') {
+                            if before.ends_with("self.") {
+                                same_file
+                            } else {
+                                Vec::new()
+                            }
+                        } else if before.ends_with("Self::") {
+                            same_file
+                        } else if let Some(path) = before.strip_suffix("::") {
+                            let ty = path
+                                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                .next()
+                                .unwrap_or("");
+                            if defs.len() == 1 {
+                                defs.clone()
+                            } else {
+                                defs.iter()
+                                    .copied()
+                                    .filter(|&d| {
+                                        impls.get(&sources[d].0).is_some_and(|t| t.contains(ty))
+                                    })
+                                    .collect()
+                            }
+                        } else if same_file.is_empty() {
+                            defs.clone()
+                        } else {
+                            same_file
+                        };
+                        if reached.is_empty() {
+                            continue;
+                        }
+                        let args = call_arguments(&body[callee.end() + 1..]);
+                        for (i, arg) in top_level_items(args).into_iter().enumerate() {
+                            if !scan.text(&bindings, callee.start(), arg, own, false) {
+                                continue;
+                            }
+                            for &d in &reached {
+                                if let Some(Some(param)) = shapes[d].get(i) {
+                                    found_params.push((d, param.clone()));
+                                }
                             }
                         }
                     }
+                    // A field or a returned value is followed only when the
+                    // function fills it from text it reads itself: one filled
+                    // from a parameter carries the text only for the callers
+                    // that hand it some, and a print reads through the call
+                    // for those.
+                    let unhanded = Bindings::in_file(body, file);
+                    for c in struct_literal.captures_iter(body) {
+                        let m = c.get(0).expect("whole");
+                        let inner = bracketed(&body[m.end()..], '{');
+                        for item in top_level_items(inner) {
+                            let item = item.trim();
+                            let (field, expr) = match item.split_once(':') {
+                                Some((f, e)) if !e.starts_with(':') => (f.trim(), e),
+                                _ => (item, item),
+                            };
+                            if cached_regex(r"^[a-z_][a-z0-9_]*$").is_match(field)
+                                && scan.text(&unhanded, m.start(), expr, &empty, false)
+                            {
+                                found_fields.push((
+                                    file.clone(),
+                                    c[1].to_string(),
+                                    field.to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    // A method is called on a receiver the scan cannot type,
+                    // so only a free function is followed by its name.
+                    if let Some(name) = function_name(body)
+                        && !body[..body.find('{').unwrap_or(0)].contains("self")
+                        && scan.returns_the_text(body, &unhanded, &empty)
+                    {
+                        found_functions.push(name.to_string());
+                    }
+                }
+                let mut grew = false;
+                for (d, p) in found_params {
+                    grew |= scan.parameters.entry(d).or_default().insert(p);
+                }
+                for (file, ty, f) in found_fields {
+                    grew |= scan.own_fields.entry(file).or_default().insert(f.clone());
+                    if ty != "Self" {
+                        grew |= scan.typed_fields.entry(ty).or_default().insert(f);
+                    }
+                }
+                for f in found_functions {
+                    grew |= scan.functions.insert(f);
+                }
+                if !grew {
+                    return scan;
                 }
             }
-            if !grew {
-                return tainted;
-            }
         }
-    }
 
-    /// Each place in `body` that prints the text of a credential
-    /// ([`secret_value`]): an argument of a [`PRINT_MACROS`] macro, of a
-    /// [`PRINT_METHODS`] call (a closure's body for a closure argument), or
-    /// of `display_url`, which keeps the path a webhook URL holds its
-    /// secret in. `params` are the parameters a caller hands one.
-    fn secret_prints(body: &str, names: &BTreeSet<&str>, params: &BTreeSet<String>) -> Vec<String> {
-        let is_field = field_matcher(names);
-        if params.is_empty() && !is_field(body) && !yields_a_secret(body) {
-            return Vec::new();
+        /// Whether `body`, whose function `own` parameters are handed the
+        /// text, can print it at all, a cheap test that skips most bodies.
+        fn mentions(&self, body: &str, file: &str, own: &BTreeSet<String>) -> bool {
+            !own.is_empty()
+                || self.is_field(body, body, file)
+                || self.calls_a_returning_function(body)
+                || match self.kind {
+                    Printed::Credential => {
+                        yields_a_secret(body)
+                            || cached_regex(r#"(?:var|var_os|env_var)\s*\(\s*""#).is_match(body)
+                    }
+                    Printed::RenderedUrl => renders_a_url(body),
+                }
         }
-        let bindings = Bindings::new(body);
-        let mut out = Vec::new();
-        let mut report = |at: usize, sink: &str, expr: &str| {
-            if secret_value(&bindings, at, expr, params, &is_field, MAX_HOPS) {
-                out.push(format!(
-                    "{sink}: {}",
-                    expr.split_whitespace().collect::<Vec<_>>().join(" ")
-                ));
+
+        /// Whether `text`, from `body` in the source `file`, reads one of the
+        /// [`fields`](Self::fields) as a field (`cfg.token`), one of the
+        /// [`own_fields`](Self::own_fields) of `file` as `self.<field>`, or
+        /// one of the [`typed_fields`](Self::typed_fields) of a type `body`
+        /// names, its `//` comment lines left out.
+        fn is_field(&self, text: &str, body: &str, file: &str) -> bool {
+            let reads = |names: &BTreeSet<String>, prefix: &str| {
+                !names.is_empty() && {
+                    let alternatives = names.iter().cloned().collect::<Vec<_>>().join("|");
+                    matches_outside_comments(
+                        cached_regex(format!(r"{prefix}\.({alternatives})\b(?:[^(]|$)")),
+                        text,
+                    )
+                }
+            };
+            reads(&self.fields, "")
+                || self
+                    .own_fields
+                    .get(file)
+                    .is_some_and(|own| reads(own, r"\bself"))
+                || self.typed_fields.iter().any(|(ty, fields)| {
+                    cached_regex(format!(r"\b{ty}\b")).is_match(body) && reads(fields, "")
+                })
+        }
+
+        /// Whether `value` calls a function that returns the text.
+        fn calls_a_returning_function(&self, value: &str) -> bool {
+            if self.functions.is_empty() {
+                return false;
             }
-        };
-        for m in cached_regex(PRINT_MACROS).captures_iter(body) {
-            let open = m.get(0).expect("whole").end();
-            let name = &m[1];
-            for expr in printed_expressions(call_arguments(&body[open..])) {
-                report(open, &format!("{name}!"), &expr);
+            let alternatives = self.functions.iter().cloned().collect::<Vec<_>>().join("|");
+            cached_regex(format!(r"(?:^|[^\w.])(?:{alternatives})\s*\(")).is_match(value)
+        }
+
+        /// Whether a call of `callee` prints no part of what its arguments
+        /// carry: the URL printers (`display_url` keeps a URL's path and is a
+        /// print of its own, [`prints`](Self::prints)), the secret renderers,
+        /// `non_blank_token` and the redactors (`redact`, `redact_*`), whose
+        /// output is what may be printed. For a rendered URL, `url_file_name`
+        /// too, which cuts the query a token is templated into; a credential
+        /// URL such as a webhook holds its secret in the path, so there it
+        /// hides nothing.
+        fn hides(&self, callee: &str) -> bool {
+            (self.kind == Printed::RenderedUrl && callee == "url_file_name")
+                || matches!(callee, "display_secret_url" | "display_url")
+                || callee.starts_with("redact")
+                || SECRET_RENDERERS
+                    .iter()
+                    .any(|c| c.trim_end_matches('(') == callee)
+                || callee == "non_blank_token"
+        }
+
+        /// Whether the expression `root` (with its [`value_part`] `value`)
+        /// is the result of a call that yields the text.
+        fn yields(&self, root: &str, value: &str) -> bool {
+            self.calls_a_returning_function(value)
+                || match self.kind {
+                    Printed::Credential => {
+                        yields_a_secret(value) || reads_a_credential_variable(root)
+                    }
+                    Printed::RenderedUrl => renders_a_url(root),
+                }
+        }
+
+        /// Whether the path `whole` reads the text in a form that prints
+        /// none of it: a [`NOT_TEXT`] reading, and for a rendered URL its
+        /// [`display`](anodizer_core::http::RenderedUrl::display).
+        fn hidden(&self, whole: &str) -> bool {
+            cached_regex(NOT_TEXT).is_match(whole)
+                || (self.kind == Printed::RenderedUrl && whole.ends_with(".display()"))
+        }
+
+        /// Whether `expr`, read at offset `at` of the body `bindings`
+        /// indexes, is the text: a field in [`fields`](Self::fields), the
+        /// result of a call that [`yields`](Self::yields) it, a `format!`,
+        /// `vec!` or sum that holds it, the argument of any other call but
+        /// one that [`hides`](Self::hides) it, a variable bound from any of
+        /// those, or filled with one by a `push`, `push_str`, `insert`,
+        /// `extend` or `+=`, followed back through every binding, or a
+        /// parameter in `params`. A [`hidden`](Self::hidden) reading of
+        /// one is not.
+        fn value(
+            &self,
+            bindings: &Bindings<'_>,
+            at: usize,
+            expr: &str,
+            params: &BTreeSet<String>,
+        ) -> bool {
+            self.text(bindings, at, expr, params, true)
+        }
+
+        /// [`value`](Self::value), reading through the arguments of a call
+        /// only when `through_calls`. A print shows what a call it makes
+        /// returns, so a print reads through calls; a value handed to a
+        /// parameter, stored in a field or returned is the text only when it
+        /// is the text itself, a constructor or a move of it, since a value a
+        /// call computes from the text is another value.
+        fn text(
+            &self,
+            bindings: &Bindings<'_>,
+            at: usize,
+            expr: &str,
+            params: &BTreeSet<String>,
+            through_calls: bool,
+        ) -> bool {
+            let key = (at, format!("{through_calls}{}", expr.trim()));
+            if let Some(answer) = bindings.answers.borrow().get(&key) {
+                return *answer;
+            }
+            bindings.answers.borrow_mut().insert(key.clone(), false);
+            let answer = self.text_uncached(bindings, at, expr, params, through_calls);
+            bindings.answers.borrow_mut().insert(key, answer);
+            answer
+        }
+
+        /// [`text`](Self::text) without the answers already given.
+        fn text_uncached(
+            &self,
+            bindings: &Bindings<'_>,
+            at: usize,
+            expr: &str,
+            params: &BTreeSet<String>,
+            through_calls: bool,
+        ) -> bool {
+            let root = without_references(expr);
+            if root.is_empty() {
+                return false;
+            }
+            if let Some(m) = cached_regex(r"^(?:[a-z_][a-z0-9_]*::)*([a-z_][a-z0-9_]*)!\s*([(\[{])")
+                .captures(root)
+            {
+                let open = m[2].chars().next().expect("bracket");
+                let inner = bracketed(&root[m.get(0).expect("whole").end()..], open);
+                let parts: Vec<String> = if matches!(&m[1], "format" | "format_args") {
+                    printed_expressions(inner)
+                } else {
+                    top_level_items(inner)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect()
+                };
+                return parts
+                    .iter()
+                    .any(|e| self.text(bindings, at, e, params, through_calls));
+            }
+            let operands = sum_operands(root);
+            if operands.len() > 1 {
+                return operands
+                    .iter()
+                    .any(|e| self.text(bindings, at, e, params, through_calls));
+            }
+            let value = value_part(root);
+            if cached_regex(NOT_TEXT).is_match(value.trim()) {
+                return false;
+            }
+            if self.yields(root, &value) {
+                return true;
+            }
+            if let Some(c) = cached_regex(
+                r"^(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^()]*>)?\s*\(",
+            )
+            .captures(root)
+            {
+                let callee = &c[1];
+                let holds_its_argument = callee.starts_with(|c: char| c.is_ascii_uppercase())
+                    || VALUE_MOVES
+                        .iter()
+                        .any(|m| m.trim_start_matches("::") == callee);
+                if self.hides(callee) || !(through_calls || holds_its_argument) {
+                    return false;
+                }
+                let args = call_arguments(&root[c.get(0).expect("whole").end()..]);
+                return top_level_items(args)
+                    .iter()
+                    .any(|a| self.text(bindings, at, a, params, through_calls));
+            }
+            let value: String = value.split_whitespace().collect();
+            let path = cached_regex(
+                r"^([a-z_][a-z0-9_]*)(?:\.[a-z_][a-z0-9_]*(?:\(\))?|\.[0-9]+)*".to_string(),
+            );
+            let Some(found) = path.captures(&value) else {
+                return false;
+            };
+            let (whole, head) = (&found[0], &found[1]);
+            if value[whole.len()..].starts_with(['(', '!', ':']) || self.hidden(whole) {
+                return false;
+            }
+            if self.is_field(whole, bindings.body, bindings.file) {
+                return true;
+            }
+            let bound = bindings.bound(at, head);
+            let since = bound.as_ref().map_or(0, |(start, _)| *start);
+            if self.filled(bindings, since, at, head, params) {
+                return true;
+            }
+            match bound {
+                Some((start, expr)) => self.text(bindings, start, &expr, params, through_calls),
+                None => params.contains(head),
             }
         }
-        for m in cached_regex(PRINT_METHODS).captures_iter(body) {
-            let open = m.get(0).expect("whole").end();
-            let name = &m[1];
-            for item in top_level_items(call_arguments(&body[open..])) {
-                let expr = cached_regex(r"^\s*(?:move\s+)?\|[^|]*\|\s*")
-                    .find(item)
-                    .map_or(item, |c| &item[c.end()..]);
-                report(open, &format!(".{name}("), expr);
+
+        /// Whether the collection or string `head` is filled with the text
+        /// between offsets `since` and `at` of the body: a `push`,
+        /// `push_str`, `push_back`, `insert`, `extend`, `append` or `+=`
+        /// whose argument is the text.
+        fn filled(
+            &self,
+            bindings: &Bindings<'_>,
+            since: usize,
+            at: usize,
+            head: &str,
+            params: &BTreeSet<String>,
+        ) -> bool {
+            let window = &bindings.body[since..at];
+            if !window.contains(head) {
+                return false;
             }
+            let fill = cached_regex(format!(
+                r"\b{}\s*(?:\.\s*(?:push|push_str|push_back|push_front|insert|extend|append)\s*\(|\+=)",
+                regex::escape(head)
+            ));
+            fill.find_iter(window).any(|m| {
+                let rest = &bindings.body[since + m.end()..];
+                let args = if m.as_str().ends_with('(') {
+                    call_arguments(rest)
+                } else {
+                    &rest[..rest.find(';').unwrap_or(rest.len())]
+                };
+                // Asked at the fill's start, before the text it reads.
+                top_level_items(args)
+                    .iter()
+                    .any(|a| self.text(bindings, since + m.start(), a, params, false))
+            })
         }
-        for (idx, _) in body.match_indices("display_url(") {
-            if !is_whole_call(body, idx, "display_url(") || body[..idx].ends_with("fn ") {
-                continue;
+
+        /// Whether the function `body` returns the text, from a `return` or
+        /// its tail expression.
+        fn returns_the_text(
+            &self,
+            body: &str,
+            bindings: &Bindings<'_>,
+            params: &BTreeSet<String>,
+        ) -> bool {
+            let Some(open) = body.find('{') else {
+                return false;
+            };
+            // Only a function returning text can return the text: a `bool`,
+            // a count or a unit result carries none of it.
+            let Some((_, returned)) = body[..open].split_once("->") else {
+                return false;
+            };
+            if !cached_regex(r"\b(?:String|str|Cow|RenderedUrl|Url)\b").is_match(returned) {
+                return false;
             }
-            let args = call_arguments(&body[idx + "display_url(".len()..]);
-            report(idx, "display_url(", args);
+            let returns = cached_regex(r"\breturn\s+([^;]+);");
+            if returns.captures_iter(body).any(|c| {
+                let m = c.get(1).expect("value");
+                self.text(bindings, m.start(), m.as_str(), params, false)
+            }) {
+                return true;
+            }
+            let Some(end) = body.rfind('}') else {
+                return false;
+            };
+            let start = statement_start(body, end);
+            let tail = body[start..end].trim();
+            !tail.is_empty() && self.text(bindings, end, tail, params, false)
         }
-        out.sort();
-        out.dedup();
-        out
+
+        /// Each place in `body` that prints the text ([`value`](Self::value)):
+        /// an argument of a [`PRINT_MACROS`] macro, of a [`PRINT_METHODS`]
+        /// call (a closure's body for a closure argument), the label of a
+        /// [`PRINT_LABELS`] call, and the argument of `display_url`, which
+        /// keeps the path a webhook URL holds its secret in and a template
+        /// can render a token into. `params` are the parameters a caller
+        /// hands it. A line carrying [`NOT_A_CREDENTIAL_MARKER`], or under a
+        /// comment line carrying it, is left out.
+        fn prints(&self, body: &str, file: &str, params: &BTreeSet<String>) -> Vec<FoundPrint> {
+            if !self.mentions(body, file, params) {
+                return Vec::new();
+            }
+            let bindings = Bindings::in_file(body, file);
+            let mut out = Vec::new();
+            let mut report = |open: usize, sink: &str, expr: &str| {
+                if !self.value(&bindings, open, expr, params) {
+                    return;
+                }
+                let needle = expr.trim();
+                // The first whole spelling of the expression inside the
+                // call's arguments and outside a string literal, so `asset`
+                // is not found inside `"… asset '{}'"` and `key` is not
+                // found in a later `key_id`.
+                let span = call_arguments(&body[open..]);
+                let ident = |c: char| c.is_alphanumeric() || c == '_';
+                let whole = |i: &usize| {
+                    !span[..*i].ends_with(ident) && !span[i + needle.len()..].starts_with(ident)
+                };
+                let in_code = |i: &usize| {
+                    let before = &span[..*i];
+                    before.matches('"').count() % 2 == before.matches("\\\"").count() % 2
+                };
+                let at = span
+                    .match_indices(needle)
+                    .map(|(i, _)| i)
+                    .find(|i| whole(i) && in_code(i))
+                    .or_else(|| span.find(&format!("{{{needle}")))
+                    .map_or(open, |i| open + i);
+                let line_start = body[..at].rfind('\n').map_or(0, |i| i + 1);
+                let line_end = body[at..].find('\n').map_or(body.len(), |i| at + i);
+                let line = body[line_start..line_end].trim();
+                let above = body[..line_start.saturating_sub(1)]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if line.contains(NOT_A_CREDENTIAL_MARKER)
+                    || (above.starts_with("//") && above.contains(NOT_A_CREDENTIAL_MARKER))
+                {
+                    return;
+                }
+                out.push(FoundPrint {
+                    line: line.to_string(),
+                    print: format!(
+                        "{sink}: {}",
+                        expr.split_whitespace().collect::<Vec<_>>().join(" ")
+                    ),
+                });
+            };
+            for m in cached_regex(PRINT_MACROS).captures_iter(body) {
+                let open = m.get(0).expect("whole").end();
+                let name = &m[1];
+                for expr in macro_printed_expressions(name, call_arguments(&body[open..])) {
+                    report(open, &format!("{name}!"), &expr);
+                }
+            }
+            for m in cached_regex(PRINT_METHODS).captures_iter(body) {
+                let open = m.get(0).expect("whole").end();
+                let name = &m[1];
+                for item in top_level_items(call_arguments(&body[open..])) {
+                    let expr = cached_regex(r"^\s*(?:move\s+)?\|[^|]*\|\s*")
+                        .find(item)
+                        .map_or(item, |c| &item[c.end()..]);
+                    report(open, &format!(".{name}("), expr);
+                }
+            }
+            for m in cached_regex(PRINT_LABELS).captures_iter(body) {
+                let open = m.get(0).expect("whole").end();
+                if let Some(label) = top_level_items(call_arguments(&body[open..])).first() {
+                    report(open, &format!("{}(", &m[1]), label);
+                }
+            }
+            for m in cached_regex(PRINT_MESSAGE_CLOSURES).find_iter(body) {
+                let open = m.end();
+                let args = call_arguments(&body[open..]);
+                let Some(last) = top_level_items(args).last().copied() else {
+                    continue;
+                };
+                let Some(params) = cached_regex(r"^\s*(?:move\s+)?\|[^|]*\|\s*").find(last) else {
+                    continue;
+                };
+                let closure = &last[params.end()..];
+                let start = open + (last.as_ptr() as usize - args.as_ptr() as usize) + params.end();
+                let (tail, at) = match closure.strip_prefix('{') {
+                    Some(block) => {
+                        let block = bracketed(block, '{');
+                        let cut = top_level_statement_end(block);
+                        (&block[cut..], start + 1 + cut)
+                    }
+                    None => (closure, start),
+                };
+                report(at, "error message", tail);
+            }
+            for (idx, _) in body.match_indices("display_url(") {
+                if !is_whole_call(body, idx, "display_url(") || body[..idx].ends_with("fn ") {
+                    continue;
+                }
+                let open = idx + "display_url(".len();
+                report(open, "display_url(", call_arguments(&body[open..]));
+            }
+            out.sort();
+            out.dedup();
+            out
+        }
     }
 
     /// The variables `args` reads, each with whether it is read as a
@@ -4672,10 +5306,26 @@ mod secret_renders {
     /// is a search of this list.
     struct Bindings<'a> {
         body: &'a str,
+        /// The source file the body sits in, empty when the scan reads no
+        /// file ([`PrintScan`] reads a struct's own fields per file).
+        file: &'a str,
         all: Vec<Binding>,
+        /// What [`PrintScan::value`] answered for each `(offset, expression)`
+        /// asked of this body, `false` while the question is open, so a
+        /// binding read by many later ones is followed once and a cycle
+        /// ends.
+        answers: std::cell::RefCell<BTreeMap<(usize, String), bool>>,
     }
 
     impl<'a> Bindings<'a> {
+        /// [`new`](Self::new) for a body of the source `file`.
+        fn in_file(body: &'a str, file: &'a str) -> Self {
+            Self {
+                file,
+                ..Self::new(body)
+            }
+        }
+
         fn new(body: &'a str) -> Self {
             let word = cached_regex(r"\b[a-z_][a-z0-9_]*\b".to_string());
             // A struct pattern's `field:` names the field; the binding follows it.
@@ -4724,7 +5374,12 @@ mod secret_renders {
                 }
             }
             all.sort_by_key(|b| b.start);
-            Self { body, all }
+            Self {
+                body,
+                file: "",
+                all,
+                answers: std::cell::RefCell::new(BTreeMap::new()),
+            }
         }
 
         /// The last binding of the variable `ident` before offset `at`, as
@@ -5316,6 +5971,68 @@ mod secret_renders {
         );
     }
 
+    /// A config struct that holds a credential prints it with `Debug` only
+    /// as `<redacted>`: its `Debug` comes from `debug_redacted!`, whose
+    /// `redact` list names each of its [`CREDENTIAL_FIELDS`], so a
+    /// `{cfg:?}` or `?cfg` print of it shows no credential. A derived
+    /// `Debug` would conflict with the macro's impl and fail to compile.
+    #[test]
+    fn every_struct_holding_a_credential_redacts_it_in_debug() {
+        let mut expected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (entry, _) in CREDENTIAL_FIELDS {
+            let (ty, field) = entry.split_once('.').expect("Struct.field");
+            expected.entry(ty).or_default().insert(field);
+        }
+        let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for source in production_corpus() {
+            for c in cached_regex(r"debug_redacted!\((\w+)\s*\{[^}]*\}\s*redact\s*\{([^}]*)\}")
+                .captures_iter(&source.text)
+            {
+                found.entry(c[1].to_string()).or_default().extend(
+                    c[2].split(',')
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
+        let missing: Vec<String> = expected
+            .iter()
+            .flat_map(|(ty, fields)| {
+                let redacted = found.get(*ty);
+                fields
+                    .iter()
+                    .filter(move |f| !redacted.is_some_and(|r| r.contains(**f)))
+                    .map(move |f| format!("{ty}.{f}"))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "these credential fields print through Debug; give the struct \
+             `crate::redact::debug_redacted!` with the field under `redact`: {missing:#?}"
+        );
+    }
+
+    /// The redacted `Debug` of a credential struct names the field and
+    /// whether it is set, and prints none of its value.
+    #[test]
+    fn a_credential_struct_debug_prints_no_credential() {
+        let cfg = crate::config::WebhookConfig {
+            endpoint_url: Some("https://hooks.example/SECRETPATH".to_string()),
+            headers: Some(std::collections::HashMap::from([(
+                "Authorization".to_string(),
+                "Bearer SECRETHEADER".to_string(),
+            )])),
+            ..Default::default()
+        };
+        let shown = format!("{cfg:?}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("endpoint_url: <redacted>"), "{shown}");
+        assert!(shown.contains("headers: <redacted>"), "{shown}");
+        let unset = format!("{:?}", crate::config::WebhookConfig::default());
+        assert!(unset.contains("endpoint_url: <unset>"), "{unset}");
+    }
+
     /// Every production render of a credential field goes through
     /// `render_secret`, which refuses a template that fails to render in
     /// every mode. The labels the call sites pass are compared with the
@@ -5362,47 +6079,154 @@ mod secret_renders {
         );
     }
 
+    /// The prints a scan of `kind` finds in `bodies`, with the fixture
+    /// credential names `endpoint_url`, `token` and `webhook_url`.
+    fn fixture_prints(kind: Printed, bodies: &[&str]) -> Vec<String> {
+        let names = BTreeSet::from(["endpoint_url", "token", "webhook_url"]);
+        let sources: Vec<(String, String)> = bodies
+            .iter()
+            .map(|b| ("fixture.rs".to_string(), b.to_string()))
+            .collect();
+        let scan = PrintScan::over(kind, &names, &sources, &BTreeMap::new());
+        let empty = BTreeSet::new();
+        sources
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (file, body))| {
+                let params = scan.parameters.get(&i).unwrap_or(&empty);
+                scan.prints(body, file, params)
+                    .into_iter()
+                    .map(|p| p.print)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     #[test]
     fn a_credential_printed_raw_or_through_display_url_is_reported() {
-        let names = BTreeSet::from(["endpoint_url", "token", "webhook_url"]);
         let render = "let url = ctx.config_or_env_secret(\"announce.webhook.endpoint_url\", \
                       cfg.endpoint_url.as_deref(), &[])?;";
-        let none = BTreeSet::new();
-        for (body, print) in [
+        let chain: String = (1..10)
+            .map(|i| format!("    let a{i} = a{};\n", i - 1))
+            .collect();
+        let reported: Vec<(Vec<String>, &str)> = vec![
             (
-                format!("fn f() {{\n    {render}\n    bail!(\"bad {{url}}\");\n}}"),
+                vec![format!("fn f() {{\n    {render}\n    bail!(\"bad {{url}}\");\n}}")],
                 "bail!: url",
             ),
             (
-                format!(
+                vec![format!(
                     "fn f() {{\n    {render}\n    let safe = display_url(&url);\n    \
                      bail!(\"bad {{safe}}\");\n}}"
-                ),
+                )],
                 "display_url(: &url",
             ),
             (
-                "fn f() {\n    log.warn(&format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\")));\n}"
-                    .to_string(),
+                vec!["fn f() {\n    log.warn(&format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\")));\n}".to_string()],
                 ".warn(: &format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\"))",
             ),
             (
-                "fn f() {\n    let t = ctx.render_secret_opt(\"npm.token\", cfg.token.as_deref())?;\n    \
+                vec!["fn f() {\n    let t = ctx.render_secret_opt(\"npm.token\", cfg.token.as_deref())?;\n    \
                  let m = format!(\"token {}\", t);\n    log.status(&m);\n}"
-                    .to_string(),
+                    .to_string()],
                 ".status(: &m",
             ),
             (
-                format!(
+                vec![format!(
                     "fn f() {{\n    {render}\n    let r = client.post(&url).send().with_context(|| format!(\"POST {{url}}\"))?;\n}}"
-                ),
+                )],
                 ".with_context(: format!(\"POST {url}\")",
             ),
             (
-                format!("fn f() {{\n    {render}\n    tracing::warn!(url = %url, \"bad\");\n}}"),
+                vec![format!("fn f() {{\n    {render}\n    tracing::warn!(url = %url, \"bad\");\n}}")],
                 "warn!: url",
             ),
-        ] {
-            assert_eq!(secret_prints(&body, &names, &none), vec![print.to_string()], "{body}");
+            (
+                vec!["fn f() {\n    log.detail(&format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\")));\n}".to_string()],
+                ".detail(: &format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\"))",
+            ),
+            (
+                vec!["fn f() {\n    log.kv(\"hook\", cfg.webhook_url.as_deref().unwrap_or(\"\"), 4);\n}".to_string()],
+                ".kv(: cfg.webhook_url.as_deref().unwrap_or(\"\")",
+            ),
+            (
+                vec!["fn f() {\n    assert!(ok, \"bad {}\", cfg.token.as_deref().unwrap_or(\"\"));\n}".to_string()],
+                "assert!: cfg.token.as_deref().unwrap_or(\"\")",
+            ),
+            (
+                vec!["fn f() {\n    assert_eq!(cfg.token, None);\n}".to_string()],
+                "assert_eq!: cfg.token",
+            ),
+            (
+                vec!["fn f() {\n    eprintln!(\"{}\", render_error(&format!(\"bad {}\", cfg.token.as_deref().unwrap_or(\"\"))));\n}".to_string()],
+                "eprintln!: render_error(&format!(\"bad {}\", cfg.token.as_deref().unwrap_or(\"\")))",
+            ),
+            (
+                vec!["fn f() {\n    let v = vec![cfg.webhook_url.clone()];\n    for u in &v {\n        log.warn(&format!(\"bad {u}\"));\n    }\n}".to_string()],
+                ".warn(: &format!(\"bad {u}\")",
+            ),
+            (
+                vec!["fn f() {\n    let mut m = HashMap::new();\n    m.insert(\"a\", cfg.token.clone());\n    for t in m.values() {\n        bail!(\"{t:?}\");\n    }\n}".to_string()],
+                "bail!: t",
+            ),
+            (
+                vec!["fn f() {\n    let s = String::from(cfg.token.as_deref().unwrap_or(\"\"));\n    bail!(\"{s}\");\n}".to_string()],
+                "bail!: s",
+            ),
+            (
+                vec!["fn f() {\n    let s = \"bad \".to_string() + cfg.token.as_deref().unwrap_or(\"\");\n    bail!(\"{s}\");\n}".to_string()],
+                "bail!: s",
+            ),
+            (
+                vec!["fn f() {\n    let t = ctx.render_secret_opt(\"npm.token\", cfg.token.as_deref())?.unwrap_or_default();\n    \
+                 let mut m = String::new();\n    m.push_str(&t);\n    log.warn(&m);\n}".to_string()],
+                ".warn(: &m",
+            ),
+            (
+                vec![
+                    "fn hook(cfg: &C) -> String {\n    cfg.webhook_url.clone().unwrap_or_default()\n}".to_string(),
+                    "fn go(cfg: &C) -> Result<()> {\n    bail!(\"bad {}\", hook(cfg))\n}".to_string(),
+                ],
+                "bail!: hook(cfg)",
+            ),
+            (
+                vec![
+                    "fn make(cfg: &C) -> Sender {\n    Sender { hook: cfg.webhook_url.clone().unwrap_or_default() }\n}".to_string(),
+                    "fn go(&self) -> Result<()> {\n    bail!(\"{}\", self.hook)\n}".to_string(),
+                ],
+                "bail!: self.hook",
+            ),
+            (
+                vec![
+                    "fn send(cfg: &C) -> Result<()> {\n    check(cfg.webhook_url.as_deref().unwrap_or(\"\"))\n}".to_string(),
+                    "fn check(url: &str) -> Result<()> {\n    anyhow::bail!(\"bad {url}\")\n}".to_string(),
+                    "fn check(n: usize) -> bool {\n    n > 0\n}".to_string(),
+                ],
+                "bail!: url",
+            ),
+            (
+                vec![format!(
+                    "fn f() {{\n    let a0 = cfg.token.clone();\n{chain}    bail!(\"{{a9}}\");\n}}"
+                )],
+                "bail!: a9",
+            ),
+            (
+                vec!["fn f() {\n    let t = std::env::var(\"GITHUB_TOKEN\").unwrap_or_default();\n    log.warn(&format!(\"t {t}\"));\n}".to_string()],
+                ".warn(: &format!(\"t {t}\")",
+            ),
+            (
+                vec!["fn f() {\n    let label = format!(\"hook {}\", cfg.webhook_url.as_deref().unwrap_or(\"\"));\n    \
+                 retry(RetryLog::new(&label, log));\n}".to_string()],
+                "RetryLog::new(: &label",
+            ),
+        ];
+        for (bodies, print) in &reported {
+            let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+            assert_eq!(
+                fixture_prints(Printed::Credential, &bodies),
+                vec![print.to_string()],
+                "{bodies:#?}"
+            );
         }
         for body in [
             format!("fn f() {{\n    {render}\n    bail!(\"bad {{}}\", display_secret_url(&url));\n}}"),
@@ -5416,117 +6240,252 @@ mod secret_renders {
              let u = format!(\"{base}/bot{t}\");\n    let r = client.post(&u).send()?;\n}"
                 .to_string(),
             "fn f() {\n    let name = cfg.name.clone();\n    bail!(\"bad {name}\");\n}".to_string(),
+            "fn f() {\n    let v = vec![cfg.name.clone()];\n    for u in &v {\n        log.warn(&format!(\"bad {u}\"));\n    }\n}".to_string(),
+            "fn f() {\n    assert!(cfg.token.is_some(), \"token missing\");\n}".to_string(),
+            "fn f() {\n    log.kv(\"set\", cfg.token.is_some(), 4);\n}".to_string(),
+            "fn f() {\n    let h = std::env::var(\"HOME\").unwrap_or_default();\n    bail!(\"{h}\");\n}".to_string(),
+            "fn f() {\n    bail!(\"{}\", cfg.token.as_deref().unwrap_or(\"\")); // not-a-credential: a fixture word\n}".to_string(),
+            "fn f() {\n    // not-a-credential: a fixture word\n    bail!(\"{}\", cfg.token.as_deref().unwrap_or(\"\"));\n}".to_string(),
         ] {
-            assert!(secret_prints(&body, &names, &none).is_empty(), "{body}");
+            assert!(fixture_prints(Printed::Credential, &[&body]).is_empty(), "{body}");
         }
-        let bodies = vec![
-            "fn send(ctx: &Context, cfg: &C) -> Result<()> {\n    check(cfg.webhook_url.as_deref().unwrap_or(\"\"))\n}".to_string(),
-            "fn check(url: &str) -> Result<()> {\n    anyhow::bail!(\"bad {url}\")\n}".to_string(),
-        ];
-        let tainted = secret_parameters(&bodies, &names);
-        assert_eq!(
-            tainted.get("check"),
-            Some(&BTreeSet::from(["url".to_string()]))
+        let sources = [
+            "fn send(ctx: &Context, cfg: &C) -> Result<()> {\n    check(cfg.webhook_url.as_deref().unwrap_or(\"\"))\n}",
+            "fn check(url: &str) -> Result<()> {\n    anyhow::bail!(\"bad {url}\")\n}",
+        ]
+        .map(|b| ("fixture.rs".to_string(), b.to_string()));
+        let scan = PrintScan::over(
+            Printed::Credential,
+            &BTreeSet::from(["endpoint_url", "token", "webhook_url"]),
+            &sources,
+            &BTreeMap::new(),
         );
         assert_eq!(
-            secret_prints(&bodies[1], &names, &tainted["check"]),
-            vec!["bail!: url".to_string()]
+            scan.parameters_of("check"),
+            BTreeSet::from(["url".to_string()])
         );
     }
 
-    /// Prints [`secret_prints`] reads as a credential that are not one, each
-    /// as the file, a part of the reported print and the reason.
-    const NOT_A_CREDENTIAL_PRINT: &[(&str, &str, &str)] = &[
-        (
-            "cli/src/commands/vocabulary.rs",
-            "println!: t.token",
-            "a word of the `--skip` vocabulary, not a credential",
-        ),
-        (
-            "stage-verify-release/src/landing.rs",
-            "{url} present",
-            "`t.key` is the uploaded object's key in its bucket",
-        ),
-        (
-            "stage-publish/src/artifactory/upload.rs",
-            "would send custom header {k}",
-            "the header's name; the dry-run line leaves its value out",
-        ),
-        (
-            "stage-publish/src/uploads.rs",
-            "would send custom header {k}",
-            "the header's name; the dry-run line leaves its value out",
-        ),
-        (
-            "stage-publish/src/cloudsmith/publish.rs",
-            "secret_name_rendered",
-            "`secret_name` is the name of the variable holding the API key",
-        ),
-        (
-            "stage-publish/src/dockerhub/mod.rs",
-            "secret_name",
-            "`secret_name` is the name of the variable holding the password",
-        ),
-    ];
+    /// A URL rendered from a config template is printed only through
+    /// `RenderedUrl::display` or `display_secret_url`: its raw text, a plain
+    /// render of a `url` field and `display_url`, which keeps the path a
+    /// templated secret can sit in, are reported.
+    #[test]
+    fn a_rendered_url_printed_raw_or_through_display_url_is_reported() {
+        let reported: Vec<(Vec<&str>, &str)> = vec![
+            (
+                vec![
+                    "fn f() {\n    let url = ctx.render_template(&from_url.url)?;\n    bail!(\"GET {url} failed\");\n}",
+                ],
+                "bail!: url",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let label = format!(\"fetch {}\", ctx.render_template(&cfg.url)?);\n    \
+                  retry(RetryLog::new(&label, log));\n}",
+                ],
+                "RetryLog::new(: &label",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let u = ctx.render_url(&from_url.url)?;\n    bail!(\"GET {} failed\", u.as_str());\n}",
+                ],
+                "bail!: u.as_str()",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    let r = client.get(&u).send().with_context(|| display_url(&u))?;\n}",
+                ],
+                "display_url(: &u",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let u = tmpl.render(&cfg.url_template)?;\n    log.warn(&format!(\"{u}\"));\n}",
+                ],
+                ".warn(: &format!(\"{u}\")",
+            ),
+            (
+                vec![
+                    "fn api_url(ctx: &Context, cfg: &C) -> Result<String> {\n    let url = ctx.render_template(cfg.url.as_deref().unwrap_or(\"\"))?;\n    Ok(url.trim().to_string())\n}",
+                    "fn go(ctx: &Context, cfg: &C) -> Result<()> {\n    let u = api_url(ctx, cfg)?;\n    bail!(\"bad {u}\")\n}",
+                ],
+                "bail!: u",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    retry_http_blocking(rlog, policy, |_| client.get(&u).send(), |status, body| {\n        let b = redact(body);\n        format!(\"GET {} returned {status}: {b}\", u)\n    })?;\n}",
+                ],
+                "error message: format!(\"GET {} returned {status}: {b}\", u)",
+            ),
+            (
+                vec![
+                    "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    retry_http_async(rlog, policy, |_| client.get(&u).send(), |s, _| format!(\"GET {u}: {s}\")).await?;\n}",
+                ],
+                "error message: format!(\"GET {u}: {s}\")",
+            ),
+            (
+                vec![
+                    "fn go(ctx: &Context) -> Result<Target> {\n    let u = ctx.render_template(&cfg.url)?;\n    Ok(Target { registry: u })\n}",
+                    "fn undo(t: &Target) -> Result<()> {\n    bail!(\"undo on {}\", t.registry)\n}",
+                ],
+                "bail!: t.registry",
+            ),
+        ];
+        for (bodies, print) in &reported {
+            assert_eq!(
+                fixture_prints(Printed::RenderedUrl, bodies),
+                vec![print.to_string()],
+                "{bodies:#?}"
+            );
+        }
+        for body in [
+            "fn f() {\n    let u = ctx.render_url(&from_url.url)?;\n    bail!(\"GET {} failed\", u.display());\n}",
+            "fn f() {\n    let u = ctx.render_url(&from_url.url)?;\n    let shown = u.display();\n    bail!(\"GET {shown} failed\");\n}",
+            "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    bail!(\"GET {} failed\", display_secret_url(&u));\n}",
+            "fn f() {\n    let p = ctx.render_template(&from_file.path)?;\n    bail!(\"read {p}\");\n}",
+            "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    let r = client.get(&u).send()?;\n}",
+            "fn f() {\n    let u = ctx.render_template(&cfg.url)?;\n    let asset = name_of(&u);\n    bail!(\n        \"no asset '{}'\",\n        // not-a-credential: a fixture word\n        asset,\n    );\n}",
+            "fn f() {\n    let u = ctx.render_url(&cfg.url)?;\n    retry_http_blocking(rlog, policy, |_| client.get(u.as_str()).send(), |s, _| format!(\"GET {}: {s}\", u.display()))?;\n}",
+            "fn f() {\n    let u = ctx.render_template(&cfg.url_template)?;\n    let file = url_file_name(&u);\n    log.verbose(&format!(\"skipped '{file}'\"));\n}",
+        ] {
+            assert!(
+                fixture_prints(Printed::RenderedUrl, &[body]).is_empty(),
+                "{body}"
+            );
+        }
+        // A webhook URL holds its secret in the last segment, so the file
+        // name of a credential URL is still the credential.
+        assert_eq!(
+            fixture_prints(
+                Printed::Credential,
+                &[
+                    "fn f() {\n    let file = url_file_name(cfg.webhook_url.as_deref().unwrap_or(\"\"));\n    log.verbose(&format!(\"hook {file}\"));\n}"
+                ]
+            ),
+            vec![".verbose(: &format!(\"hook {file}\")".to_string()]
+        );
+        // A field of the same name on another type is another value.
+        assert!(
+            fixture_prints(
+                Printed::RenderedUrl,
+                &[
+                    "fn go(ctx: &Context) -> Result<Target> {\n    let u = ctx.render_template(&cfg.url)?;\n    Ok(Target { registry: u })\n}",
+                    "fn other(t: &Other) -> Result<()> {\n    bail!(\"{}\", t.registry)\n}",
+                ]
+            )
+            .is_empty()
+        );
+    }
+
+    /// A `Type::name(…)` call reaches the `name` of the file that implements
+    /// `Type` when several functions carry the name.
+    #[test]
+    fn a_path_call_reaches_the_function_of_the_type_it_names() {
+        let sources = [
+            ("a.rs", "fn new(url: &str) -> Result<Self> {\n    bail!(\"bad {url}\")\n}"),
+            ("b.rs", "fn new(other: &str) -> Result<Self> {\n    bail!(\"bad {other}\")\n}"),
+            (
+                "c.rs",
+                "fn go(ctx: &Context) -> Result<()> {\n    let u = ctx.render_template(&cfg.url)?;\n    Api::new(&u)?;\n    Ok(())\n}",
+            ),
+        ]
+        .map(|(f, b)| (f.to_string(), b.to_string()));
+        let impls = BTreeMap::from([
+            ("a.rs".to_string(), implemented_types("impl<'a> Api<'a> {")),
+            (
+                "b.rs".to_string(),
+                implemented_types("impl Display for Other {"),
+            ),
+        ]);
+        let scan = PrintScan::over(Printed::RenderedUrl, &BTreeSet::new(), &sources, &impls);
+        assert_eq!(
+            scan.parameters_of("new"),
+            BTreeSet::from(["url".to_string()])
+        );
+    }
+
+    /// The prints of `kind` the production sources make, each as
+    /// `(path, print)`, with the scan grown over the whole workspace.
+    fn production_prints(kind: Printed) -> (PrintScan, Vec<(String, FoundPrint)>) {
+        let names = unshared_credential_names();
+        let sources: Vec<(String, String)> = production_corpus()
+            .iter()
+            .flat_map(|source| {
+                let path = source.path.to_string_lossy().replace('\\', "/");
+                source
+                    .bodies
+                    .iter()
+                    .map(move |body| (path.clone(), body.clone()))
+            })
+            .collect();
+        let impls: BTreeMap<String, BTreeSet<String>> = production_corpus()
+            .iter()
+            .map(|source| {
+                let path = source.path.to_string_lossy().replace('\\', "/");
+                (path, implemented_types(&source.text))
+            })
+            .collect();
+        let scan = PrintScan::over(kind, &names, &sources, &impls);
+        let empty = BTreeSet::new();
+        let found = sources
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (path, body))| {
+                let params = scan.parameters.get(&i).unwrap_or(&empty);
+                scan.prints(body, path, params)
+                    .into_iter()
+                    .map(|p| (path.clone(), p))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        (scan, found)
+    }
 
     /// No production message prints a credential past its origin: a
-    /// credential field, a value a secret renderer returns and a parameter
-    /// a caller hands either are printed only through
+    /// credential field, a value a secret renderer returns, a credential
+    /// variable read from the environment, and anything a binding, a
+    /// collection, a struct field, a helper's parameter or its returned
+    /// value carries from one, are printed only through
     /// `display_secret_url`, and never through `display_url`, which keeps
     /// the path a webhook URL holds its secret in.
     #[test]
     fn no_production_message_prints_a_credential_past_its_origin() {
-        let names = unshared_credential_names();
-        let mut paths = Vec::new();
-        let mut bodies = Vec::new();
-        for source in production_corpus() {
-            for body in &source.bodies {
-                paths.push(&source.path);
-                bodies.push(body.clone());
-            }
-        }
-        let tainted = secret_parameters(&bodies, &names);
+        let (scan, found) = production_prints(Printed::Credential);
         assert!(
-            tainted
-                .get("validate_webhook_endpoint_url")
-                .is_some_and(|p| p.contains("url")),
+            scan.parameters_of("validate_webhook_endpoint_url")
+                .contains("url"),
             "the webhook validator's parameter is the rendered endpoint_url, and the scan \
-             must follow it there: {tainted:#?}"
+             must follow it there"
         );
-        let empty = BTreeSet::new();
-        let paths = &paths;
-        let mut unused: BTreeSet<_> = NOT_A_CREDENTIAL_PRINT.iter().collect();
-        let offenders: Vec<String> = bodies
+        let offenders: Vec<String> = found
             .iter()
-            .enumerate()
-            .flat_map(|(i, body)| {
-                let params = function_name(body)
-                    .and_then(|n| tainted.get(n))
-                    .unwrap_or(&empty);
-                secret_prints(body, &names, params)
-                    .into_iter()
-                    .map(move |p| format!("{}: {p}", paths[i].display()))
-            })
-            .filter(|print| {
-                let listed = NOT_A_CREDENTIAL_PRINT.iter().find(|(file, text, _)| {
-                    let (path, printed) = print.split_once(".rs: ").unwrap_or_default();
-                    format!("{path}.rs").replace('\\', "/").ends_with(file)
-                        && printed.contains(text)
-                });
-                if let Some(entry) = listed {
-                    unused.remove(entry);
-                }
-                listed.is_none()
-            })
+            .map(|(path, print)| format!("{path}: {} [{}]", print.line, print.print))
             .collect();
-        assert!(
-            unused.is_empty(),
-            "NOT_A_CREDENTIAL_PRINT lists prints the scan no longer finds: {unused:#?}"
-        );
         assert!(
             offenders.is_empty(),
             "these print a credential; print a credential URL through \
-             `anodizer_core::http::display_secret_url` and any other credential not at all:\n{}",
+             `anodizer_core::http::display_secret_url` and any other credential not at all, \
+             or mark a print that holds none with a `// not-a-credential: <why>` comment:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    /// No production message prints a URL rendered from a config template
+    /// raw: it is rendered through `Context::render_url` and printed through
+    /// `RenderedUrl::display`, which keeps only the origin once a secret
+    /// variable was rendered into it.
+    #[test]
+    fn no_production_message_prints_a_rendered_url_raw() {
+        let (_, found) = production_prints(Printed::RenderedUrl);
+        let offenders: Vec<String> = found
+            .iter()
+            .map(|(path, print)| format!("{path}: {} [{}]", print.line, print.print))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "these print a rendered URL raw; render it with `Context::render_url` and print \
+             `RenderedUrl::display()`, or mark a print that holds no URL with a \
+             `// not-a-credential: <why>` comment:\n{}",
             offenders.join("\n")
         );
     }
@@ -5582,7 +6541,7 @@ mod credential_env_reads {
         "WEBHOOK",
     ];
 
-    fn is_credential_name(name: &str) -> bool {
+    pub(super) fn is_credential_name(name: &str) -> bool {
         let name = name.trim_end_matches(['}', '{']);
         CREDENTIAL_ENDINGS.iter().any(|end| name.ends_with(end))
     }

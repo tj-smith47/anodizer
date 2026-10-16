@@ -189,7 +189,7 @@ impl anodizer_core::Publisher for IruPublisher {
             Remote::Unknown(reason) => {
                 log.warn(&format!(
                     "could not read what Iru {} holds: {reason}; a re-run cannot tell whether these files are already there",
-                    resolved.url
+                    resolved.url.display()
                 ));
                 return unknown(reason.clone());
             }
@@ -261,7 +261,9 @@ impl anodizer_core::Publisher for IruPublisher {
         let mut failed = 0usize;
         for t in &targets {
             let item = format!("Custom App {} ({})", t.name, t.library_item_id);
-            let api = match IruApi::new(&t.url, &token, policy, deadline, &log) {
+            let url = t.api_url();
+            let shown = url.display();
+            let api = match IruApi::new(&url, &token, policy, deadline, &log) {
                 Ok(api) => api,
                 Err(e) => {
                     log.warn(&format!("could not roll back {item}: {e:#}"));
@@ -275,17 +277,16 @@ impl anodizer_core::Publisher for IruPublisher {
                 }
                 IruMode::Created => match api.delete(&t.library_item_id) {
                     Ok(true) => {
-                        log.status(&format!("deleted {item} from Iru {}", t.url));
+                        log.status(&format!("deleted {item} from Iru {shown}"));
                         undone += 1;
                     }
                     Ok(false) => {
-                        log.warn(&format!("{item} is already gone from Iru {}", t.url));
+                        log.warn(&format!("{item} is already gone from Iru {shown}"));
                         undone += 1;
                     }
                     Err(e) => {
                         log.warn(&format!(
-                            "could not delete {item} from Iru {}: {e:#}; delete it by hand",
-                            t.url
+                            "could not delete {item} from Iru {shown}: {e:#}; delete it by hand"
                         ));
                         failed += 1;
                     }
@@ -305,8 +306,7 @@ impl anodizer_core::Publisher for IruPublisher {
                     match api.patch(&t.library_item_id, &form) {
                         Ok(_) => {
                             log.status(&format!(
-                                "restored {item} on Iru {} to file key {previous}",
-                                t.url
+                                "restored {item} on Iru {shown} to file key {previous}"
                             ));
                             undone += 1;
                         }
@@ -366,12 +366,12 @@ impl anodizer_core::Publisher for IruPublisher {
                 Err(e) => return Ok(PreflightCheck::Blocker(format!("{label}: {e:#}"))),
             };
         let probe = match &id {
-            Some(id) => format!(
-                "{url}{}/{}",
+            Some(id) => url.with_path(&format!(
+                "{}/{}",
                 super::api::CUSTOM_APPS,
                 anodizer_core::url::percent_encode_path_segment(id)
-            ),
-            None => format!("{url}{}?limit=1", super::api::CUSTOM_APPS),
+            )),
+            None => url.with_path(&format!("{}?limit=1", super::api::CUSTOM_APPS)),
         };
         let client = match default_probe_client() {
             Ok(c) => c,
@@ -385,7 +385,7 @@ impl anodizer_core::Publisher for IruPublisher {
         let status = classify_http_endpoint(
             &client,
             ProbeMethod::Get,
-            &probe,
+            probe.as_str(),
             &ProbeAuth::Bearer(token),
             label,
             &anodizer_core::retry::RetryPolicy::PREFLIGHT,
@@ -393,15 +393,22 @@ impl anodizer_core::Publisher for IruPublisher {
             &ctx.logger("preflight"),
         );
         Ok(match (status, &id) {
-            (EndpointStatus::NotFound, Some(id)) => {
-                fail.apply(format!("{label}: library item {id} not found at {url}"))
-            }
-            (EndpointStatus::Unreachable(e), _) => PreflightCheck::Warning(format!(
-                "{label}: endpoint {probe} unreachable ({e}); the publish would fail to connect"
+            (EndpointStatus::NotFound, Some(id)) => fail.apply(format!(
+                "{label}: library item {id} not found at {}",
+                url.display()
             )),
-            (status, _) => {
-                reachability_outcome(status, &probe, label, fail, ctx.preflight_is_strict())
-            }
+            // not-a-credential: the transport error keeps only the origin, and the URL prints through display
+            (EndpointStatus::Unreachable(e), _) => PreflightCheck::Warning(format!(
+                "{label}: endpoint {} unreachable ({e}); the publish would fail to connect",
+                probe.display()
+            )),
+            (status, _) => reachability_outcome(
+                status,
+                &probe.display(),
+                label,
+                fail,
+                ctx.preflight_is_strict(),
+            ),
         })
     }
 }

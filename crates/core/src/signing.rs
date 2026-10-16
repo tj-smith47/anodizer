@@ -22,7 +22,7 @@ use crate::config::{StringOrBool, deserialize_string_or_bool_opt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SignConfig {
     /// Unique identifier for this sign config.
@@ -96,6 +96,25 @@ pub struct SignConfig {
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
 }
+
+crate::redact::debug_redacted!(SignConfig {
+    id,
+    artifacts,
+    cmd,
+    args,
+    signature,
+    asset_name_template,
+    stdin_file,
+    ids,
+    env,
+    certificate,
+    output,
+    authenticode,
+    verify,
+    if_condition,
+} redact {
+    stdin,
+});
 
 /// Post-sign verification settings shared by [`SignConfig`] and
 /// [`DockerSignConfig`].
@@ -417,7 +436,7 @@ pub fn is_gpg_command(cmd: &str) -> bool {
         .starts_with("gpg")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DockerSignConfig {
     /// Unique identifier for this docker sign config.
@@ -474,6 +493,23 @@ pub struct DockerSignConfig {
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
 }
+
+crate::redact::debug_redacted!(DockerSignConfig {
+    id,
+    artifacts,
+    cmd,
+    args,
+    signature,
+    certificate,
+    ids,
+    stdin_file,
+    env,
+    output,
+    verify,
+    if_condition,
+} redact {
+    stdin,
+});
 
 impl DockerSignConfig {
     /// Default `id` when a docker-sign config has none (`"default"`).
