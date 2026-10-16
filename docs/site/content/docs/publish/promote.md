@@ -202,11 +202,13 @@ family's highest stable version.
 The family's highest stable tag is read from the git checkout promote runs
 in, so the checkout needs the tags fetched: `git fetch --tags`, or
 `fetch-depth: 0` on `actions/checkout`. A flip to stable in a checkout that
-holds no tag of the family (a shallow clone made without tags) is refused,
-and nothing is flipped:
+holds no tag of the family (a shallow clone made without tags, here in
+`/work/app`) is refused, and nothing is flipped:
 
-```text
-read the tags of crate 'app' (v{{ Version }}) to decide whether v1.0.0-rc.1 takes latest: /work/app holds no tag of the family; run from a git checkout with its tags fetched (git fetch --tags) and run promote again
+```console
+$ anodizer promote --to stable --version v1.0.0-rc.1
+   • github: prerelease→stable (failed: promoted 0/1 (none); failed on acme/app: read the tags of crate 'app' (v{{ Version }}) to decide whether v1.0.0-rc.1 takes latest: /work/app holds no tag of the family; run from a git checkout with its tags fetched (git fetch --tags) and run promote again)
+       Error 1 publisher failed to promote: github
 ```
 
 A track whose `make_latest` is `false` sends `false` without reading the

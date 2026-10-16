@@ -2304,41 +2304,6 @@ mod tests {
         }
     }
 
-    /// promote.md quotes the refusal a checkout without the family's tags
-    /// gets, with the checkout's path written as `/work/app`; it is the only
-    /// such line on the page.
-    #[test]
-    fn the_tagless_refusal_quoted_in_the_promote_docs_is_what_promote_prints() {
-        let tagless = tagged_repo(&[]);
-        let (addr, _captured) =
-            anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
-                vec![ok_release(release_json(7, "v1.0.0-rc.1", true, false)).to_string()]
-            });
-        let crates = vec![crate_with_make_latest("app", "v{{ Version }}", None)];
-        let ctx = loopback_ctx_with(addr, crates, false, tagless.path());
-        let err = GithubReleasePromoter
-            .promote(&PromoteRequest {
-                from: "prerelease".to_string(),
-                to: "stable".to_string(),
-                selector: &PromoteSelector::Version("v1.0.0-rc.1".to_string()),
-                dry_run: false,
-                ctx: &ctx,
-            })
-            .expect_err("a tagless checkout is refused");
-        let msg = format!("{err:#}");
-        let cause = msg
-            .split_once("failed on acme/app: ")
-            .map(|(_, cause)| cause)
-            .unwrap_or_else(|| panic!("the refusal names the repository: {msg}"))
-            .replace(&tagless.path().display().to_string(), "/work/app");
-        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
-        let quoted: Vec<&str> = page
-            .lines()
-            .filter(|l| l.starts_with("read the tags of crate "))
-            .collect();
-        assert_eq!(quoted, vec![cause.as_str()]);
-    }
-
     /// The newest selector compares its candidate with the family's highest
     /// stable tag in the checkout, so a stale prerelease is refused on the
     /// first page even when the newer stable release sits on the second, in
@@ -2405,6 +2370,97 @@ mod tests {
             "{:?}",
             status_lines(&capture)
         );
+    }
+
+    /// A tag template with text after the version (`v{{ Version }}-linux`)
+    /// is read by its whole template: the newest selector refuses a stale
+    /// `-rc` below the family's newest stable tag, and promotes one above it
+    /// with `make_latest: true`, in every config mode and on a repository two
+    /// suffixed families share.
+    #[test]
+    fn a_suffixed_tag_template_refuses_a_stale_prerelease_and_promotes_a_newer_one() {
+        use anodizer_core::log::LogCapture;
+        let suffixed = |crates: Vec<anodizer_core::config::CrateConfig>| {
+            crates
+                .into_iter()
+                .map(|mut c| {
+                    let template = c.tag_template.take().unwrap_or_default();
+                    c.tag_template = Some(format!("{template}-linux"));
+                    c
+                })
+                .collect::<Vec<_>>()
+        };
+        let one_family = tagged_repo(&["v2.0.0-linux", "v1.4.0-linux"]);
+        let shared = tagged_repo(&["v2.0.0-linux", "operator-v0.1.0-linux"]);
+        let shared_crates = || {
+            vec![
+                crate_with_make_latest("cfgd", "v{{ Version }}", None),
+                crate_with_make_latest("cfgd-operator", "operator-v{{ Version }}", None),
+            ]
+        };
+        let mut cases: Vec<(String, Vec<_>, bool, &std::path::Path, &str)> = one_family_modes(None)
+            .into_iter()
+            .map(|(mode, crates, ws)| (mode.to_string(), crates, ws, one_family.path(), ""))
+            .collect();
+        cases.push((
+            "shared".to_string(),
+            shared_crates(),
+            true,
+            shared.path(),
+            " (crate 'cfgd')",
+        ));
+        for (mode, crates, workspace, repo, label) in cases {
+            let stale = || {
+                ok_release_list(vec![release_json(9, "v1.5.1-rc.1-linux", true, false)]).to_string()
+            };
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                    move |_| vec![stale(), stale()],
+                );
+            let mut ctx = loopback_ctx_with(addr, suffixed(crates.clone()), workspace, repo);
+            let capture = LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            promote_newest_to_stable(&ctx);
+            assert!(
+                !captured
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.starts_with("PATCH ")),
+                "{mode}: no PATCH"
+            );
+            let want = format!(
+                "nothing to promote on acme/app{label}: v1.5.1-rc.1-linux is below the newest \
+                 stable v2.0.0-linux"
+            );
+            assert!(
+                status_lines(&capture).contains(&want),
+                "{mode}: {:?}",
+                status_lines(&capture)
+            );
+
+            let newer = || {
+                ok_release_list(vec![release_json(9, "v3.0.0-rc.1-linux", true, false)]).to_string()
+            };
+            let (addr, captured) =
+                anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                    move |_| {
+                        vec![
+                            newer(),
+                            ok_release(release_json(9, "v3.0.0-rc.1-linux", false, false))
+                                .to_string(),
+                            newer(),
+                        ]
+                    },
+                );
+            let ctx = loopback_ctx_with(addr, suffixed(crates), workspace, repo);
+            promote_newest_to_stable(&ctx);
+            assert_eq!(
+                patched_make_latest(&captured.lock().unwrap()),
+                vec![Some("true".to_string())],
+                "{mode}"
+            );
+        }
     }
 
     /// A context in one config mode with `env` as its whole environment.

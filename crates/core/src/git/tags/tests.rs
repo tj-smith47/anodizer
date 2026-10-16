@@ -499,3 +499,95 @@ mod per_crate_family {
         );
     }
 }
+
+mod family_tag_version_tests {
+    use crate::git::{family_tag_version, family_tag_versions_in};
+
+    fn version(tag: &str, template: &str, monorepo: Option<&str>) -> Option<String> {
+        family_tag_version(tag, template, monorepo, &[]).map(|v| v.version_string())
+    }
+
+    /// The text after the version placeholder is part of the template, so a
+    /// suffixed family's stable tag reads as stable and its prerelease keeps
+    /// only its own prerelease.
+    #[test]
+    fn a_suffixed_template_reads_the_version_between_its_prefix_and_suffix() {
+        let t = "v{{ Version }}-linux";
+        assert_eq!(version("v1.2.0-linux", t, None).as_deref(), Some("1.2.0"));
+        assert_eq!(
+            version("v1.3.0-rc.1-linux", t, None).as_deref(),
+            Some("1.3.0-rc.1")
+        );
+        assert!(
+            !family_tag_version("v1.2.0-linux", t, None, &[])
+                .unwrap()
+                .is_prerelease()
+        );
+        // A tag of the unsuffixed family is no tag of the suffixed one.
+        assert_eq!(version("v1.2.0", t, None), None);
+        assert_eq!(
+            version("v1.2.0-linux-musl", "v{{ Version }}-linux-musl", None).as_deref(),
+            Some("1.2.0")
+        );
+        // The namespace is read off the tag first, as for an unsuffixed family.
+        assert_eq!(
+            version("sub/v1.2.0-linux", t, Some("sub/")).as_deref(),
+            Some("1.2.0")
+        );
+        assert_eq!(version("v1.2.0-linux", t, Some("sub/")), None);
+    }
+
+    /// The version text must be strict SemVer and print back as written, so
+    /// no two tags of one family name one version.
+    #[test]
+    fn the_version_text_is_strict_semver() {
+        for tag in ["v01.2.3", "vv1.2.3", "v1.2", "v1.02.3", "v1.2.3-01"] {
+            assert_eq!(version(tag, "v{{ Version }}", None), None, "{tag}");
+        }
+        assert_eq!(version("app-v1.2.3", "app-{{ Version }}", None), None);
+        assert_eq!(version("01.2.3", "{{ Version }}", None), None);
+        assert_eq!(
+            version("v1.2.3+build.5", "v{{ Version }}", None).as_deref(),
+            Some("1.2.3+build.5")
+        );
+        assert_eq!(
+            version("1.2.3", "{{ Version }}", None).as_deref(),
+            Some("1.2.3")
+        );
+    }
+
+    /// The family listing and the latest-tag search read a template the same
+    /// way: over one checkout, the latest tag `anodizer tag` finds is the
+    /// family's highest version.
+    #[test]
+    fn the_family_listing_and_the_latest_tag_search_agree_on_a_suffixed_template() {
+        let repo = tempfile::tempdir().unwrap();
+        crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+        for t in [
+            "v1.1.5-linux",
+            "v1.2.0-linux",
+            "v2.0.0",
+            "v1.9.0-darwin",
+            "v01.3.0-linux",
+        ] {
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+        }
+        let template = "v{{ Version }}-linux";
+        let mut listed: Vec<String> = family_tag_versions_in(repo.path(), template, None, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, vec!["v1.1.5-linux", "v1.2.0-linux"]);
+        let latest = crate::git::find_latest_tag_matching_with_prefix_in(
+            repo.path(),
+            template,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(latest.as_deref(), Some("v1.2.0-linux"));
+    }
+}

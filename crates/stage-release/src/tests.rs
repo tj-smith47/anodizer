@@ -6826,6 +6826,25 @@ fn shared_repository_flags(
     tag: &str,
     make_latest: Option<MakeLatestConfig>,
 ) -> Option<octocrab::repos::releases::MakeLatest> {
+    shared_repository_flags_with(
+        families,
+        tags,
+        crate_name,
+        tag,
+        make_latest,
+        Some(anodizer_core::config::PrereleaseConfig::Auto),
+    )
+}
+
+/// [`shared_repository_flags`] with the track's `prerelease` setting.
+fn shared_repository_flags_with(
+    families: &[(&str, &str)],
+    tags: &[&str],
+    crate_name: &str,
+    tag: &str,
+    make_latest: Option<MakeLatestConfig>,
+    prerelease: Option<anodizer_core::config::PrereleaseConfig>,
+) -> Option<octocrab::repos::releases::MakeLatest> {
     let repo = tempfile::tempdir().expect("tempdir");
     anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
     for t in tags {
@@ -6845,7 +6864,7 @@ fn shared_repository_flags(
         .project_root(repo.path().to_path_buf())
         .build();
     let release_cfg = ReleaseConfig {
-        prerelease: Some(anodizer_core::config::PrereleaseConfig::Auto),
+        prerelease,
         make_latest,
         ..Default::default()
     };
@@ -7112,4 +7131,94 @@ fn auto_on_a_shared_repository_sends_false_for_a_hotfix_and_a_republished_older_
         shared_repository_flags(&lockstep, &["v0.12.0"], "ws-cli", "v0.11.5", auto),
         Some(MakeLatest::Legacy)
     ));
+}
+
+/// A tag template with text after the version (`v{{ Version }}-linux`) is
+/// read by its whole template: the family's stable tags count as stable, so a
+/// hotfix below the newest one stays off latest, and the newest takes it.
+/// The track's `prerelease` is unset, so the hotfix is a stable release and
+/// the decision is the family's. One family (a single crate, a lockstep
+/// pair) keeps `legacy`; the workspace overlay is held by
+/// `a_suffixed_tag_template_keeps_latest_from_moving_backwards_in_a_workspace`.
+#[test]
+fn a_suffixed_tag_template_keeps_latest_from_moving_backwards_on_a_shared_repository() {
+    use octocrab::repos::releases::MakeLatest;
+    let auto = || Some(MakeLatestConfig::Auto);
+    let families = [
+        ("cfgd", "v{{ Version }}-linux"),
+        ("cfgd-operator", "operator-v{{ Version }}-linux"),
+    ];
+    let tags = ["v1.1.5-linux", "v1.2.0-linux", "operator-v0.20.0-linux"];
+    for (tag, want) in [
+        ("v1.1.5-linux", MakeLatest::False),
+        ("v1.2.0-linux", MakeLatest::True),
+    ] {
+        let got = shared_repository_flags_with(&families, &tags, "cfgd", tag, auto(), None);
+        assert_eq!(
+            got.map(|m| format!("{m:?}")),
+            Some(format!("{want:?}")),
+            "{tag}"
+        );
+    }
+    let single = [("cfgd", "v{{ Version }}-linux")];
+    let lockstep = [
+        ("cfgd", "v{{ Version }}-linux"),
+        ("cfgd-core", "v{{ Version }}-linux"),
+    ];
+    for families in [&single[..], &lockstep[..]] {
+        assert!(matches!(
+            shared_repository_flags_with(families, &tags, "cfgd", "v1.1.5-linux", auto(), None),
+            Some(MakeLatest::Legacy)
+        ));
+    }
+}
+
+/// The same suffixed template with each family in its own workspace, and
+/// one family in one workspace.
+#[test]
+fn a_suffixed_tag_template_keeps_latest_from_moving_backwards_in_a_workspace() {
+    use anodizer_core::config::WorkspaceConfig;
+    use octocrab::repos::releases::MakeLatest;
+    let repo = tempfile::tempdir().expect("tempdir");
+    anodizer_core::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+    for t in ["v1.1.5-linux", "v1.2.0-linux", "operator-v0.20.0-linux"] {
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+    }
+    let workspace = |(name, template): (&str, &str)| WorkspaceConfig {
+        name: name.to_string(),
+        crates: vec![CrateConfig {
+            name: name.to_string(),
+            tag_template: Some(template.to_string()),
+            release: Some(ReleaseConfig::default()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let release_cfg = ReleaseConfig {
+        make_latest: Some(MakeLatestConfig::Auto),
+        ..Default::default()
+    };
+    let shared = vec![
+        workspace(("cfgd", "v{{ Version }}-linux")),
+        workspace(("cfgd-operator", "operator-v{{ Version }}-linux")),
+    ];
+    let one = vec![workspace(("cfgd", "v{{ Version }}-linux"))];
+    for (mode, workspaces, tag, want) in [
+        ("shared", shared.clone(), "v1.1.5-linux", MakeLatest::False),
+        ("shared", shared, "v1.2.0-linux", MakeLatest::True),
+        ("one family", one, "v1.1.5-linux", MakeLatest::Legacy),
+    ] {
+        let ctx = TestContextBuilder::new()
+            .project_root(repo.path().to_path_buf())
+            .workspaces(workspaces)
+            .build();
+        let got = super::flags::resolve_release_flags(&ctx, &release_cfg, "cfgd", tag)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"))
+            .make_latest;
+        assert_eq!(
+            got.map(|m| format!("{m:?}")),
+            Some(format!("{want:?}")),
+            "{mode}: {tag}"
+        );
+    }
 }

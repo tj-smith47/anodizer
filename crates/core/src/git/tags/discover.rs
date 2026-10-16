@@ -7,7 +7,6 @@
 
 use crate::run::RecordedCommand as _;
 use anyhow::Result;
-use regex::Regex;
 use std::path::Path;
 
 use crate::config::GitConfig;
@@ -15,8 +14,8 @@ use crate::git::semver::{SemVer, parse_semver_tag};
 use crate::template::TemplateVars;
 
 use super::family::{
-    IgnoreMatchTarget, TagFamilyScope, VERSION_PLACEHOLDERS, is_nightly_tag,
-    render_ignore_patterns, semver_pairs_filtered, strip_monorepo_prefix,
+    IgnoreMatchTarget, TagFamilyScope, TagTemplateMatcher, is_nightly_tag, render_ignore_patterns,
+    semver_pairs_filtered,
 };
 use super::git_output_in;
 
@@ -96,18 +95,7 @@ pub fn find_latest_tag_matching_with_prefix_in(
     template_vars: Option<&TemplateVars>,
     monorepo_prefix: Option<&str>,
 ) -> Result<Option<String>> {
-    // Replace version placeholders with a sentinel, regex-escape everything
-    // else, then swap the sentinel back to the version regex pattern.
-    // This prevents regex metacharacters in the prefix (e.g. dots in
-    // project names) from being interpreted as regex operators.
-    const SENTINEL: &str = "\x00VERSION_PLACEHOLDER\x00";
-    let mut tmp = tag_template.to_string();
-    for placeholder in VERSION_PLACEHOLDERS {
-        tmp = tmp.replace(placeholder, SENTINEL);
-    }
-    let escaped = regex::escape(&tmp);
-    let pattern = escaped.replace(SENTINEL, r"\d+\.\d+\.\d+(?:-.+)?");
-    let re = Regex::new(&format!("^{}$", pattern))?;
+    let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
 
     // Use the shared helper to render ignore_tags and ignore_tag_prefixes
     // through the template engine when vars are available.
@@ -165,21 +153,7 @@ pub fn find_latest_tag_matching_with_prefix_in(
         false,
     )
     .into_iter()
-    .filter(|(_, t)| {
-        // The regex is compiled from the RAW template, so the candidate must be
-        // spelled the way the template spells it. A template that already opens
-        // with the monorepo namespace (`sub/v{{ Version }}` under
-        // `monorepo.tag_prefix: "sub/"`) matches the full tag; only a template
-        // that leaves the namespace implicit matches the stripped one. This is
-        // the same rule `compose_prefix` applies when the family scope is
-        // built, so the latest-tag probe and the previous-tag probe bound one
-        // range instead of disagreeing.
-        let tag_for_match = match monorepo_prefix {
-            Some(pfx) if !tag_template.starts_with(pfx) => strip_monorepo_prefix(t, pfx),
-            _ => t,
-        };
-        re.is_match(tag_for_match)
-    })
+    .filter(|(_, t)| matcher.matches(t))
     .collect();
 
     if use_git_sort {
@@ -342,7 +316,7 @@ pub fn list_tags_with_prefix(
 /// Every local tag of the family `tag_template` creates, with its version,
 /// as [`family_tag_version`](super::family::family_tag_version) reads it:
 /// the tags of any narrower family in `sibling_templates`, nightly tags and
-/// tags whose version does not parse are left out. Empty when the checkout
+/// tags whose version is not strict SemVer are left out. Empty when the checkout
 /// holds no tag of the family.
 pub fn family_tag_versions_in(
     cwd: &Path,
@@ -350,14 +324,21 @@ pub fn family_tag_versions_in(
     monorepo_prefix: Option<&str>,
     sibling_templates: &[String],
 ) -> Result<Vec<(String, SemVer)>> {
+    let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
     let listing = git_output_in(cwd, &["tag", "--list"])?;
     Ok(listing
         .lines()
         .map(str::trim)
         .filter(|t| !is_nightly_tag(t))
         .filter_map(|t| {
-            super::family::family_tag_version(t, tag_template, monorepo_prefix, sibling_templates)
-                .map(|v| (t.to_string(), v))
+            super::family::family_tag_version_by(
+                &matcher,
+                t,
+                tag_template,
+                monorepo_prefix,
+                sibling_templates,
+            )
+            .map(|v| (t.to_string(), v))
         })
         .collect())
 }

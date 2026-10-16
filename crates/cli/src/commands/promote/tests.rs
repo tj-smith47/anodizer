@@ -246,8 +246,11 @@ fn the_abort_quoted_in_the_promote_docs_is_what_a_failed_run_produces() {
         )],
     };
 
-    assert_eq!(quoted.len(), 1, "the aborts the page quotes");
-    assert_eq!(quoted[0], promote_failure_message(&report));
+    assert_eq!(quoted.len(), 2, "the aborts the page quotes");
+    assert!(
+        quoted.contains(&promote_failure_message(&report)),
+        "{quoted:?}"
+    );
 }
 
 /// The promote page quotes the whole output of a dry run on a repository two
@@ -261,6 +264,9 @@ fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prin
     use anodizer_core::log::{LogCapture, LogLevel};
     let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
     let section = &page[page.find("A flip to stable sends").expect("the section")..];
+    // The page's yaml, and the first console block after it: the dry run
+    // that config prints.
+    let section = &section[section.find("```yaml\n").expect("the page's yaml")..];
     let block = |fence: &str| -> String {
         let start = section.find(fence).expect("the fenced block") + fence.len();
         let len = section[start..].find("```").expect("the closing fence");
@@ -325,6 +331,133 @@ fn the_shared_repository_dry_run_quoted_in_the_promote_docs_is_what_promote_prin
     for level in [LogLevel::Warn, LogLevel::Error] {
         assert!(capture.printed_messages(level).is_empty(), "{level:?}");
     }
+}
+
+/// The promote page quotes the whole output of a flip to stable refused in a
+/// checkout holding no tag of the family: the github summary line and the
+/// abort. The verb runs live against a loopback GitHub on that config, with
+/// the checkout's path written on the page as `/work/app`, and every line is
+/// compared by equality.
+#[test]
+fn the_tagless_refusal_quoted_in_the_promote_docs_is_what_promote_prints() {
+    use anodizer_core::config::{GitHubUrlsConfig, ReleaseConfig, ScmRepoConfig};
+    use anodizer_core::log::{LogCapture, LogLevel};
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/promote.md");
+    let section = &page[page
+        .find("holds no tag of the family")
+        .expect("the section")..];
+    let start = section.find("```console\n").expect("the console block") + "```console\n".len();
+    let len = section[start..].find("```").expect("the closing fence");
+    let mut lines = section[start..start + len].lines();
+    assert_eq!(
+        lines.next(),
+        Some("$ anodizer promote --to stable --version v1.0.0-rc.1"),
+        "the command the page runs"
+    );
+    let quoted: Vec<&str> = lines.map(str::trim_start).collect();
+    assert_eq!(quoted.len(), 2, "the lines the page quotes");
+    let page_errors = page
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Error "))
+        .count();
+    assert_eq!(page_errors, 2, "the aborts the whole page quotes");
+
+    let tagless = tempfile::tempdir().expect("tempdir");
+    anodizer_core::test_helpers::init_git_repo_with_commits(tagless.path(), &["initial"]);
+    anodizer_core::test_helpers::git_test_ok(tagless.path(), &["tag", "-d", "v0.1.0"]);
+    let release = serde_json::json!({
+        "id": 7,
+        "node_id": "RL_7",
+        "tag_name": "v1.0.0-rc.1",
+        "target_commitish": "main",
+        "name": "v1.0.0-rc.1",
+        "draft": false,
+        "prerelease": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "published_at": null,
+        "author": null,
+        "assets": [],
+        "tarball_url": null,
+        "zipball_url": null,
+        "body": null,
+        "url": "https://api.github.com/repos/acme/app/releases/7",
+        "html_url": "https://github.com/acme/app/releases/7",
+        "assets_url": "https://api.github.com/repos/acme/app/releases/7/assets",
+        "upload_url": "https://uploads.github.com/repos/acme/app/releases/7/assets{?name,label}",
+    })
+    .to_string();
+    let (addr, captured) =
+        anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(|_| {
+            vec![format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{release}",
+                release.len()
+            )]
+        });
+    let config = Config {
+        project_name: "app".to_string(),
+        crates: vec![CrateConfig {
+            name: "app".to_string(),
+            path: ".".to_string(),
+            tag_template: Some("v{{ Version }}".to_string()),
+            release: Some(ReleaseConfig {
+                github: Some(ScmRepoConfig {
+                    owner: "acme".to_string(),
+                    name: "app".to_string(),
+                    token: Some("ghp_live".to_string()),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        github_urls: Some(GitHubUrlsConfig {
+            api: Some(format!("http://{addr}/")),
+            upload: Some(format!("http://{addr}/")),
+            download: Some(format!("http://{addr}/")),
+            skip_tls_verify: None,
+        }),
+        ..Default::default()
+    };
+    let mut ctx = Context::new(
+        config,
+        ContextOptions {
+            project_root: Some(tagless.path().to_path_buf()),
+            ..Default::default()
+        },
+    );
+    let capture = LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let opts = PromoteOpts {
+        to: "stable".to_string(),
+        from: None,
+        publishers: Vec::new(),
+        version: Some("v1.0.0-rc.1".to_string()),
+        from_run: None,
+        dry_run: false,
+        config_override: None,
+        verbose: false,
+        debug: false,
+        quiet: false,
+    };
+    let err = promote_in(&ctx, &opts).expect_err("a tagless checkout is refused");
+    let path = tagless.path().display().to_string();
+    let mut printed: Vec<String> = capture
+        .printed_messages(LogLevel::Status)
+        .into_iter()
+        .map(|m| format!("\u{2022} {}", m.replace(&path, "/work/app")))
+        .collect();
+    printed.push(format!("Error {err:#}"));
+    assert_eq!(printed, quoted);
+    for level in [LogLevel::Warn, LogLevel::Error] {
+        assert!(capture.printed_messages(level).is_empty(), "{level:?}");
+    }
+    assert!(
+        !captured
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("PATCH ")),
+        "nothing is flipped"
+    );
 }
 
 /// `anodizer promote` runs the same inference the release pipeline runs: a

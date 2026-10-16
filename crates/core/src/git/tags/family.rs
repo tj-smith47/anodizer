@@ -327,21 +327,48 @@ pub fn tag_in_family_excluding_siblings(
 
 /// The version of `tag` when it is a tag of the family `tag_template` creates
 /// (and of no narrower family in `sibling_templates`, as
-/// [`tag_in_family_excluding_siblings`] decides) whose text past the family
-/// prefix is a SemVer version; `None` otherwise.
+/// [`tag_in_family_excluding_siblings`] decides); `None` otherwise.
 ///
-/// The version is read strictly from what follows the prefix, so a tag that
-/// merely starts with the prefix (`vendor-v1.0.0` under `v`) or ends in a
-/// version (`legacy-tool-9.0.0`) is no tag of the family.
+/// The tag is read by the whole template, the text before the version
+/// placeholder and the text after it, with the same [`TagTemplateMatcher`]
+/// `anodizer tag` finds the latest tag with, so `v1.2.0-linux` under
+/// `v{{ Version }}-linux` is the stable `1.2.0`. The version text between
+/// them must be strict SemVer and print back as written, so `v01.2.3` is no
+/// tag of `v{{ Version }}`. A tag that merely starts with the prefix (`vendor-v1.0.0` under
+/// `v`) or ends in a version (`legacy-tool-9.0.0`) is no tag of the family.
 ///
 /// # Examples
 /// ```
 /// # use anodizer_core::git::family_tag_version;
 /// assert!(family_tag_version("v1.2.3", "v{{ Version }}", None, &[]).is_some());
+/// let linux = family_tag_version("v1.2.0-linux", "v{{ Version }}-linux", None, &[]).unwrap();
+/// assert!(!linux.is_prerelease());
 /// assert!(family_tag_version("legacy-tool-9.0.0", "v{{ Version }}", None, &[]).is_none());
 /// assert!(family_tag_version("vendor-v1.0.0", "v{{ Version }}", None, &[]).is_none());
+/// assert!(family_tag_version("v01.2.3", "v{{ Version }}", None, &[]).is_none());
+/// assert!(family_tag_version("vv1.2.3", "v{{ Version }}", None, &[]).is_none());
+/// assert!(family_tag_version("v1.2", "v{{ Version }}", None, &[]).is_none());
 /// ```
 pub fn family_tag_version(
+    tag: &str,
+    tag_template: &str,
+    monorepo_prefix: Option<&str>,
+    sibling_templates: &[String],
+) -> Option<SemVer> {
+    let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix).ok()?;
+    family_tag_version_by(
+        &matcher,
+        tag,
+        tag_template,
+        monorepo_prefix,
+        sibling_templates,
+    )
+}
+
+/// [`family_tag_version`] with the template's matcher built once, for a
+/// caller reading a whole tag listing.
+pub(super) fn family_tag_version_by(
+    matcher: &TagTemplateMatcher,
     tag: &str,
     tag_template: &str,
     monorepo_prefix: Option<&str>,
@@ -350,8 +377,69 @@ pub fn family_tag_version(
     if !tag_in_family_excluding_siblings(tag, tag_template, monorepo_prefix, sibling_templates) {
         return None;
     }
-    let scope = tag_family_scope(tag_template, monorepo_prefix)?;
-    crate::git::semver::parse_semver(scope.strip(tag)).ok()
+    crate::git::semver::parse_semver(matcher.version_text(tag)?).ok()
+}
+
+/// A `tag_template` read as a pattern over tag names: the template's literal
+/// text with its version placeholder standing for a version. It is the one
+/// reading of a template against a tag, shared by the latest-tag search
+/// ([`find_latest_tag_matching_with_prefix_in`](crate::git::find_latest_tag_matching_with_prefix_in))
+/// and the family membership test ([`family_tag_version`]), so the two agree
+/// on which tags a template made.
+pub(super) struct TagTemplateMatcher {
+    re: regex::Regex,
+    /// The monorepo namespace a tag is read without, set only when the
+    /// template leaves it implicit.
+    implicit_namespace: Option<String>,
+}
+
+impl TagTemplateMatcher {
+    pub(super) fn new(tag_template: &str, monorepo_prefix: Option<&str>) -> anyhow::Result<Self> {
+        // The placeholders become a sentinel before the template is escaped,
+        // so a regex metacharacter in the literal text (a `.` in a project
+        // name) is matched as itself.
+        const SENTINEL: &str = "\x00VERSION_PLACEHOLDER\x00";
+        let mut tmp = tag_template.to_string();
+        for placeholder in VERSION_PLACEHOLDERS {
+            tmp = tmp.replace(placeholder, SENTINEL);
+        }
+        let pattern = regex::escape(&tmp).replace(SENTINEL, r"(\d+\.\d+\.\d+(?:-[^+]+)?(?:\+.+)?)");
+        let re = regex::Regex::new(&format!("^{pattern}$"))?;
+        // A template that already opens with the namespace
+        // (`sub/v{{ Version }}` under `sub/`) is matched against the full
+        // tag; one that leaves it implicit, against the tag without it. The
+        // same rule `compose_prefix` applies when the family scope is built.
+        let implicit_namespace = monorepo_prefix
+            .filter(|p| !p.is_empty() && !tag_template.starts_with(p))
+            .map(str::to_string);
+        Ok(Self {
+            re,
+            implicit_namespace,
+        })
+    }
+
+    /// The version text `tag` carries in the template's (first) placeholder,
+    /// or `None` when the tag is not spelled the way the template spells it
+    /// or that text is not strict SemVer printing back as written: two
+    /// spellings of one version (`01.2.3` beside `1.2.3`) would otherwise
+    /// name one release twice.
+    pub(super) fn version_text<'t>(&self, tag: &'t str) -> Option<&'t str> {
+        let text = self.re.captures(self.view(tag))?.get(1)?.as_str();
+        let strict = semver::Version::parse(text).ok()?;
+        (strict.to_string() == text).then_some(text)
+    }
+
+    /// Whether `tag` is a tag the template makes.
+    pub(super) fn matches(&self, tag: &str) -> bool {
+        self.version_text(tag).is_some()
+    }
+
+    fn view<'t>(&self, tag: &'t str) -> &'t str {
+        match &self.implicit_namespace {
+            Some(ns) => strip_monorepo_prefix(tag, ns),
+            None => tag,
+        }
+    }
 }
 
 /// The sibling family prefixes that [`tag_in_family_excluding_siblings`] takes
