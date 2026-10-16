@@ -69,17 +69,24 @@
 #  13. Lint flags from the environment: cargo takes RUSTFLAGS,
 #      CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS and
 #      CARGO_TARGET_<triple>_RUSTFLAGS over .cargo/config.toml, merges a config
-#      under CARGO_HOME with it, and clippy takes CLIPPY_CONF_DIR over the
-#      clippy.toml lookup, so any of them set in a workflow, an action or the
-#      Taskfile (a key at any level, `with:` inputs included, or a name or a
-#      ~/.cargo config path anywhere in a string, case-folded as a Windows
-#      process reads its environment) can allow or drop the spawn lint with
-#      nothing in the repository's configs showing it. Every clippy run there
-#      (`cargo [+toolchain] [options] clippy`, `cargo-clippy`, `clippy-driver`,
-#      read through shfmt's syntax tree, inside `sh -c`, `xargs` and heredocs
-#      too) keeps `-D warnings` and carries no `-A`, `--allow`, `--cap-lints`,
-#      `--force-warn`, `-W warnings` or `--config`. None is set today, so no
-#      exemption marker exists.
+#      under CARGO_HOME with it, runs clippy-driver through a RUSTC_WRAPPER,
+#      takes a toolchain from RUSTUP_TOOLCHAIN and lets RUSTC_BOOTSTRAP enable
+#      `-Z crate-attr`, a PATH or a $GITHUB_PATH entry can put another cargo
+#      first, a Taskfile `dotenv` loads any of them from a file, and clippy
+#      takes CLIPPY_CONF_DIR or a written clippy.toml over the root one. Any of
+#      them set in a workflow, an action or the Taskfile (a key at any level,
+#      `with:` inputs included, or a name or a config path anywhere in a
+#      string, case-folded as a Windows process reads its environment) can
+#      allow or drop the spawn lint with nothing in the repository's configs
+#      showing it; a wrapper key may name only sccache, and a $GITHUB_PATH
+#      write only an entry of GITHUB_PATH_WRITES. Every clippy run there and
+#      in the repository's shell scripts (`cargo [+toolchain] [options]
+#      clippy`, `cargo-clippy`, `clippy-driver`, read through shfmt's syntax
+#      tree with bash's quoting and escapes, inside `sh -c`, `eval`, a
+#      here-string and heredocs too) is written literally, keeps
+#      `-D warnings` and carries no `-A`, `--allow`, `--cap-lints`,
+#      `--force-warn`, `-W warnings`, `--config` or `-Z`; none runs under
+#      xargs, and no shell reads its program from a pipe or a file.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -585,30 +592,98 @@ done < <(yqr -r '
 # --- 13. Lint flags from the environment -----------------------------------
 shopt -s globstar nullglob
 LINT_FLAG_FILES=(.github/workflows/*.yml .github/workflows/*.yaml .github/actions/**/action.yml .github/actions/**/action.yaml "$TASKFILE")
+LINT_FLAG_SCRIPTS=(scripts/**/*.sh scripts/**/*.sh.tpl .claude/scripts/**/*.sh packaging/**/*.sh .github/actions/**/*.sh)
 shopt -u globstar nullglob
-LINT_FLAG_VARS='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS|CLIPPY_CONF_DIR|CLIPPY_ARGS|CARGO_HOME'
-LINT_FLAG_MENTION="(^|[^A-Za-z0-9_])(${LINT_FLAG_VARS})([^A-Za-z0-9_]|$)"
+# RUSTC_BOOTSTRAP lets a stable rustc take `-Z crate-attr=allow(…)`, and
+# RUSTUP_TOOLCHAIN picks a nightly that takes it with no flag at all.
+LINT_FLAG_VARS='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS|CLIPPY_CONF_DIR|CLIPPY_ARGS|CARGO_HOME|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN'
+# Cargo runs `<wrapper> clippy-driver rustc …`, so a wrapper can append any
+# flag; ci.yml sets sccache, the one wrapper a key may name.
+LINT_WRAPPER_VARS='RUSTC_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER'
+LINT_FLAG_MENTION="(^|[^A-Za-z0-9_])(${LINT_FLAG_VARS}|${LINT_WRAPPER_VARS})([^A-Za-z0-9_]|$)"
+# A PATH set before a clippy run, or a directory appended to $GITHUB_PATH,
+# can put another `cargo` or `cargo-clippy` ahead of the real one.
+PATH_ASSIGNMENT='(^|[^A-Za-z0-9_])(PATH)[[:space:]]*([+]?=|<<)'
+GITHUB_PATH_MENTION='(^|[^A-Za-z0-9_])(GITHUB_PATH)([^A-Za-z0-9_]|$)'
+# The writes to $GITHUB_PATH a step may make, as <file> TAB <step name> TAB
+# <the line, trimmed>, each a directory that holds the named tools and no
+# cargo or clippy.
+GITHUB_PATH_WRITES=(
+    # WiX v3's bin directory, which the hosted Windows image ships off PATH.
+    $'.github/workflows/ci.yml\tSet up WiX (MSI determinism test)\tprintf \'%s\\n\' \'C:\\Program Files (x86)\\WiX Toolset v3.14\\bin\' >> "$GITHUB_PATH"'
+    # choco's fixed LLVM and NASM prefixes for the clang-cl determinism guard.
+    $'.github/workflows/ci.yml\tEnsure clang-cl + nasm present\tprintf \'%s\\n\' \'C:\\Program Files\\LLVM\\bin\' >> "$GITHUB_PATH"'
+    $'.github/workflows/ci.yml\tEnsure clang-cl + nasm present\tprintf \'%s\\n\' \'C:\\Program Files\\NASM\'     >> "$GITHUB_PATH"'
+    # setup-rust's $RUNNER_TEMP directories, each holding only the
+    # checksummed release binaries its step downloaded.
+    $'.github/actions/setup-rust/action.yml\tInstall nfpm\tprintf \'%s\\n\' "$dir" >> "$GITHUB_PATH"'
+    $'.github/actions/setup-rust/action.yml\tInstall shfmt\tprintf \'%s\\n\' "$dir" >> "$GITHUB_PATH"'
+    $'.github/actions/setup-rust/action.yml\tInstall cosign and syft\tprintf \'%s\\n\' "$dir" >> "$GITHUB_PATH"'
+    $'.github/actions/setup-rust/action.yml\tInstall zig\tprintf \'%s\\n\' "$dir" >> "$GITHUB_PATH"'
+)
+declare -A github_path_seen=()
 # `.cargo/config`, `.cargo/config.toml` (either separator), or the `.cargo`
 # directory itself as a path's last part (`cp f ~/.cargo/`, `cd ~/.cargo`).
 CARGO_CONFIG_MENTION='\.cargo([/\\]config|[/\\]?([^A-Za-z0-9_./\\-]|$))'
+CLIPPY_CONFIG_MENTION='(^|[^A-Za-z0-9_])(\.?clippy\.toml)([^A-Za-z0-9_]|$)'
+# The paths whose string is a script: a step's `run`, and a Taskfile
+# command, `sh`, status or precondition.
+SCRIPT_PATH='(^|[.])(run|cmd|sh|defer)$|(^|[.])(cmds|status|preconditions)[.][0-9]+([.](cmd|sh|defer))?$'
 CLIPPY_JQ="$LIB_DIR/clippy-commands.jq"
 GHA_OPEN='${{'
 GHA_CLOSE='}}'
+GHA_WORD='__github_expression__'
+MARK=$'\035'
+lint_ran_clippy=0
+
+# Whether a text names clippy once its quotes, backslashes and
+# backslash-newlines are gone, the way the shell reads `cl\ippy` or
+# `c"l"ippy`. A non-script string must name cargo with it.
+names_clippy() {
+    local t="${2//\\$'\n'/}"
+    t="${t//[\\\"\']/}"
+    t="${t,,}"
+    if [[ "$1" == script ]]; then
+        [[ "$t" == *clippy* ]]
+    else
+        [[ "$t" =~ cargo.*clippy|clippy-driver ]]
+    fi
+}
 
 # The flags of one clippy run, from its cargo (or cargo-clippy, clippy-driver)
 # word on. rustc takes the last level given for a lint, so `-W warnings`
 # after `-D warnings` turns every warning back into a warning (before it, it
 # is overridden), and `--force-warn` keeps a lint a warning under
 # `-D warnings`; `-W <lint>` leaves the lint an error under `-D warnings`
-# and is left alone.
+# and is left alone. A `-Z` before `clippy` is cargo's own.
 lint_flag_words() {
     local f="$1" where="$2" line="$3"
     shift 3
     local -a words=("$@")
-    local shown="${words[*]}" denies=0 i word next
+    local shown denies=0 after=0 i word next
+    shown="${words[*]}"
+    shown="${shown//$MARK/}"
+    shown="${shown//$GHA_WORD/$GHA_OPEN … $GHA_CLOSE}"
+    case "${words[0],,}" in
+        *cargo-clippy | *cargo-clippy.exe | *clippy-driver | *clippy-driver.exe) after=1 ;;
+    esac
     for i in "${!words[@]}"; do
         word="${words[$i]}"
         next="${words[$((i + 1))]:-}"
+        if [[ "$word" == *"$MARK"* || "$word" == *"$GHA_WORD"* || "$word" == *'{{'*'}}'* ]]; then
+            word="${word//$MARK/}"
+            word="${word//$GHA_WORD/$GHA_OPEN … $GHA_CLOSE}"
+            fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose word ${word} an expansion decides, so its flags cannot be read; write them literally."
+            continue
+        fi
+        if (( after == 0 )); then
+            [[ "$word" == clippy ]] && after=1
+        else
+            case "$word" in
+                -Z | -Z*)
+                    fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word}${next:+ ${next}} sets an unstable rustc option (-Z crate-attr=allow(…) adds a crate-level allow the source does not show). Remove it." ;;
+            esac
+        fi
         case "$word" in
             -A* | --allow | --allow=*)
                 fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} can allow the spawn lint. Allow a lint by name in the source." ;;
@@ -636,65 +711,150 @@ lint_flag_words() {
 }
 
 # Every clippy run in one script, read from shfmt's syntax tree, so quoting,
-# a backslash-newline and a run inside `sh -c '…'`, `bash -lc "…"`, `xargs`
-# or a heredoc are read as the shell reads them. A GitHub expression is not
-# shell syntax and is read as one word.
-lint_flag_script() {
-    local f="$1" where="$2" base="$3" depth="$4" text="$5" tree rest kind at payload
-    local -a words
+# backslash escapes, a backslash-newline and a run inside `sh -c '…'`,
+# `bash -lc "…"`, `eval`, a here-string or a heredoc are read as the shell
+# reads them. A GitHub expression is not shell syntax, so a workflow's
+# string is passed through without_expressions first, which reads each as one
+# word.
+without_expressions() {
+    local text="$1" rest
     while [[ "$text" == *"$GHA_OPEN"*"$GHA_CLOSE"* ]]; do
         rest="${text#*"$GHA_OPEN"}"
-        text="${text%%"$GHA_OPEN"*}__expression__${rest#*"$GHA_CLOSE"}"
+        text="${text%%"$GHA_OPEN"*}${GHA_WORD}${rest#*"$GHA_CLOSE"}"
     done
+    printf '%s' "$text"
+}
+
+lint_flag_script() {
+    local f="$1" where="$2" base="$3" depth="$4" text="$5" tree kind at payload
+    local -a words
     if ! tree=$(shfmt -ln bash --to-json <<<"$text" 2>&1); then
-        fail "lint flags: ${f}:${base} ${where} holds a clippy command shfmt cannot parse (${tree//$'\n'/ }), so its flags cannot be read. Write it as a plain shell command."
+        # A nested script that names no clippy (a pwsh body, a data heredoc)
+        # is no command the check reads.
+        if (( depth == 1 )) || names_clippy script "$text"; then
+            fail "lint flags: ${f}:${base} ${where} holds a clippy command shfmt cannot parse (${tree//$'\n'/ }), so its flags cannot be read. Write it as a plain shell command."
+        fi
         return 0
     fi
     while IFS= read -r -d '' kind && IFS= read -r -d '' at && IFS= read -r -d '' payload; do
         at=$((base + at - 1))
-        if [[ "$kind" == C ]]; then
-            mapfile -d $'\037' -t words < <(printf '%s' "$payload")
-            lint_flag_words "$f" "$where" "$at" "${words[@]}"
-        elif (( depth >= 4 )); then
-            fail "lint flags: ${f}:${at} ${where} nests script strings more than four deep, so its clippy flags are not read. Write the command plainly."
-        else
-            lint_flag_script "$f" "$where" "$at" $((depth + 1)) "$payload"
-        fi
+        case "$kind" in
+            C | X)
+                lint_ran_clippy=1
+                mapfile -d $'\037' -t words < <(printf '%s' "$payload")
+                lint_flag_words "$f" "$where" "$at" "${words[@]}"
+                if [[ "$kind" == X ]]; then
+                    payload="${payload//$'\037'/ }"
+                    fail "lint flags: ${f}:${at} ${where} runs \`${payload//$MARK/}\` under xargs, which adds words it reads from stdin, so its flags are not all written. Write the command plainly."
+                fi ;;
+            P)
+                if [[ "$payload" == file ]]; then
+                    fail "lint flags: ${f}:${at} ${where} runs a shell reading its program from a file the check does not read, so a clippy run in it is not read. Pass the program with -c or a heredoc."
+                else
+                    fail "lint flags: ${f}:${at} ${where} runs a shell reading its program from stdin the check cannot read, so a clippy run in it is not read. Pass the program with -c or a heredoc."
+                fi ;;
+            *)
+                if (( depth >= 4 )); then
+                    fail "lint flags: ${f}:${at} ${where} nests script strings more than four deep, so its clippy flags are not read. Write the command plainly."
+                else
+                    lint_flag_script "$f" "$where" "$at" $((depth + 1)) "$payload"
+                fi ;;
+        esac
     done < <(jqr -j -f "$CLIPPY_JQ" <<<"$tree")
 }
 
 # A name a Windows process reads in any case, so the match is case-folded.
 lint_flag_mentions() {
-    local f="$1" where="$2" at="$3" text="$4" row rest named
+    local f="$1" where="$2" at="$3" step="$4" text="$5" row rest named trimmed
     shopt -s nocasematch
     while IFS= read -r row; do
         rest="$row"
         while [[ "$rest" =~ $LINT_FLAG_MENTION ]]; do
-            fail "lint flags: ${f}:${at} ${where} names ${BASH_REMATCH[2]}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
+            fail "lint flags: ${f}:${at} ${where} names ${BASH_REMATCH[2]}, which cargo, rustc or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
             rest="${rest#*"${BASH_REMATCH[2]}"}"
         done
+        if [[ "$row" =~ $PATH_ASSIGNMENT ]]; then
+            fail "lint flags: ${f}:${at} ${where} sets ${BASH_REMATCH[2]}, which can put another cargo or cargo-clippy ahead of the real one. Remove it."
+        fi
+        if [[ "$row" =~ $GITHUB_PATH_MENTION ]]; then
+            trimmed="${row#"${row%%[![:space:]]*}"}"
+            trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+            if [[ -n "${github_path_allowed["$f"$'\t'"$step"$'\t'"$trimmed"]:-}" ]]; then
+                github_path_seen["$f"$'\t'"$step"$'\t'"$trimmed"]=1
+            else
+                fail "lint flags: ${f}:${at} ${where} names ${BASH_REMATCH[2]}, whose directories a later step finds its cargo and cargo-clippy in, so it can replace clippy unseen. Remove it, or list the write in GITHUB_PATH_WRITES with its reason."
+            fi
+        fi
         if [[ "$row" =~ $CARGO_CONFIG_MENTION ]]; then
             named="${BASH_REMATCH[0]%[^A-Za-z0-9_./\\-]}"
             fail "lint flags: ${f}:${at} ${where} names ${named}, a cargo config outside the repository's own .cargo/config.toml, whose rustflags and [env] cargo merges with it unseen. Remove it."
+        fi
+        if [[ "$row" =~ $CLIPPY_CONFIG_MENTION ]]; then
+            fail "lint flags: ${f}:${at} ${where} names ${BASH_REMATCH[2]}, a clippy config a step can write or move so that it replaces the root clippy.toml's spawn rule unseen. Remove it."
         fi
         at=$((at + 1))
     done <<<"$text"
     shopt -u nocasematch
 }
 
+declare -A github_path_allowed=()
+for entry in "${GITHUB_PATH_WRITES[@]}"; do
+    github_path_allowed["$entry"]=1
+done
+
+# A key not spelled in upper case is still the variable on Windows.
+windows_note() {
+    [[ "$1" == "${1^^}" ]] || printf ' (which a Windows process reads as %s)' "${1^^}"
+}
+
 for f in "${LINT_FLAG_FILES[@]}"; do
-    while IFS=$'\t' read -r at line; do
+    while IFS=$'\t' read -r at line key tag value; do
         [[ -n "$at" ]] || continue
-        fail "lint flags: ${f}:${line} sets ${at}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
-    done < <(yqr -r '.. | select((key | tag) == "!!str" and (key | test("(?i)^('"$LINT_FLAG_VARS"')$"))) | (path | join(".")) + "\t" + (key | line | tostring)' "$f")
-    while IFS= read -r -d '' at && IFS= read -r -d '' line && IFS= read -r -d '' style && IFS= read -r -d '' text; do
+        if [[ "${key^^}" =~ ^(${LINT_WRAPPER_VARS})$ ]]; then
+            [[ "$tag" == '!!null' || ( "$tag" == '!!str' && ( "${value,,}" == sccache || -z "$value" ) ) ]] && continue
+            fail "lint flags: ${f}:${line} sets ${at}$(windows_note "$key") to ${value:-a ${tag#!!}}, a rustc wrapper cargo runs clippy-driver through, which can append any flag to the clippy run. Set it to sccache or leave it empty."
+        elif [[ "${key^^}" == PATH ]]; then
+            [[ "${at,,}" =~ (^|[.])env[.]path$ ]] || continue
+            fail "lint flags: ${f}:${line} sets ${at}$(windows_note "$key"), which can put another cargo or cargo-clippy ahead of the real one. Remove it."
+        else
+            fail "lint flags: ${f}:${line} sets ${at}$(windows_note "$key"), which cargo, rustc or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
+        fi
+    done < <(yqr -r '.. | select((key | tag) == "!!str" and (key | test("(?i)^('"$LINT_FLAG_VARS|$LINT_WRAPPER_VARS"'|PATH)$"))) | (path | join(".")) + "\t" + (key | line | tostring) + "\t" + key + "\t" + tag + "\t" + ((select(tag == "!!str") | sub("\n"; " ")) // "")' "$f")
+    if [[ "$f" == "$TASKFILE" ]]; then
+        while IFS=$'\t' read -r at line; do
+            [[ -n "$at" ]] || continue
+            fail "lint flags: ${f}:${line} sets ${at}, whose file Task loads into every command's environment, a RUSTFLAGS in it included, unseen. Remove it and set the variables in the Taskfile."
+        done < <(yqr -r '.. | select(key == "dotenv") | (path | join(".")) + "\t" + (key | line | tostring)' "$f")
+    fi
+    while IFS= read -r -d '' at && IFS= read -r -d '' line && IFS= read -r -d '' style && IFS= read -r -d '' step && IFS= read -r -d '' shell && IFS= read -r -d '' text; do
         # A block scalar's text starts on the line after its indicator.
         [[ "$style" == literal || "$style" == folded ]] && line=$((line + 1))
-        lint_flag_mentions "$f" "$at" "$line" "$text"
-        if [[ "${text,,}" =~ cargo.*clippy|clippy-driver ]]; then
-            lint_flag_script "$f" "$at" "$line" 1 "$text"
+        lint_flag_mentions "$f" "$at" "$line" "$step" "$text"
+        script="$(without_expressions "$text")"
+        # pwsh and cmd take a backslash as a path separator, where bash
+        # reads an escape.
+        [[ "${shell,,}" =~ ^(pwsh|powershell|cmd)([[:space:]]|$) ]] && script="${script//\\//}"
+        if [[ "$at" =~ $SCRIPT_PATH ]]; then
+            names_clippy script "$text" && lint_flag_script "$f" "$at" "$line" 1 "$script"
+        elif names_clippy string "$text"; then
+            lint_flag_script "$f" "$at" "$line" 1 "$script"
         fi
-    done < <(yqr -o json -I0 '[.. | select(tag == "!!str") | select(test("(?i)(rustflags|clippy|cargo_home|\.cargo)")) | {"p": (path | join(".")), "l": line, "s": style, "v": .}]' "$f" | jqr -j '.[] | .p, "\u0000", (.l | tostring), "\u0000", .s, "\u0000", .v, "\u0000"')
+    done < <(yqr -o json -I0 '[.. | select(tag == "!!str") | {"p": (path | join(".")), "l": line, "s": style, "n": ((parent | select(tag == "!!map") | .name | select(tag == "!!str")) // ""), "h": ((parent | select(tag == "!!map") | .shell | select(tag == "!!str")) // ""), "v": .}]' "$f" | jqr -j '.[] | .p, "\u0000", (.l | tostring), "\u0000", .s, "\u0000", .n, "\u0000", .h, "\u0000", .v, "\u0000"')
+done
+
+# The repository's shell scripts, which a workflow or the Taskfile runs by
+# path. One that runs clippy is held to the names above as well.
+for f in "${LINT_FLAG_SCRIPTS[@]}"; do
+    text="$(<"$f")"
+    names_clippy script "$text" || continue
+    lint_ran_clippy=0
+    lint_flag_script "$f" "script" 1 1 "$text"
+    (( lint_ran_clippy == 0 )) || lint_flag_mentions "$f" "script" 1 "" "$text"
+done
+
+for entry in "${GITHUB_PATH_WRITES[@]}"; do
+    [[ -f "${entry%%$'\t'*}" && -z "${github_path_seen["$entry"]:-}" ]] || continue
+    fail "lint flags: GITHUB_PATH_WRITES lists \`${entry//$'\t'/ | }\`, which no step makes any more. Remove the entry."
 done
 
 if [[ -n "$failures" ]]; then
@@ -704,4 +864,4 @@ if [[ -n "$failures" ]]; then
     exit 1
 fi
 
-echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, the dispatch wait window, clippy on every host OS and the lint flags of every workflow, action and the Taskfile are in lockstep."
+echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, the dispatch wait window, clippy on every host OS and the lint flags of every workflow, action, the Taskfile and the repository's shell scripts are in lockstep."

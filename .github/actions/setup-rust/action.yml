@@ -26,7 +26,8 @@ inputs:
     description: >-
       "true to start mozilla-actions/sccache-action. Leave false for coverage:
       sccache's compile cache masks the source llvm-cov must instrument. Callers
-      enabling this must also set the job-level RUSTC_WRAPPER=sccache env."
+      enabling this must also set the job-level env that names sccache as the
+      rustc wrapper."
     default: "false"
   task:
     description: "true to install go-task (for jobs that run `task` targets)."

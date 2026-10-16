@@ -4192,13 +4192,40 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             ci_env,
             "env:\n  CARGO_TERM_COLOR: always\n  RUSTDOCFLAGS: -D warnings\n",
         ),
+        // cargo's own -Z, before `clippy`, sets no rustc option.
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo -Zunstable-options clippy --all-targets -- -D warnings\n",
+        ),
+        // sccache, in any case, and an empty wrapper are the wrappers a key
+        // may name.
+        (
+            ci,
+            job_env,
+            "    env:\n      RUSTC_WRAPPER: SCCACHE\n      CARGO_BUILD_RUSTC_WRAPPER: \"\"\n",
+        ),
+        // A `path` input is no PATH variable.
+        (
+            ci,
+            "          components: clippy\n",
+            "          components: clippy\n          path: ./x\n",
+        ),
     ];
-    for (rel, from, to) in passing {
-        let root = lockstep_root();
-        edit(root.path(), rel, from, to);
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 0, "{rel} {to:?}:\n{output}");
-    }
+    // Each case: the file, the text replaced (empty to write the file
+    // whole), its replacement, the exit code and a finding the output holds.
+    let mut cases: Vec<(String, String, String, i32, String)> = passing
+        .iter()
+        .map(|(rel, from, to)| {
+            (
+                rel.to_string(),
+                from.to_string(),
+                to.to_string(),
+                0,
+                String::new(),
+            )
+        })
+        .collect();
     let failing: &[(&str, &str, &str, &str)] = &[
         (
             ci,
@@ -4223,7 +4250,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             ci,
             job_env,
             "    env:\n      RUSTC_WRAPPER: sccache\n      Cargo_Home: /x\n",
-            "env.Cargo_Home, which cargo",
+            "env.Cargo_Home (which a Windows process reads as CARGO_HOME), which cargo",
         ),
         (
             ci,
@@ -4437,14 +4464,308 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             "        cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -W warnings\n",
             "tasks.clippy:windows.cmds.0 runs",
         ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo +nightly clippy --all-targets -- -D warnings '-Zcrate-attr=allow(clippy::disallowed_methods)'\n",
+            "whose -Zcrate-attr=allow(clippy::disallowed_methods) sets an unstable rustc option",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -Z 'crate-attr=allow(clippy::all)'\n",
+            "whose -Z crate-attr=allow(clippy::all) sets an unstable rustc option",
+        ),
+        (
+            tasks,
+            task_env,
+            "env:\n  RUSTC_BOOTSTRAP: \"1\"\n  ANODIZER_COLOR:",
+            "sets env.RUSTC_BOOTSTRAP, which cargo, rustc or clippy reads",
+        ),
+        (
+            ci,
+            clippy_step,
+            "        run: task clippy\n        env:\n          RUSTUP_TOOLCHAIN: nightly\n\n      - name: Install mingw",
+            "sets jobs.clippy.steps.2.env.RUSTUP_TOOLCHAIN",
+        ),
+        (
+            ci,
+            job_env,
+            "    env:\n      RUSTC_WRAPPER: ./wrap.sh\n",
+            "sets jobs.rustdoc.env.RUSTC_WRAPPER to ./wrap.sh, a rustc wrapper cargo runs clippy-driver through",
+        ),
+        (
+            ci,
+            job_env,
+            "    env:\n      RUSTC_WRAPPER: sccache\n      CARGO_BUILD_RUSTC_WRAPPER: wrap\n",
+            "sets jobs.rustdoc.env.CARGO_BUILD_RUSTC_WRAPPER to wrap, a rustc wrapper",
+        ),
+        (
+            ci,
+            job_env,
+            "    env:\n      rustc_workspace_wrapper: ./w\n",
+            "sets jobs.rustdoc.env.rustc_workspace_wrapper (which a Windows process reads as RUSTC_WORKSPACE_WRAPPER) to ./w",
+        ),
+        (
+            tasks,
+            task_env,
+            "env:\n  RUSTC_WRAPPER: {sh: echo ./w}\n  ANODIZER_COLOR:",
+            "sets env.RUSTC_WRAPPER to a map, a rustc wrapper",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - RUSTC_WRAPPER=./w cargo clippy --all-targets -- -D warnings\n",
+            "names RUSTC_WRAPPER, which cargo, rustc or clippy reads",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings {{.CLI_ARGS}}\n",
+            "whose word {{.CLI_ARGS}} an expansion decides, so its flags cannot be read; write them literally",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings $EXTRA\n",
+            "whose word $EXTRA an expansion decides",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings \"$(cat lints)\"\n",
+            "whose word $(…) an expansion decides",
+        ),
+        (
+            tasks,
+            task_env,
+            "dotenv: ['.env.ci']\nenv:\n  ANODIZER_COLOR:",
+            "Taskfile.yml:4 sets dotenv, whose file Task loads into every command's environment",
+        ),
+        (
+            tasks,
+            "  clippy:\n    desc:",
+            "  clippy:\n    dotenv: ['.env.ci']\n    desc:",
+            "sets tasks.clippy.dotenv, whose file Task loads",
+        ),
+        (
+            ci,
+            clippy_step,
+            "        run: task clippy\n        env:\n          Path: /shim\n\n      - name: Install mingw",
+            "sets jobs.clippy.steps.2.env.Path (which a Windows process reads as PATH), which can put another cargo",
+        ),
+        (
+            ci,
+            "          printf '%s\\n' 'C:\\Program Files\\NASM'     >> \"$GITHUB_PATH\"",
+            "          printf '%s\\n' 'C:\\Program Files\\NASM2'    >> \"$GITHUB_PATH\"",
+            "GITHUB_PATH_WRITES lists `.github/workflows/ci.yml | Ensure clang-cl + nasm present | printf '%s\\n' 'C:\\Program Files\\NASM'     >> \"$GITHUB_PATH\"`, which no step makes any more",
+        ),
     ];
-    for (rel, from, to, finding) in failing {
-        let root = lockstep_root();
-        edit(root.path(), rel, from, to);
-        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
-        assert_eq!(code, 1, "{rel} {to:?}:\n{output}");
-        assert!(output.contains(finding), "{rel} {to:?}:\n{output}");
+    cases.extend(failing.iter().map(|(rel, from, to, finding)| {
+        (
+            rel.to_string(),
+            from.to_string(),
+            to.to_string(),
+            1,
+            finding.to_string(),
+        )
+    }));
+    // Each script runs in bash as written: an escape, an expansion, eval, a
+    // here-string, a pipe, xargs, pwsh and cmd.
+    let run_step = |cmd: &str| {
+        format!(
+            "        run: |\n          {}\n\n",
+            cmd.replace('\n', "\n          ")
+        )
+    };
+    let mut nested = "cargo clippy -- -D warnings -A x".to_string();
+    for _ in 0..5 {
+        nested = format!("sh -c '{}'", nested.replace('\'', r"'\''"));
     }
+    let failing_scripts: &[(&str, &str)] = &[
+        (
+            r#"bash -c "sh -c \"cargo clippy --all-targets -- -D warnings -A clippy::all\"""#,
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            r"sh -c cargo\ clippy\ --all-targets\ --\ -D\ warnings\ -A\ clippy::all",
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            r#"sh -c "sh -c 'sh -c \"cargo clippy -- -A x\"'""#,
+            "runs `cargo clippy -- -A x`, whose -A",
+        ),
+        (
+            r"c\argo clippy --all-targets -- -D warnings -A clippy::all",
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            r"cargo cl\ippy --all-targets -- -D warnings -A x",
+            "runs `cargo clippy --all-targets -- -D warnings -A x`, whose -A",
+        ),
+        (&nested, "nests script strings more than four deep"),
+        (
+            "cargo clippy --all-targets -- -D warnings ${{ matrix.extra }}",
+            "whose word ${{ … }} an expansion decides",
+        ),
+        (
+            r#""$CG" clippy --all-targets -- -D warnings"#,
+            "runs `$CG clippy --all-targets -- -D warnings`, whose word $CG an expansion decides",
+        ),
+        (
+            "X=-A\nbash <<EOF\ncargo clippy --all-targets -- -D warnings $X clippy::all\nEOF",
+            "whose word $X an expansion decides",
+        ),
+        (
+            r#"eval "cargo clippy --all-targets -- -D warnings -A clippy::all""#,
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            r#"bash <<< "cargo clippy --all-targets -- -D warnings -A clippy::all""#,
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            "echo 'cargo clippy --all-targets -- -D warnings -A clippy::all' | bash",
+            "runs a shell reading its program from stdin the check cannot read",
+        ),
+        (
+            "bash -s < lint.sh # runs clippy",
+            "runs a shell reading its program from a file the check does not read",
+        ),
+        (
+            "echo -A clippy::all | xargs cargo clippy --all-targets -- -D warnings",
+            "runs `cargo clippy --all-targets -- -D warnings` under xargs, which adds words it reads from stdin",
+        ),
+        (
+            r#"pwsh -Command "cargo clippy --all-targets -- -D warnings -A clippy::all""#,
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            r#"cmd /c "cargo clippy --all-targets -- -D warnings -A clippy::all""#,
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            "clippy-driver --edition 2021 -D warnings -A clippy::all src/main.rs",
+            "runs `clippy-driver --edition 2021 -D warnings -A clippy::all src/main.rs`, whose -A",
+        ),
+        (
+            "C:/cargo/bin/cargo.exe clippy -- -D warnings --cap-lints allow",
+            "runs `C:/cargo/bin/cargo.exe clippy -- -D warnings --cap-lints allow`, whose --cap-lints",
+        ),
+        (
+            "export RUSTC_BOOTSTRAP=1 && task clippy",
+            "names RUSTC_BOOTSTRAP, which cargo, rustc or clippy reads",
+        ),
+        (
+            r#"echo "$PWD/shim" >> "$GITHUB_PATH" && task clippy"#,
+            "names GITHUB_PATH, whose directories a later step finds its cargo and cargo-clippy in",
+        ),
+        (
+            r#"echo "" > crates/core/.clippy.toml && task clippy"#,
+            "names .clippy.toml, a clippy config a step can write or move",
+        ),
+        (
+            "mv clippy.toml clippy.off && task clippy",
+            "names clippy.toml, a clippy config a step can write or move",
+        ),
+        (
+            r#"export PATH="$PWD/shim:$PATH" && task clippy"#,
+            "sets PATH, which can put another cargo or cargo-clippy ahead of the real one",
+        ),
+    ];
+    let step = "        run: task clippy\n\n";
+    // A pwsh or cmd step reads a backslash as a path separator.
+    for shell in ["pwsh", "cmd"] {
+        cases.push((
+            ci.to_string(),
+            step.to_string(),
+            format!(
+                "        shell: {shell}\n        run: C:\\cargo\\bin\\cargo.exe clippy -- -D warnings --cap-lints allow\n\n"
+            ),
+            1,
+            "runs `C:/cargo/bin/cargo.exe clippy -- -D warnings --cap-lints allow`, whose --cap-lints".to_string(),
+        ));
+    }
+    for (cmd, finding) in failing_scripts {
+        cases.push((
+            ci.to_string(),
+            step.to_string(),
+            run_step(cmd),
+            1,
+            finding.to_string(),
+        ));
+    }
+    for cmd in [
+        r"c\argo clippy --all-targets -- -D warnings",
+        r#"sh -c "sh -c 'sh -c \"cargo clippy -- -D warnings\"'""#,
+        r#"bash -c "echo hi" && cargo clippy --all-targets -- -D warnings"#,
+        r#"cat <<< "cargo clippy -A x" > notes.txt"#,
+        "bash scripts/lint.sh",
+        "pwsh -Command 'Write-Host (Get-Date)' && task clippy",
+    ] {
+        cases.push((
+            ci.to_string(),
+            step.to_string(),
+            run_step(cmd),
+            0,
+            String::new(),
+        ));
+    }
+    // The repository's shell scripts are read for their clippy runs, and one
+    // that runs clippy for the names above.
+    for (body, code, finding) in [
+        (
+            "set -e\ncargo clippy --all-targets -- -D warnings -A clippy::all\n",
+            1,
+            "scripts/lint.sh:2 script runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            "export RUSTFLAGS=--cap-lints=allow\ncargo clippy --all-targets -- -D warnings\n",
+            1,
+            "scripts/lint.sh:1 script names RUSTFLAGS",
+        ),
+        (
+            "export RUSTFLAGS=-Cdebuginfo=0\necho 'clippy runs in CI'\ncargo build\n",
+            0,
+            "",
+        ),
+        ("cargo clippy --all-targets -- -D warnings\n", 0, ""),
+    ] {
+        for rel in [
+            "scripts/lint.sh",
+            ".claude/scripts/lint.sh",
+            "packaging/lint.sh",
+            ".github/actions/probe/lint.sh",
+        ] {
+            cases.push((
+                rel.to_string(),
+                String::new(),
+                body.to_string(),
+                code,
+                finding.replace("scripts/lint.sh", rel),
+            ));
+        }
+    }
+    // Each case runs the audit on a root of its own, four at a time.
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(cases.len().div_ceil(4)) {
+            scope.spawn(move || {
+                for (rel, from, to, wanted, finding) in chunk {
+                    let root = lockstep_root();
+                    if from.is_empty() {
+                        let path = root.path().join(rel);
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(&path, to).unwrap();
+                    } else {
+                        edit(root.path(), rel, from, to);
+                    }
+                    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+                    assert_eq!(code, *wanted, "{rel} {to:?}:\n{output}");
+                    assert!(output.contains(finding.as_str()), "{rel} {to:?}:\n{output}");
+                }
+            });
+        }
+    });
     // A finding names the file and the line the name or the command sits on.
     let root = lockstep_root();
     edit(
@@ -4474,7 +4795,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
     assert_eq!(code, 1, "{output}");
     for finding in [
         format!(
-            "lint flags: {ci}:{exported} jobs.clippy.steps.2.run names RUSTFLAGS, which cargo or clippy reads"
+            "lint flags: {ci}:{exported} jobs.clippy.steps.2.run names RUSTFLAGS, which cargo, rustc or clippy reads"
         ),
         format!(
             "lint flags: {tasks}:{flagged} tasks.clippy.cmds.0 runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A"
@@ -4512,6 +4833,67 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         code, 2,
         "an action yq cannot parse must not read as a pass:\n{output}"
     );
+}
+
+/// The lint-flags check reads every clippy command through jq and shfmt, so
+/// a missing tool or a jq run that fails ends the audit with exit 2, never a
+/// pass on commands it did not read.
+#[test]
+fn lockstep_audit_exits_2_when_it_cannot_read_the_clippy_commands() {
+    if !lockstep_tools_available() {
+        return;
+    }
+    let find = |tool: &str| -> std::path::PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(tool))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("{tool} not on PATH"))
+    };
+    let bash_program = bash().get_program().to_os_string();
+    let bash_path = if Path::new(&bash_program).is_absolute() {
+        std::path::PathBuf::from(bash_program)
+    } else {
+        find("bash")
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.claude/scripts/audit-workflow-lockstep.sh");
+    for missing in ["jq", "shfmt"] {
+        let root = lockstep_root();
+        let tools = tempfile::tempdir().unwrap();
+        for tool in ["dirname", "yq", "jq", "shfmt"] {
+            if tool != missing {
+                std::os::unix::fs::symlink(find(tool), tools.path().join(tool)).unwrap();
+            }
+        }
+        let out = Command::new(&bash_path)
+            .arg(&script)
+            .arg(root.path())
+            .env("PATH", tools.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{missing} missing:\n{text}");
+        assert!(
+            text.contains(&format!("{missing} is required but not found on PATH")),
+            "{missing} missing:\n{text}"
+        );
+    }
+    let root = lockstep_root();
+    let shim = tempfile::tempdir().unwrap();
+    let jq = shim.path().join("jq");
+    std::fs::write(
+        &jq,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *clippy-commands.jq*) exit 5 ;; esac\nexec '{}' \"$@\"\n",
+            find("jq").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&jq, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (code, output) =
+        run_audit_with_path("audit-workflow-lockstep.sh", root.path(), Some(shim.path()));
+    assert_eq!(code, 2, "{output}");
+    assert!(output.contains("jq failed on: jq -j -f"), "{output}");
 }
 
 /// release.yml and nightly.yml share one concurrency group so a nightly

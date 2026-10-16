@@ -1566,13 +1566,16 @@ fn lint_table_offenders(path: &str, text: &str) -> Vec<String> {
 
 /// A cargo config's `[build]` and `[target.*]` rustflags that allow the
 /// spawn lint or a group holding it (`-A`, `--allow`), cap every lint
-/// (`--cap-lints`) or keep a lint a warning under `-D warnings`
-/// (`--force-warn`), an `[env]` `CLIPPY_CONF_DIR` or `CLIPPY_ARGS` in any
-/// case, and an `[alias]` that runs clippy, each of which silences it with no
-/// attribute in the source. Clippy's own arguments come after rustflags and
-/// rustc takes the last level given, so a rustflags `-W warnings` or
-/// `-W <lint>` is overridden by `-D warnings` and is left alone.
-fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
+/// (`--cap-lints`), keep a lint a warning under `-D warnings`
+/// (`--force-warn`) or add a crate-level allow (`-Z crate-attr=…`), an
+/// `[env]` `CLIPPY_CONF_DIR`, `CLIPPY_ARGS` or `RUSTC_BOOTSTRAP` in any case,
+/// a `[build]` rustc wrapper, and an `[alias]` that runs clippy, each of
+/// which silences it with no attribute in the source. Clippy's own arguments
+/// come after rustflags and rustc takes the last level given, so a rustflags
+/// `-W warnings` or `-W <lint>` is overridden by `-D warnings` and is left
+/// alone. A `host` config (one outside the repository) may name sccache as
+/// its wrapper, which caches the compile and adds no flag.
+fn rustflags_offenders(path: &str, text: &str, host: bool) -> Vec<String> {
     let config: toml::Table = match text.parse() {
         Ok(config) => config,
         Err(e) => return vec![format!("{path} does not parse: {e}")],
@@ -1601,18 +1604,40 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
     };
     let mut offenders = Vec::new();
     // [env] reaches clippy-driver, which cargo starts as a rustc invocation,
-    // so it can point clippy at another config or replace its arguments. A
-    // Windows process reads its environment in any case.
+    // so it can point clippy at another config, replace its arguments or let
+    // a stable rustc take `-Z crate-attr=allow(…)`. A Windows process reads
+    // its environment in any case.
     if let Some(env) = config.get("env").and_then(toml::Value::as_table) {
         for key in env.keys() {
-            if ["CLIPPY_CONF_DIR", "CLIPPY_ARGS"]
+            if ["CLIPPY_CONF_DIR", "CLIPPY_ARGS", "RUSTC_BOOTSTRAP"]
                 .iter()
                 .any(|name| key.eq_ignore_ascii_case(name))
             {
                 offenders.push(format!(
-                    "{path}: [env] {key} reaches clippy-driver, where another config or argument list silences clippy::disallowed_methods; remove it"
+                    "{path}: [env] {key} reaches clippy-driver, where another config, argument list or unstable option silences clippy::disallowed_methods; remove it"
                 ));
             }
+        }
+    }
+    // Cargo runs `<wrapper> clippy-driver rustc …`, so a wrapper can append
+    // any flag to the clippy run.
+    if let Some(build) = config.get("build").and_then(toml::Value::as_table) {
+        for key in ["rustc-wrapper", "rustc-workspace-wrapper"] {
+            let Some(wrapper) = build.get(key) else {
+                continue;
+            };
+            let program = wrapper.as_str().unwrap_or_default();
+            // Split on both separators: a Windows runner's path is read on
+            // every host.
+            let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+            let sccache =
+                name.eq_ignore_ascii_case("sccache") || name.eq_ignore_ascii_case("sccache.exe");
+            if host && (program.is_empty() || sccache) {
+                continue;
+            }
+            offenders.push(format!(
+                "{path}: [build] {key} = {wrapper} runs clippy-driver through a wrapper that can append a flag which silences clippy::disallowed_methods; remove it"
+            ));
         }
     }
     if let Some(aliases) = config.get("alias").and_then(toml::Value::as_table) {
@@ -1637,11 +1662,18 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
             };
             let caps = word == "--cap-lints" || word.starts_with("--cap-lints=");
             let forces = word == "--force-warn" || word.starts_with("--force-warn=");
-            if caps || forces || allowed.is_some_and(names_the_spawn_lint) {
+            let crate_attr = match word {
+                "-Z" => next.starts_with("crate-attr"),
+                w => w.starts_with("-Zcrate-attr"),
+            };
+            if caps || forces || crate_attr || allowed.is_some_and(names_the_spawn_lint) {
                 offenders.push(format!(
                     "{path}: [{section}] rustflags `{word}{}` silences clippy::disallowed_methods; \
                      allow each lint it means by name in the source",
-                    if matches!(word, "-A" | "--allow" | "--cap-lints" | "--force-warn") {
+                    if matches!(
+                        word,
+                        "-A" | "--allow" | "--cap-lints" | "--force-warn" | "-Z"
+                    ) {
                         format!(" {next}")
                     } else {
                         String::new()
@@ -1655,29 +1687,38 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
 
 /// Every cargo config cargo reads for a crate inside the workspace: the
 /// `.cargo/config.toml` and the legacy `.cargo/config` of the crate's
-/// directory and of each directory up to the workspace root. A legacy file is
-/// an offender of its own, since cargo reads it in place of a
-/// `config.toml` beside it with only a deprecation warning, and both are
-/// read through [`rustflags_offenders`]. Returns the configs found and the
-/// offenders.
+/// directory and of each directory above it up to the filesystem root, then
+/// those of `cargo_home`. A legacy file is an offender of its own, since
+/// cargo reads it in place of a `config.toml` beside it with only a
+/// deprecation warning, and both are read through [`rustflags_offenders`].
+/// A config outside the workspace root is the host's (a runner's or a
+/// developer's) and is shown by its full path. Returns the configs found and
+/// the offenders.
 fn cargo_config_offenders(
     root: &std::path::Path,
     crate_dirs: &[std::path::PathBuf],
-) -> (usize, Vec<String>) {
+    cargo_home: Option<&std::path::Path>,
+) -> (std::collections::BTreeSet<std::path::PathBuf>, Vec<String>) {
     let root = root
         .canonicalize()
         .expect("canonicalize the workspace root");
     let mut configs = std::collections::BTreeSet::new();
-    for dir in crate_dirs {
-        let dir = dir.canonicalize().expect("canonicalize a crate directory");
-        for at in dir.ancestors().take_while(|at| at.starts_with(&root)) {
-            for name in ["config", "config.toml"] {
-                let file = at.join(".cargo").join(name);
-                if file.is_file() {
-                    configs.insert(file);
-                }
+    let mut add = |dir: &std::path::Path| {
+        for name in ["config", "config.toml"] {
+            let file = dir.join(name);
+            if file.is_file() {
+                configs.insert(file);
             }
         }
+    };
+    for dir in crate_dirs {
+        let dir = dir.canonicalize().expect("canonicalize a crate directory");
+        for at in dir.ancestors() {
+            add(&at.join(".cargo"));
+        }
+    }
+    if let Some(home) = cargo_home.and_then(|home| home.canonicalize().ok()) {
+        add(&home);
     }
     let mut offenders = Vec::new();
     for file in &configs {
@@ -1693,9 +1734,9 @@ fn cargo_config_offenders(
             ));
         }
         let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {shown}: {e}"));
-        offenders.extend(rustflags_offenders(&shown, &text));
+        offenders.extend(rustflags_offenders(&shown, &text, !file.starts_with(&root)));
     }
-    (configs.len(), offenders)
+    (configs, offenders)
 }
 
 /// Clippy reads its config from the first `.clippy.toml` or `clippy.toml`
@@ -1791,11 +1832,21 @@ fn every_spawn_exemption_is_a_listed_recorder() {
         }
     }
     assert!(manifests > 30, "the scan read {manifests} crate manifests");
+    // Cargo reads $CARGO_HOME's config after every directory's, so the
+    // host this test runs on (a CI runner included) is held too.
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|home| std::path::PathBuf::from(home).join(".cargo"))
+        });
     let (configs, found) = cargo_config_offenders(
         &workspace,
         &crate::test_helpers::test_sources::workspace_crate_dirs(),
+        cargo_home.as_deref(),
     );
-    assert!(configs > 0, "the scan read no cargo config");
+    assert!(!configs.is_empty(), "the scan read no cargo config");
     offenders.extend(found);
     let mut roots = 0usize;
     for path in workspace_sources() {
@@ -2162,8 +2213,16 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[build]\nrustflags = \"--force-warn=clippy::style\"\n",
         "[env]\nclippy_conf_dir = \"elsewhere\"\n",
         "[env]\nClippy_Args = \"-Aclippy::all\"\n",
+        "[build]\nrustflags = [\"-Zcrate-attr=allow(clippy::disallowed_methods)\"]\n",
+        "[build]\nrustflags = [\"-Z\", \"crate-attr=allow(clippy::all)\"]\n",
+        "[target.'cfg(unix)']\nrustflags = \"-Zcrate-attr=allow(warnings)\"\n",
+        "[env]\nRUSTC_BOOTSTRAP = \"1\"\n",
+        "[env]\nrustc_bootstrap = { value = \"1\", force = true }\n",
+        "[build]\nrustc-wrapper = \"wrap.sh\"\n",
+        "[build]\nrustc-wrapper = \"sccache\"\n",
+        "[build]\nrustc-workspace-wrapper = \"/x/wrap\"\n",
     ] {
-        let offenders = rustflags_offenders(".cargo/config.toml", config);
+        let offenders = rustflags_offenders(".cargo/config.toml", config, false);
         assert!(
             offenders.len() == 1 && offenders[0].contains("silences clippy::disallowed_methods"),
             "{config}: {offenders:#?}"
@@ -2172,6 +2231,7 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
     let offenders = rustflags_offenders(
         ".cargo/config.toml",
         "[alias]\nlint = \"clippy --workspace -- -A clippy::all\"\nck = [\"clippy\"]\n",
+        false,
     );
     assert_eq!(
         offenders,
@@ -2189,58 +2249,153 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[build]\nrustflags = [\"-W\", \"warnings\"]\n",
         "[build]\nrustflags = [\"-W\", \"clippy::disallowed_methods\"]\n",
         "[alias]\nb = \"build --release\"\n",
+        "[build]\nrustflags = [\"-Z\", \"threads=8\", \"-Zshare-generics=y\"]\n",
+        "[env]\nRUSTC_LOG = \"info\"\n",
     ] {
-        let offenders = rustflags_offenders(".cargo/config.toml", config);
+        let offenders = rustflags_offenders(".cargo/config.toml", config, false);
         assert!(offenders.is_empty(), "{config}: {offenders:#?}");
     }
+    // A host config may name sccache as its wrapper, by any path; another
+    // wrapper is reported there too.
+    for config in [
+        "[build]\nrustc-wrapper = \"/usr/local/bin/sccache\"\n",
+        "[build]\nrustc-wrapper = 'C:\\tools\\SCCACHE.exe'\n",
+        "[build]\nrustc-wrapper = \"sccache\"\nrustc-workspace-wrapper = \"\"\n",
+    ] {
+        let offenders = rustflags_offenders("/home/u/.cargo/config.toml", config, true);
+        assert!(offenders.is_empty(), "{config}: {offenders:#?}");
+    }
+    let offenders = rustflags_offenders(
+        "/home/u/.cargo/config.toml",
+        "[build]\nrustc-wrapper = \"/home/u/wrap.sh\"\n",
+        true,
+    );
+    assert_eq!(
+        offenders,
+        [
+            "/home/u/.cargo/config.toml: [build] rustc-wrapper = \"/home/u/wrap.sh\" runs clippy-driver through a wrapper that can append a flag which silences clippy::disallowed_methods; remove it"
+        ]
+    );
 }
 
 /// A legacy `.cargo/config` at the root, in a crate directory or between the
 /// two is reported as its own finding, and every config on that path has its
-/// rustflags read; a config below a crate directory or above the root, which
-/// cargo never reads for the workspace's crates, is not.
+/// rustflags read. Cargo also reads every config above the root and the one
+/// under the cargo home, which are the host's: those are read too and shown
+/// by their full path. A config below a crate directory, which cargo never
+/// reads for it, is not.
 #[test]
 fn every_cargo_config_from_a_crate_up_to_the_root_is_read() {
     let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     let root = dir.path().join("w");
     let crates = ["crates/a", "crates/b"].map(|c| root.join(c));
     for krate in &crates {
         std::fs::create_dir_all(krate.join("src/.cargo")).unwrap();
     }
     std::fs::create_dir_all(root.join(".cargo")).unwrap();
-    std::fs::create_dir_all(dir.path().join(".cargo")).unwrap();
     let silencing = "[build]\nrustflags = [\"-A\", \"clippy::all\"]\n";
     std::fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 4\n").unwrap();
-    std::fs::write(dir.path().join(".cargo/config.toml"), silencing).unwrap();
-    std::fs::write(dir.path().join(".cargo/config"), silencing).unwrap();
     std::fs::write(root.join("crates/a/src/.cargo/config"), silencing).unwrap();
-    let (configs, found) = cargo_config_offenders(&root, &crates);
-    assert_eq!((configs, found.len()), (1, 0), "{found:#?}");
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[build]\nrustc-wrapper = \"/usr/local/bin/sccache\"\n",
+    )
+    .unwrap();
+    // The temporary directories sit under the host's own directories (on
+    // Windows under the user profile, whose `.cargo` is the cargo home), so
+    // only what this test wrote is counted.
+    let mine = [
+        dir.path().canonicalize().unwrap(),
+        home.path().canonicalize().unwrap(),
+    ];
+    let shown_mine = |path: &str| {
+        !path.contains(':') && !path.starts_with('/')
+            || mine
+                .iter()
+                .any(|m| path.starts_with(&m.display().to_string().replace('\\', "/")))
+    };
+    let read = |found: (std::collections::BTreeSet<std::path::PathBuf>, Vec<String>)| {
+        let configs = found
+            .0
+            .iter()
+            .filter(|c| mine.iter().any(|m| c.starts_with(m)))
+            .count();
+        let offenders: Vec<String> = found
+            .1
+            .into_iter()
+            .filter(|f| shown_mine(f.split(": ").next().unwrap()))
+            .collect();
+        (configs, offenders)
+    };
+    let (configs, found) = read(cargo_config_offenders(&root, &crates, Some(home.path())));
+    assert_eq!((configs, found.len()), (2, 0), "{found:#?}");
 
+    let above = dir.path().canonicalize().unwrap().join(".cargo");
+    std::fs::create_dir_all(&above).unwrap();
+    std::fs::write(above.join("config.toml"), silencing).unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[build]\nrustc-wrapper = \"wrap.sh\"\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("crates/.cargo")).unwrap();
     std::fs::create_dir_all(root.join("crates/b/.cargo")).unwrap();
     std::fs::write(root.join(".cargo/config"), "[build]\njobs = 4\n").unwrap();
     std::fs::write(root.join("crates/.cargo/config.toml"), silencing).unwrap();
     std::fs::write(root.join("crates/b/.cargo/config"), silencing).unwrap();
-    let (configs, found) = cargo_config_offenders(&root, &crates);
-    assert_eq!(configs, 4, "{found:#?}");
-    let shown: Vec<&str> = found
+    let (configs, found) = read(cargo_config_offenders(&root, &crates, Some(home.path())));
+    assert_eq!(configs, 6, "{found:#?}");
+    let host_config = above
+        .join("config.toml")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let home_config = home
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("config.toml")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let mut expected = vec![
+        host_config.as_str(),
+        ".cargo/config",
+        "crates/.cargo/config.toml",
+        "crates/b/.cargo/config",
+        "crates/b/.cargo/config",
+        home_config.as_str(),
+    ];
+    let mut shown: Vec<&str> = found
         .iter()
         .map(|f| f.split(": ").next().unwrap())
         .collect();
-    assert_eq!(
-        shown,
-        [
-            ".cargo/config",
-            "crates/.cargo/config.toml",
-            "crates/b/.cargo/config",
-            "crates/b/.cargo/config",
-        ],
-        "{found:#?}"
+    shown.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(shown, expected, "{found:#?}");
+    let of = |path: &str| -> Vec<&String> {
+        found
+            .iter()
+            .filter(|f| f.starts_with(&format!("{path}: ")))
+            .collect()
+    };
+    assert!(
+        of(".cargo/config")[0]
+            .contains("cargo reads this legacy config in place of a .cargo/config.toml")
     );
-    assert!(found[0].contains("cargo reads this legacy config in place of a .cargo/config.toml"));
-    assert!(found[2].contains("cargo reads this legacy config"));
-    assert!(found[3].contains("silences clippy::disallowed_methods"));
+    assert!(
+        of("crates/b/.cargo/config")
+            .iter()
+            .any(|f| f.contains("cargo reads this legacy config"))
+    );
+    assert!(
+        of("crates/b/.cargo/config")
+            .iter()
+            .any(|f| f.contains("silences clippy::disallowed_methods"))
+    );
+    assert!(of(&host_config)[0].contains("rustflags `-A clippy::all` silences"));
+    assert!(of(&home_config)[0].contains("[build] rustc-wrapper = \"wrap.sh\""));
 }
 
 /// The roots the scan holds to the test allow, `tests/<dir>/main.rs`
