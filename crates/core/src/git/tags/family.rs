@@ -167,6 +167,19 @@ fn tag_prefix_slice(template: &str) -> Option<&str> {
         .find_map(|ph| template.find(ph).map(|idx| &template[..idx]))
 }
 
+/// The tag template of a family named by its literal prefix alone: the prefix
+/// followed by the version placeholder, the shape of every tag
+/// `anodizer tag` creates (`<prefix><version>`).
+///
+/// # Examples
+/// ```
+/// # use anodizer_core::git::prefix_tag_template;
+/// assert_eq!(prefix_tag_template("core-v"), "core-v{{ Version }}");
+/// ```
+pub fn prefix_tag_template(prefix: &str) -> String {
+    format!("{prefix}{{{{ Version }}}}")
+}
+
 /// Extract the prefix portion of a tag template by locating the version placeholder.
 ///
 /// Returns the substring before the first recognised placeholder, or `None` if no
@@ -331,10 +344,11 @@ pub fn tag_in_family_excluding_siblings(
 ///
 /// The tag is read by the whole template, the text before the version
 /// placeholder and the text after it, with the same [`TagTemplateMatcher`]
-/// `anodizer tag` finds the latest tag with, so `v1.2.0-linux` under
+/// the latest tag a release reads is found with, so `v1.2.0-linux` under
 /// `v{{ Version }}-linux` is the stable `1.2.0`. The version text between
-/// them must be strict SemVer and print back as written, so `v01.2.3` is no
-/// tag of `v{{ Version }}`. A tag that merely starts with the prefix (`vendor-v1.0.0` under
+/// them is read by [`parse_semver`](crate::git::parse_semver), which refuses a
+/// leading zero, so `v01.2.3` is no tag of `v{{ Version }}`. A tag that merely
+/// starts with the prefix (`vendor-v1.0.0` under
 /// `v`) or ends in a version (`legacy-tool-9.0.0`) is no tag of the family.
 ///
 /// # Examples
@@ -377,15 +391,17 @@ pub(super) fn family_tag_version_by(
     if !tag_in_family_excluding_siblings(tag, tag_template, monorepo_prefix, sibling_templates) {
         return None;
     }
-    crate::git::semver::parse_semver(matcher.version_text(tag)?).ok()
+    matcher.version(tag)
 }
 
 /// A `tag_template` read as a pattern over tag names: the template's literal
 /// text with its version placeholder standing for a version. It is the one
 /// reading of a template against a tag, shared by the latest-tag search
-/// ([`find_latest_tag_matching_with_prefix_in`](crate::git::find_latest_tag_matching_with_prefix_in))
-/// and the family membership test ([`family_tag_version`]), so the two agree
-/// on which tags a template made.
+/// ([`find_latest_tag_matching_with_prefix_in`](crate::git::find_latest_tag_matching_with_prefix_in)),
+/// the `smartsemver` previous-tag search, `anodizer tag`'s base listing
+/// ([`get_all_semver_tags_in`](crate::git::get_all_semver_tags_in)) and the
+/// family reader ([`family_tag_version`]), so they agree on which tags a
+/// template made and on the version each one carries.
 pub(super) struct TagTemplateMatcher {
     re: regex::Regex,
     /// The monorepo namespace a tag is read without, set only when the
@@ -418,20 +434,13 @@ impl TagTemplateMatcher {
         })
     }
 
-    /// The version text `tag` carries in the template's (first) placeholder,
-    /// or `None` when the tag is not spelled the way the template spells it
-    /// or that text is not strict SemVer printing back as written: two
-    /// spellings of one version (`01.2.3` beside `1.2.3`) would otherwise
-    /// name one release twice.
-    pub(super) fn version_text<'t>(&self, tag: &'t str) -> Option<&'t str> {
+    /// The version `tag` carries in the template's (first) placeholder, read
+    /// by [`parse_semver`](crate::git::parse_semver), or `None` when the tag
+    /// is not spelled the way the template spells it or that text is not a
+    /// version.
+    pub(super) fn version(&self, tag: &str) -> Option<SemVer> {
         let text = self.re.captures(self.view(tag))?.get(1)?.as_str();
-        let strict = semver::Version::parse(text).ok()?;
-        (strict.to_string() == text).then_some(text)
-    }
-
-    /// Whether `tag` is a tag the template makes.
-    pub(super) fn matches(&self, tag: &str) -> bool {
-        self.version_text(tag).is_some()
+        crate::git::semver::parse_semver(text).ok()
     }
 
     fn view<'t>(&self, tag: &'t str) -> &'t str {
@@ -582,8 +591,9 @@ pub(super) enum IgnoreMatchTarget {
 
 /// Parse `tags_output` lines into `(SemVer, tag)` pairs, applying the shared
 /// family membership filter, the `ignore_tags` glob filter, the
-/// `ignore_tag_prefixes` starts-with filter, and SemVer parsing (stripping the
-/// family prefix before parsing). Unsorted — the caller picks ascending vs
+/// `ignore_tag_prefixes` starts-with filter, and SemVer parsing: through
+/// `matcher` when the caller has the family's template, else of the tag with
+/// the family prefix stripped. Unsorted — the caller picks ascending vs
 /// descending and may layer additional per-site filters (regex match,
 /// current-tag exclusion, prerelease skip).
 ///
@@ -598,6 +608,7 @@ pub(super) fn semver_pairs_filtered(
     rendered_ignore_prefixes: &[String],
     ignore_target: IgnoreMatchTarget,
     skip_empty_ignore_prefix: bool,
+    matcher: Option<&TagTemplateMatcher>,
 ) -> Vec<(SemVer, String)> {
     let strip = |t: &str| -> String { scope.as_ref().map(|s| s.strip(t)).unwrap_or(t).to_string() };
     let ignore_view = |t: &str| -> String {
@@ -620,6 +631,12 @@ pub(super) fn semver_pairs_filtered(
                 (!skip_empty_ignore_prefix || !p.is_empty()) && view.starts_with(p.as_str())
             })
         })
-        .filter_map(|t| parse_semver_tag(&strip(t)).ok().map(|v| (v, t.to_string())))
+        .filter_map(|t| {
+            let version = match matcher {
+                Some(m) => m.version(t),
+                None => parse_semver_tag(&strip(t)).ok(),
+            };
+            version.map(|v| (v, t.to_string()))
+        })
         .collect()
 }

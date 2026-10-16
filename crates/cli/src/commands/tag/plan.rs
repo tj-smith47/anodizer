@@ -50,7 +50,7 @@ pub(crate) fn planned_version(
     let cargo_ahead = manifest_version_ahead(
         cargo_current_ver.as_deref(),
         prev_tag
-            .and_then(|t| git::parse_semver_tag(t).ok())
+            .and_then(|t| tag_version(cfg, t))
             .map(|p| (p.major, p.minor, p.patch)),
     );
 
@@ -63,7 +63,7 @@ pub(crate) fn planned_version(
     // With no previous tag, `initial_version` IS the first tag (matching
     // github-tag-action), so it is not bumped.
     let (new_major, new_minor, new_patch, old_tag_str) = if let Some(prev) = prev_tag {
-        let base = git::parse_semver_tag(prev)?;
+        let base = tag_base_version(cfg, prev)?;
         let (maj, min, pat) = apply_bump(base.major, base.minor, base.patch, &bump);
         (maj, min, pat, prev)
     } else {

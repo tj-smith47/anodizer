@@ -537,8 +537,8 @@ mod family_tag_version_tests {
         assert_eq!(version("v1.2.0-linux", t, Some("sub/")), None);
     }
 
-    /// The version text must be strict SemVer and print back as written, so
-    /// no two tags of one family name one version.
+    /// The version text is read by the strict parser, which refuses a leading
+    /// zero, so no two tags of one family name one version.
     #[test]
     fn the_version_text_is_strict_semver() {
         for tag in ["v01.2.3", "vv1.2.3", "v1.2", "v1.02.3", "v1.2.3-01"] {
@@ -557,14 +557,15 @@ mod family_tag_version_tests {
     }
 
     /// The family listing and the latest-tag search read a template the same
-    /// way: over one checkout, the latest tag `anodizer tag` finds is the
-    /// family's highest version.
+    /// way: over one checkout, the latest tag a release reads is the family's
+    /// highest version, and an rc of that version ranks below it.
     #[test]
     fn the_family_listing_and_the_latest_tag_search_agree_on_a_suffixed_template() {
         let repo = tempfile::tempdir().unwrap();
         crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
         for t in [
             "v1.1.5-linux",
+            "v1.2.0-rc.1-linux",
             "v1.2.0-linux",
             "v2.0.0",
             "v1.9.0-darwin",
@@ -579,7 +580,10 @@ mod family_tag_version_tests {
             .map(|(t, _)| t)
             .collect();
         listed.sort();
-        assert_eq!(listed, vec!["v1.1.5-linux", "v1.2.0-linux"]);
+        assert_eq!(
+            listed,
+            vec!["v1.1.5-linux", "v1.2.0-linux", "v1.2.0-rc.1-linux"]
+        );
         let latest = crate::git::find_latest_tag_matching_with_prefix_in(
             repo.path(),
             template,
@@ -589,5 +593,120 @@ mod family_tag_version_tests {
         )
         .unwrap();
         assert_eq!(latest.as_deref(), Some("v1.2.0-linux"));
+    }
+
+    /// `anodizer tag`'s base listing and the latest-tag search break a SemVer
+    /// tie the same way: of `v1.2.3` and `v1.2.3+b` the tag without build
+    /// metadata, of two build tags of one version the greater name.
+    #[test]
+    fn the_base_listing_and_the_latest_tag_search_break_a_build_metadata_tie_alike() {
+        use crate::git::{find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in};
+        // `v` is the family of a single crate or a lockstep workspace,
+        // `core-v` one crate's family in a per-crate workspace.
+        for prefix in ["v", "core-v"] {
+            for (versions, newest) in [
+                (&["1.2.3+b", "1.2.3", "1.2.2"][..], "1.2.3"),
+                (&["1.2.3", "1.2.3+b"][..], "1.2.3"),
+                (&["1.2.4+a", "1.2.4+b", "1.2.3"][..], "1.2.4+b"),
+            ] {
+                let repo = tempfile::tempdir().unwrap();
+                crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+                for v in versions {
+                    crate::test_helpers::git_test_ok(
+                        repo.path(),
+                        &["tag", &format!("{prefix}{v}")],
+                    );
+                }
+                let newest = format!("{prefix}{newest}");
+                let base = get_all_semver_tags_in(repo.path(), prefix, None, None).unwrap();
+                let latest = find_latest_tag_matching_with_prefix_in(
+                    repo.path(),
+                    &crate::git::prefix_tag_template(prefix),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(base.first(), Some(&newest), "{prefix} {versions:?}");
+                assert_eq!(latest.as_ref(), Some(&newest), "{prefix} {versions:?}");
+            }
+        }
+    }
+
+    /// The base listing reads `<prefix><version>` as a template: a tag that
+    /// only starts with the prefix, or another family's tag under an empty
+    /// prefix, is not a base.
+    #[test]
+    fn the_base_listing_lists_only_the_prefix_family() {
+        use crate::git::get_all_semver_tags_in;
+        let repo = tempfile::tempdir().unwrap();
+        crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+        for t in ["v1.0.0", "vendor-v9.0.0", "v01.5.0", "2.0.0", "core-v3.0.0"] {
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", t]);
+        }
+        assert_eq!(
+            get_all_semver_tags_in(repo.path(), "v", None, None).unwrap(),
+            // `v0.1.0` is the fixture's own first tag.
+            vec!["v1.0.0", "v0.1.0"]
+        );
+        assert_eq!(
+            get_all_semver_tags_in(repo.path(), "", None, None).unwrap(),
+            vec!["2.0.0"]
+        );
+        assert_eq!(
+            get_all_semver_tags_in(repo.path(), "core-v", None, None).unwrap(),
+            vec!["core-v3.0.0"]
+        );
+    }
+
+    /// The `smartsemver` previous-tag search reads a suffixed family's tags by
+    /// the whole template: in every config mode the release `v1.2.0-linux`
+    /// skips the rc before it.
+    #[test]
+    fn the_smartsemver_previous_tag_reads_a_suffixed_template_in_every_mode() {
+        use crate::test_helpers::tag_families::{
+            ModeFixture, suffixed_family_configs, suffixed_family_repo,
+        };
+        let repo = suffixed_family_repo();
+        let gc = crate::config::GitConfig {
+            tag_sort: Some("smartsemver".to_string()),
+            ..Default::default()
+        };
+        for ModeFixture {
+            mode,
+            config,
+            latest,
+        } in suffixed_family_configs()
+        {
+            let templates: Vec<String> = config
+                .crates
+                .iter()
+                .map(|c| c.tag_family_template())
+                .collect();
+            for (krate, tag) in &latest {
+                let template = config
+                    .crates
+                    .iter()
+                    .find(|c| &c.name == krate)
+                    .unwrap()
+                    .tag_family_template();
+                let previous = crate::git::find_previous_tag_in_family_in(
+                    repo.path(),
+                    tag,
+                    &template,
+                    Some(&gc),
+                    None,
+                    None,
+                    &templates,
+                )
+                .unwrap();
+                let expected = tag.replace("1.2.0", "1.1.0");
+                assert_eq!(
+                    previous.as_deref(),
+                    Some(expected.as_str()),
+                    "{mode}/{krate}"
+                );
+            }
+        }
     }
 }

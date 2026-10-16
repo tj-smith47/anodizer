@@ -12,12 +12,13 @@ use anyhow::Result;
 use std::path::Path;
 
 use crate::config::GitConfig;
-use crate::git::semver::{SemVer, parse_semver_tag};
+use crate::git::semver::{SemVer, cmp_tag_versions, parse_semver_tag};
 use crate::template::TemplateVars;
 
 use super::family::{
-    IgnoreMatchTarget, TagFamilyScope, excluded_sibling_prefixes, nightly_exclude_describe_args,
-    render_ignore_patterns, semver_pairs_filtered, tag_family_scope,
+    IgnoreMatchTarget, TagFamilyScope, TagTemplateMatcher, excluded_sibling_prefixes,
+    has_version_placeholder, nightly_exclude_describe_args, render_ignore_patterns,
+    semver_pairs_filtered, tag_family_scope,
 };
 use super::git_output_in;
 use super::position::rev_parse_verify_in;
@@ -109,6 +110,7 @@ pub fn find_previous_tag_with_prefix_in(
         template_vars,
         monorepo_prefix.map(|p| TagFamilyScope::Prefix(p.to_string())),
         &[],
+        None,
     )
 }
 
@@ -170,13 +172,21 @@ pub fn find_previous_tag_in_family_in(
         template_vars,
         tag_family_scope(tag_template, monorepo_prefix),
         &excluded_sibling_prefixes(tag_template, monorepo_prefix, sibling_templates),
+        // A template with no placeholder names one literal tag, not a
+        // family; its scope is the namespace and the stripped-tag parse reads it.
+        has_version_placeholder(tag_template)
+            .then(|| TagTemplateMatcher::new(tag_template, monorepo_prefix))
+            .transpose()?
+            .as_ref(),
     )
 }
 
 /// Shared implementation behind both previous-tag entry points: dispatches to
 /// the `smartsemver` list path or the ancestry-following `git describe` path,
 /// with `scope` narrowing the candidate set in either and `excluded_prefixes`
-/// (narrower sibling families) removed from it in either.
+/// (narrower sibling families) removed from it in either. `matcher`, the
+/// family's template when the caller has one, reads each candidate's version
+/// in the `smartsemver` path.
 fn find_previous_tag_scoped_in(
     cwd: &Path,
     current_tag: &str,
@@ -184,6 +194,7 @@ fn find_previous_tag_scoped_in(
     template_vars: Option<&TemplateVars>,
     scope: Option<TagFamilyScope>,
     excluded_prefixes: &[String],
+    matcher: Option<&TagTemplateMatcher>,
 ) -> Result<Option<String>> {
     let tag_sort = git_config.and_then(|gc| gc.tag_sort.as_deref());
     if tag_sort == Some("smartsemver") {
@@ -194,6 +205,7 @@ fn find_previous_tag_scoped_in(
             template_vars,
             scope,
             excluded_prefixes,
+            matcher,
         );
     }
 
@@ -268,6 +280,7 @@ fn smartsemver_previous_tag_in(
     template_vars: Option<&TemplateVars>,
     scope: Option<TagFamilyScope>,
     excluded_prefixes: &[String],
+    matcher: Option<&TagTemplateMatcher>,
 ) -> Result<Option<String>> {
     let tags_output = git_output_in(cwd, &["tag", "--list"])?;
     if tags_output.is_empty() {
@@ -286,13 +299,17 @@ fn smartsemver_previous_tag_in(
     // from the candidate list so `v0.2.0` points its changelog at `v0.1.0`
     // rather than `v0.2.0-beta.3`.
     let skip_prereleases = {
-        let tag_for_signal = scope
-            .as_ref()
-            .map(|s| s.strip(current_tag))
-            .unwrap_or(current_tag);
-        parse_semver_tag(tag_for_signal)
-            .map(|sv| !sv.is_prerelease())
-            .unwrap_or(false)
+        let current = match matcher {
+            Some(m) => m.version(current_tag),
+            None => {
+                let tag_for_signal = scope
+                    .as_ref()
+                    .map(|s| s.strip(current_tag))
+                    .unwrap_or(current_tag);
+                parse_semver_tag(tag_for_signal).ok()
+            }
+        };
+        current.is_some_and(|sv| !sv.is_prerelease())
     };
 
     // Shared family + ignore-glob + ignore-prefix + SemVer-parse pipeline.
@@ -307,6 +324,7 @@ fn smartsemver_previous_tag_in(
         &rendered_ignore_prefixes,
         IgnoreMatchTarget::Full,
         true,
+        matcher,
     )
     .into_iter()
     .filter(|(_, t)| t != current_tag)
@@ -316,7 +334,7 @@ fn smartsemver_previous_tag_in(
     .filter(|(sv, _)| !skip_prereleases || !sv.is_prerelease())
     .collect();
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by(|a, b| cmp_tag_versions((&b.0, &b.1), (&a.0, &a.1)));
 
     // Name inequality is not enough: a tag pointing at the SAME commit as
     // `current_tag` bounds a zero-commit range whatever it is called, so it

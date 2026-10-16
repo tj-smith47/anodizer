@@ -92,11 +92,7 @@ fn newest_tag_across_crates(
             }
         };
         let Some(tag) = found else { continue };
-        let stripped = match monorepo_prefix {
-            Some(prefix) => git::strip_monorepo_prefix(&tag, prefix),
-            None => tag.as_str(),
-        };
-        let Ok(semver) = git::parse_semver_tag(stripped) else {
+        let Some(semver) = git::family_tag_version(&tag, &template, monorepo_prefix, &[]) else {
             continue;
         };
         if best.as_ref().is_none_or(|(bv, _, _)| semver > *bv) {

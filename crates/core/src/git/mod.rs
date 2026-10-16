@@ -70,7 +70,9 @@ pub use remote::{
     detect_origin_remote_host_in, detect_remote_web_base_in, has_remote_in, parse_remote_web_base,
     remote_host, remote_identity, remote_names_in,
 };
-pub use semver::{SemVer, parse_semver, parse_semver_tag, split_tag_family, version_from_tag};
+pub use semver::{
+    SemVer, cmp_tag_versions, parse_semver, parse_semver_tag, split_tag_family, version_from_tag,
+};
 pub use slug::{
     RepoSlug, resolve_github_slug, resolve_github_slug_in, resolve_repo_slug, resolve_repo_slug_in,
 };
@@ -94,9 +96,10 @@ pub use tags::{
     get_branch_semver_tags, get_branch_semver_tags_in, get_first_commit, get_first_commit_in,
     get_tags_at_head, get_tags_at_head_in, get_tags_at_sha_in, has_version_placeholder,
     head_is_at_tag, is_nightly_tag, list_remote_tag_names_in, list_tags_with_prefix,
-    per_crate_tag_prefix, push_branch_and_tags_atomic_in, render_ignore_patterns,
-    strip_monorepo_prefix, tag_family_glob, tag_family_prefix, tag_in_family,
-    tag_in_family_excluding_siblings, tag_points_at_head, tag_points_at_head_in, tag_position_in,
+    per_crate_tag_prefix, prefix_tag_template, push_branch_and_tags_atomic_in,
+    render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
+    tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head, tag_points_at_head_in,
+    tag_position_in,
 };
 pub use worktree::Worktree;
 

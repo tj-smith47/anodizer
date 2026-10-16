@@ -35,6 +35,24 @@ pub(crate) fn load_crate_tag_info(
     })
 }
 
+/// The version `tag` carries as a tag of the family `anodizer tag` creates
+/// for `cfg` (`<tag_prefix><version>`), read through the same template
+/// matcher and parser as the base listing [`find_previous_tag`] picks from.
+pub(crate) fn tag_version(cfg: &ResolvedConfig, tag: &str) -> Option<git::SemVer> {
+    git::family_tag_version(tag, &git::prefix_tag_template(&cfg.tag_prefix), None, &[])
+}
+
+/// [`tag_version`] of a tag the version is bumped from, an error when the tag
+/// carries no version of the family.
+pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::SemVer> {
+    tag_version(cfg, tag).ok_or_else(|| {
+        anyhow::anyhow!(
+            "previous tag '{tag}' is not a version tag of '{}'",
+            git::prefix_tag_template(&cfg.tag_prefix)
+        )
+    })
+}
+
 /// Find the previous tag for version derivation.
 ///
 /// When `remote_tags` is `Some` (an `origin`-style remote exists and its tag
@@ -63,7 +81,7 @@ pub(crate) fn find_previous_tag(
         // so the changelog base points at the previous stable release rather
         // than an intervening beta or RC.
         for tag in tags {
-            if let Ok(sv) = git::parse_semver_tag(&tag)
+            if let Some(sv) = tag_version(cfg, &tag)
                 && !sv.is_prerelease()
             {
                 return Ok(Some(tag));

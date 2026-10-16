@@ -10,7 +10,7 @@ use anyhow::Result;
 use std::path::Path;
 
 use crate::config::GitConfig;
-use crate::git::semver::{SemVer, parse_semver_tag};
+use crate::git::semver::{SemVer, cmp_tag_versions};
 use crate::template::TemplateVars;
 
 use super::family::{
@@ -138,11 +138,9 @@ pub fn find_latest_tag_matching_with_prefix_in(
         return Ok(None);
     }
 
-    // Shared monorepo-prefix + ignore-glob + ignore-prefix + SemVer-parse
-    // pipeline. The tag_template regex is layered on top — it only narrows the
-    // kept set (all filters are conjunctive), so applying it after the shared
-    // helper leaves the final set and git-preserved order unchanged. Matches
-    // ignores against the STRIPPED tag and does NOT skip empty ignore prefixes,
+    // The template's matcher both admits a tag and reads its version, so a
+    // text after the placeholder (`-linux`) is never ranked as a prerelease.
+    // Ignores match the STRIPPED tag and empty ignore prefixes are not skipped,
     // preserving this site's historical behavior.
     let mut matching: Vec<(SemVer, String)> = semver_pairs_filtered(
         &tags_output,
@@ -151,10 +149,8 @@ pub fn find_latest_tag_matching_with_prefix_in(
         &rendered_ignore_prefixes,
         IgnoreMatchTarget::Stripped,
         false,
-    )
-    .into_iter()
-    .filter(|(_, t)| matcher.matches(t))
-    .collect();
+        Some(&matcher),
+    );
 
     if use_git_sort {
         // Git already sorted; the first entry in --sort=-version:* output is
@@ -162,13 +158,15 @@ pub fn find_latest_tag_matching_with_prefix_in(
         Ok(matching.into_iter().next().map(|(_, tag)| tag))
     } else {
         // Rust-side SemVer sort (ascending), pick the last (highest).
-        matching.sort_by(|a, b| a.0.cmp(&b.0));
+        matching.sort_by(|a, b| cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)));
         Ok(matching.last().map(|(_, tag)| tag.clone()))
     }
 }
 
-/// Collect semver tags from the output of the given `git` arguments, filtered
-/// by `prefix` and sorted descending by version. When `git_config` is
+/// Collect the tags of the family `<prefix><version>` from the output of the
+/// given `git` arguments, read through the same [`TagTemplateMatcher`] and
+/// sorted by the same [`cmp_tag_versions`] rule as the latest-tag search,
+/// descending. When `git_config` is
 /// provided, applies `ignore_tags` (glob match) and `ignore_tag_prefixes`
 /// (starts_with) filters; both lists are template-rendered when
 /// `template_vars` is provided.
@@ -191,6 +189,7 @@ fn collect_semver_tags_in(
         .filter_map(|pat| glob::Pattern::new(pat).ok())
         .collect();
 
+    let matcher = TagTemplateMatcher::new(&super::family::prefix_tag_template(prefix), None)?;
     let mut matching: Vec<(SemVer, String)> = tags_output
         .lines()
         .filter(|t| !is_nightly_tag(t))
@@ -201,14 +200,18 @@ fn collect_semver_tags_in(
                 .iter()
                 .any(|p| !p.is_empty() && t.starts_with(p))
         })
-        .filter_map(|t| parse_semver_tag(t).ok().map(|v| (v, t.to_string())))
+        .filter_map(|t| matcher.version(t).map(|v| (v, t.to_string())))
         .collect();
-    matching.sort_by(|a, b| b.0.cmp(&a.0));
+    matching.sort_by(|a, b| cmp_tag_versions((&b.0, &b.1), (&a.0, &a.1)));
     Ok(matching.into_iter().map(|(_, tag)| tag).collect())
 }
 
-/// Get all semver tags in the repo, sorted descending by version.
-/// Prerelease tags sort after release tags of the same major.minor.patch.
+/// Get every tag of the family `<prefix><version>` (the tags `anodizer tag`
+/// creates), sorted descending by version as
+/// [`cmp_tag_versions`] orders them: a prerelease sorts after the release of
+/// the same major.minor.patch, and of `v1.2.3` and `v1.2.3+b` the tag without
+/// build metadata comes first, the tag the latest-tag search picks. A tag that
+/// only starts with the prefix (`vendor-v1.0.0` under `v`) is not listed.
 ///
 /// When `git_config` is provided, applies `ignore_tags` (glob match) and
 /// `ignore_tag_prefixes` (starts_with) filters. When `template_vars` is

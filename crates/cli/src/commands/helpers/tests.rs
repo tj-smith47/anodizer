@@ -4061,3 +4061,53 @@ fn the_owner_lockstep_and_single_crate_runs_produce_the_repository_level_artifac
     assert!(single.runs_repository_level_artifacts(&[]));
     assert!(single.runs_repository_level_artifacts(&["app".to_string()]));
 }
+
+/// The release reads each crate's latest tag by its whole template, so the
+/// release tag `v1.2.0-linux` at HEAD is the Tag in every config mode, never
+/// the `v1.2.0-rc.1-linux` before it; the synthesized-version base (snapshot)
+/// reads the families the same way.
+#[test]
+#[serial_test::serial(cwd)]
+fn resolve_git_context_reads_a_suffixed_family_release_over_its_rc_in_every_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        ModeFixture, suffixed_family_configs, suffixed_family_repo,
+    };
+    let repo = suffixed_family_repo();
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+    for ModeFixture {
+        mode,
+        config,
+        latest: expected,
+    } in suffixed_family_configs()
+    {
+        for (krate, tag) in &expected {
+            let opts = ContextOptions {
+                selected_crates: vec![krate.clone()],
+                project_root: Some(repo.path().to_path_buf()),
+                ..Default::default()
+            };
+            let mut ctx = empty_env_ctx(&config, opts);
+            resolve_git_context(&mut ctx, &config, &quiet_log())
+                .unwrap_or_else(|e| panic!("{mode}/{krate}: {e:#}"));
+            assert_eq!(
+                ctx.template_vars().get("Tag").map(String::as_str),
+                Some(tag.as_str()),
+                "{mode}/{krate}"
+            );
+        }
+        let opts = ContextOptions {
+            snapshot: true,
+            selected_crates: expected.iter().map(|(c, _)| c.clone()).collect(),
+            project_root: Some(repo.path().to_path_buf()),
+            ..Default::default()
+        };
+        let mut ctx = empty_env_ctx(&config, opts);
+        resolve_git_context(&mut ctx, &config, &quiet_log())
+            .unwrap_or_else(|e| panic!("{mode}/snapshot: {e:#}"));
+        assert_eq!(
+            ctx.git_info.as_ref().map(|gi| gi.tag.as_str()),
+            Some(expected[0].1.as_str()),
+            "{mode}/snapshot"
+        );
+    }
+}

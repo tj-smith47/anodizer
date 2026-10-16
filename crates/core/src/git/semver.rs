@@ -101,36 +101,46 @@ pub(super) fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
     a_ids.len().cmp(&b_ids.len())
 }
 
-/// Compiled once and reused across all calls to [`parse_semver`].
+/// Parse a SemVer 2.0.0 version from a string like "v1.2.3", "1.2.3",
+/// "v1.0.0-rc.1", "v1.0.0+build.42", or "v1.0.0-rc.1+build.42".
 ///
-/// Captures: 1=major, 2=minor, 3=patch, 4=prerelease (optional), 5=build metadata (optional).
-/// Prerelease is after `-` but before `+`. Build metadata is after `+`.
-static SEMVER_RE: LazyLock<Regex> =
-    LazyLock::new(|| crate::util::static_regex(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+(.+))?$"));
-
-/// Parse a strict semver version from a string like "v1.2.3", "1.2.3", "v1.0.0-rc.1",
-/// "v1.0.0+build.42", or "v1.0.0-rc.1+build.42".
+/// The string is an optional `v` followed by a version the `semver` crate
+/// accepts, so a leading zero (`01.2.3`, `1.2.3-rc.01`), a missing part
+/// (`1.2`) or an empty identifier (`1.2.3-`) is refused: two spellings of one
+/// version would otherwise name one release twice. This is the one version
+/// parser in the workspace; every tag reader hands it the version text.
 ///
-/// The string must start with an optional `v` prefix followed by the version.
 /// For prefixed tags like "cfgd-core-v2.1.0", use [`parse_semver_tag`] instead.
 pub fn parse_semver(tag: &str) -> Result<SemVer> {
-    let caps = SEMVER_RE
-        .captures(tag)
-        .ok_or_else(|| anyhow::anyhow!("not a valid semver tag: {}", tag))?;
+    let text = tag.strip_prefix('v').unwrap_or(tag);
+    let v = semver::Version::parse(text)
+        .map_err(|_| anyhow::anyhow!("not a valid semver tag: {}", tag))?;
+    let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
     Ok(SemVer {
-        major: caps[1].parse()?,
-        minor: caps[2].parse()?,
-        patch: caps[3].parse()?,
-        prerelease: caps.get(4).map(|m| m.as_str().to_string()),
-        build_metadata: caps.get(5).map(|m| m.as_str().to_string()),
+        major: v.major,
+        minor: v.minor,
+        patch: v.patch,
+        prerelease: non_empty(v.pre.as_str()),
+        build_metadata: non_empty(v.build.as_str()),
     })
 }
 
-/// Parse a semver version from a prefixed tag string.
-///
-/// Strips everything up to and including the last `-` or `_` before the version
-/// portion, then delegates to [`parse_semver`]. Handles tags like
-/// "cfgd-core-v2.1.0", "my_project-v1.0.0-rc.1", or plain "v1.2.3".
+/// The order of two tags of one family by the versions they carry: SemVer
+/// precedence first. SemVer gives `1.2.3` and `1.2.3+b` equal precedence, so
+/// on a tie the tag without build metadata ranks higher, and otherwise the
+/// tag names decide (the greater name ranks higher). Every reader that picks
+/// the newest tag of a family, or lists a family newest first, sorts with
+/// this one rule so they never name different tags for one release.
+pub fn cmp_tag_versions(a: (&SemVer, &str), b: (&SemVer, &str)) -> std::cmp::Ordering {
+    a.0.cmp(b.0)
+        .then_with(|| {
+            a.0.build_metadata
+                .is_none()
+                .cmp(&b.0.build_metadata.is_none())
+        })
+        .then_with(|| a.1.cmp(b.1))
+}
+
 /// Canonical `Version` string a release tag stamps, whatever its family
 /// prefix (`v1.2.3`, `crd-v1.2.3`, `sub/v1.2.3` → `1.2.3`). `None` for an
 /// empty tag (no previous release) or a tag that does not parse as a
@@ -159,6 +169,15 @@ pub fn split_tag_family(tag: &str) -> Option<(&str, SemVer)> {
     Some((&tag[..prefix_len], sv))
 }
 
+/// Parse a semver version from a tag string with a family prefix, for a
+/// caller holding no `tag_template` to read the tag by.
+///
+/// Finds the version portion after the last `-`, `_` or `/` separator, then
+/// delegates to [`parse_semver`]. Handles tags like "cfgd-core-v2.1.0",
+/// "my_project-v1.0.0-rc.1", or plain "v1.2.3". A caller that knows the
+/// template reads the tag with
+/// [`family_tag_version`](crate::git::family_tag_version) instead, so a text
+/// after the placeholder (`v1.2.0-linux`) is not read as a prerelease.
 pub fn parse_semver_tag(tag: &str) -> Result<SemVer> {
     // Try strict parse first (handles "v1.2.3" and "1.2.3")
     if let Ok(sv) = parse_semver(tag) {

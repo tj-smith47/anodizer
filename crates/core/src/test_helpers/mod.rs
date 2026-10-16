@@ -43,6 +43,7 @@ pub mod responder;
 pub mod scripted_responder;
 pub mod shell_script;
 pub mod spawn;
+pub mod tag_families;
 pub mod test_sources;
 pub mod tracing_capture;
 

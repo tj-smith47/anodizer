@@ -34,8 +34,8 @@ pub use discover::{
 pub use family::{
     compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, family_tag_version,
     filter_ignored_tags, has_version_placeholder, is_nightly_tag, per_crate_tag_prefix,
-    render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
-    tag_in_family, tag_in_family_excluding_siblings,
+    prefix_tag_template, render_ignore_patterns, strip_monorepo_prefix, tag_family_glob,
+    tag_family_prefix, tag_in_family, tag_in_family_excluding_siblings,
 };
 pub(crate) use family::{nightly_exclude_describe_args, per_crate_tag_family_template};
 pub use mutate::{

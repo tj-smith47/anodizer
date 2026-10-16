@@ -56,6 +56,62 @@ fn test_parse_semver_rejects_prefix() {
     assert!(parse_semver("release-notes-v1.2.3").is_err());
 }
 
+/// One parser decides what a version is, for a bare version and a tag alike:
+/// a leading zero, a missing part, an empty or doubled identifier is refused.
+#[test]
+fn parse_semver_and_parse_semver_tag_refuse_what_semver_refuses() {
+    for text in [
+        "01.2.3",
+        "1.02.3",
+        "1.2.3-rc.01",
+        "1.2",
+        "1.2.3-",
+        "1.2.3+b+c",
+        "1.2.3-rc_1",
+        "vv1.2.3",
+    ] {
+        assert!(parse_semver(text).is_err(), "{text}");
+        assert!(parse_semver(&format!("v{text}")).is_err(), "v{text}");
+        assert!(
+            parse_semver_tag(&format!("core-v{text}")).is_err(),
+            "core-v{text}"
+        );
+    }
+    for text in ["1.2.3-RC.1", "1.2.3+build.05", "1.2.3-0a", "1.2.3-rc.1+b.2"] {
+        assert!(parse_semver(text).is_ok(), "{text}");
+        assert!(
+            parse_semver_tag(&format!("core-v{text}")).is_ok(),
+            "core-v{text}"
+        );
+    }
+}
+
+/// The tie-break every newest-tag reader shares: precedence, then the tag
+/// without build metadata, then the greater name.
+#[test]
+fn cmp_tag_versions_breaks_a_build_metadata_tie_by_the_bare_tag_then_the_name() {
+    use super::semver::cmp_tag_versions;
+    use std::cmp::Ordering;
+    let v = |t: &str| parse_semver(t).unwrap();
+    let (a, b, c, d) = (v("1.2.3"), v("1.2.3+b"), v("1.2.3+a"), v("1.2.4-rc.1"));
+    assert_eq!(
+        cmp_tag_versions((&a, "v1.2.3"), (&b, "v1.2.3+b")),
+        Ordering::Greater
+    );
+    assert_eq!(
+        cmp_tag_versions((&b, "v1.2.3+b"), (&c, "v1.2.3+a")),
+        Ordering::Greater
+    );
+    assert_eq!(
+        cmp_tag_versions((&d, "v1.2.4-rc.1"), (&a, "v1.2.3")),
+        Ordering::Greater
+    );
+    assert_eq!(
+        cmp_tag_versions((&a, "v1.2.3"), (&a, "v1.2.3")),
+        Ordering::Equal
+    );
+}
+
 #[test]
 fn test_parse_semver_tag_with_prefix() {
     let v = parse_semver_tag("cfgd-core-v2.1.0").unwrap();
@@ -818,16 +874,16 @@ fn test_get_all_semver_tags_ignore_tags() {
 fn test_get_all_semver_tags_ignore_tag_prefixes() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    init_repo_with_tags(dir, &["v1.0.0", "v2.0.0", "nightly-v3.0.0"]);
+    init_repo_with_tags(dir, &["v1.0.0", "v2.0.0", "v3.0.0"]);
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
     let gc = crate::config::GitConfig {
-        ignore_tag_prefixes: Some(vec!["nightly-".to_string()]),
+        ignore_tag_prefixes: Some(vec!["v3.".to_string()]),
         ..Default::default()
     };
-    let tags = get_all_semver_tags("", Some(&gc), None).unwrap();
-    // "nightly-v3.0.0" is excluded by prefix; only v2, v1 survive, ordered desc.
+    let tags = get_all_semver_tags("v", Some(&gc), None).unwrap();
+    // "v3.0.0" is excluded by prefix; only v2, v1 survive, ordered desc.
     assert_eq!(tags, vec!["v2.0.0".to_string(), "v1.0.0".to_string()]);
 }
 

@@ -67,7 +67,7 @@ pub(crate) fn detect_bump_demoted(
         return bump;
     }
     let base_major = prev_tag
-        .and_then(|t| git::parse_semver_tag(t).ok())
+        .and_then(|t| tag_version(cfg, t))
         .map_or(0, |sv| sv.major);
     demote_pre_major(
         bump,

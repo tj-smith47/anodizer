@@ -275,7 +275,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             let prev_tag = find_previous_tag(&cfg, git_config.as_ref(), remote_tag_names.as_ref())?;
             let base_version = match &prev_tag {
                 Some(tag) => {
-                    let sv = git::parse_semver_tag(tag)?;
+                    let sv = tag_base_version(&cfg, tag)?;
                     format!("{}.{}.{}", sv.major, sv.minor, sv.patch)
                 }
                 None => cfg.initial_version.clone(),

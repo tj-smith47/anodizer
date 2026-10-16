@@ -253,12 +253,13 @@ fn resolve_tag_owner(config: &Config, tag: &str) -> Result<(String, String)> {
 fn predecessor_tag(workspace_root: &Path, prefix: &str, tag: &str) -> Result<Option<String>> {
     let tags = git::get_all_semver_tags_in(workspace_root, prefix, None, None)
         .with_context(|| format!("list tags with prefix '{}'", prefix))?;
-    let target = git::parse_semver_tag(tag).ok();
-    let Some(target) = target else {
+    let template = git::prefix_tag_template(prefix);
+    let version = |t: &str| git::family_tag_version(t, &template, None, &[]);
+    let Some(target) = version(tag) else {
         return Ok(None);
     };
     for candidate in &tags {
-        if let Ok(v) = git::parse_semver_tag(candidate)
+        if let Some(v) = version(candidate)
             && v < target
         {
             return Ok(Some(candidate.clone()));

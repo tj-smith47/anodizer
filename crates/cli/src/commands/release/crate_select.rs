@@ -245,11 +245,12 @@ pub(crate) fn detect_changed_crates(
     }
 
     let mut changed = vec![];
-    let mut oldest_tag: Option<String> = None;
+    let mut oldest_tag: Option<(git::SemVer, String)> = None;
 
     for c in crates {
+        let template = c.tag_family_template();
         let latest_tag = git::find_latest_tag_matching_with_prefix(
-            &c.tag_family_template(),
+            &template,
             git_config,
             None,
             monorepo_prefix,
@@ -264,14 +265,10 @@ pub(crate) fn detect_changed_crates(
                     changed.push(c.name.clone());
                 }
                 // Track the earliest tag for workspace-level check
-                if let Ok(sv) = git::parse_semver_tag(tag) {
-                    let is_older = oldest_tag
-                        .as_ref()
-                        .and_then(|t| git::parse_semver_tag(t).ok())
-                        .is_none_or(|osv| sv < osv);
-                    if is_older {
-                        oldest_tag = Some(tag.clone());
-                    }
+                if let Some(sv) = git::family_tag_version(tag, &template, monorepo_prefix, &[])
+                    && oldest_tag.as_ref().is_none_or(|(osv, _)| sv < *osv)
+                {
+                    oldest_tag = Some((sv, tag.clone()));
                 }
             }
         }
@@ -282,7 +279,7 @@ pub(crate) fn detect_changed_crates(
     changed = propagate_dependents(crates, changed);
 
     // Check workspace-level files against the oldest tag
-    if let Some(ref tag) = oldest_tag {
+    if let Some((_, ref tag)) = oldest_tag {
         let ws_changed = check_workspace_files_changed(workspace_root, tag)?;
         if ws_changed {
             // Include all crates

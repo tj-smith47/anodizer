@@ -2843,3 +2843,22 @@ fn a_track_whose_repository_comes_from_origin_is_seen_sharing_it_under_crate() {
         "{requests:#?}"
     );
 }
+
+/// Change detection starts each crate's range at its family's latest tag,
+/// read by the whole template: with the release tag at HEAD no crate has
+/// changed in any config mode, though both changed since the rc before it.
+#[test]
+#[serial_test::serial(cwd)]
+fn change_detection_starts_a_suffixed_family_at_its_release_not_its_rc_in_every_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        ModeFixture, suffixed_family_configs, suffixed_family_repo,
+    };
+    let repo = suffixed_family_repo();
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+    let log = StageLogger::new("test", Verbosity::Quiet);
+    for ModeFixture { mode, config, .. } in suffixed_family_configs() {
+        let changed = detect_changed_crates(repo.path(), &config.crates, None, None, &log)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        assert!(changed.is_empty(), "{mode}: {changed:?}");
+    }
+}

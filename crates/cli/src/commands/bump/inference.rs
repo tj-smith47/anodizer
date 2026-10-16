@@ -150,21 +150,17 @@ fn format_reason(level: BumpLevel, c: &LevelCounts, last_tag: Option<&str>) -> S
     }
 }
 
-/// Find the latest tag whose name starts with `prefix` and whose suffix parses
-/// as a semver version. Returns `None` if no such tag exists.
+/// Find the latest tag of the family `<prefix><version>`: the first entry of
+/// [`get_all_semver_tags_in`](anodizer_core::git::get_all_semver_tags_in),
+/// the listing `anodizer tag` takes its base from, so `bump`, `changelog` and
+/// `tag` start their ranges at the same tag (a release ranks above its rc,
+/// and a nightly tag is never the base). Returns `None` if no such tag exists.
 pub(crate) fn find_last_tag_for_prefix(
     workspace_root: &std::path::Path,
     prefix: &str,
 ) -> Result<Option<String>> {
-    let tags = anodizer_core::git::list_tags_with_prefix(workspace_root, prefix)?;
-    for line in tags {
-        if let Some(rest) = line.strip_prefix(prefix)
-            && semver::Version::parse(rest).is_ok()
-        {
-            return Ok(Some(line));
-        }
-    }
-    Ok(None)
+    let tags = anodizer_core::git::get_all_semver_tags_in(workspace_root, prefix, None, None)?;
+    Ok(tags.into_iter().next())
 }
 
 /// `git log` subject+body for commits in `<from>..HEAD` touching `rel_path`.

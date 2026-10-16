@@ -6192,3 +6192,36 @@ fn every_commit_source_pushes_through_the_squash_gate() {
         "git plain, git narrowed, github, gitlab, gitea, on-disk render"
     );
 }
+
+/// The pending window of a snapshot starts at the crate family's latest tag,
+/// read by the whole template: `v1.2.0-linux`, not the `v1.2.0-rc.1-linux`
+/// before it, in every config mode.
+#[test]
+#[serial(cwd)]
+fn a_suffixed_family_window_starts_at_its_release_not_its_rc_in_every_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        ModeFixture, suffixed_family_configs, suffixed_family_repo,
+    };
+    let repo = suffixed_family_repo();
+    let _cwd = CwdGuard::new(repo.path()).unwrap();
+    for ModeFixture {
+        mode,
+        config,
+        latest: expected,
+    } in suffixed_family_configs()
+    {
+        let ctx = TestContextBuilder::new()
+            .project_name("app")
+            .dist(repo.path().join("dist"))
+            .crates(config.crates.clone())
+            .snapshot(true)
+            .project_root(repo.path().to_path_buf())
+            .build();
+        for (krate, tag) in &expected {
+            let crate_cfg = config.crates.iter().find(|c| &c.name == krate).unwrap();
+            let prev = crate::run::resolve_prev_tag(&ctx, crate_cfg, None, None)
+                .unwrap_or_else(|e| panic!("{mode}/{krate}: {e:#}"));
+            assert_eq!(prev.as_deref(), Some(tag.as_str()), "{mode}/{krate}");
+        }
+    }
+}
