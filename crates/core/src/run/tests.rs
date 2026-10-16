@@ -1449,7 +1449,8 @@ const DISALLOWED_SPAWNS: [&str; 6] = [
 /// [`DISALLOWED_SPAWNS`], each with a non-empty `reason`, and no entry may
 /// carry `allow-invalid`. Clippy only warns of a path that names no
 /// function, and `-D warnings` does not make that warning an error, so a
-/// misspelled or `allow-invalid` entry would turn itself off in silence.
+/// misspelled or `allow-invalid` entry would turn itself off in silence. An
+/// entry for any other path disallows something more and is left alone.
 fn clippy_config_offenders(text: &str) -> Vec<String> {
     let config: toml::Table = match text.parse() {
         Ok(config) => config,
@@ -1463,9 +1464,17 @@ fn clippy_config_offenders(text: &str) -> Vec<String> {
     let mut offenders = Vec::new();
     let mut paths = Vec::new();
     for entry in entries {
+        // Clippy takes a plain path string as an entry with no reason.
+        if let Some(path) = entry.as_str() {
+            paths.push(path);
+            offenders.push(format!(
+                "clippy.toml: disallowed-methods entry `{path}` has no reason; write {{ path = \"{path}\", reason = \"…\" }} naming the recorded helper to use"
+            ));
+            continue;
+        }
         let Some(entry) = entry.as_table() else {
             offenders.push(format!(
-                "clippy.toml: disallowed-methods entry `{entry}` is not a table; write {{ path = \"…\", reason = \"…\" }}"
+                "clippy.toml: disallowed-methods entry `{entry}` is neither a path nor a table; write {{ path = \"…\", reason = \"…\" }}"
             ));
             continue;
         };
@@ -1496,21 +1505,15 @@ fn clippy_config_offenders(text: &str) -> Vec<String> {
             ));
         }
     }
-    for path in paths {
-        if !DISALLOWED_SPAWNS.contains(&path) {
-            offenders.push(format!(
-                "clippy.toml: disallowed-methods entry `{path}` is not a spawn path; the check knows {DISALLOWED_SPAWNS:?}"
-            ));
-        }
-    }
     offenders
 }
 
 /// Whether a lint name silences clippy::disallowed_methods: the lint itself
-/// or a group that holds it.
+/// or a group that holds it. Cargo and rustc read `-` in a lint name as `_`,
+/// so `clippy::disallowed-methods` names the lint too.
 fn names_the_spawn_lint(lint: &str) -> bool {
     matches!(
-        lint.trim(),
+        lint.trim().replace('-', "_").as_str(),
         "clippy::disallowed_methods" | "clippy::style" | "clippy::all" | "warnings"
     )
 }
@@ -1563,7 +1566,8 @@ fn lint_table_offenders(path: &str, text: &str) -> Vec<String> {
 
 /// A cargo config's `[build]` and `[target.*]` rustflags that allow the
 /// spawn lint or a group holding it (`-A`, `--allow`), or cap every lint
-/// (`--cap-lints`), which silences it with no attribute in the source.
+/// (`--cap-lints`), and an `[env]` `CLIPPY_CONF_DIR` or `CLIPPY_ARGS`, which
+/// silence it with no attribute in the source.
 fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
     let config: toml::Table = match text.parse() {
         Ok(config) => config,
@@ -1581,6 +1585,17 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
         }
     }
     let mut offenders = Vec::new();
+    // [env] reaches clippy-driver, which cargo starts as a rustc invocation,
+    // so it can point clippy at another config or replace its arguments.
+    if let Some(env) = config.get("env").and_then(toml::Value::as_table) {
+        for key in ["CLIPPY_CONF_DIR", "CLIPPY_ARGS"] {
+            if env.contains_key(key) {
+                offenders.push(format!(
+                    "{path}: [env] {key} reaches clippy-driver, where another config or argument list silences clippy::disallowed_methods; remove it"
+                ));
+            }
+        }
+    }
     for (section, flags) in sections {
         let words: Vec<&str> = match flags {
             toml::Value::String(s) => s.split_whitespace().collect(),
@@ -1612,6 +1627,40 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
     offenders
 }
 
+/// Clippy reads its config from the first `.clippy.toml` or `clippy.toml`
+/// it finds from a crate's directory upward, `.clippy.toml` first, so any
+/// such file in a crate directory, between it and the workspace root, or a
+/// `.clippy.toml` at the root replaces the root `clippy.toml` and drops its
+/// disallowed-methods for the crates below it.
+fn clippy_config_shadows(root: &std::path::Path, crate_dirs: &[std::path::PathBuf]) -> Vec<String> {
+    let root = root
+        .canonicalize()
+        .expect("canonicalize the workspace root");
+    let kept = root.join("clippy.toml");
+    let mut shadows = std::collections::BTreeSet::new();
+    for dir in crate_dirs {
+        let dir = dir.canonicalize().expect("canonicalize a crate directory");
+        for at in dir.ancestors().take_while(|at| at.starts_with(&root)) {
+            for name in [".clippy.toml", "clippy.toml"] {
+                let file = at.join(name);
+                if file != kept && file.is_file() {
+                    shadows.insert(file);
+                }
+            }
+        }
+    }
+    shadows
+        .into_iter()
+        .map(|file| {
+            let shown = file.strip_prefix(&root).unwrap_or(&file);
+            format!(
+                "{}: clippy reads this config in place of the root clippy.toml for the crates below it, which drops the spawn rule; remove it",
+                shown.display().to_string().replace('\\', "/")
+            )
+        })
+        .collect()
+}
+
 /// Every production spawn goes through `RecordedCommand`, `ShellCommand`'s
 /// recorded runners or a `run_*` helper, so an exit of anodizer ends every
 /// child it started. `clippy.toml` disallows `Command::spawn`, `status` and
@@ -1622,7 +1671,8 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
 /// matches a call fails clippy too. An allow or expect of a group that holds
 /// the lint (`clippy::style`, `clippy::all`, `warnings`) would silence it, so
 /// none is allowed in production code, nor in a Cargo lint table or a cargo
-/// config's rustflags. `clippy.toml` is parsed, so an entry in a comment or
+/// config's rustflags or `[env]`, and no other clippy config may replace the
+/// root one for any crate. `clippy.toml` is parsed, so an entry in a comment or
 /// under another key does not count. Test code is allowed through one
 /// `cfg_attr(test, allow(…))` in every crate root and integration test root;
 /// `test_helpers/` and `xtask` carry a plain `allow` of their own.
@@ -1655,6 +1705,10 @@ fn every_spawn_exemption_is_a_listed_recorder() {
         std::fs::read_to_string(workspace.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
     };
     offenders.extend(clippy_config_offenders(&read("clippy.toml")));
+    offenders.extend(clippy_config_shadows(
+        &workspace,
+        &crate::test_helpers::test_sources::workspace_crate_dirs(),
+    ));
     offenders.extend(lint_table_offenders("Cargo.toml", &read("Cargo.toml")));
     let mut manifests = 0usize;
     for dir in crate::test_helpers::test_sources::workspace_crate_dirs() {
@@ -1917,10 +1971,69 @@ fn a_clippy_toml_that_lets_a_spawn_through_is_reported() {
         "",
     ));
     assert!(
-        misspelled.len() == 2
-            && misspelled.iter().any(|o| o.contains("no entry for"))
-            && misspelled.iter().any(|o| o.contains("not a spawn path")),
+        misspelled.len() == 1 && misspelled[0].contains("no entry for"),
         "{misspelled:#?}"
+    );
+    let plain = clippy_config_offenders(&config(
+        spawn,
+        "    \"tokio::process::Command::spawn\",\n",
+        "",
+    ));
+    assert!(
+        plain.len() == 1
+            && plain[0].contains("entry `tokio::process::Command::spawn` has no reason"),
+        "{plain:#?}"
+    );
+    let more = clippy_config_offenders(&config(
+        "",
+        "    { path = \"std::env::set_var\", reason = \"use the scoped env helper\" },\n",
+        "",
+    ));
+    assert_eq!(more, Vec::<String>::new());
+}
+
+/// A clippy config in a crate directory, in a directory between it and the
+/// root, or a `.clippy.toml` at the root replaces the root `clippy.toml`; one
+/// below a crate directory, which clippy never reads, is not reported.
+#[test]
+fn a_clippy_config_that_replaces_the_root_one_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let crates = ["crates/a", "crates/b", "crates/c"].map(|c| root.join(c));
+    for krate in &crates {
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+    }
+    std::fs::write(root.join("clippy.toml"), "").unwrap();
+    std::fs::write(root.join("crates/c/src/clippy.toml"), "").unwrap();
+    assert_eq!(
+        clippy_config_shadows(root, &crates),
+        Vec::<String>::new(),
+        "the root clippy.toml alone"
+    );
+    for shadow in [
+        ".clippy.toml",
+        "crates/clippy.toml",
+        "crates/a/.clippy.toml",
+        "crates/b/clippy.toml",
+    ] {
+        std::fs::write(root.join(shadow), "msrv = \"1.70\"\n").unwrap();
+    }
+    let found = clippy_config_shadows(root, &crates);
+    let shown: Vec<&str> = found.iter().map(|f| f.split(':').next().unwrap()).collect();
+    assert_eq!(
+        shown,
+        [
+            ".clippy.toml",
+            "crates/a/.clippy.toml",
+            "crates/b/clippy.toml",
+            "crates/clippy.toml"
+        ],
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|f| f.contains("in place of the root clippy.toml"))
     );
 }
 
@@ -1933,6 +2046,8 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[lints.clippy]\nstyle = \"allow\"\n",
         "[lints.clippy]\nall = \"allow\"\n",
         "[lints.clippy]\ndisallowed_methods = \"allow\"\n",
+        "[lints.clippy]\ndisallowed-methods = \"allow\"\n",
+        "[lints.clippy]\n\"disallowed-methods\" = { level = \"allow\" }\n",
         "[lints.clippy]\ndisallowed_methods = { level = \"allow\", priority = 1 }\n",
         "[lints.rust]\nwarnings = \"allow\"\n",
         "[workspace.lints.clippy]\nstyle = \"allow\"\n",
@@ -1947,6 +2062,7 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
     for manifest in [
         "[lints.clippy]\nstyle = \"warn\"\ndisallowed_methods = \"deny\"\n",
         "[lints.clippy]\nneedless_return = \"allow\"\n",
+        "[lints.clippy]\nneedless-return = \"allow\"\n",
         "[lints.rust]\ndead_code = \"allow\"\n",
         "[lints]\nworkspace = true\n",
         "[package]\nname = \"x\"\n# [lints.clippy]\n# style = \"allow\"\n",
@@ -1959,6 +2075,10 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[build]\nrustflags = [\"-A\", \"clippy::style\"]\n",
         "[build]\nrustflags = [\"-Aclippy::all\"]\n",
         "[build]\nrustflags = \"-C opt-level=1 -A clippy::disallowed_methods\"\n",
+        "[build]\nrustflags = [\"-A\", \"clippy::disallowed-methods\"]\n",
+        "[build]\nrustflags = [\"-Aclippy::disallowed-methods\"]\n",
+        "[env]\nCLIPPY_CONF_DIR = \"elsewhere\"\n",
+        "[env]\nCLIPPY_ARGS = { value = \"-Aclippy::all\", force = true }\n",
         "[build]\nrustflags = [\"--allow\", \"warnings\"]\n",
         "[build]\nrustflags = [\"--allow=clippy::style\"]\n",
         "[build]\nrustflags = [\"--cap-lints\", \"warn\"]\n",
@@ -2053,25 +2173,85 @@ fn the_watchdog_taskkill_fallback_waits_for_the_spawn_gate() {
     );
 }
 
-/// Run `work` on a thread of its own and wait up to 30 s for its answer.
-/// `None` means the thread is still blocked.
+/// Set by [`the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly`]
+/// for the probe it runs in a child process.
 #[cfg(any(windows, all(unix, not(target_os = "linux"))))]
-fn within_30s<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-    rx.recv_timeout(Duration::from_secs(30)).ok()
-}
+const SPAWN_GATE_PROBE: &str = "ANODIZER_SPAWN_GATE_PROBE";
 
 /// The thread that holds the spawn gate for good starts the tool that ends
 /// a child (`taskkill`, `ps`) directly: started through the gate it would
 /// wait for a lock it holds itself, and the exit would hang. A thread
-/// without the flag waits for the gate.
+/// without the flag waits for the gate. The probe runs in a child process,
+/// since a probe that waits for its own gate keeps it for good, and every
+/// later test in this binary that starts a recorded child would wait too.
 #[cfg(any(windows, all(unix, not(target_os = "linux"))))]
 #[test]
 fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
+    let name = "run::tests::spawn_gate_held_for_good_probe";
+    let mut probe = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            name,
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(SPAWN_GATE_PROBE, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run the probe");
+    let read = |mut stream: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            text
+        })
+    };
+    let out = read(Box::new(probe.stdout.take().expect("piped stdout")));
+    let err = read(Box::new(probe.stderr.take().expect("piped stderr")));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = probe.try_wait().expect("poll the probe") {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = probe.kill();
+            let _ = probe.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    let status = status.unwrap_or_else(|| {
+        panic!(
+            "the probe did not finish in 30s: a tool on the thread holding the spawn gate for good waited for its own gate\n{out}{err}"
+        )
+    });
+    assert!(
+        status.success(),
+        "the probe failed ({status:?}):\n{out}{err}"
+    );
+    assert!(
+        out.contains("1 passed"),
+        "the probe did not run:\n{out}{err}"
+    );
+}
+
+/// Run by [`the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly`]
+/// in a child process; it does nothing anywhere else.
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[test]
+#[ignore = "run in a child process by its outer test, which bounds it to 30 s"]
+fn spawn_gate_held_for_good_probe() {
     use super::untimed::ending_tool_output;
+    if std::env::var_os(SPAWN_GATE_PROBE).is_none() {
+        return;
+    }
     let mut child = Command::new(if cfg!(windows) { "ping" } else { "sleep" })
         .args(if cfg!(windows) {
             &["-n", "60", "127.0.0.1"][..]
@@ -2079,6 +2259,7 @@ fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
             &["60"][..]
         })
         .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn a live child");
     let pid = child.id();
@@ -2094,11 +2275,12 @@ fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
         };
         ending_tool_output(&mut cmd)
     };
-    let listed = within_30s(move || {
+    let listed = std::thread::spawn(move || {
         let _gate = hold_the_spawn_gate_for_good();
         tool()
     })
-    .expect("the tool on the thread holding the gate for good did not return in 30s: it waited for its own gate")
+    .join()
+    .expect("the thread holding the gate for good")
     .expect("run the tool");
     let listing = String::from_utf8_lossy(&listed.stdout);
     assert!(
@@ -2111,11 +2293,12 @@ fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
             pid: pid as i32,
             job: None,
         };
-        within_30s(move || {
+        std::thread::spawn(move || {
             let _gate = hold_the_spawn_gate_for_good();
             tree.reap(0);
         })
-        .expect("taskkill on the thread holding the gate for good did not return in 30s");
+        .join()
+        .expect("the thread running taskkill");
         let status = child.wait().expect("wait for ping");
         assert!(!status.success(), "taskkill did not end ping: {status:?}");
     }
@@ -2142,14 +2325,17 @@ fn process_gone(pid: u32) -> bool {
         let after = &stat[stat.rfind(')').map_or(0, |at| at + 1)..];
         return after.split_whitespace().next() == Some("Z");
     }
-    // Without /proc a zombie cannot be told from a live process, and
-    // kill(0) finds both. A child of this test process that exited is
-    // reaped here; any other pid makes waitpid fail and is left alone.
+    // Without /proc, kill(0) finds a zombie as well as a live process, so
+    // ps tells them apart by its state. Reaping the zombie here would free
+    // its pid while the untimed record still names it.
     #[cfg(not(target_os = "linux"))]
     {
-        let mut status = 0;
-        // SAFETY: WNOHANG never blocks, and `status` outlives the call.
-        if unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) } == pid as i32 {
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&state.stdout);
+        if state.trim().is_empty() || state.trim_start().starts_with('Z') {
             return true;
         }
     }

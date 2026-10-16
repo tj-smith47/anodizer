@@ -4004,6 +4004,12 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         "          components: rustfmt, clippy\n",
         "          components: ${{ runner.os == 'macOS' && 'clippy' || '' }}\n",
         "          components: ${{matrix.os=='macos-latest'&&'clippy'||''}}\n",
+        "          components: ${{ runner.os == 'MacOS' && 'clippy' || '' }}\n",
+        "          components: ${{ Matrix.OS == 'MACOS-LATEST' && 'clippy' || '' }}\n",
+        "          components: ${{ (matrix.os == 'macos-latest') && 'clippy' || '' }}\n",
+        "          components: ${{ ((runner.os == 'macos')) && 'clippy' || '' }}\n",
+        "          components: ${{ (matrix.os == 'macos-latest' && 'clippy') || '' }}\n",
+        "          components: ${{ ((matrix.os == 'macos-latest') && 'clippy' || '') }}\n",
     ] {
         let root = lockstep_root();
         let path = root.path().join(ci);
@@ -4067,6 +4073,26 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
             "",
             "job 'test' must keep its macos-latest leg",
         ),
+        (
+            component,
+            "          components: ${{ (matrix.os == 'macos-latest' && 'clippy' || '' }}\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            component,
+            "          components: ${{ matrix.os == 'macos-latest') && 'clippy' || '' }}\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            component,
+            "          components: ${{ matrix.os == 'windows-latest' && 'clippy' || '' }}\n",
+            "job 'test' must keep its macos-latest leg",
+        ),
+        (
+            "    name: Clippy\n",
+            "    continue-on-error: true\n",
+            "job clippy sets continue-on-error",
+        ),
     ] {
         let root = lockstep_root();
         let path = root.path().join(ci);
@@ -4077,6 +4103,202 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
         assert_eq!(code, 1, "{from:?}:\n{output}");
         assert!(output.contains(finding), "{from:?}:\n{output}");
     }
+}
+
+/// RUSTFLAGS and its kin, and CLIPPY_CONF_DIR, take over the repository's
+/// cargo and clippy configs, and a `cargo clippy` command's own flags can
+/// allow the spawn lint. The audit fails each spelling in a workflow, an
+/// action and the Taskfile, and passes the commands and mentions that set
+/// nothing.
+#[test]
+fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
+    if Command::new("yq").arg("--version").output().is_err() {
+        eprintln!("yq not on PATH; skipping");
+        return;
+    }
+    let ci = ".github/workflows/ci.yml";
+    let tasks = "Taskfile.yml";
+    let action = ".github/actions/probe/action.yml";
+    let ci_env = "env:\n  CARGO_TERM_COLOR: always\n";
+    let job_env = "    env:\n      RUSTC_WRAPPER: sccache\n";
+    let clippy_step = "        run: task clippy\n\n      - name: Install mingw";
+    let task_env = "env:\n  ANODIZER_COLOR:";
+    let clippy_cmd = "      - cargo clippy --all-targets -- -D warnings\n";
+    let windows_cmd = "        cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings\n";
+    let composite = |body: &str| {
+        format!(
+            "name: probe\ndescription: probe\nruns:\n  using: composite\n  steps:\n    - shell: bash\n{body}"
+        )
+    };
+    let edit = |root: &Path, rel: &str, from: &str, to: &str| {
+        let path = root.join(rel);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{rel} no longer holds {from:?}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    };
+    let passing: &[(&str, &str, &str)] = &[
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -Dwarnings -W clippy::pedantic\n",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets \\\n          -- --deny warnings\n",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings\n      - echo \"RUSTFLAGS is unset; -A is not passed\"\n",
+        ),
+        (
+            ci,
+            ci_env,
+            "env:\n  CARGO_TERM_COLOR: always\n  RUSTDOCFLAGS: -D warnings\n",
+        ),
+    ];
+    for (rel, from, to) in passing {
+        let root = lockstep_root();
+        edit(root.path(), rel, from, to);
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 0, "{rel} {to:?}:\n{output}");
+    }
+    let failing: &[(&str, &str, &str, &str)] = &[
+        (
+            ci,
+            ci_env,
+            "env:\n  RUSTFLAGS: -A clippy::disallowed_methods\n  CARGO_TERM_COLOR: always\n",
+            "ci.yml sets env.RUSTFLAGS",
+        ),
+        (
+            ci,
+            job_env,
+            "    env:\n      RUSTC_WRAPPER: sccache\n      CARGO_ENCODED_RUSTFLAGS: x\n",
+            "env.CARGO_ENCODED_RUSTFLAGS, which cargo",
+        ),
+        (
+            ci,
+            clippy_step,
+            "        run: task clippy\n        env:\n          CLIPPY_CONF_DIR: /x\n\n      - name: Install mingw",
+            "env.CLIPPY_CONF_DIR",
+        ),
+        (
+            ci,
+            clippy_step,
+            "        run: task clippy\n        env:\n          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Aclippy::all\n\n      - name: Install mingw",
+            "env.CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: |\n          export RUSTFLAGS=\"-A clippy::style\"\n          task clippy\n\n",
+            "assigns one of",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: echo \"CARGO_BUILD_RUSTFLAGS=-Awarnings\" >> \"$GITHUB_ENV\" && task clippy\n\n",
+            "assigns one of",
+        ),
+        (
+            tasks,
+            task_env,
+            "env:\n  RUSTFLAGS: -A clippy::all\n  ANODIZER_COLOR:",
+            "Taskfile.yml sets env.RUSTFLAGS",
+        ),
+        (
+            tasks,
+            "  clippy:\n    desc:",
+            "  clippy:\n    vars:\n      CLIPPY_CONF_DIR: /x\n    desc:",
+            "sets tasks.clippy.vars.CLIPPY_CONF_DIR",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -A clippy::style\n",
+            "whose -A can allow",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -Aclippy::all\n",
+            "whose -Aclippy::all can allow",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings --allow=warnings\n",
+            "whose --allow=warnings can allow",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings --cap-lints warn\n",
+            "whose --cap-lints can allow",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets \\\n          -- -D warnings --cap-lints=allow\n",
+            "whose --cap-lints=allow can allow",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets --config 'build.rustflags=[\"-Awarnings\"]' -- -D warnings\n",
+            "whose --config sets rustflags",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets\n",
+            "without -D warnings",
+        ),
+        (
+            tasks,
+            windows_cmd,
+            "        cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -W warnings\n",
+            "tasks.clippy:windows.cmds.0 runs",
+        ),
+    ];
+    for (rel, from, to, finding) in failing {
+        let root = lockstep_root();
+        edit(root.path(), rel, from, to);
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 1, "{rel} {to:?}:\n{output}");
+        assert!(output.contains(finding), "{rel} {to:?}:\n{output}");
+    }
+    for (body, finding) in [
+        (
+            "      run: cargo clippy --workspace\n",
+            "probe/action.yml runs.steps.0.run runs",
+        ),
+        (
+            "      run: task clippy\n      env:\n        CLIPPY_CONF_DIR: /x\n",
+            "sets runs.steps.0.env.CLIPPY_CONF_DIR",
+        ),
+    ] {
+        let root = lockstep_root();
+        let path = root.path().join(action);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, composite(body)).unwrap();
+        let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+        assert_eq!(code, 1, "{body:?}:\n{output}");
+        assert!(output.contains(finding), "{body:?}:\n{output}");
+    }
+    let root = lockstep_root();
+    let path = root.path().join(action);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, composite("      run: cargo clippy -- -D warnings\n")).unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 0, "{output}");
+    std::fs::write(&path, "x: [\n").unwrap();
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(
+        code, 2,
+        "an action yq cannot parse must not read as a pass:\n{output}"
+    );
 }
 
 /// release.yml and nightly.yml share one concurrency group so a nightly

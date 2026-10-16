@@ -66,6 +66,16 @@
 #      macOS test leg (`task clippy` under `runner.os == 'macOS'`, with the
 #      clippy component). A step dropped there leaves those spawns unlinted
 #      while every job still passes.
+#  13. Lint flags from the environment: cargo takes RUSTFLAGS,
+#      CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS and
+#      CARGO_TARGET_<triple>_RUSTFLAGS over .cargo/config.toml, and clippy
+#      takes CLIPPY_CONF_DIR over the clippy.toml lookup, so any of them set
+#      in a workflow, an action or the Taskfile (an env or vars key at any
+#      level, or an assignment in a command) can allow or drop the spawn lint
+#      with nothing in the repository's configs showing it. Every
+#      `cargo clippy` command there keeps `-D warnings` and carries no `-A`,
+#      `--allow`, `--cap-lints` or `--config` rustflags. None is set today,
+#      so no exemption marker exists.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -90,6 +100,8 @@ for f in "$REL" "$OIDC" "$DET" "$CI" "$NIGHTLY" "$RESOLVE" "$SUITE" "$TASKFILE";
     [[ -f "$f" ]] || { echo "audit-workflow-lockstep: FAIL — ${f} not found." >&2; exit 2; }
 done
 
+trap 'exit 2' TERM
+
 failures=""
 fail() { failures+="  $1"$'\n'; }
 
@@ -99,6 +111,9 @@ yqr() {
     local out
     if ! out=$(yq "$@"); then
         echo "audit-workflow-lockstep: yq failed on: yq $* — refusing to report a pass on unparsed input." >&2
+        # Inside a `< <(yqr …)` process substitution this exit ends only the
+        # subshell, so the script itself is signalled to exit 2 too.
+        kill -TERM "$$"
         exit 2
     fi
     # Emit a trailing newline: `$(yq …)` already stripped it, and a `while read`
@@ -521,14 +536,23 @@ macos_clippy=$(yqr -r '[.jobs.test.steps[]? | select(.run == "task clippy" and .
 macos_leg=$(yqr -r '[.jobs.test.strategy.matrix.os[]? | select(. == "macos-latest")] | length' "$CI")
 # The component input is read as the macOS leg renders it: a plain list
 # naming clippy installs it on every leg, and an expression installs it on
-# macOS only when its condition is that leg.
+# macOS only when its condition is that leg. GitHub compares strings and
+# reads context names case-insensitively and allows grouping parentheses, so
+# the condition is compared case-folded and the parentheses are counted: the
+# opening ones before the condition are closed after it, after 'clippy' or
+# after '' (the condition, the && arm or the whole expression grouped).
 macos_component=0
-macos_condition="^[[:space:]]*[\$][{][{][[:space:]]*(matrix[.]os[[:space:]]*==[[:space:]]*'macos-latest'|runner[.]os[[:space:]]*==[[:space:]]*'macOS')[[:space:]]*&&[[:space:]]*'clippy'[[:space:]]*[|][|][[:space:]]*''[[:space:]]*[}][}][[:space:]]*$"
+macos_shape="^[\$][{][{]([(]*)([a-zA-Z._]+==[^&|()]+)([)]*)&&'clippy'([)]*)[|][|]''([)]*)[}][}]$"
 while IFS= read -r components; do
     if [[ "$components" != *'${{'* ]]; then
         [[ " ${components//,/ } " =~ [[:space:]]clippy[[:space:]] ]] && macos_component=1
-    elif [[ "$components" =~ $macos_condition ]]; then
-        macos_component=1
+    elif [[ "${components//[[:space:]]/}" =~ $macos_shape ]]; then
+        condition="${BASH_REMATCH[2],,}"
+        opened=${#BASH_REMATCH[1]}
+        closed=$(( ${#BASH_REMATCH[3]} + ${#BASH_REMATCH[4]} + ${#BASH_REMATCH[5]} ))
+        if (( opened == closed )) && [[ "$condition" == "matrix.os=='macos-latest'" || "$condition" == "runner.os=='macos'" ]]; then
+            macos_component=1
+        fi
     fi
 done < <(yqr -r '.jobs.test.steps[]? | select(.uses == "./.github/actions/setup-rust") | .with.components // ""' "$CI")
 if (( macos_clippy == 0 || macos_component == 0 || macos_leg == 0 )); then
@@ -539,8 +563,49 @@ while IFS= read -r ignored; do
     [[ -n "$ignored" ]] || continue
     fail "clippy per host OS: ${CI} ${ignored} sets continue-on-error, so a disallowed spawn it finds does not fail CI. Remove it."
 done < <(yqr -r '
-    ([.jobs.clippy, .jobs.test] | .[] | select(has("continue-on-error") and .["continue-on-error"] != false) | "job " + .name),
-    ([.jobs.clippy.steps[]?, .jobs.test.steps[]?] | .[] | select(.run == "task clippy:windows" or .run == "task clippy") | select(has("continue-on-error") and .["continue-on-error"] != false) | "step " + .name)' "$CI")
+    (.jobs | to_entries[] | select(.key == "clippy" or .key == "test") | select(.value | has("continue-on-error") and .["continue-on-error"] != false) | "job " + (.value.name // .key)),
+    ([.jobs.clippy.steps[]?, .jobs.test.steps[]?] | .[] | select(.run == "task clippy:windows" or .run == "task clippy") | select(has("continue-on-error") and .["continue-on-error"] != false) | "step " + (.name // .run))' "$CI")
+
+# --- 13. Lint flags from the environment -----------------------------------
+shopt -s globstar nullglob
+LINT_FLAG_FILES=(.github/workflows/*.yml .github/workflows/*.yaml .github/actions/**/action.yml .github/actions/**/action.yaml "$TASKFILE")
+shopt -u globstar nullglob
+LINT_FLAG_VARS='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS|CLIPPY_CONF_DIR'
+for f in "${LINT_FLAG_FILES[@]}"; do
+    while IFS= read -r at; do
+        [[ -n "$at" ]] || continue
+        fail "lint flags: ${f} sets ${at}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
+    done < <(yqr -r '.. | select((key | tag) == "!!str" and (key | test("^('"$LINT_FLAG_VARS"')$"))) | path | join(".")' "$f")
+    while IFS= read -r at; do
+        [[ -n "$at" ]] || continue
+        fail "lint flags: ${f} ${at} assigns one of ${LINT_FLAG_VARS//|/, } in its command text, which cargo or clippy reads over the repository's own config. Remove it."
+    done < <(yqr -r '.. | select(tag == "!!str") | select(test("(^|[^A-Za-z0-9_])('"$LINT_FLAG_VARS"')=")) | path | join(".")' "$f")
+    while IFS=$'\t' read -r at command; do
+        [[ -n "$at" ]] || continue
+        read -r -a words <<<"$command"
+        denies=0
+        for i in "${!words[@]}"; do
+            word="${words[$i]}"
+            next="${words[$((i + 1))]:-}"
+            case "$word" in
+                -A* | --allow | --allow=* | --cap-lints | --cap-lints=*)
+                    fail "lint flags: ${f} ${at} runs \`${command}\`, whose ${word} can allow the spawn lint. Allow a lint by name in the source." ;;
+                --config | --config=*)
+                    if [[ "$word$next" == *rustflags* ]]; then
+                        fail "lint flags: ${f} ${at} runs \`${command}\`, whose --config sets rustflags over the repository's own config. Remove it."
+                    fi ;;
+                -Dwarnings | --deny=warnings) denies=1 ;;
+                -D | --deny) [[ "$next" == warnings ]] && denies=1 ;;
+            esac
+        done
+        if (( denies == 0 )); then
+            fail "lint flags: ${f} ${at} runs \`${command}\` without -D warnings, so a disallowed spawn it finds is a warning that does not fail. Add -- -D warnings."
+        fi
+    # A backslash-newline continues the command, so it is read as a space;
+    # the pattern goes in through the environment, which yq's string lexer
+    # cannot spell.
+    done < <(LINT_CONTINUED='\\\n' yqr -r '.. | select(tag == "!!str") | (path | join(".")) as $p | sub(strenv(LINT_CONTINUED); " ") | match("cargo[[:space:]]+clippy[^;&|\n]*"; "g") | $p + "\t" + (.string | sub("[[:space:]]+"; " ") | sub(" $"; ""))' "$f")
+done
 
 if [[ -n "$failures" ]]; then
     echo "audit-workflow-lockstep: FAIL — hand-synced workflow copies have drifted." >&2
@@ -549,4 +614,4 @@ if [[ -n "$failures" ]]; then
     exit 1
 fi
 
-echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, the dispatch wait window, and clippy on every host OS are in lockstep."
+echo "audit-workflow-lockstep: OK — shard roster, secret env, trigger gate, CI bootstrap gate, release/nightly mutex, bootstrap artifact (name + workflow file), atomic tag topology, cross-OS suite fallback, skip_publishers prose, the tokenless OIDC job, one rust-cache per job, the dispatch wait window, clippy on every host OS and the lint flags of every workflow, action and the Taskfile are in lockstep."
