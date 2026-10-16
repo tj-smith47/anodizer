@@ -545,9 +545,36 @@ pub(crate) fn publish_to_artifactory_recording(
         validate_artifactory_deb_slugs(entry)?;
 
         if ctx.is_dry_run() {
-            let target_url = ctx.render_url(target_template).with_context(|| {
-                format!("artifactory: failed to render target URL for '{}'", name)
-            })?;
+            // Log matching artifacts in dry-run (extra_files specs resolved so
+            // the preview reflects the real upload set).
+            let artifacts = collect_upload_artifacts_owned(
+                ctx,
+                "artifactory",
+                mode,
+                entry.ids.as_deref(),
+                entry.exclude.as_deref(),
+                entry.exts.as_deref(),
+                CollectFlags {
+                    checksum: include_checksum,
+                    signature: include_signature,
+                    meta: include_meta,
+                    extra_files_only,
+                },
+                entry.extra_files.as_deref(),
+                log,
+            )?;
+            // The summary line renders in the scope of the crate whose
+            // artifacts the entry uploads.
+            let entry_vars = anodizer_core::crate_scope::artifacts_crate_vars(
+                ctx,
+                artifacts.iter().map(|a| a.crate_name.as_str()),
+                "artifactory",
+                log,
+            )?;
+            let target_url = anodizer_core::template::render_url(target_template, &entry_vars)
+                .with_context(|| {
+                    format!("artifactory: failed to render target URL for '{}'", name)
+                })?;
             log.status(&format!(
                 "(dry-run) would upload artifacts to Artifactory '{}' at {} (mode={}, method={}, user={})",
                 name, log.redact(&target_url.display()), mode, method, username
@@ -600,24 +627,6 @@ pub(crate) fn publish_to_artifactory_recording(
                 named_env_var
             ));
 
-            // Log matching artifacts in dry-run (extra_files specs resolved so
-            // the preview reflects the real upload set).
-            let artifacts = collect_upload_artifacts_owned(
-                ctx,
-                "artifactory",
-                mode,
-                entry.ids.as_deref(),
-                entry.exclude.as_deref(),
-                entry.exts.as_deref(),
-                CollectFlags {
-                    checksum: include_checksum,
-                    signature: include_signature,
-                    meta: include_meta,
-                    extra_files_only,
-                },
-                entry.extra_files.as_deref(),
-                log,
-            )?;
             log.status(&format!(
                 "(dry-run) {} matched",
                 anodizer_core::text::count_noun(artifacts.len(), "artifact", "artifacts")

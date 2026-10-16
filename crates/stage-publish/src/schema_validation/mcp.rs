@@ -45,10 +45,11 @@ impl PublisherSchemaValidator for McpSchemaValidator {
         ctx: &mut Context,
         _resolve_tag: TagResolver<'_>,
     ) -> Result<Vec<SchemaFinding>> {
-        // MCP is a single project-wide `server.json` (not per-crate), so it
-        // renders under the global version the stage scoped — no per-crate
-        // re-scope is needed; `_resolve_tag` is unused for this publisher.
-        //
+        // `server.json` carries the version of the crate that owns its image
+        // (or the release owner), the same scope the publish enters.
+        let owner = crate::mcp::mcp_scope_crate(ctx);
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
+        let ctx: &mut Context = &mut scope;
         // `None` means the publisher is unconfigured / disabled (no `mcp.name`,
         // truthy `mcp.skip`, or falsy `mcp.if`) — nothing to render or validate.
         let Some(server) = crate::mcp::render_server_json(ctx)? else {

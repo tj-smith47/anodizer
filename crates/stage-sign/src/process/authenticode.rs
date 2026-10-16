@@ -113,18 +113,21 @@ pub(crate) fn process_authenticode_config(
     let timestamp_url = authenticode.resolved_timestamp_url().to_string();
     let url = authenticode.url.clone();
 
-    // `name` defaults to the project name when unset; templated when set.
-    let name: Option<String> = match authenticode.name.as_deref() {
-        Some(tmpl) => {
-            let rendered = ctx
-                .render_template(tmpl)
-                .with_context(|| format!("sign[{sub_label}]: render authenticode name"))?;
-            (!rendered.trim().is_empty()).then_some(rendered)
-        }
-        None => {
-            let project = ctx.config.project_name.clone();
-            (!project.trim().is_empty()).then_some(project)
-        }
+    // `name` defaults to the project name when unset; templated when set,
+    // per artifact in the scope of the crate that built it.
+    let render_name = |ctx: &Context| -> Result<Option<String>> {
+        Ok(match authenticode.name.as_deref() {
+            Some(tmpl) => {
+                let rendered = ctx
+                    .render_template(tmpl)
+                    .with_context(|| format!("sign[{sub_label}]: render authenticode name"))?;
+                (!rendered.trim().is_empty()).then_some(rendered)
+            }
+            None => {
+                let project = ctx.config.project_name.clone();
+                (!project.trim().is_empty()).then_some(project)
+            }
+        })
     };
 
     // The `"windows"` selector kind-prefilters Binary/Installer/Library, then
@@ -136,12 +139,12 @@ pub(crate) fn process_authenticode_config(
     // it to "matched nothing": an unrecognized selector must fail the stage, not silently
     // sign zero binaries and report success (which would ship unsigned .exe/.msi). Mirrors
     // the detached-signature path's `should_sign_artifact(...)?`.
-    let mut matched: Vec<std::path::PathBuf> = Vec::new();
+    let mut matched: Vec<(std::path::PathBuf, String)> = Vec::new();
     for a in ctx.artifacts.all().iter() {
         if should_sign_artifact(a.kind, config_filter)?
             && windows_artifact_extension_matches(&a.path)
         {
-            matched.push(a.path.clone());
+            matched.push((a.path.clone(), a.crate_name.clone()));
         }
     }
 
@@ -153,7 +156,10 @@ pub(crate) fn process_authenticode_config(
     }
 
     let mut jobs: Vec<SignJob> = Vec::new();
-    for (job_idx, artifact_path) in matched.iter().enumerate() {
+    for (job_idx, (artifact_path, crate_name)) in matched.iter().enumerate() {
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, crate_name)?;
+        let ctx: &mut Context = &mut scope;
+        let name = render_name(ctx)?;
         let artifact_str = artifact_path.to_string_lossy().to_string();
         let artifact_base = artifact_path
             .file_name()

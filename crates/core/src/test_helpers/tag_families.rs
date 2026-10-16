@@ -92,3 +92,93 @@ pub fn suffixed_family_configs() -> Vec<ModeFixture> {
         },
     ]
 }
+
+/// The three config modes a crate-scope test runs in.
+pub const SCOPE_MODES: [&str; 3] = ["single", "lockstep", "per-crate"];
+
+/// A repository whose first commit carries `core-v0.9.0`, `app-v1.9.0` and
+/// `v0.9.0`, and whose HEAD carries `core-v1.0.0`, `app-v2.0.0` and `v1.0.0`.
+pub fn two_family_repo() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let dir = repo.path();
+    git_test_ok(dir, &["init", "-q"]);
+    for (message, tags) in [
+        ("first", ["core-v0.9.0", "app-v1.9.0", "v0.9.0"]),
+        ("second", ["core-v1.0.0", "app-v2.0.0", "v1.0.0"]),
+    ] {
+        git_test_ok(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        for tag in tags {
+            git_test_ok(dir, &["tag", tag]);
+        }
+    }
+    repo
+}
+
+/// [`two_family_repo`]'s config in `mode` (one of [`SCOPE_MODES`]): `app`
+/// alone, `core` and `app` sharing `v{{ .Version }}`, or `core` and `app`
+/// each under its own tag. Each crate is built with `with` applied, so a
+/// test adds the stage's own config block.
+pub fn scope_mode_config(mode: &str, with: impl Fn(&mut CrateConfig)) -> Config {
+    let krate = |name: &str, template: &str| {
+        let mut c = CrateConfig {
+            name: name.to_string(),
+            path: ".".to_string(),
+            tag_template: Some(template.to_string()),
+            ..Default::default()
+        };
+        with(&mut c);
+        c
+    };
+    let crates = match mode {
+        "single" => vec![krate("app", "v{{ .Version }}")],
+        "lockstep" => vec![
+            krate("core", "v{{ .Version }}"),
+            krate("app", "v{{ .Version }}"),
+        ],
+        "per-crate" => vec![
+            krate("core", "core-v{{ .Version }}"),
+            krate("app", "app-v{{ .Version }}"),
+        ],
+        other => panic!("unknown mode {other}"),
+    };
+    Config {
+        project_name: "demo".to_string(),
+        crates,
+        ..Default::default()
+    }
+}
+
+/// A context over `root` for `config` whose root scope is the release of the
+/// first crate, the way the release stage leaves it: `core-v1.0.0` per crate,
+/// `v1.0.0` otherwise.
+pub fn scope_mode_ctx(
+    root: &std::path::Path,
+    config: Config,
+    options: crate::context::ContextOptions,
+) -> crate::context::Context {
+    let options = crate::context::ContextOptions {
+        project_root: Some(root.to_path_buf()),
+        ..options
+    };
+    let mut ctx = crate::context::Context::new(config, options);
+    let project_name = ctx.config.project_name.clone();
+    ctx.template_vars_mut().set("ProjectName", &project_name);
+    let first = ctx.config.crate_universe()[0].clone();
+    let tag = if crate::crate_scope::crates_tagged_separately(&ctx) {
+        "core-v1.0.0"
+    } else {
+        "v1.0.0"
+    };
+    crate::release_tag::anchor_crate_tag(&mut ctx, &first, tag, super::test_logger());
+    ctx
+}
+
+/// The version `crate_name` renders under in `mode`: `app` is `2.0.0` per
+/// crate, every other crate and mode `1.0.0`.
+pub fn scope_mode_version(mode: &str, crate_name: &str) -> &'static str {
+    if mode == "per-crate" && crate_name == "app" {
+        "2.0.0"
+    } else {
+        "1.0.0"
+    }
+}

@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::HookEntry;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::hooks::{HookRunContext, run_hooks};
 use anodizer_core::run::run_capture_timeout;
 use anodizer_core::stage::Stage;
@@ -29,6 +30,7 @@ const DOCKER_MANIFEST_CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// the build-image lifecycle.
 pub(crate) struct PerConfigPostHook {
     idx: usize,
+    crate_name: String,
     id: Option<String>,
     hooks: Vec<HookEntry>,
     images_json: serde_json::Value,
@@ -142,6 +144,8 @@ impl Stage for super::DockerStage {
         let registry_owner = resolve_registry_owner(ctx, &crates);
 
         for krate in &crates {
+            let mut scope = own_crate_scope(ctx, &krate.name)?;
+            let ctx: &mut Context = &mut scope;
             let docker_v2_configs = match krate.dockers_v2.as_ref() {
                 Some(cfgs) => cfgs.clone(),
                 None => Vec::new(),
@@ -204,6 +208,8 @@ impl Stage for super::DockerStage {
         // reference the built image digests.
         let manifest_env_vars = ctx.template_vars().all_config_env().clone();
         for krate in &crates {
+            let mut scope = own_crate_scope(ctx, &krate.name)?;
+            let ctx: &mut Context = &mut scope;
             if let Some(ref manifest_configs) = krate.docker_manifests {
                 for (midx, manifest_cfg) in manifest_configs.iter().enumerate() {
                     process_docker_manifest(
@@ -297,7 +303,7 @@ fn run_docker_post_hooks(
                 cph.id.as_deref().unwrap_or(&cph.idx.to_string())
             )
         })?;
-        let mut hook_vars = ctx.template_vars().clone();
+        let mut hook_vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &cph.crate_name)?;
         hook_vars.set_structured("Images", cph.images_json.clone());
         hook_vars.set("Dockerfile", &cph.dockerfile_path);
         hook_vars.set("ContextDir", &cph.staging_dir.to_string_lossy());
@@ -537,7 +543,8 @@ pub(crate) fn write_combined_digest_file(
         let Some(tmpl) = dc.name_template.as_ref() else {
             continue;
         };
-        let rendered = ctx.render_template(tmpl).with_context(|| {
+        let scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &krate.name)?;
+        let rendered = scope.render_template(tmpl).with_context(|| {
             format!(
                 "docker: render docker_digest.name_template '{}' for crate {}",
                 tmpl, krate.name

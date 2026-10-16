@@ -1,54 +1,99 @@
-//! Per-crate template-variable scoping shared by the build stage's source
-//! mutations and the snapshot emission validator.
+//! A crate's own template scope: the variables a separately tagged crate's
+//! artifacts, packages, URLs and messages render under, and the guard that
+//! puts the run's own values back.
 //!
-//! A multi-crate invocation (`release --all`, or several independent-version
-//! tags at HEAD) must render each crate's `version_sync` / binstall
-//! `pkg-url`/`overrides` / nix derivation against THAT crate's own version and
-//! name. [`Context::populate_git_vars`] derives the
-//! global `Version`/`Tag`/`RawVersion`/`ProjectName` from a single `GitInfo`
-//! for the first crate, so without per-crate scoping every sibling inherits
-//! the first crate's vars.
-//!
-//! This module centralizes the override derivation, tag resolution, and the
-//! apply/restore RAII-style scope so both the real-release mutation path and
-//! the snapshot validation path agree on exactly how a crate's vars are
-//! resolved — they can never drift.
+//! A run releasing several crates tagged separately (a per-crate workspace,
+//! several independent-version tags at HEAD) resolves one run-wide `Tag`,
+//! `Version` and `ProjectName` from the first crate.
+//! [`Context::populate_git_vars`] cannot know which crate a template is
+//! rendered for, so every stage and publisher that renders for one crate
+//! enters that crate's scope ([`with_own_crate_scope`], [`crate_scoped_vars`],
+//! [`for_each_artifact_crate`], [`with_artifacts_crate_scope`],
+//! [`with_crate_scope`]) and the release stage anchors each crate's release
+//! through [`CrateScope::anchor`]. The scope sets every variable the crate's
+//! release tag sets ([`crate::release_tag::crate_tag_vars`], the same
+//! function the release stage's anchor applies), the crate's name and its
+//! release URL, and [`CrateScope`] restores the run's own values when it is
+//! dropped, so no crate's values outlive its scope.
 
 use std::collections::HashSet;
+use std::ops::{Deref, DerefMut};
 
 use anyhow::{Context as _, Result};
 
 use crate::config::CrateConfig;
 use crate::context::Context;
+use crate::log::StageLogger;
 
-/// Template variables anodizer re-scopes per crate.
-const PER_CRATE_SCOPED_VARS: &[&str] = &["Version", "RawVersion", "Tag", "ProjectName", "Name"];
+/// The name variables a crate's scope sets to the crate's name, so a default
+/// template naming `{{ ProjectName }}` or `{{ CrateName }}` is distinct per
+/// crate.
+const NAME_VARS: &[&str] = &["ProjectName", "Name", "CrateName"];
 
-/// Per-crate template-variable overrides derived the same way
-/// [`Context::populate_git_vars`] derives the global ones, but scoped to a
-/// single crate's tag and name.
+/// Every variable a crate's scope may set, restored when the scope ends:
+/// [`CRATE_TAG_VARS`](crate::release_tag::CRATE_TAG_VARS), the
+/// [`NAME_VARS`] and `ReleaseURL`.
+pub fn crate_scoped_var_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = crate::release_tag::CRATE_TAG_VARS.to_vec();
+    names.extend_from_slice(NAME_VARS);
+    names.push("ReleaseURL");
+    names
+}
+
+/// The variables `crate_cfg`'s own scope sets under its release `tag`, each
+/// with its value or `None` to unset it: everything the crate's release tag
+/// sets ([`crate::release_tag::crate_tag_vars`]), the crate's name as
+/// `ProjectName`, `Name` and `CrateName`, and its recorded release URL
+/// ([`crate::context::StageOutputs::crate_release_urls`]) as `ReleaseURL`.
 ///
-/// `tag` is the crate's own git tag (monorepo prefix already stripped for the
-/// base `Tag`/`Version` vars); `name` is the crate's package name, used for
-/// `ProjectName`/`Name` so binstall `pkg-url` templates referencing
-/// `{{ .ProjectName }}` resolve per crate.
+/// Where the tag sets no version (a snapshot or nightly run, a tag outside
+/// the crate's family) the version variables are read from the tag's text.
 ///
-/// Returns an error when the tag is not parseable as semver: a per-crate
-/// emission MUST get its own version, and silently falling back to the first
-/// crate's vars would stamp the wrong version/URL. `Version`/`RawVersion` are
-/// derived from the shared [`crate::git::SemVer`] helpers so the build stage,
-/// the validator, and `populate_git_vars` never drift.
-pub fn crate_template_overrides(name: &str, tag: &str) -> Result<Vec<(&'static str, String)>> {
-    let semver = crate::git::parse_semver_tag(tag).with_context(|| {
-        format!("crate '{name}': release tag '{tag}' is not a parseable semver version")
-    })?;
-    Ok(vec![
-        ("RawVersion", semver.raw_version_string()),
-        ("Version", semver.version_string()),
-        ("Tag", tag.to_string()),
-        ("ProjectName", name.to_string()),
-        ("Name", name.to_string()),
-    ])
+/// # Errors
+///
+/// The tag spells no version: a per-crate emission must get its own
+/// version, and falling back to the first crate's would stamp the wrong
+/// version or URL.
+pub fn crate_template_overrides(
+    ctx: &Context,
+    crate_cfg: &CrateConfig,
+    tag: &str,
+) -> Result<Vec<(&'static str, Option<String>)>> {
+    let name = crate_cfg.name.as_str();
+    let key = (name.to_string(), tag.to_string());
+    let cached = ctx
+        .stage_outputs
+        .crate_tag_vars_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned());
+    let (mut vars, has_version) = match cached {
+        Some(hit) => hit,
+        None => {
+            let fresh = crate::release_tag::crate_tag_vars(ctx, crate_cfg, tag, None);
+            if let Ok(mut cache) = ctx.stage_outputs.crate_tag_vars_cache.lock() {
+                cache.insert(key, fresh.clone());
+            }
+            fresh
+        }
+    };
+    if !has_version {
+        let semver = crate::git::parse_semver_tag(tag).with_context(|| {
+            format!("crate '{name}': release tag '{tag}' is not a parseable semver version")
+        })?;
+        vars.extend(
+            crate::context::tag_version_pairs(&semver, tag)
+                .into_iter()
+                .map(|(k, v)| (k, Some(v))),
+        );
+    }
+    for key in NAME_VARS {
+        vars.push((key, Some(name.to_string())));
+    }
+    if let Some(url) = ctx.stage_outputs.crate_release_urls.get(name) {
+        vars.push(("ReleaseURL", Some(url.clone())));
+    }
+    Ok(vars)
 }
 
 /// Resolve the tag a crate publishes under for the release currently scoped
@@ -185,27 +230,8 @@ pub fn no_matching_tag_error(ctx: &Context, crate_cfg: &CrateConfig, selected_fo
     }
 }
 
-/// Apply `(key, value)` overrides to `ctx`'s template vars, returning the
-/// prior values (`None` when the key was absent) so the scope can be restored
-/// by [`restore_var_overrides`].
-pub fn apply_var_overrides(
-    ctx: &mut Context,
-    overrides: &[(&'static str, String)],
-) -> Vec<(&'static str, Option<String>)> {
-    let mut saved: Vec<(&'static str, Option<String>)> = Vec::new();
-    let mut seen: HashSet<&'static str> = HashSet::new();
-    for key in PER_CRATE_SCOPED_VARS {
-        if seen.insert(*key) {
-            saved.push((*key, ctx.template_vars().get(key).cloned()));
-        }
-    }
-    for (key, value) in overrides {
-        ctx.template_vars_mut().set(key, value);
-    }
-    saved
-}
-
-/// Restore template vars to the values captured by [`apply_var_overrides`].
+/// Restore template vars to the values captured before a scope set them
+/// (`None`: the variable was unset).
 pub fn restore_var_overrides(ctx: &mut Context, saved: Vec<(&'static str, Option<String>)>) {
     for (key, prior) in saved {
         match prior {
@@ -217,8 +243,102 @@ pub fn restore_var_overrides(ctx: &mut Context, saved: Vec<(&'static str, Option
     }
 }
 
+/// A crate's template scope on a context: the crate's variables are set
+/// while it lives, and the values the context had before are put back when
+/// it is dropped, whether the code it wraps returned, failed or panicked.
+/// The context is reached through the scope (`&mut *scope`).
+pub struct CrateScope<'a> {
+    ctx: &'a mut Context,
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl<'a> CrateScope<'a> {
+    /// Enter `crate_cfg`'s own scope under its release `tag`
+    /// ([`crate_template_overrides`]).
+    ///
+    /// # Errors
+    ///
+    /// The tag spells no version.
+    pub fn enter(ctx: &'a mut Context, crate_cfg: &CrateConfig, tag: &str) -> Result<Self> {
+        let overrides = crate_template_overrides(ctx, crate_cfg, tag)?;
+        Ok(Self::apply(ctx, overrides))
+    }
+
+    /// Anchor the release stage's variables to `crate_cfg`'s release `tag`
+    /// ([`crate::release_tag::crate_tag_vars`]) and its recorded release URL
+    /// until the scope is dropped. The name variables keep the run's values:
+    /// a release's title and body name the project.
+    pub fn anchor(
+        ctx: &'a mut Context,
+        crate_cfg: &CrateConfig,
+        tag: &str,
+        log: &StageLogger,
+    ) -> Self {
+        let (mut vars, _) = crate::release_tag::crate_tag_vars(ctx, crate_cfg, tag, Some(log));
+        if let Some(url) = ctx.stage_outputs.crate_release_urls.get(&crate_cfg.name) {
+            vars.push(("ReleaseURL", Some(url.clone())));
+        }
+        Self::apply(ctx, vars)
+    }
+
+    /// A scope that sets only `CrateName`: the crates share one version, so
+    /// the run's own tag and version are already this crate's.
+    pub fn named(ctx: &'a mut Context, crate_name: &str) -> Self {
+        Self::apply(ctx, vec![("CrateName", Some(crate_name.to_string()))])
+    }
+
+    /// A scope that sets nothing and restores nothing.
+    pub fn unchanged(ctx: &'a mut Context) -> Self {
+        Self {
+            ctx,
+            saved: Vec::new(),
+        }
+    }
+
+    fn apply(ctx: &'a mut Context, overrides: Vec<(&'static str, Option<String>)>) -> Self {
+        let mut saved: Vec<(&'static str, Option<String>)> = Vec::new();
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let keys = crate_scoped_var_names()
+            .into_iter()
+            .chain(overrides.iter().map(|(k, _)| *k));
+        for key in keys {
+            if seen.insert(key) {
+                saved.push((key, ctx.template_vars().get(key).cloned()));
+            }
+        }
+        for (key, value) in overrides {
+            match value {
+                Some(v) => ctx.template_vars_mut().set(key, &v),
+                None => {
+                    ctx.template_vars_mut().unset(key);
+                }
+            }
+        }
+        Self { ctx, saved }
+    }
+}
+
+impl Deref for CrateScope<'_> {
+    type Target = Context;
+    fn deref(&self) -> &Context {
+        self.ctx
+    }
+}
+
+impl DerefMut for CrateScope<'_> {
+    fn deref_mut(&mut self) -> &mut Context {
+        self.ctx
+    }
+}
+
+impl Drop for CrateScope<'_> {
+    fn drop(&mut self) {
+        restore_var_overrides(self.ctx, std::mem::take(&mut self.saved));
+    }
+}
+
 /// Re-scope `ctx`'s template vars to `crate_cfg` for the duration of `body`,
-/// then restore them — even if `body` errors. The tag is resolved via
+/// then restore them, even if `body` errors. The tag is resolved via
 /// `resolve_tag` (production passes [`resolve_crate_tag`]; tests inject a
 /// fixed-tag closure).
 ///
@@ -234,11 +354,8 @@ pub fn with_crate_scope<T>(
 ) -> Result<T> {
     let tag = resolve_tag(ctx, crate_cfg)
         .with_context(|| no_matching_tag_error(ctx, crate_cfg, "a per-crate emission"))?;
-    let overrides = crate_template_overrides(&crate_cfg.name, &tag)?;
-    let saved = apply_var_overrides(ctx, &overrides);
-    let result = body(ctx);
-    restore_var_overrides(ctx, saved);
-    result
+    let mut scope = CrateScope::enter(ctx, crate_cfg, &tag)?;
+    body(&mut scope)
 }
 
 /// Whether the run's crates tag their own versions: more than one crate in
@@ -253,12 +370,11 @@ pub fn crates_tagged_separately(ctx: &Context) -> bool {
     universe.len() > 1 && families.len() > 1
 }
 
-/// `ctx`'s template variables with `crate_name`'s own `Version`,
-/// `RawVersion`, `Tag`, `ProjectName` and `Name` in place, for a template
-/// rendered per artifact from a `&Context`: a copy of the root variables
-/// when the crates do not tag separately
-/// ([`crates_tagged_separately`]) or the artifact belongs to no configured
-/// crate.
+/// `ctx`'s template variables in `crate_name`'s own scope
+/// ([`crate_template_overrides`]), for a template rendered per artifact from
+/// a `&Context`: a copy of the root variables with `CrateName` set when the
+/// crates do not tag separately ([`crates_tagged_separately`]) or the
+/// artifact belongs to no configured crate.
 ///
 /// # Errors
 ///
@@ -267,6 +383,7 @@ pub fn crates_tagged_separately(ctx: &Context) -> bool {
 /// artifact under another crate's release.
 pub fn crate_scoped_vars(ctx: &Context, crate_name: &str) -> Result<crate::template::TemplateVars> {
     let mut vars = ctx.template_vars().clone();
+    vars.set("CrateName", crate_name);
     if !crates_tagged_separately(ctx) {
         return Ok(vars);
     }
@@ -276,8 +393,28 @@ pub fn crate_scoped_vars(ctx: &Context, crate_name: &str) -> Result<crate::templ
     let Some(tag) = own_scope_tag(ctx, crate_cfg)? else {
         return Ok(vars);
     };
-    for (key, value) in crate_template_overrides(&crate_cfg.name, &tag)? {
-        vars.set(key, &value);
+    crate_vars_for_tag(ctx, crate_cfg, &tag)
+}
+
+/// `ctx`'s template variables with `crate_cfg`'s scope for `tag` applied
+/// ([`crate_template_overrides`]).
+///
+/// # Errors
+///
+/// The tag is not a version.
+pub fn crate_vars_for_tag(
+    ctx: &Context,
+    crate_cfg: &CrateConfig,
+    tag: &str,
+) -> Result<crate::template::TemplateVars> {
+    let mut vars = ctx.template_vars().clone();
+    for (key, value) in crate_template_overrides(ctx, crate_cfg, tag)? {
+        match value {
+            Some(v) => vars.set(key, &v),
+            None => {
+                vars.unset(key);
+            }
+        }
     }
     Ok(vars)
 }
@@ -296,28 +433,161 @@ pub fn with_own_crate_scope<T>(
     crate_name: &str,
     body: impl FnOnce(&mut Context) -> Result<T>,
 ) -> Result<T> {
+    let mut scope = own_crate_scope(ctx, crate_name)?;
+    body(&mut scope)
+}
+
+/// `crate_name`'s own tag scope on `ctx` as a guard, for a loop body that
+/// renders for one crate (`let mut scope = own_crate_scope(ctx, name)?;
+/// let ctx = &mut *scope;`): the crate's variables when the crates tag
+/// separately ([`crates_tagged_separately`]) and the crate is configured,
+/// else the scope `ctx` already has with `CrateName` set to the crate.
+/// Dropping the guard restores the run's own values.
+///
+/// # Errors
+///
+/// The crate has no resolvable tag, or its tag is not a version.
+pub fn own_crate_scope<'a>(ctx: &'a mut Context, crate_name: &str) -> Result<CrateScope<'a>> {
     if !crates_tagged_separately(ctx) {
-        return body(ctx);
+        return Ok(CrateScope::named(ctx, crate_name));
     }
     let Some(crate_cfg) = ctx.config.find_crate(crate_name).cloned() else {
-        return body(ctx);
+        return Ok(CrateScope::named(ctx, crate_name));
     };
     let Some(tag) = own_scope_tag(ctx, &crate_cfg)? else {
-        return body(ctx);
+        return Ok(CrateScope::named(ctx, crate_name));
     };
-    with_crate_scope(
-        ctx,
-        &crate_cfg,
-        &|_: &Context, _: &CrateConfig| Some(tag.clone()),
-        body,
-    )
+    CrateScope::enter(ctx, &crate_cfg, &tag)
+}
+
+/// [`own_crate_scope`] for a stage that visits every selected crate, a
+/// crate with nothing to release among them (a library no tag names): such a
+/// crate takes the run's own values with its `CrateName`, where
+/// [`own_crate_scope`] stops a real run.
+///
+/// # Errors
+///
+/// The crate's tag is not a version.
+pub fn own_crate_scope_if_tagged<'a>(
+    ctx: &'a mut Context,
+    crate_name: &str,
+) -> Result<CrateScope<'a>> {
+    if !crates_tagged_separately(ctx) || ctx.is_snapshot() || ctx.is_nightly() {
+        return Ok(CrateScope::named(ctx, crate_name));
+    }
+    let Some(crate_cfg) = ctx.config.find_crate(crate_name).cloned() else {
+        return Ok(CrateScope::named(ctx, crate_name));
+    };
+    match resolve_crate_tag(ctx, &crate_cfg) {
+        Some(tag) => CrateScope::enter(ctx, &crate_cfg, &tag),
+        None => Ok(CrateScope::named(ctx, crate_name)),
+    }
+}
+
+/// The one crate every name in `crate_names` is, or `None` when they name
+/// no crate or several.
+pub fn sole_crate<'a>(crate_names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let mut sole: Option<&'a str> = None;
+    for name in crate_names {
+        match sole {
+            None => sole = Some(name),
+            Some(seen) if seen == name => {}
+            Some(_) => return None,
+        }
+    }
+    sole
+}
+
+/// Run `body` for a top-level entry (one not declared under a crate) in the
+/// scope of the crate whose artifacts it handles: that crate's own scope
+/// ([`with_own_crate_scope`]) when every name in `crate_names` is one crate,
+/// else the root scope. An entry whose artifacts belong to several
+/// separately tagged crates has no one version to render, so it renders the
+/// run's own and `log` warns, naming `what` and the crates.
+///
+/// # Errors
+///
+/// The crate has no resolvable tag, or `body` fails.
+pub fn with_artifacts_crate_scope<'a, T>(
+    ctx: &mut Context,
+    crate_names: impl IntoIterator<Item = &'a str>,
+    what: &str,
+    log: &StageLogger,
+    body: impl FnOnce(&mut Context) -> Result<T>,
+) -> Result<T> {
+    let mut scope = artifacts_crate_scope(ctx, crate_names, what, log)?;
+    body(&mut scope)
+}
+
+/// [`with_artifacts_crate_scope`] as a guard, for a body with early
+/// returns: dropping it restores the run's own values.
+///
+/// # Errors
+///
+/// The crate has no resolvable tag, or its tag is not a version.
+/// The template variables of the crate whose artifacts a top-level entry
+/// handles, for a `&Context` render: the one crate's own
+/// ([`crate_scoped_vars`]), else the run's own, with the warning
+/// [`with_artifacts_crate_scope`] gives for several separately tagged
+/// crates.
+///
+/// # Errors
+///
+/// The crate has no resolvable tag, or its tag is not a version.
+pub fn artifacts_crate_vars<'a>(
+    ctx: &Context,
+    crate_names: impl IntoIterator<Item = &'a str>,
+    what: &str,
+    log: &StageLogger,
+) -> Result<crate::template::TemplateVars> {
+    let names: Vec<&str> = crate_names.into_iter().collect();
+    if let Some(name) = sole_crate(names.iter().copied()) {
+        return crate_scoped_vars(ctx, name);
+    }
+    warn_several_crates(ctx, &names, what, log);
+    Ok(ctx.template_vars().clone())
+}
+
+fn warn_several_crates(ctx: &Context, names: &[&str], what: &str, log: &StageLogger) {
+    if !crates_tagged_separately(ctx) {
+        return;
+    }
+    let mut distinct: Vec<&str> = names.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if distinct.len() > 1 {
+        log.warn(&format!(
+            "{what} handles artifacts of crates {}, which are tagged separately; \
+             it renders under the run's own tag {}",
+            distinct.join(", "),
+            ctx.template_vars()
+                .get("Tag")
+                .map(String::as_str)
+                .unwrap_or("(none)")
+        ));
+    }
+}
+
+pub fn artifacts_crate_scope<'s, 'a>(
+    ctx: &'s mut Context,
+    crate_names: impl IntoIterator<Item = &'a str>,
+    what: &str,
+    log: &StageLogger,
+) -> Result<CrateScope<'s>> {
+    let names: Vec<&str> = crate_names.into_iter().collect();
+    if let Some(name) = sole_crate(names.iter().copied()) {
+        return own_crate_scope(ctx, name);
+    }
+    warn_several_crates(ctx, &names, what, log);
+    Ok(CrateScope::unchanged(ctx))
 }
 
 /// The tag a crate's own scope is built from, or `None` for the root scope.
 /// A snapshot or nightly run synthesizes one version for every crate, so
-/// the root scope is that version; a dry run sends nothing, and the release
-/// stage already reports a crate with no tag, so it renders in the root
-/// scope too. A real run with no tag for the crate is an error.
+/// the root scope is that version; a dry run sends nothing and renders a
+/// crate with no tag in the root scope, which
+/// [`report_untagged_crates_in_dry_run`] reports at the start of the run.
+/// A real run with no tag for the crate is an error.
 fn own_scope_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Result<Option<String>> {
     if ctx.is_snapshot() || ctx.is_nightly() {
         return Ok(None);
@@ -329,6 +599,47 @@ fn own_scope_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Result<Option<String
             "{}",
             no_matching_tag_error(ctx, crate_cfg, "a per-crate destination")
         ),
+    }
+}
+
+/// In a dry run of separately tagged crates, warn for each selected crate
+/// that has no release tag, naming the tag and version its artifacts render
+/// under instead, and record each warning in
+/// [`Context::release_stops`] so the run's summary repeats it: a real run
+/// stops on such a crate ([`own_scope_tag`]).
+pub fn report_untagged_crates_in_dry_run(ctx: &mut Context, log: &StageLogger) {
+    if !ctx.is_dry_run() || ctx.is_snapshot() || ctx.is_nightly() || !crates_tagged_separately(ctx)
+    {
+        return;
+    }
+    let selected = ctx.options.selected_crates.clone();
+    let crates: Vec<CrateConfig> = ctx
+        .config
+        .selected_crates(&selected)
+        .into_iter()
+        .cloned()
+        .collect();
+    for crate_cfg in &crates {
+        if resolve_crate_tag(ctx, crate_cfg).is_some() {
+            continue;
+        }
+        let root = |key: &str| {
+            ctx.template_vars()
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "(none)".to_string())
+        };
+        let stop = format!(
+            "crate '{}' has no release tag matching its tag_template '{}'; this dry run \
+             renders its artifacts under the run's own tag {} and version {}, and a real \
+             release would stop here.",
+            crate_cfg.name,
+            crate_cfg.tag_family_template(),
+            root("Tag"),
+            root("Version"),
+        );
+        log.warn(&stop);
+        ctx.release_stops.push(stop);
     }
 }
 
@@ -367,185 +678,4 @@ pub fn for_each_artifact_crate(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::context::ContextOptions;
-    use std::process::Command;
-
-    fn ctx_at(root: &std::path::Path) -> Context {
-        let options = ContextOptions {
-            project_root: Some(root.to_path_buf()),
-            ..Default::default()
-        };
-        Context::new(crate::config::Config::default(), options)
-    }
-
-    fn crate_cfg() -> CrateConfig {
-        CrateConfig {
-            name: "orphan".to_string(),
-            path: ".".to_string(),
-            tag_template: Some("orphan-v{{ .Version }}".to_string()),
-            ..Default::default()
-        }
-    }
-
-    fn git(root: &std::path::Path, args: &[&str]) {
-        let out = crate::test_helpers::output_with_spawn_retry(
-            || {
-                let mut cmd = Command::new("git");
-                cmd.arg("-C")
-                    .arg(root)
-                    .args(args)
-                    .env("GIT_TERMINAL_PROMPT", "0");
-                cmd
-            },
-            "git",
-        );
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    }
-
-    /// On an untagged HEAD the release will create the crate's next tag, so
-    /// a planned version resolves that tag before any tag exists for it, and
-    /// the latest existing tag is left alone.
-    #[test]
-    fn a_planned_version_resolves_a_tag_that_does_not_exist_yet() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        git(
-            tmp.path(),
-            &[
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "init",
-            ],
-        );
-        git(tmp.path(), &["tag", "orphan-v0.1.0"]);
-        let mut ctx = ctx_at(tmp.path());
-        assert_eq!(
-            resolve_crate_tag(&ctx, &crate_cfg()).as_deref(),
-            Some("orphan-v0.1.0")
-        );
-        ctx.planned_crate_versions
-            .insert("orphan".to_string(), "0.2.0".to_string());
-        assert_eq!(
-            resolve_crate_tag(&ctx, &crate_cfg()).as_deref(),
-            Some("orphan-v0.2.0")
-        );
-    }
-
-    /// A crate with no tag renders in the root scope in a snapshot, a nightly
-    /// and a dry run, and stops a real run, in every helper that builds the
-    /// crate's own scope.
-    #[test]
-    fn a_crate_with_no_tag_takes_the_root_scope_only_where_nothing_is_sent() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        let config = crate::config::Config {
-            crates: vec![
-                CrateConfig {
-                    name: "alpha".to_string(),
-                    path: ".".to_string(),
-                    tag_template: Some("alpha-v{{ .Version }}".to_string()),
-                    ..Default::default()
-                },
-                CrateConfig {
-                    name: "beta".to_string(),
-                    path: ".".to_string(),
-                    tag_template: Some("beta-v{{ .Version }}".to_string()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let mode_ctx = |snapshot: bool, nightly: bool, dry_run: bool| {
-            let options = ContextOptions {
-                project_root: Some(tmp.path().to_path_buf()),
-                snapshot,
-                nightly,
-                dry_run,
-                ..Default::default()
-            };
-            let mut ctx = Context::new(config.clone(), options);
-            ctx.template_vars_mut().set("Version", "9.9.9");
-            ctx
-        };
-        for (label, snapshot, nightly, dry_run) in [
-            ("snapshot", true, false, false),
-            ("nightly", false, true, false),
-            ("dry run", false, false, true),
-        ] {
-            let mut ctx = mode_ctx(snapshot, nightly, dry_run);
-            let vars = crate_scoped_vars(&ctx, "alpha").expect(label);
-            assert_eq!(
-                vars.get("Version").map(String::as_str),
-                Some("9.9.9"),
-                "{label}"
-            );
-            let seen = with_own_crate_scope(&mut ctx, "alpha", |ctx| {
-                Ok(ctx.template_vars().get("Version").cloned())
-            })
-            .expect(label);
-            assert_eq!(seen.as_deref(), Some("9.9.9"), "{label}");
-        }
-        let mut real = mode_ctx(false, false, false);
-        let err = crate_scoped_vars(&real, "alpha").err().expect("real run");
-        assert!(format!("{err:#}").contains("crate 'alpha'"), "{err:#}");
-        let err = with_own_crate_scope(&mut real, "alpha", |_| Ok(())).expect_err("real run");
-        assert!(format!("{err:#}").contains("crate 'alpha'"), "{err:#}");
-    }
-
-    /// A repo with zero tags (rollback debris, fresh/shallow clone) must be
-    /// diagnosed as such, with remedies, rather than as a template mismatch.
-    #[test]
-    fn no_matching_tag_error_names_tagless_repo_and_remedies() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        let msg = no_matching_tag_error(&ctx_at(tmp.path()), &crate_cfg(), "version-sync/binstall");
-        assert!(
-            msg.contains("no release tag matching its tag_template")
-                && msg.contains("no git tags at all")
-                && msg.contains("git fetch --tags")
-                && msg.contains("--snapshot")
-                && msg.contains("orphan-v{{ .Version }}"),
-            "got: {msg}"
-        );
-    }
-
-    /// When tags exist but none match the template, the message must show the
-    /// template and a sample of the existing tags so the mismatch is visible.
-    #[test]
-    fn no_matching_tag_error_samples_existing_tags() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        git(
-            tmp.path(),
-            &[
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "--allow-empty",
-                "-q",
-                "-m",
-                "x",
-            ],
-        );
-        git(tmp.path(), &["tag", "widget-v1.2.3"]);
-        git(tmp.path(), &["tag", "widget-v1.2.4"]);
-        let msg = no_matching_tag_error(&ctx_at(tmp.path()), &crate_cfg(), "a per-crate emission");
-        assert!(
-            msg.contains("cannot derive its version")
-                && msg.contains("orphan-v{{ .Version }}")
-                && msg.contains("nearest existing tags:")
-                && msg.contains("widget-v1.2.4"),
-            "got: {msg}"
-        );
-    }
-}
+mod tests;

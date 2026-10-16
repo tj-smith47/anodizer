@@ -51,6 +51,12 @@ Not applicable — checksum generation is a local build step with no external se
 - The checksum file aggregates hashes for all artifacts produced up to this stage. Signing runs *after* checksums in the fixed pipeline order (`checksum → attest → sign → release`), so signature files are never listed inside the checksum file — they are themselves separate release assets. This ordering is not configurable.
 - `extra_files` adds files to the checksum file without uploading them; ensure they exist at the path specified.
 
+## Per-crate versions
+
+{{ crate_scope_vars(what="each crate's checksum file name") }}
+
+Each crate's artifacts are hashed into the file its `name_template` renders to under the crate's own tag, where `ProjectName` is the crate's name, so `core-v1.0.0` and `app-v2.0.0` released together write `core_1.0.0_checksums.txt` and `app_2.0.0_checksums.txt`. When two crates render the same file name (a lockstep workspace, or a template without a version), the file holds every crate's entries; it is never written over by the next crate.
+
 ## Republish / update behavior
 
 Not applicable — this is a local packaging stage and publishes nothing.

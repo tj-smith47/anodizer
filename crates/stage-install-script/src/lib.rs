@@ -70,6 +70,11 @@ impl Stage for InstallScriptStage {
     }
 
     fn run(&self, ctx: &mut Context) -> Result<()> {
+        // A repository-level artifact belongs to the release owner, so it
+        // renders under the owner's own tag and version.
+        let owner = ctx.config.release_owner_crate_name().to_string();
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
+        let ctx: &mut Context = &mut scope;
         let configs = ctx.config.install_scripts.clone();
         if configs.is_empty() {
             return Ok(());

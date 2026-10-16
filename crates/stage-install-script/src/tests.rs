@@ -318,31 +318,30 @@ fn a_rolling_nightly_tag_name_does_not_reach_the_installer() {
     );
 }
 
-/// install-script renders the checksums `name_template` under AMBIENT template
-/// vars, exactly as the checksum stage's `write_combined_file` does — it must
-/// NOT rebind `CrateName` to the flagship crate, or the filename it bakes would
-/// diverge from the file the checksum stage actually writes (installer 404).
+/// install-script renders the checksums `name_template` with `CrateName` set
+/// to the release owner, the crate whose combined file the checksum stage
+/// writes under the same `CrateName`, so the filename it bakes is the file
+/// the release carries; a `CrateName` left over from another stage is not
+/// read.
 #[test]
-fn checksums_filename_uses_ambient_crate_name_not_flagship() {
+fn checksums_filename_uses_the_crate_name_the_checksum_stage_renders() {
     let tmp = tempfile::tempdir().unwrap();
     let mut ctx = install_ctx(tmp.path(), default_cfg());
-    // Flagship crate is named "myapp"; give it a CrateName-referencing template.
     ctx.config.crates[0].checksum = Some(ChecksumConfig {
         name_template: Some("{{ ProjectName }}-{{ CrateName }}-sums.txt".to_string()),
         ..Default::default()
     });
-    // Ambient CrateName deliberately differs from the flagship crate name.
     ctx.template_vars_mut().set("CrateName", "ambient-crate");
     InstallScriptStage.run(&mut ctx).expect("stage run");
     let script = std::fs::read_to_string(tmp.path().join("install.sh")).unwrap();
     assert!(
-        script.contains(r#"CHECKSUMS="myapp-ambient-crate-sums.txt""#),
-        "checksums filename must use the AMBIENT CrateName (matching the checksum \
-         stage), not the flagship crate name:\n{script}"
+        script.contains(r#"CHECKSUMS="myapp-myapp-sums.txt""#),
+        "checksums filename must name the release owner's crate:\n{script}"
     );
-    assert!(
-        !script.contains("myapp-myapp-sums.txt"),
-        "install-script must NOT bind the flagship crate name for CrateName:\n{script}"
+    assert_eq!(
+        ctx.template_vars().get("CrateName").map(String::as_str),
+        Some("ambient-crate"),
+        "the stage restores the run's CrateName"
     );
 }
 

@@ -7461,7 +7461,7 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
             )
             .unwrap();
             yaml.push_str(&format!(
-                "{indent}  - name: {name}\n{indent}    path: crates/{name}\n{indent}    tag_template: \"{template}\"\n{indent}    archives:\n{indent}      - name_template: \"{name}_{{{{ .Version }}}}_{{{{ .Os }}}}_{{{{ .Arch }}}}\"\n{indent}    blobs:\n{indent}      - provider: s3\n{indent}        bucket: b\n{indent}        region: us-east-1\n{indent}        directory: \"{{{{ .Tag }}}}/{{{{ .Version }}}}\"\n{indent}        endpoint: \"http://{addr}/{{{{ .Env.PROBE_TOKEN }}}}\"\n"
+                "{indent}  - name: {name}\n{indent}    path: crates/{name}\n{indent}    tag_template: \"{template}\"\n{indent}    archives:\n{indent}      - name_template: \"{name}_{{{{ .Version }}}}_{{{{ .Os }}}}_{{{{ .Arch }}}}\"\n{indent}    blobs:\n{indent}      - provider: s3\n{indent}        bucket: b\n{indent}        region: us-east-1\n{indent}        directory: \"{{{{ .Tag }}}}/{{{{ .Version }}}}/m{{{{ .Major }}}}.{{{{ .Minor }}}}\"\n{indent}        endpoint: \"http://{addr}/{{{{ .Env.PROBE_TOKEN }}}}\"\n"
             ));
             tags.push((
                 name.to_string(),
@@ -7470,7 +7470,7 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
             ));
         }
         yaml.push_str(&format!(
-            "uploads:\n  - name: probe\n    target: \"http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/{{{{ .Version }}}}/\"\n    username: u\n    password: p\nartifactories:\n  - name: art\n    target: \"http://{addr}/art/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/\"\n    username: u\n    password: p\n",
+            "uploads:\n  - name: probe\n    target: \"http://{addr}/up/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/{{{{ .Version }}}}/m{{{{ .Major }}}}/\"\n    username: u\n    password: p\nartifactories:\n  - name: art\n    target: \"http://{addr}/art/{{{{ .Env.PROBE_TOKEN }}}}/{{{{ .Tag }}}}/{{{{ .Major }}}}/\"\n    username: u\n    password: p\n",
         ));
         fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
         fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
@@ -7534,10 +7534,12 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
         let puts: Vec<&String> = seen.iter().filter(|r| r.starts_with("PUT ")).collect();
         for (name, tag, version) in &tags {
             let archive = |put: &&&String| put.contains(&format!("/{name}_{version}_"));
+            let mut parts = version.split('.');
+            let (major, minor) = (parts.next().unwrap(), parts.next().unwrap());
             let mut prefixes = vec![
-                format!("PUT /{SECRET}/b/{tag}/{version}/"),
-                format!("PUT /up/{SECRET}/{tag}/{version}/"),
-                format!("PUT /art/{SECRET}/{tag}/"),
+                format!("PUT /{SECRET}/b/{tag}/{version}/m{major}.{minor}/"),
+                format!("PUT /up/{SECRET}/{tag}/{version}/m{major}/"),
+                format!("PUT /art/{SECRET}/{tag}/{major}/"),
             ];
             prefixes.sort();
             for prefix in prefixes {
@@ -7557,6 +7559,32 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
                         "{mode}: an archive of {name} was put under {other}'s tag: {put}"
                     );
                 }
+            }
+        }
+
+        let mut checksum_files: Vec<String> = fs::read_dir(dir.join("dist"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with("_checksums.txt"))
+            .collect();
+        checksum_files.sort();
+        let expected_checksums: Vec<String> = if workspace {
+            let mut files: Vec<String> = tags
+                .iter()
+                .map(|(name, _, version)| format!("{name}_{version}_checksums.txt"))
+                .collect();
+            files.sort();
+            files
+        } else {
+            vec!["demo_1.0.0_checksums.txt".to_string()]
+        };
+        assert_eq!(checksum_files, expected_checksums, "{mode}:\n{text}");
+        for file in &checksum_files {
+            let body = fs::read_to_string(dir.join("dist").join(file)).unwrap();
+            for (name, _, version) in &tags {
+                let listed = body.contains(&format!("{name}_{version}_"));
+                let owns = !workspace || file.starts_with(&format!("{name}_"));
+                assert_eq!(listed, owns, "{mode}: {file} and {name}:\n{body}");
             }
         }
 

@@ -370,18 +370,41 @@ impl Stage for AppImageStage {
 
         let mut jobs: Vec<AppImageJob> = Vec::new();
         for (entry, cfg) in configs.iter().enumerate() {
-            collect_config_jobs(
+            let os_filter: Vec<String> =
+                cfg.os.clone().unwrap_or_else(|| vec!["linux".to_string()]);
+            let owners: Vec<String> = collect_matching_binaries(ctx, cfg, &os_filter)
+                .iter()
+                .map(|b| b.crate_name.clone())
+                .collect();
+            let label = format!(
+                "appimage config '{}'",
+                cfg.id.as_deref().unwrap_or("default")
+            );
+            anodizer_core::crate_scope::with_artifacts_crate_scope(
                 ctx,
+                owners.iter().map(String::as_str),
+                &label,
                 &log,
-                cfg,
-                entry,
-                &dist,
-                &version,
-                &project_name,
-                sde_epoch,
-                dry_run,
-                &mut arch_guard,
-                &mut jobs,
+                |ctx| {
+                    let version = ctx
+                        .template_vars()
+                        .get("Version")
+                        .cloned()
+                        .unwrap_or_else(|| version.clone());
+                    collect_config_jobs(
+                        ctx,
+                        &log,
+                        cfg,
+                        entry,
+                        &dist,
+                        &version,
+                        &project_name,
+                        sde_epoch,
+                        dry_run,
+                        &mut arch_guard,
+                        &mut jobs,
+                    )
+                },
             )?;
         }
 

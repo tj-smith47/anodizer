@@ -5,6 +5,7 @@ use anodizer_core::log::StageLogger;
 use anodizer_core::pipe_skip::SkipMemento;
 use anodizer_core::template::{self, TemplateVars};
 use anyhow::{Context as _, Result};
+use std::collections::HashMap;
 
 /// Split a command string into arguments, respecting single and double quotes.
 /// Matches Go's `shellwords.Parse()` behavior.
@@ -39,21 +40,47 @@ fn split_shellwords(s: &str) -> Vec<String> {
     args
 }
 
+/// The template variables of each crate `artifacts` belong to, keyed by
+/// crate name, for [`run_publishers_in_crate_scopes`].
+///
+/// # Errors
+///
+/// A separately tagged crate has no resolvable tag, or its tag is not a
+/// version.
+pub fn artifact_crate_vars(
+    ctx: &anodizer_core::context::Context,
+    artifacts: &[Artifact],
+) -> Result<HashMap<String, TemplateVars>> {
+    let mut crate_vars = HashMap::new();
+    for artifact in artifacts {
+        if !artifact.crate_name.is_empty() && !crate_vars.contains_key(&artifact.crate_name) {
+            let vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &artifact.crate_name)?;
+            crate_vars.insert(artifact.crate_name.clone(), vars);
+        }
+    }
+    Ok(crate_vars)
+}
+
 /// Run all configured publishers against matching artifacts.
 ///
 /// For each publisher, filter the artifact set by `ids` and `artifact_types`,
-/// then render and execute the command for each matching artifact.
+/// then render and execute the command for each matching artifact. Each
+/// artifact's command renders with the variables of its own crate
+/// (`crate_vars`, keyed by crate name), so a separately tagged crate's
+/// artifact is published under its own tag and version. An artifact whose
+/// crate has no entry renders with `base_vars`.
 /// Artifacts within a single publisher are processed in parallel up to `parallelism`.
 /// In dry-run mode, the command is logged but not executed.
 ///
 /// When `skip_memento` is `Some`, intentional per-publisher skips (template
 /// skip, empty `cmd`, no matching artifacts) are recorded so the
-/// end-of-pipeline summary can report them. Pass `None` from tests or
-/// standalone callers that don't care.
-pub fn run_publishers(
+/// end-of-pipeline summary can report them.
+#[allow(clippy::too_many_arguments)]
+pub fn run_publishers_in_crate_scopes(
     publishers: &[PublisherConfig],
     artifacts: &[Artifact],
     base_vars: &TemplateVars,
+    crate_vars: &HashMap<String, TemplateVars>,
     dry_run: bool,
     log: &StageLogger,
     parallelism: usize,
@@ -202,6 +229,7 @@ pub fn run_publishers(
 
         // Execute publisher command per artifact, with parallelism
         let run_for_artifact = |artifact: &&Artifact| -> Result<()> {
+            let base_vars = crate_vars.get(&artifact.crate_name).unwrap_or(base_vars);
             // The env is rendered first so `cmd:`, `args:` and `dir:` can read
             // a value the same publisher's `env:` defines, and so a secret
             // written in `env:` and repeated by a rendered argument is masked
@@ -486,6 +514,28 @@ mod tests {
     use anodizer_core::config::StringOrBool;
     use std::collections::HashMap;
     use std::path::PathBuf;
+
+    /// The publishers with no per-crate variables, every artifact under `base_vars`.
+    fn run_publishers(
+        publishers: &[PublisherConfig],
+        artifacts: &[Artifact],
+        base_vars: &TemplateVars,
+        dry_run: bool,
+        log: &StageLogger,
+        parallelism: usize,
+        skip_memento: Option<&SkipMemento>,
+    ) -> Result<Vec<CustomPublisherRun>> {
+        run_publishers_in_crate_scopes(
+            publishers,
+            artifacts,
+            base_vars,
+            &HashMap::new(),
+            dry_run,
+            log,
+            parallelism,
+            skip_memento,
+        )
+    }
 
     /// Exact-equality test on both run-line registers. The live and
     /// dry-run lines must stay symmetric (same label/path/command order,
@@ -1709,5 +1759,70 @@ crates:
             cmd, "upload []",
             "an artifact with no target carries none over"
         );
+    }
+
+    /// Each artifact's command renders under its own crate's tag and version
+    /// in every config mode.
+    #[test]
+    fn each_artifacts_command_renders_under_its_crates_version_in_every_config_mode() {
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, |_| {}),
+                ContextOptions::default(),
+            );
+            let artifacts: Vec<Artifact> = ctx
+                .config
+                .crates
+                .iter()
+                .map(|c| Artifact {
+                    crate_name: c.name.clone(),
+                    ..make_artifact(
+                        ArtifactKind::Archive,
+                        &format!("/dist/{}.tar.gz", c.name),
+                        None,
+                    )
+                })
+                .collect();
+            let crate_vars = artifact_crate_vars(&ctx, &artifacts).unwrap();
+            let (log, capture) =
+                StageLogger::with_capture("publisher", anodizer_core::log::Verbosity::Verbose);
+            run_publishers_in_crate_scopes(
+                &[make_publisher(
+                    "echo {{ .CrateName }}={{ .Tag }}/{{ .Version }}",
+                    None,
+                    None,
+                )],
+                &artifacts,
+                ctx.template_vars(),
+                &crate_vars,
+                true,
+                &log,
+                1,
+                None,
+            )
+            .unwrap();
+            let logged: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+            for artifact in &artifacts {
+                let krate = artifact.crate_name.as_str();
+                let version = scope_mode_version(mode, krate);
+                let tag = if mode == "per-crate" {
+                    format!("{krate}-v{version}")
+                } else {
+                    format!("v{version}")
+                };
+                let want = format!("echo {krate}={tag}/{version}");
+                assert!(
+                    logged.iter().any(|m| m.contains(&want)),
+                    "{mode}: no `{want}` in {logged:?}"
+                );
+            }
+        }
     }
 }

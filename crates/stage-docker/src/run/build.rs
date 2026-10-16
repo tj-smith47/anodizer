@@ -270,6 +270,7 @@ pub(crate) fn prepare_v2_config(
     } else if !dry_run && !post_hooks.is_empty() {
         config_post_hooks.push(PerConfigPostHook {
             idx,
+            crate_name: krate.name.clone(),
             id: v2_cfg.id.clone(),
             hooks: post_hooks,
             images_json: cfg_images_json,

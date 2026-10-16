@@ -134,4 +134,15 @@ impl Context {
     pub fn set_release_url(&mut self, url: &str) {
         self.template_vars.set("ReleaseURL", url);
     }
+
+    /// Record `url` as `crate_name`'s release URL
+    /// ([`StageOutputs::crate_release_urls`](crate::context::StageOutputs::crate_release_urls))
+    /// and set `ReleaseURL` to it, so the crate's template scope renders it
+    /// after the release stage moves on to the next crate.
+    pub fn record_release_url(&mut self, crate_name: &str, url: &str) {
+        self.stage_outputs
+            .crate_release_urls
+            .insert(crate_name.to_string(), url.to_string());
+        self.set_release_url(url);
+    }
 }

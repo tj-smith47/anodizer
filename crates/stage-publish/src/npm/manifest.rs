@@ -267,6 +267,26 @@ pub(crate) fn token_env_var(_cfg: &NpmConfig) -> &'static str {
 /// Scans `ctx.artifacts` for `Archive` entries (filtered by `ids:` when set),
 /// derives npm os/cpu via [`npm_triple`], and resolves the download URL (via
 /// `url_template` or the artifact's `url` metadata).
+/// The crates whose archives an `npms:` entry packs (its `ids`, else every
+/// archive's crate), so the entry renders under their own version.
+pub(crate) fn entry_crates(ctx: &Context, cfg: &NpmConfig) -> Vec<String> {
+    let mut crates: Vec<String> = ctx
+        .artifacts
+        .all()
+        .iter()
+        .filter(|a| matches!(a.kind, ArtifactKind::Archive))
+        .filter(|a| {
+            cfg.ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&a.crate_name))
+        })
+        .map(|a| a.crate_name.clone())
+        .collect();
+    crates.sort_unstable();
+    crates.dedup();
+    crates
+}
+
 pub(crate) fn collect_platform_binaries(
     ctx: &Context,
     cfg: &NpmConfig,

@@ -378,12 +378,12 @@ fn select_binaries<'a>(
 /// each file. `files` is an out-param so a mid-loop error still yields
 /// evidence for what was already published.
 pub(crate) fn publish_to_pypi(
-    ctx: &Context,
+    ctx: &mut Context,
     log: &StageLogger,
     files: &mut Vec<PypiFileSnapshot>,
 ) -> Result<()> {
     let entries = match ctx.config.pypis {
-        Some(ref v) if !v.is_empty() => v,
+        Some(ref v) if !v.is_empty() => v.clone(),
         _ => return Ok(()),
     };
     let policy = ctx.retry_policy();
@@ -394,6 +394,9 @@ pub(crate) fn publish_to_pypi(
     for (idx, cfg) in entries.iter().enumerate() {
         let label = cfg.id.clone().unwrap_or_else(|| format!("pypis[{}]", idx));
         log.status(&format!("processing pypi project '{}'", label));
+        let entry_crate = entry_crate_name(ctx, cfg);
+        let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &entry_crate)?;
+        let ctx: &Context = &mut scope;
 
         if let Some(skip) = cfg.skip.as_ref() {
             let off = skip
@@ -747,10 +750,17 @@ impl anodizer_core::Publisher for PypiPublisher {
         let deadline = ctx.retry_deadline();
         let log = ctx.logger("publish");
         let mut verified = 0usize;
+        let cfgs: Vec<anodizer_core::config::PypiConfig> = cfgs.into_iter().cloned().collect();
         for cfg in &cfgs {
             if cfg.sdist {
                 return Ok(ReconcileState::Absent);
             }
+            let entry_crate = entry_crate_name(ctx, cfg);
+            let Ok(mut scope) = anodizer_core::crate_scope::own_crate_scope(ctx, &entry_crate)
+            else {
+                return Ok(ReconcileState::Absent);
+            };
+            let ctx: &Context = &mut scope;
             let name = resolve_name(ctx, cfg);
             let normalized = normalize_project_name(&name);
             let Ok(version) = semver_to_pep440(&ctx.version()) else {

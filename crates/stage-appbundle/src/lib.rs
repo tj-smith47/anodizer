@@ -16,6 +16,7 @@ use anodizer_core::arch_path_guard::{ArchPathGuard, Claim, binary_var};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::ArchiveFileSpec;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 // Info.plist generation
@@ -314,13 +315,6 @@ impl Stage for AppBundleStage {
             .cloned()
             .unwrap_or_else(|| project_name.clone());
 
-        // Resolve version from template vars
-        let version = ctx
-            .template_vars()
-            .get("Version")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0".to_string());
-
         let mut new_artifacts: Vec<Artifact> = Vec::new();
         let mut archives_to_remove: Vec<PathBuf> = Vec::new();
 
@@ -332,6 +326,13 @@ impl Stage for AppBundleStage {
                 let Some(bundle_configs) = krate.app_bundles.as_ref() else {
                     continue;
                 };
+                let mut scope = own_crate_scope(ctx, &krate.name)?;
+                let ctx: &mut Context = &mut scope;
+                let version = ctx
+                    .template_vars()
+                    .get("Version")
+                    .cloned()
+                    .unwrap_or_else(|| "0.0.0".to_string());
                 if multi_crate {
                     ctx.template_vars_mut().set("ProjectName", &krate.name);
                 }

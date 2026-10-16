@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::arch_path_guard::{ArchPathGuard, Claim, binary_var};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 use crate::build::build_flat_pkg_linux;
@@ -139,13 +140,6 @@ impl Stage for PkgStage {
             return Ok(());
         }
 
-        // Resolve version from template vars
-        let version = ctx
-            .template_vars()
-            .get("Version")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0".to_string());
-
         // In workspace per-crate mode the same pipeline run produces a pkg for
         // each crate. Rebinding `ProjectName` to the current crate's name
         // (mirroring the archive stage) keeps default name templates like
@@ -167,6 +161,13 @@ impl Stage for PkgStage {
         // propagating, so the workspace value never leaks past this stage.
         let loop_result: Result<()> = (|| {
             for krate in &crates {
+                let mut scope = own_crate_scope(ctx, &krate.name)?;
+                let ctx: &mut Context = &mut scope;
+                let version = ctx
+                    .template_vars()
+                    .get("Version")
+                    .cloned()
+                    .unwrap_or_else(|| "0.0.0".to_string());
                 let Some(pkg_configs) = krate.pkgs.as_ref() else {
                     continue;
                 };

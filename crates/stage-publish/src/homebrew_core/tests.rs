@@ -1150,9 +1150,10 @@ fn core_fork_pr_routes() -> Vec<ScriptedRoute> {
 #[test]
 fn run_fork_pr_happy_path_bumps_core_formula() {
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     let t = &targets[0];
@@ -1247,7 +1248,8 @@ fn run_git_form_bumps_tag_and_revision_not_url_and_does_not_fail() {
     ctx.config.homebrew_cores = Some(vec![cfg]);
 
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("git-form publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("git-form publish");
     assert_eq!(targets.len(), 1, "git-form bump opened a PR");
 
     let reqs = logged(&log);
@@ -1339,9 +1341,10 @@ fn run_locates_flat_path_when_sharded_absent_and_can_push_uses_same_repo_branch(
         name: Some("tap".into()),
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].head_owner, "myorg", "same-repo branch, no fork");
@@ -1386,9 +1389,10 @@ fn run_direct_commit_to_personal_repo_when_can_push() {
         ..Default::default()
     });
     cfg.direct_commit = Some(StringOrBool::Bool(true));
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert!(targets[0].direct_commit, "direct commit recorded");
@@ -1415,9 +1419,10 @@ fn run_direct_commit_against_core_is_forced_to_fork_pr() {
     let (addr, log) = spawn_scripted_responder(core_fork_pr_routes());
     let mut cfg = pinned_cfg();
     cfg.direct_commit = Some(StringOrBool::Bool(true));
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert!(!targets[0].direct_commit, "core is never a direct commit");
@@ -1432,9 +1437,10 @@ fn run_skips_when_open_pr_already_exists() {
     // The find-open-PR probe returns a live PR from an earlier run.
     routes[3].response = leak_resp("200 OK", "[{\"number\":7}]");
     let (addr, log) = spawn_scripted_responder(routes);
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert!(targets.is_empty(), "an open PR is an idempotent skip");
     let reqs = logged(&log);
@@ -1456,9 +1462,10 @@ fn run_records_snapshot_when_create_pr_returns_already_exists() {
         "{\"message\":\"A pull request already exists for forkuser:bump-my-tool-1.2.3.\"}",
     );
     let (addr, _log) = spawn_scripted_responder(routes);
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(
         targets.len(),
@@ -1490,9 +1497,10 @@ fn run_skips_repo_get_when_base_branch_explicit_on_core_path() {
         branch: Some("master".into()),
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     let reqs = logged(&log);
@@ -1521,9 +1529,10 @@ fn run_skips_when_formula_already_current() {
         },
     ];
     let (addr, log) = spawn_scripted_responder(routes);
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert!(targets.is_empty(), "already-current is an idempotent skip");
     assert_eq!(
@@ -1543,9 +1552,10 @@ fn run_hard_errors_when_formula_not_found() {
         times: None,
     }];
     let (addr, _log) = spawn_scripted_responder(routes);
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    let err = publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).unwrap_err();
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).unwrap_err();
     assert!(err.to_string().contains("not found"), "{err:#}");
     assert!(targets.is_empty());
 }
@@ -1563,7 +1573,8 @@ fn run_dry_run_opens_no_pr() {
         .build();
     ctx.config.homebrew_cores = Some(vec![pinned_cfg()]);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("dry-run");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("dry-run");
     assert!(targets.is_empty());
     assert_eq!(logged(&log).len(), 0, "dry-run makes no requests");
 }
@@ -1571,16 +1582,16 @@ fn run_dry_run_opens_no_pr() {
 #[test]
 fn run_hard_errors_when_token_missing() {
     // Env carries the API base but no token var → the run bails before any call.
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
         .crates(vec![demo_crate("my-tool", ".")])
         .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
         .build();
-    let mut ctx = ctx;
     ctx.config.homebrew_cores = Some(vec![pinned_cfg()]);
     let mut targets = Vec::new();
-    let err = publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).unwrap_err();
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).unwrap_err();
     assert!(err.to_string().contains("token is required"), "{err:#}");
 }
 
@@ -2343,9 +2354,10 @@ fn run_commit_author_sets_author_and_committer_in_put() {
         email: Some("release@example.com".into()),
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     let reqs = logged(&log);
     let put = find(
@@ -2376,9 +2388,10 @@ fn run_use_github_app_token_omits_author_and_committer() {
         use_github_app_token: true,
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     let reqs = logged(&log);
     let put = find(
@@ -2441,9 +2454,10 @@ fn run_pull_request_enabled_false_is_direct_commit_on_non_core() {
         }),
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert!(
@@ -2479,9 +2493,10 @@ fn run_pull_request_enabled_false_still_forks_pr_for_core() {
         }),
         ..Default::default()
     });
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert!(
@@ -2517,7 +2532,8 @@ fn run_opens_the_pull_request_with_the_pull_request_token() {
         .set_env("UPSTREAM_PR_TOKEN", "ghp_pr_token");
     ctx.config.homebrew_cores = Some(vec![cfg]);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     let reqs = logged(&log);
     let put = find(
@@ -2542,9 +2558,10 @@ fn run_update_existing_pr_refreshes_branch_in_place() {
     let (addr, log) = spawn_scripted_responder(routes);
     let mut cfg = pinned_cfg();
     cfg.update_existing_pr = Some(StringOrBool::Bool(true));
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], cfg);
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(
         targets.len(),
@@ -2583,9 +2600,10 @@ fn run_default_leaves_open_pr_untouched() {
     let mut routes = core_fork_pr_routes();
     routes[3].response = leak_resp("200 OK", "[{\"number\":9}]");
     let (addr, log) = spawn_scripted_responder(routes);
-    let ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
+    let mut ctx = run_ctx(&addr, vec![demo_crate("my-tool", ".")], pinned_cfg());
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert!(
         targets.is_empty(),
@@ -2660,7 +2678,7 @@ fn run_per_crate_mode_threads_commit_author_and_updates_existing_pr() {
         update_existing_pr: Some(StringOrBool::Bool(true)),
         ..Default::default()
     };
-    let ctx = run_ctx(
+    let mut ctx = run_ctx(
         &addr,
         vec![
             crate_with_github("core", "acme", "core-repo"),
@@ -2669,7 +2687,8 @@ fn run_per_crate_mode_threads_commit_author_and_updates_existing_pr() {
         cfg,
     );
     let mut targets = Vec::new();
-    publish_to_homebrew_core(&ctx, &ctx.logger("publish"), &mut targets).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_homebrew_core(&mut ctx, &stage_log, &mut targets).expect("publish");
 
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].formula, "cli", "ids-scoped formula name");
@@ -2788,4 +2807,45 @@ fn an_unrenderable_pull_request_token_skips_the_entry_before_any_push() {
         evidence.primary_ref.as_deref(),
         Some("https://github.com/Homebrew/homebrew-core/pull/42")
     );
+}
+
+/// A `homebrew_cores:` entry renders in the scope of the crate it bumps: its
+/// skip template reads that crate's version in every config mode.
+#[test]
+fn a_homebrew_core_entry_renders_under_its_crates_version_in_every_config_mode() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.homebrew_cores = Some(vec![anodizer_core::config::HomebrewCoreConfig {
+            ids: Some(vec!["app".to_string()]),
+            skip: Some(anodizer_core::config::StringOrBool::String(format!(
+                "{{{{ eq .Version \"{}\" }}}}",
+                scope_mode_version(mode, "app")
+            ))),
+            ..Default::default()
+        }]);
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let root_version = ctx.template_vars().get("Version").cloned();
+        let stage_log = ctx.logger("publish");
+        publish_to_homebrew_core(&mut ctx, &stage_log, &mut Vec::new()).expect("publish");
+        assert!(
+            capture
+                .all_messages()
+                .iter()
+                .any(|(_, m)| m == "skipped homebrew-core entry — skip evaluates true"),
+            "{mode}: {:?}",
+            capture.all_messages()
+        );
+        assert_eq!(
+            ctx.template_vars().get("Version").cloned(),
+            root_version,
+            "{mode}"
+        );
+    }
 }

@@ -2737,6 +2737,49 @@ fn a_recorded_url_holds_no_secret_and_renders_back_to_the_url_sent() {
     );
 }
 
+/// A kept block that reads a secret and the crate's `Tag` is recorded with
+/// the tag fixed, so a rollback that renders the record in the root scope
+/// (another crate's tag) sends to the URL the crate's release sent to.
+#[test]
+fn a_recorded_block_reading_a_secret_and_the_tag_keeps_the_crates_tag() {
+    let mut crate_vars = crate::template::TemplateVars::new();
+    crate_vars.set("Tag", "app-v2.0.0");
+    crate_vars.set("Version", "2.0.0");
+    crate_vars.set_env("ANODIZER_RECORD_SCOPE_BUCKET", "SECRETbucket7");
+    let template = "https://h.example/{{ printf \"%s/%s\" .Env.ANODIZER_RECORD_SCOPE_BUCKET .Tag }}/{{ Version }}";
+    let rendered = crate::template::render_url(template, &crate_vars).unwrap();
+    assert_eq!(
+        rendered.as_str(),
+        "https://h.example/SECRETbucket7/app-v2.0.0/2.0.0"
+    );
+    let recorded = rendered.recorded();
+    assert_eq!(
+        recorded,
+        "https://h.example/{{ printf \"%s/%s\" .Env.ANODIZER_RECORD_SCOPE_BUCKET \"app-v2.0.0\" }}/2.0.0"
+    );
+    assert!(!recorded.contains("SECRETbucket7"));
+
+    let mut root_vars = crate::template::TemplateVars::new();
+    root_vars.set("Tag", "core-v1.0.0");
+    root_vars.set("Version", "1.0.0");
+    root_vars.set_env("ANODIZER_RECORD_SCOPE_BUCKET", "SECRETbucket7");
+    let again = crate::template::render_recorded_url(&recorded, true, &root_vars).unwrap();
+    assert_eq!(again.as_str(), rendered.as_str());
+
+    // A field of another value named like a scoped variable, and the same
+    // name inside a string literal, stay as written.
+    crate_vars.set_env("Tag", "env-tag");
+    let field = crate::template::render_url(
+        "https://h.example/{{ .Env.Tag }}/{{ printf \"Tag-%s\" .Env.ANODIZER_RECORD_SCOPE_BUCKET }}",
+        &crate_vars,
+    )
+    .unwrap();
+    assert_eq!(
+        field.recorded(),
+        "https://h.example/{{ .Env.Tag }}/{{ printf \"Tag-%s\" .Env.ANODIZER_RECORD_SCOPE_BUCKET }}"
+    );
+}
+
 /// A URL template that fails to render is quoted with a token written
 /// literally into its userinfo or query masked, in the message and in the
 /// engine's own source excerpt alike; a template that is not a URL is quoted

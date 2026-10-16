@@ -134,7 +134,23 @@ where
 /// result, a `NotPolled` row, or the `Error` row of a candidate that could not
 /// be turned into a job at all.
 pub(crate) fn run_post_publish_pollers(ctx: &mut Context, selected: &[String], log: &StageLogger) {
-    let version = ctx.version();
+    // Each crate's package is polled at the version that crate published.
+    let crate_version =
+        |ctx: &Context, crate_name: &str| match anodizer_core::crate_scope::crate_scoped_vars(
+            ctx, crate_name,
+        ) {
+            Ok(vars) => vars
+                .get("Version")
+                .cloned()
+                .unwrap_or_else(|| ctx.version()),
+            Err(e) => {
+                log.warn(&format!(
+                    "polling crate '{crate_name}' at the run's version {}: {e:#}",
+                    ctx.version()
+                ));
+                ctx.version()
+            }
+        };
     let mut jobs: Vec<post_publish::PollJob> = Vec::new();
     // Mirrors `jobs` for the skip-path: when the CLI flag is set no
     // `PollJob` is constructed (no cfg / no URL / no token needed),
@@ -167,6 +183,7 @@ pub(crate) fn run_post_publish_pollers(ctx: &mut Context, selected: &[String], l
             cfg,
             poll_cfg,
         } = cand;
+        let version = crate_version(ctx, &crate_name);
         // Moderation polling scrapes the community gallery's version page —
         // a private/self-hosted feed has no moderation queue and no such
         // page, so a non-community push target is never polled.
@@ -204,6 +221,7 @@ pub(crate) fn run_post_publish_pollers(ctx: &mut Context, selected: &[String], l
             cfg,
             poll_cfg,
         } = cand;
+        let version = crate_version(ctx, &crate_name);
         // PackageIdentifier resolution: prefer explicit `package_identifier`,
         // fall back to `<publisher>.<name>` (the upstream convention enforced
         // by winget validation), then to the crate name as a last resort.

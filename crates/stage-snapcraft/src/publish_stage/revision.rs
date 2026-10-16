@@ -25,15 +25,16 @@ pub(crate) fn render_skip_decisions(ctx: &Context, crates: &[CrateConfig]) -> Re
         let Some(snap_configs) = krate.snapcrafts.as_ref() else {
             continue;
         };
+        let vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &krate.name)?;
+        let render = |tmpl: &str| anodizer_core::template::render(tmpl, &vars);
         for snap_cfg in snap_configs {
             let skip = if let Some(ref d) = snap_cfg.skip {
-                d.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                    .with_context(|| {
-                        format!(
-                            "snapcraft: render publish.skip template for crate {}",
-                            krate.name
-                        )
-                    })?
+                d.try_evaluates_to_true(render).with_context(|| {
+                    format!(
+                        "snapcraft: render publish.skip template for crate {}",
+                        krate.name
+                    )
+                })?
             } else {
                 false
             };
@@ -42,7 +43,7 @@ pub(crate) fn render_skip_decisions(ctx: &Context, crates: &[CrateConfig]) -> Re
             let if_skip = !anodizer_core::config::evaluate_if_condition(
                 snap_cfg.if_condition.as_deref(),
                 &format!("snapcraft publish for crate '{}'", krate.name),
-                |t| ctx.render_template(t),
+                render,
             )?;
             decisions.push(skip || if_skip);
         }

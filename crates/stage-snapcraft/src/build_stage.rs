@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::artifact::{Artifact, ArtifactKind, TargetVariantKey};
 use anodizer_core::config::SnapcraftConfig;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
 
@@ -155,13 +156,6 @@ impl Stage for SnapcraftStage {
             return Ok(());
         }
 
-        // Resolve version from template vars
-        let version = ctx
-            .template_vars()
-            .get("Version")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0".to_string());
-
         let mut new_artifacts: Vec<Artifact> = Vec::new();
         let mut archives_to_remove: Vec<PathBuf> = Vec::new();
         let mut jobs: Vec<SnapcraftJob> = Vec::new();
@@ -170,6 +164,13 @@ impl Stage for SnapcraftStage {
             let Some(snap_configs) = krate.snapcrafts.as_ref() else {
                 continue;
             };
+            let mut scope = own_crate_scope(ctx, &krate.name)?;
+            let ctx: &mut Context = &mut scope;
+            let version = ctx
+                .template_vars()
+                .get("Version")
+                .cloned()
+                .unwrap_or_else(|| "0.0.0".to_string());
 
             // Collect all Linux binary artifacts for this crate, cloned so the
             // mutable `process_snap_target` borrow below does not conflict with

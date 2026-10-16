@@ -456,32 +456,53 @@ impl Context {
     }
 }
 
-/// Set the full version-derived template var block (`Tag`, `Version`,
-/// `RawVersion`, `Base`, `Major`, `Minor`, `Patch`, `Prerelease`,
-/// `BuildMetadata`) from a parsed `semver` and the release `tag`. The single
-/// source of truth for this block, shared by [`Context::populate_git_vars`] (the
-/// context's own git version) and [`Context::render_template_for_version`] (a
-/// promotion's target version) so the two can never drift.
-fn set_version_vars(vars: &mut TemplateVars, semver: &crate::git::SemVer, tag: &str) {
+/// The template variables [`tag_version_pairs`] sets, in its order: `Tag`
+/// and every variable derived from the version.
+pub const TAG_VERSION_VARS: &[&str] = &[
+    "Tag",
+    "Version",
+    "RawVersion",
+    "Base",
+    "Major",
+    "Minor",
+    "Patch",
+    "Prerelease",
+    "BuildMetadata",
+];
+
+/// `(name, value)` for each of [`TAG_VERSION_VARS`] from a parsed `semver`
+/// and the release `tag`. The single source of truth for this block, shared
+/// by [`Context::populate_git_vars`] (the context's own git version),
+/// [`Context::render_template_for_version`] (a promotion's target version)
+/// and a crate's own tag scope ([`crate::release_tag::crate_tag_vars`]), so
+/// none of them can drift.
+pub fn tag_version_pairs(semver: &crate::git::SemVer, tag: &str) -> Vec<(&'static str, String)> {
     // RawVersion: major.minor.patch only, no prerelease / build metadata.
     let raw_version = semver.raw_version_string();
-    // Version: the version text the tag spells, without its family prefix
-    // (monorepo `core-v0.3.2` gives `0.3.2`, `v2024.01.15` gives `2024.01.15`).
-    let version = semver.version_string();
+    vec![
+        ("Tag", tag.to_string()),
+        // The version text the tag spells, without its family prefix
+        // (monorepo `core-v0.3.2` gives `0.3.2`, `v2024.01.15` gives
+        // `2024.01.15`).
+        ("Version", semver.version_string()),
+        ("RawVersion", raw_version.clone()),
+        // The numeric base, kept apart from `Version`, which a snapshot or
+        // nightly `version_template` overwrites
+        // (`"{{ .Base }}-nightly.{{ .NightlyBuild }}+{{ .ShortCommit }}"`).
+        ("Base", raw_version),
+        ("Major", semver.major.to_string()),
+        ("Minor", semver.minor.to_string()),
+        ("Patch", semver.patch.to_string()),
+        ("Prerelease", semver.prerelease.clone().unwrap_or_default()),
+        (
+            "BuildMetadata",
+            semver.build_metadata.clone().unwrap_or_default(),
+        ),
+    ]
+}
 
-    vars.set("Tag", tag);
-    vars.set("Version", &version);
-    vars.set("RawVersion", &raw_version);
-    // `Base`: the numeric base semver, captured before snapshot/nightly version
-    // templating overwrites `Version`, for schemes like
-    // `"{{ .Base }}-nightly.{{ .NightlyBuild }}+{{ .ShortCommit }}"`.
-    vars.set("Base", &raw_version);
-    vars.set("Major", &semver.major.to_string());
-    vars.set("Minor", &semver.minor.to_string());
-    vars.set("Patch", &semver.patch.to_string());
-    vars.set("Prerelease", semver.prerelease.as_deref().unwrap_or(""));
-    vars.set(
-        "BuildMetadata",
-        semver.build_metadata.as_deref().unwrap_or(""),
-    );
+fn set_version_vars(vars: &mut TemplateVars, semver: &crate::git::SemVer, tag: &str) {
+    for (key, value) in tag_version_pairs(semver, tag) {
+        vars.set(key, &value);
+    }
 }

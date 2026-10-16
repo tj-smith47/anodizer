@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::arch_path_guard::{ArchPathGuard, Claim, binary_var};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 /// Generate a default `.nsi` script template using Tera syntax.
@@ -179,6 +180,8 @@ impl Stage for NsisStage {
         // propagating, so the workspace value never leaks past this stage.
         let loop_result: Result<()> = (|| {
             for krate in &crates {
+                let mut scope = own_crate_scope(ctx, &krate.name)?;
+                let ctx: &mut Context = &mut scope;
                 let Some(nsis_configs) = krate.nsis.as_ref() else {
                     continue;
                 };

@@ -222,9 +222,20 @@ impl anodizer_core::Publisher for NpmPublisher {
             .primary_crate_name()
             .map(str::to_string)
             .unwrap_or_else(|| ctx.config.project_name.clone());
-        let version = ctx.version();
+        let cfgs: Vec<anodizer_core::config::NpmConfig> = cfgs.into_iter().cloned().collect();
         let mut published = 0usize;
+        let mut versions: Vec<String> = Vec::new();
         for cfg in &cfgs {
+            let entry_crates = crate::npm::manifest::entry_crates(ctx, cfg);
+            let mut scope = anodizer_core::crate_scope::artifacts_crate_scope(
+                ctx,
+                entry_crates.iter().map(String::as_str),
+                "npm",
+                &log,
+            )?;
+            let ctx: &mut Context = &mut scope;
+            let version = ctx.version();
+            versions.push(version.clone());
             let Ok(registry) = crate::npm::manifest::resolve_registry(ctx, cfg) else {
                 return Ok(ReconcileState::Absent);
             };
@@ -299,6 +310,9 @@ impl anodizer_core::Publisher for NpmPublisher {
                 }
             }
         }
+        versions.sort_unstable();
+        versions.dedup();
+        let version = versions.join(", ");
         Ok(ReconcileState::Complete {
             note: format!(
                 "{} already published at {version}",
@@ -348,7 +362,15 @@ impl anodizer_core::Publisher for NpmPublisher {
                 .or_else(|| cfg.id.clone().filter(|i| !i.is_empty()))
                 .unwrap_or_else(|| crate_name.clone());
             log.status(&format!("processing npm package '{}'", label));
-            if let Err(e) = publish_to_npm(ctx, cfg, &crate_name, &log, &mut pushed) {
+            let entry_crates = crate::npm::manifest::entry_crates(ctx, cfg);
+            let published = anodizer_core::crate_scope::with_artifacts_crate_scope(
+                ctx,
+                entry_crates.iter().map(String::as_str),
+                "npm",
+                &log,
+                |ctx| publish_to_npm(ctx, cfg, &crate_name, &log, &mut pushed),
+            );
+            if let Err(e) = published {
                 publish_err = Some(e);
                 break;
             }

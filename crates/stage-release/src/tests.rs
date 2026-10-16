@@ -6033,16 +6033,20 @@ fn test_release_stage_multiple_crates_processed_independently() {
         .build();
 
     assert!(ReleaseStage.run(&mut ctx).is_ok());
-    // ReleaseURL gets overwritten per-crate; the *last* crate wins. This
-    // checks the per-crate ordering (c2 runs after c1).
-    let release_url = ctx
-        .template_vars()
-        .get("ReleaseURL")
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        release_url.contains("c2"),
-        "second crate processed last must own ReleaseURL, got: {release_url}"
+    // Each crate records its own URL; the run's own ReleaseURL is the first
+    // crate's, as its own Tag is.
+    let urls = &ctx.stage_outputs.crate_release_urls;
+    assert_eq!(
+        urls.get("c1").map(String::as_str),
+        Some("https://github.com/o/c1/releases/tag/v1.0.0")
+    );
+    assert_eq!(
+        urls.get("c2").map(String::as_str),
+        Some("https://github.com/o/c2/releases/tag/v2.0.0")
+    );
+    assert_eq!(
+        ctx.template_vars().get("ReleaseURL").map(String::as_str),
+        Some("https://github.com/o/c1/releases/tag/v1.0.0")
     );
 }
 
@@ -7220,5 +7224,106 @@ fn a_suffixed_tag_template_keeps_latest_from_moving_backwards_in_a_workspace() {
             Some(format!("{want:?}")),
             "{mode}: {tag}"
         );
+    }
+}
+
+/// Each crate's release renders its skip decision, its notes and its
+/// `ReleaseURL` under its own tag in every config mode, and the run's root
+/// scope is the first crate's again once the stage is done.
+#[test]
+fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
+    use anodizer_core::config::ScmRepoConfig;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for skip_app in [false, true] {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                c.release = Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "o".to_string(),
+                        name: "r".to_string(),
+                        token: None,
+                    }),
+                    header: Some(anodizer_core::config::ContentSource::Inline(
+                        "notes for {{ .Tag }} at {{ .ReleaseURL }}".to_string(),
+                    )),
+                    skip: skip_app.then(|| {
+                        anodizer_core::config::StringOrBool::String(
+                            "{{ eq .Tag \"app-v2.0.0\" }}".to_string(),
+                        )
+                    }),
+                    ..Default::default()
+                });
+            });
+            let options = ContextOptions {
+                dry_run: true,
+                verbose: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let root_tag = ctx.template_vars().get("Tag").cloned();
+            ReleaseStage.run(&mut ctx).unwrap();
+
+            let skipped_app = skip_app && mode == "per-crate";
+            let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+            for krate in &crates {
+                let tag = match mode {
+                    "per-crate" => format!(
+                        "{krate}-v{}",
+                        if krate == "app" { "2.0.0" } else { "1.0.0" }
+                    ),
+                    _ => "v1.0.0".to_string(),
+                };
+                let url = format!("https://github.com/o/r/releases/tag/{tag}");
+                let notes = capture
+                    .all_messages()
+                    .into_iter()
+                    .map(|(_, m)| m)
+                    .find(|m| {
+                        m.starts_with(&format!("(dry-run) release notes for crate '{krate}'"))
+                    });
+                if skipped_app && krate == "app" {
+                    assert!(notes.is_none(), "{mode}: app was released: {notes:?}");
+                    assert_eq!(
+                        ctx.stage_outputs.release_skipped_crates,
+                        vec!["app".to_string()]
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    ctx.stage_outputs.crate_release_urls.get(krate),
+                    Some(&url),
+                    "{mode}: {krate}"
+                );
+                let notes = notes.unwrap_or_else(|| panic!("{mode}: no notes for {krate}"));
+                assert!(
+                    notes.contains(&format!("notes for {tag} at {url}")),
+                    "{mode}: {krate}'s notes: {notes}"
+                );
+            }
+            if !skipped_app {
+                assert!(
+                    ctx.stage_outputs.release_skipped_crates.is_empty(),
+                    "{mode}"
+                );
+            }
+            assert_eq!(ctx.template_vars().get("Tag").cloned(), root_tag, "{mode}");
+            let first_tag = if mode == "per-crate" {
+                "core-v1.0.0"
+            } else {
+                "v1.0.0"
+            };
+            assert_eq!(
+                ctx.template_vars().get("ReleaseURL").map(String::as_str),
+                Some(format!("https://github.com/o/r/releases/tag/{first_tag}").as_str()),
+                "{mode}"
+            );
+        }
     }
 }

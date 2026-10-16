@@ -639,24 +639,37 @@ fn collect_makeself_config_jobs(
     let groups = group_by_platform(&all_binaries);
 
     for ((platform, amd64_variant), binaries) in &groups {
-        build_makeself_platform_job(
+        anodizer_core::crate_scope::with_artifacts_crate_scope(
             ctx,
+            binaries.iter().map(|b| b.crate_name.as_str()),
+            &format!("makeself config '{id}'"),
             log,
-            cfg,
-            id,
-            name,
-            name_template,
-            script,
-            entry,
-            dist,
-            version,
-            project_name,
-            platform,
-            amd64_variant.as_deref(),
-            binaries,
-            dry_run,
-            arch_guard,
-            jobs,
+            |ctx| {
+                let version = ctx
+                    .template_vars()
+                    .get("Version")
+                    .cloned()
+                    .unwrap_or_else(|| version.to_string());
+                build_makeself_platform_job(
+                    ctx,
+                    log,
+                    cfg,
+                    id,
+                    name,
+                    name_template,
+                    script,
+                    entry,
+                    dist,
+                    &version,
+                    project_name,
+                    platform,
+                    amd64_variant.as_deref(),
+                    binaries,
+                    dry_run,
+                    arch_guard,
+                    jobs,
+                )
+            },
         )?;
     }
 

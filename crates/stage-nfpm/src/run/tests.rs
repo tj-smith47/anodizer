@@ -182,3 +182,42 @@ fn deb_package_has_no_amd64v1_architecture() {
         );
     }
 }
+
+/// An unset `id` is `default` within its own crate, so two crates with one
+/// unnamed config each pass; a repeated id is refused with a message that
+/// says whether it repeats within one crate or across two.
+#[test]
+fn a_repeated_nfpm_id_is_refused_within_a_crate_and_across_crates() {
+    use super::eligibility::validate_unique_config_ids;
+    use anodizer_core::config::{CrateConfig, NfpmConfig};
+
+    let krate = |name: &str, ids: &[Option<&str>]| CrateConfig {
+        name: name.to_string(),
+        nfpms: Some(
+            ids.iter()
+                .map(|id| NfpmConfig {
+                    id: id.map(str::to_string),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    validate_unique_config_ids(&[krate("core", &[None]), krate("app", &[None])]).unwrap();
+    validate_unique_config_ids(&[krate("core", &[Some("a")]), krate("app", &[Some("b")])]).unwrap();
+
+    let err =
+        |crates: &[CrateConfig]| format!("{:#}", validate_unique_config_ids(crates).unwrap_err());
+    assert_eq!(
+        err(&[krate("core", &[Some("pkg")]), krate("app", &[Some("pkg")])]),
+        "nfpm: duplicate config ID 'pkg' (crates 'core' and 'app'); give each nfpm config a distinct `id`"
+    );
+    assert_eq!(
+        err(&[krate("core", &[Some("pkg"), Some("pkg")])]),
+        "nfpm: crate 'core' has more than one nfpm config with id 'pkg'; give each a distinct `id`"
+    );
+    assert_eq!(
+        err(&[krate("core", &[None, None])]),
+        "nfpm: crate 'core' has more than one nfpm config without an `id`; give each a distinct `id`"
+    );
+}

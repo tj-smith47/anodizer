@@ -1290,3 +1290,49 @@ fn a_registry_url_carrying_a_secret_prints_its_origin_only() {
         assert!(!line.contains("SECRETPATH"), "{line}");
     }
 }
+
+/// The MCP server renders in the scope of the crate that owns its OCI image,
+/// else the release owner's, in every config mode.
+#[test]
+fn the_mcp_server_renders_under_its_owning_crates_version_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for owned in [false, true] {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |c| {
+                if owned && c.name == "app" {
+                    c.dockers_v2 = Some(vec![anodizer_core::config::DockerV2Config {
+                        images: vec!["ghcr.io/test/server".to_string()],
+                        ..Default::default()
+                    }]);
+                }
+            });
+            if owned {
+                config.mcp.packages = vec![McpPackage {
+                    registry_type: McpRegistryType::Oci,
+                    identifier: "ghcr.io/test/server:{{ .Version }}".to_string(),
+                    transport: McpTransport {
+                        kind: McpTransportType::Stdio,
+                        ..McpTransport::default()
+                    },
+                }];
+            }
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let owner = super::mcp_scope_crate(&ctx);
+            let expected = if owned || mode == "single" {
+                "app"
+            } else {
+                "core"
+            };
+            assert_eq!(owner, expected, "{mode} owned={owned}");
+            let scope = anodizer_core::crate_scope::own_crate_scope(&mut ctx, &owner).unwrap();
+            assert_eq!(
+                scope.version(),
+                scope_mode_version(mode, expected),
+                "{mode} owned={owned}"
+            );
+        }
+    }
+}

@@ -8480,3 +8480,67 @@ fn test_armv7_termux_arch_is_arm_and_plain_deb_is_armhf() {
         termux.yaml
     );
 }
+
+/// Each crate's packages are named for its own version in every config
+/// mode, the package name is the crate's own once several crates package,
+/// and the root scope is the first crate's again after the stage.
+#[test]
+fn every_crates_package_is_named_for_its_own_version_in_every_config_mode() {
+    use anodizer_core::config::NfpmConfig;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |c| {
+            c.nfpms = Some(vec![NfpmConfig {
+                formats: vec!["deb".to_string()],
+                maintainer: Some("Jane Doe <jane@example.com>".to_string()),
+                description: Some("{{ .CrateName }} {{ .Tag }}".to_string()),
+                ..Default::default()
+            }]);
+        });
+        config.dist = repo.path().join("dist");
+        let options = ContextOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let mut ctx = scope_mode_ctx(repo.path(), config, options);
+        let root_tag = ctx.template_vars().get("Tag").cloned();
+        NfpmStage.run(&mut ctx).unwrap();
+
+        let mut names: Vec<(String, String)> = ctx
+            .artifacts
+            .by_kind(ArtifactKind::LinuxPackage)
+            .iter()
+            .map(|a| {
+                (
+                    a.crate_name.clone(),
+                    a.path.file_name().unwrap().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        names.sort();
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names.len(), crates.len(), "{mode}: {names:?}");
+        for (krate, file) in &names {
+            let pkg = if mode == "single" {
+                "demo"
+            } else {
+                krate.as_str()
+            };
+            let prefix = format!("{pkg}_{}_", scope_mode_version(mode, krate));
+            assert!(
+                file.starts_with(&prefix) && file.ends_with(".deb"),
+                "{mode}: {krate}'s package {file} is not {prefix}…deb"
+            );
+        }
+        assert_eq!(
+            ctx.template_vars().get("Tag").cloned(),
+            root_tag,
+            "{mode}: the root scope was not restored"
+        );
+    }
+}

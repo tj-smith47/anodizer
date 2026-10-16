@@ -23,6 +23,7 @@ use anyhow::Result;
 
 use anodizer_core::artifact::Artifact;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 mod build;
@@ -92,6 +93,8 @@ impl Stage for MsiStage {
         // propagating, so the workspace value never leaks past this stage.
         let loop_result: Result<()> = (|| {
             for krate in &crates {
+                let mut scope = own_crate_scope(ctx, &krate.name)?;
+                let ctx: &mut Context = &mut scope;
                 if multi_crate {
                     ctx.template_vars_mut().set("ProjectName", &krate.name);
                 }

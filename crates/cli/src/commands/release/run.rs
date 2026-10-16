@@ -226,6 +226,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         if ctx.is_snapshot() {
             apply_snapshot_template_vars(&mut ctx, &config, &log)?;
         }
+        anodizer_core::crate_scope::report_untagged_crates_in_dry_run(&mut ctx, &log);
 
         // The preflight runs BEFORE the `before:` hooks (which can take
         // minutes): a missing secret / tool / key, a pending one-way-door

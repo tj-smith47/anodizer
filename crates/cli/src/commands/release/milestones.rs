@@ -70,18 +70,18 @@ fn resolve_milestone_for_close(
 fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
     let config = &ctx.config;
     let monorepo_prefix = config.monorepo_tag_prefix();
-    let mut families: Vec<String> = Vec::new();
+    let mut families: Vec<(String, String)> = Vec::new();
     for krate in config.selected_crates(&ctx.options.selected_crates) {
         let family = krate.tag_family_template();
-        if !families.contains(&family) {
-            families.push(family);
+        if !families.iter().any(|(f, _)| f == &family) {
+            families.push((family, krate.name.clone()));
         }
     }
     let mut head_tags = Vec::new();
     if families.len() > 1 {
-        for family in &families {
+        for (family, crate_name) in &families {
             if let Some(tag) = ctx.head_family_tags.get(family) {
-                head_tags.push((family, tag.clone()));
+                head_tags.push((family, crate_name, tag.clone()));
             }
         }
     }
@@ -93,7 +93,15 @@ fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
     }
     head_tags
         .into_iter()
-        .map(|(family, tag)| {
+        .map(|(family, crate_name, tag)| {
+            // The family's first crate gives the name every variable the
+            // release anchors for that tag, `PreviousTag` and `CrateName`
+            // included.
+            if let Some(crate_cfg) = config.find_crate(crate_name) {
+                let vars = anodizer_core::crate_scope::crate_vars_for_tag(ctx, crate_cfg, &tag)?;
+                return anodizer_core::template::render(template, &vars)
+                    .with_context(|| format!("milestone: render name_template for tag '{tag}'"));
+            }
             let siblings = config.sibling_tag_families_of(family);
             let version =
                 anodizer_core::git::family_tag_version(&tag, family, monorepo_prefix, &siblings)
@@ -1059,6 +1067,36 @@ mod tests {
             let config = ctx.config.clone();
             crate::commands::helpers::record_head_family_tags(&mut ctx, &config, &log);
             let names = milestone_names("{{ Tag }}", &ctx).expect("names render");
+            assert_eq!(names, expected, "{mode}");
+        }
+    }
+
+    /// A milestone name renders every part of its family's tag, not only
+    /// `Tag`, in every config mode.
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn a_milestone_name_reads_every_version_part_of_its_familys_tag_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, |_| {}),
+                ContextOptions::default(),
+            );
+            let log = ctx.logger("milestone");
+            let config = ctx.config.clone();
+            crate::commands::helpers::record_head_family_tags(&mut ctx, &config, &log);
+            let names =
+                milestone_names("{{ .Tag }} m{{ .Major }}.{{ .Minor }} {{ .Version }}", &ctx)
+                    .expect("names render");
+            let expected: Vec<&str> = match mode {
+                "per-crate" => vec!["core-v1.0.0 m1.0 1.0.0", "app-v2.0.0 m2.0 2.0.0"],
+                _ => vec!["v1.0.0 m1.0 1.0.0"],
+            };
             assert_eq!(names, expected, "{mode}");
         }
     }

@@ -9,9 +9,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::{CrateConfig, HookEntry};
 use anodizer_core::context::Context;
-use anodizer_core::crate_scope::{
-    apply_var_overrides, crate_template_overrides, resolve_crate_tag, restore_var_overrides,
-};
+use anodizer_core::crate_scope::{CrateScope, resolve_crate_tag};
 use anodizer_core::hooks::{HookRunContext, run_hooks};
 use anodizer_core::log::StageLogger;
 use anodizer_core::template::TemplateVars;
@@ -206,8 +204,8 @@ fn apply_source_mutations_with_resolver(
         // a fail-loud error, with no fall-back to the first crate's
         // vars: stamping crate B with crate A's version (or rendering B's
         // binstall URL with A's version) ships a wrong, hard-to-spot artifact.
-        let saved: Vec<(&'static str, Option<String>)> = if skip_mutations {
-            Vec::new()
+        let mut scope = if skip_mutations {
+            CrateScope::unchanged(ctx)
         } else {
             let tag = resolve_tag(ctx, crate_cfg).with_context(|| {
                 anodizer_core::crate_scope::no_matching_tag_error(
@@ -216,11 +214,11 @@ fn apply_source_mutations_with_resolver(
                     "version-sync/binstall",
                 )
             })?;
-            let overrides = crate_template_overrides(&crate_cfg.name, &tag)?;
-            apply_var_overrides(ctx, &overrides)
+            CrateScope::enter(ctx, crate_cfg, &tag)?
         };
+        let ctx: &mut Context = &mut scope;
 
-        let result = (|| -> Result<()> {
+        (|| -> Result<()> {
             if let Some(ref vs) = crate_cfg.version_sync
                 && vs.enabled.unwrap_or(false)
             {
@@ -266,11 +264,7 @@ fn apply_source_mutations_with_resolver(
                 }
             }
             Ok(())
-        })();
-
-        // Restore even on error so a failed crate doesn't poison the next.
-        restore_var_overrides(ctx, saved);
-        result?;
+        })()?;
     }
     Ok(())
 }
@@ -900,36 +894,6 @@ mod source_mutation_tests {
             format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
         )
         .unwrap();
-    }
-
-    #[test]
-    fn crate_template_overrides_derives_per_crate_version_and_name() {
-        let ov = crate_template_overrides("alpha", "alpha-v1.2.3").unwrap();
-        let map: std::collections::HashMap<_, _> = ov.into_iter().collect();
-        assert_eq!(map.get("RawVersion").map(String::as_str), Some("1.2.3"));
-        assert_eq!(map.get("Version").map(String::as_str), Some("1.2.3"));
-        assert_eq!(map.get("Tag").map(String::as_str), Some("alpha-v1.2.3"));
-        assert_eq!(map.get("ProjectName").map(String::as_str), Some("alpha"));
-        assert_eq!(map.get("Name").map(String::as_str), Some("alpha"));
-
-        // Prerelease + build metadata mirror populate_git_vars.
-        let ov = crate_template_overrides("beta", "beta-v2.0.0-rc.1+build.7").unwrap();
-        let map: std::collections::HashMap<_, _> = ov.into_iter().collect();
-        assert_eq!(map.get("RawVersion").map(String::as_str), Some("2.0.0"));
-        assert_eq!(
-            map.get("Version").map(String::as_str),
-            Some("2.0.0-rc.1+build.7")
-        );
-    }
-
-    #[test]
-    fn crate_template_overrides_rejects_unparseable_tag() {
-        let err = crate_template_overrides("gamma", "not-a-version").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("gamma") && msg.contains("not-a-version"),
-            "error must name the crate and its bad tag, got: {msg}"
-        );
     }
 
     /// Two crates with DIFFERENT versions and names in one invocation: each

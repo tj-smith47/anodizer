@@ -100,10 +100,21 @@ pub(crate) fn publish_to_mcp(ctx: &mut Context, log: &StageLogger) -> Result<Opt
         ));
         return Ok(None);
     }
+    let owner = mcp_scope_crate(ctx);
+    let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &owner)?;
+    let ctx: &mut Context = &mut scope;
     let registry = ctx
         .render_url(resolve_registry_url(&ctx.config.mcp))
         .context("mcp: render mcp.registry")?;
     publish_with_registry(ctx, log, &registry)
+}
+
+/// The crate whose version `server.json` carries: the crate that owns the
+/// OCI image the manifest references, else the release owner.
+pub(crate) fn mcp_scope_crate(ctx: &Context) -> String {
+    mcp_owning_crate_name(ctx)
+        .unwrap_or_else(|| ctx.config.release_owner_crate_name())
+        .to_string()
 }
 
 /// Decide whether the mcp publisher should run for the current crate
@@ -374,9 +385,8 @@ fn render_mcp_config(ctx: &Context) -> Result<McpRenderOutcome> {
 /// One source of truth for the published payload: both [`publish_with_registry`]
 /// and the schema validator obtain the server document from the same
 /// [`render_mcp_config`] pipeline plus [`build_server_json`], so what gets
-/// validated is byte-for-byte what ships. Version is the global
-/// [`Context::version`] — MCP publishes a single top-level `server.json` per
-/// release, shared by every crate.
+/// validated is byte-for-byte what ships. Version is [`Context::version`]
+/// in the scope the caller entered, the crate [`mcp_scope_crate`] names.
 pub(crate) fn render_server_json(ctx: &Context) -> Result<Option<ServerJson>> {
     let McpRenderOutcome::Rendered(mcp_rendered) = render_mcp_config(ctx)? else {
         return Ok(None);

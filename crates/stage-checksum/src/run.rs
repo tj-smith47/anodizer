@@ -22,6 +22,7 @@ use anodizer_core::config::{
     ChecksumConfig, ChecksumSplitFormat, CrateConfig, ExtraFileSpec, TemplatedExtraFile,
 };
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope_if_tagged;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
 
@@ -122,9 +123,12 @@ impl Stage for ChecksumStage {
         // across N per-crate combined files.
         let mut seen_extra_paths: std::collections::HashSet<PathBuf> =
             std::collections::HashSet::new();
+        let mut combined_files: HashMap<PathBuf, SharedCombinedFile> = HashMap::new();
 
         for crate_cfg in &crates {
             let crate_name = &crate_cfg.name;
+            let mut scope = own_crate_scope_if_tagged(ctx, crate_name)?;
+            let ctx: &mut Context = &mut scope;
 
             let crate_skip = crate_cfg.checksum.as_ref().and_then(|c| c.skip.clone());
             if ctx.skip_with_log(
@@ -168,7 +172,22 @@ impl Stage for ChecksumStage {
                     crate_name,
                     combined_lines,
                     dry_run,
+                    &mut combined_files,
                 )?;
+                let shared_crates = combined_artifact
+                    .metadata
+                    .get(COMBINED_CHECKSUM_CRATES)
+                    .cloned();
+                if let Some(shared_crates) = shared_crates {
+                    for earlier in new_artifacts
+                        .iter_mut()
+                        .filter(|a| a.path == combined_artifact.path)
+                    {
+                        earlier
+                            .metadata
+                            .insert(COMBINED_CHECKSUM_CRATES.to_string(), shared_crates.clone());
+                    }
+                }
                 new_artifacts.push(combined_artifact);
             } else {
                 log.skip_line(
@@ -638,6 +657,7 @@ fn write_combined_file(
     crate_name: &str,
     combined_lines: Vec<String>,
     dry_run: bool,
+    combined_files: &mut HashMap<PathBuf, SharedCombinedFile>,
 ) -> Result<Artifact> {
     // Default routed through `ChecksumConfig::DEFAULT_NAME_TEMPLATE` so the
     // Canonical fallback lives next to its sibling resolved_*() accessors
@@ -652,9 +672,25 @@ fn write_combined_file(
 
     let combined_path = dist.join(&combined_filename);
 
+    // Crates sharing one version (lockstep) render the same default name;
+    // their entries go into one file rather than the later crate's
+    // overwriting the earlier one's.
+    let shared = combined_files.entry(combined_path.clone()).or_default();
+    for line in combined_lines {
+        if !shared.lines.contains(&line) {
+            shared.lines.push(line);
+        }
+    }
+    if !shared.crates.iter().any(|c| c == crate_name) {
+        shared.crates.push(crate_name.to_string());
+    }
+    shared
+        .lines
+        .sort_by(|a, b| checksum_line_name(a).cmp(checksum_line_name(b)));
+
     // Each line gets "\n" appended, then all are joined
     // with no separator (strings.Join(lines, "")).
-    let content: String = combined_lines.iter().map(|l| format!("{}\n", l)).collect();
+    let content: String = shared.lines.iter().map(|l| format!("{}\n", l)).collect();
 
     // Set the Checksums template variable so release body templates can
     // reference {{ .Checksums }}.
@@ -684,21 +720,45 @@ fn write_combined_file(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| combined_path.display().to_string());
+    let mut metadata = HashMap::from([
+        ("algorithm".to_string(), resolved.algorithm.clone()),
+        (
+            anodizer_core::artifact::COMBINED_CHECKSUM_META.to_string(),
+            anodizer_core::artifact::COMBINED_CHECKSUM_VALUE.to_string(),
+        ),
+    ]);
+    if shared.crates.len() > 1 {
+        metadata.insert(
+            COMBINED_CHECKSUM_CRATES.to_string(),
+            shared.crates.join(","),
+        );
+    }
     Ok(Artifact {
         kind: ArtifactKind::Checksum,
         name: combined_name,
         path: combined_path,
         target: None,
         crate_name: crate_name.to_string(),
-        metadata: HashMap::from([
-            ("algorithm".to_string(), resolved.algorithm.clone()),
-            (
-                anodizer_core::artifact::COMBINED_CHECKSUM_META.to_string(),
-                anodizer_core::artifact::COMBINED_CHECKSUM_VALUE.to_string(),
-            ),
-        ]),
+        metadata,
         size: None,
     })
+}
+
+/// The file name a checksum line names (`<hash>  <name>`), its sort key.
+fn checksum_line_name(line: &str) -> &str {
+    line.split_once("  ").map(|(_, n)| n).unwrap_or(line)
+}
+
+/// Metadata key on a combined checksum file that several crates share (they
+/// rendered the same name): the crates whose entries it holds, joined by
+/// `,`. A file holding one crate's entries has no such key.
+pub const COMBINED_CHECKSUM_CRATES: &str = "crates";
+
+/// The entries and crates of one combined checksum file in this run.
+#[derive(Default)]
+struct SharedCombinedFile {
+    lines: Vec<String>,
+    crates: Vec<String>,
 }
 
 /// Write the per-source computed hash back into the source artifact's
@@ -753,14 +813,18 @@ pub fn refresh_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()
     // Collect combined checksum artifacts (per crate). The selection
     // predicate is the shared core definition so the verify-release gate's
     // cross-leg exemption stays welded to exactly the set rewritten here.
-    let combined: Vec<(PathBuf, String, String)> = ctx
+    let combined: Vec<(PathBuf, String, Vec<String>)> = ctx
         .artifacts
         .by_kind(ArtifactKind::Checksum)
         .into_iter()
         .filter(|a| anodizer_core::artifact::is_combined_checksum_artifact(a))
         .filter_map(|a| {
             let algo = a.metadata.get("algorithm")?.clone();
-            Some((a.path.clone(), algo, a.crate_name.clone()))
+            let crates: Vec<String> = match a.metadata.get(COMBINED_CHECKSUM_CRATES) {
+                Some(list) => list.split(',').map(str::to_string).collect(),
+                None => vec![a.crate_name.clone()],
+            };
+            Some((a.path.clone(), algo, crates))
         })
         .collect();
 
@@ -768,10 +832,10 @@ pub fn refresh_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()
         return Ok(());
     }
 
-    for (checksum_path, algorithm, crate_name) in combined {
+    for (checksum_path, algorithm, crates) in combined {
         let mut lines: Vec<String> = Vec::new();
         for artifact in ctx.artifacts.all() {
-            if artifact.crate_name != crate_name {
+            if !crates.contains(&artifact.crate_name) {
                 continue;
             }
             // Derived sidecars (Checksum/Signature/Certificate/Metadata) are

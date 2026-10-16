@@ -19,6 +19,10 @@ pub struct ChangelogRangeSummary {
 /// stages (as opposed to `config` / `options` which are pipeline inputs,
 /// or `artifacts` which has its own registry). The changelog stage
 /// writes here, the release stage reads here.
+/// The cache behind [`StageOutputs::crate_tag_vars_cache`].
+pub type CrateTagVarsCache =
+    std::sync::Mutex<HashMap<(String, String), (Vec<(&'static str, Option<String>)>, bool)>>;
+
 #[derive(Debug, Default)]
 pub struct StageOutputs {
     /// Set by the changelog stage when `use: github-native` is configured.
@@ -72,6 +76,16 @@ pub struct StageOutputs {
     /// `nightly.skip_if_no_changes`). No release exists for them, so the
     /// verify-release gate must not go looking for one.
     pub release_skipped_crates: Vec<String>,
+    /// Each crate's release URL, keyed by crate name: derived ahead of the
+    /// release by the pre-publish guard, then the forge's own URL once the
+    /// release stage creates it. A crate's template scope
+    /// ([`crate::crate_scope::CrateScope`]) sets `ReleaseURL` from here, so
+    /// a crate renders its own release's URL in a run releasing several.
+    pub crate_release_urls: HashMap<String, String>,
+    /// The variables each crate's release tag sets, keyed by crate name and
+    /// tag: a scope entered per artifact reads the crate's previous tag
+    /// from git once, not once per artifact.
+    pub crate_tag_vars_cache: CrateTagVarsCache,
     /// Set by the release stage once its per-crate loop has run. The
     /// `github-release` publisher delegates to that same stage, so without
     /// this marker a pipeline that runs both creates every release — and

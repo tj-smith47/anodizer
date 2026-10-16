@@ -730,7 +730,8 @@ fn run_publish_end_to_end(
         "demo",
     );
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("publish");
     (files, log)
 }
 
@@ -807,7 +808,8 @@ fn ids_filter_scopes_binaries_per_crate() {
         "other",
     );
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("publish");
     assert_eq!(files.len(), 1, "only the demo crate's binary is selected");
     assert!(files[0].filename.starts_with("demo-1.2.3"));
     assert_eq!(log.lock().unwrap().len(), 1);
@@ -864,7 +866,8 @@ fn run_publish_with_binaries(
         add_binary_with_meta(&mut ctx, tmp.path(), target, crate_name, bin_name, meta);
     }
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("publish");
     files
 }
 
@@ -1145,7 +1148,8 @@ fn unmappable_prerelease_version_errors() {
         "demo",
     );
     let mut files = Vec::new();
-    let err = publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).unwrap_err();
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_pypi(&mut ctx, &stage_log, &mut files).unwrap_err();
     assert!(err.to_string().contains("PEP 440"), "{err:#}");
     assert!(files.is_empty());
 }
@@ -1169,7 +1173,8 @@ fn sdist_without_manifest_errors() {
         "demo",
     );
     let mut files = Vec::new();
-    let err = publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).unwrap_err();
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_pypi(&mut ctx, &stage_log, &mut files).unwrap_err();
     assert!(err.to_string().contains("sdist_manifest"), "{err:#}");
 }
 
@@ -1201,7 +1206,8 @@ fn dry_run_makes_no_requests() {
         "demo",
     );
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("dry-run publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("dry-run publish");
     assert!(files.is_empty(), "dry-run uploads nothing");
     assert_eq!(log.lock().unwrap().len(), 0, "dry-run makes no requests");
 }
@@ -2079,7 +2085,8 @@ fn metadata_scopes_to_entry_crate_via_ids() {
         "other",
     );
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("publish");
     assert_eq!(files.len(), 1);
     assert!(
         files[0].filename.starts_with("other-1.2.3"),
@@ -2132,7 +2139,8 @@ fn metadata_template_error_aborts_publish() {
         "demo",
     );
     let mut files = Vec::new();
-    let err = publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).unwrap_err();
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_pypi(&mut ctx, &stage_log, &mut files).unwrap_err();
     assert!(err.to_string().contains("summary"), "{err:#}");
     assert!(files.is_empty());
 }
@@ -2427,7 +2435,8 @@ fn targets_allowlist_none_hits_win_amd64_collision() {
         "demo",
     );
     let mut files = Vec::new();
-    let err = publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files)
+    let stage_log = ctx.logger("publish");
+    let err = publish_to_pypi(&mut ctx, &stage_log, &mut files)
         .expect_err("colliding win_amd64 wheels must hard-error");
     assert!(
         format!("{err:#}").contains("same wheel platform tag"),
@@ -2468,7 +2477,8 @@ fn targets_allowlist_prevents_win_amd64_collision() {
         "demo",
     );
     let mut files = Vec::new();
-    publish_to_pypi(&ctx, &ctx.logger("publish"), &mut files).expect("publish");
+    let stage_log = ctx.logger("publish");
+    publish_to_pypi(&mut ctx, &stage_log, &mut files).expect("publish");
     assert_eq!(files.len(), 1, "only the msvc wheel survives the allowlist");
     assert_eq!(files[0].platform_tag, "win_amd64");
     assert_eq!(files[0].filename, "demo-1.2.3-py3-none-win_amd64.whl");
@@ -2999,6 +3009,48 @@ fn an_index_url_carrying_a_rendered_secret_is_never_printed_with_it() {
         assert!(
             snap.pypi_files.iter().all(|f| f.repository_carries_secret),
             "the record keeps the flag, so the job summary prints the origin alone"
+        );
+    }
+}
+
+/// A `pypis:` entry renders in the scope of the crate it versions: its skip
+/// template reads that crate's version in every config mode.
+#[test]
+fn a_pypi_entry_renders_under_its_crates_version_in_every_config_mode() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.pypis = Some(vec![PypiConfig {
+            ids: Some(vec!["app".to_string()]),
+            skip: Some(anodizer_core::config::StringOrBool::String(format!(
+                "{{{{ eq .Version \"{}\" }}}}",
+                scope_mode_version(mode, "app")
+            ))),
+            index_url: Some("http://127.0.0.1:1/legacy/".to_string()),
+            ..Default::default()
+        }]);
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let root_version = ctx.template_vars().get("Version").cloned();
+        let stage_log = ctx.logger("publish");
+        publish_to_pypi(&mut ctx, &stage_log, &mut Vec::new()).expect("publish");
+        assert!(
+            capture
+                .all_messages()
+                .iter()
+                .any(|(_, m)| m == "skipped pypi entry — skip evaluates true"),
+            "{mode}: {:?}",
+            capture.all_messages()
+        );
+        assert_eq!(
+            ctx.template_vars().get("Version").cloned(),
+            root_version,
+            "{mode}"
         );
     }
 }

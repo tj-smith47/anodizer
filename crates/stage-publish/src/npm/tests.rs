@@ -6224,3 +6224,58 @@ fn a_registry_carrying_a_rendered_secret_is_never_printed_with_it() {
         "the secret reached the log: {logged:?}"
     );
 }
+
+/// An `npms:` entry renders in the scope of the crate whose archives it
+/// packs, in every config mode; an entry over two separately tagged crates
+/// keeps the run's own version.
+#[test]
+fn an_npm_entry_renders_under_the_crate_whose_archives_it_packs_in_every_config_mode() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            ContextOptions::default(),
+        );
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        for krate in &crates {
+            ctx.artifacts.add(anodizer_core::artifact::Artifact {
+                kind: anodizer_core::artifact::ArtifactKind::Archive,
+                name: format!("{krate}.tar.gz"),
+                path: repo.path().join(format!("{krate}.tar.gz")),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        let log = ctx.logger("npm");
+        for (ids, expected) in [
+            (
+                Some(vec!["app".to_string()]),
+                scope_mode_version(mode, "app"),
+            ),
+            (None, "1.0.0"),
+        ] {
+            let cfg = anodizer_core::config::NpmConfig {
+                ids,
+                ..Default::default()
+            };
+            let entry_crates = crate::npm::manifest::entry_crates(&ctx, &cfg);
+            let version = anodizer_core::crate_scope::with_artifacts_crate_scope(
+                &mut ctx,
+                entry_crates.iter().map(String::as_str),
+                "npm",
+                &log,
+                |ctx| Ok(ctx.version()),
+            )
+            .unwrap();
+            assert_eq!(version, expected, "{mode}: {entry_crates:?}");
+        }
+        assert_eq!(ctx.version(), "1.0.0", "{mode}");
+    }
+}

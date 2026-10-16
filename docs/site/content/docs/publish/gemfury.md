@@ -129,6 +129,10 @@ and only require the wider API token in the rollback flow.
   Non-transient failures break out immediately.
 - Rollback: per uploaded artifact, issue `DELETE https://api.fury.io/<account>/packages/<name>/versions/<version>`. When the API token is unavailable, rollback emits a manual-cleanup warning and does not fail.
 
+## Per-crate variables
+
+{{ crate_scope_vars(what="each crate's pass of an entry") }}
+
 ## Time limits
 
 {{ transfer_limits(api="60 seconds", what="A package push") }}

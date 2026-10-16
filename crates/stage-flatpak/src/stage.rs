@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::arch_path_guard::{ArchPathGuard, Claim, binary_var};
 use anodizer_core::artifact::Artifact;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 use super::*;
@@ -315,13 +316,14 @@ impl Stage for FlatpakStage {
             require_flatpak_tools()?;
         }
 
-        let version = resolve_flatpak_version(ctx, &log);
-
         let mut new_artifacts: Vec<Artifact> = Vec::new();
         let mut archives_to_remove: Vec<PathBuf> = Vec::new();
         let mut jobs: Vec<FlatpakJob> = Vec::new();
 
         for krate in &crates {
+            let mut scope = own_crate_scope(ctx, &krate.name)?;
+            let ctx: &mut Context = &mut scope;
+            let version = resolve_flatpak_version(ctx, &log);
             let Some(flatpak_configs) = krate.flatpaks.as_ref() else {
                 continue;
             };

@@ -153,7 +153,9 @@ pub fn render(template: &str, vars: &TemplateVars) -> Result<String> {
 /// The written form a message prints for a URL that reads one has each
 /// block that reads no variable rendered alone (`{{ .Version }}` becomes
 /// `1.0.0`), and each block that reads one, or that does not render alone
-/// (a `{% if %}`), kept as written.
+/// (a `{% if %}`), kept as written with every crate-scoped variable in it
+/// (`Tag`, `Version`, …) fixed to its value, so a rollback renders the
+/// record under the tag it was sent with.
 pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::RenderedUrl> {
     let url = render_with_env_unmasked(template, vars, &ProcessEnvSource)
         .map_err(|e| mask_url_template_error(template, vars, &ProcessEnvSource, e, true))?;
@@ -166,7 +168,7 @@ pub fn render_url(template: &str, vars: &TemplateVars) -> Result<crate::http::Re
             let block = &template[range.clone()];
             match render(block, vars) {
                 Ok(value) if !block_reads_a_variable(block) => written.push_str(&value),
-                _ => written.push_str(block),
+                _ => written.push_str(&with_scoped_vars_fixed(block, vars)),
             }
             copied = range.end;
         }
@@ -227,6 +229,70 @@ pub fn render_recorded_url(
             carries_secret,
         ))
     }
+}
+
+/// `block` with each crate-scoped variable it reads
+/// ([`crate_scoped_var_names`](crate::crate_scope::crate_scoped_var_names))
+/// written as a string literal of its value in `vars`, so a kept block that
+/// reads both a secret and the crate's `Tag` renders the same tag when a
+/// later run renders the record again in another scope. Text inside a
+/// string literal and a field of another value (`.Env.Tag`) are left as
+/// written.
+fn with_scoped_vars_fixed(block: &str, vars: &TemplateVars) -> String {
+    let names = crate::crate_scope::crate_scoped_var_names();
+    let bytes = block.as_bytes();
+    let mut out = String::with_capacity(block.len());
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        if (b.is_ascii_alphabetic() || b == b'_') && (i == 0 || !ident(bytes[i - 1])) {
+            let end = (i..bytes.len())
+                .find(|&j| !ident(bytes[j]))
+                .unwrap_or(bytes.len());
+            let word = &block[i..end];
+            let dotted = i > 0 && bytes[i - 1] == b'.';
+            let field_of_value = dotted && i > 1 && (ident(bytes[i - 2]) || bytes[i - 2] == b']');
+            let next = block[end..].trim_start().as_bytes().first().copied();
+            let is_call_or_arg = matches!(next, Some(b'(') | Some(b'='))
+                && !block[end..].trim_start().starts_with("==");
+            let literal = (!field_of_value && !is_call_or_arg && names.contains(&word))
+                .then(|| vars.get(word))
+                .flatten()
+                .filter(|v| !v.contains('"'));
+            match literal {
+                Some(value) => {
+                    if dotted {
+                        out.pop();
+                    }
+                    out.push('"');
+                    out.push_str(value);
+                    out.push('"');
+                }
+                None => out.push_str(word),
+            }
+            i = end;
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    out
 }
 
 /// Whether one `{{ … }}` or `{% … %}` block names `Env`, `Var`,

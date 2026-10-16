@@ -174,7 +174,7 @@ pub(crate) fn handle_dry_run(
     if !dry_owner.is_empty() && !dry_repo.is_empty() {
         let dry_release_url =
             compose_release_url(ctx.token_type, &dry_dl_base, dry_owner, dry_repo, s.tag);
-        ctx.set_release_url(&dry_release_url);
+        ctx.record_release_url(s.crate_name, &dry_release_url);
     }
 
     Ok(())

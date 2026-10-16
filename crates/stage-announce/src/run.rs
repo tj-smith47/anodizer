@@ -220,27 +220,70 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     let announcer_targets = crate::announcers::configured_announcer_names(&announce);
     anodizer_core::version::guard_release_version(ctx, &log, "announce", &announcer_targets)?;
 
+    // Crates tagged separately each announce their own release, under their
+    // own tag and version, with a sent-marker keyed by the crate's tag so two
+    // crates at the same version do not mark each other sent.
+    let released: Vec<String> = if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        ctx.config
+            .selected_crates(&ctx.options.selected_crates)
+            .into_iter()
+            .filter(|c| anodizer_core::crate_scope::resolve_crate_tag(ctx, c).is_some())
+            .map(|c| c.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !released.is_empty() {
+        for crate_name in released {
+            let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
+            let ctx: &mut Context = &mut scope;
+            if !announce_proceeds(ctx, &announce, &log)? {
+                continue;
+            }
+            let marker_key = ctx
+                .template_vars()
+                .get("Tag")
+                .cloned()
+                .unwrap_or_else(|| ctx.version());
+            send_announcements(ctx, &announce, &log, &marker_key)?;
+        }
+        return Ok(());
+    }
+    if !announce_proceeds(ctx, &announce, &log)? {
+        return Ok(());
+    }
+    let marker_key = ctx.version();
+    send_announcements(ctx, &announce, &log, &marker_key)
+}
+
+/// Evaluate the skip, `if` and `gate_on` decision in the scope `ctx` has,
+/// logging why when it does not proceed.
+fn announce_proceeds(
+    ctx: &mut Context,
+    announce: &anodizer_core::config::AnnounceConfig,
+    log: &anodizer_core::log::StageLogger,
+) -> Result<bool> {
     // Single source of truth for the skip/if/gate_on decision (shared with
     // the pre-publish guard via `announce_should_run`). Only the
     // side-effecting bits — the log line and, on the gate path, the
     // `announce_gated` mutation — live here. Deselection was already handled
     // above (it short-circuits before any side effect), so it cannot recur.
-    match announce_decision(ctx, &announce)? {
+    match announce_decision(ctx, announce)? {
         AnnounceDecision::Deselected => {
             // Unreachable: the deselect short-circuit above runs first, before
             // snapshot/nightly/refresh. Handled for exhaustiveness so a future
             // reordering is caught here and broadcasts nothing.
             log.status(&ctx.deselected_reason("announce"));
-            return Ok(());
+            return Ok(false);
         }
         AnnounceDecision::Proceed => {}
         AnnounceDecision::SkipBySkipTemplate => {
             log.status("skipped announce — `skip` condition evaluated truthy");
-            return Ok(());
+            return Ok(false);
         }
         AnnounceDecision::SkipByIfCondition => {
             log.status("skipped announce — `if` condition evaluated falsy");
-            return Ok(());
+            return Ok(false);
         }
         AnnounceDecision::GatedByReport { required_failures } => {
             // PublishReport-driven gate: configured required (or all)
@@ -258,10 +301,21 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
             if let Some(report_mut) = ctx.publish_report.as_mut() {
                 report_mut.announce_gated = true;
             }
-            return Ok(());
+            return Ok(false);
         }
     }
 
+    Ok(true)
+}
+
+/// Send every configured announcement in the scope `ctx` has, with the
+/// sent-marker stored under `marker_key`.
+fn send_announcements(
+    ctx: &mut Context,
+    announce: &anodizer_core::config::AnnounceConfig,
+    log: &anodizer_core::log::StageLogger,
+    marker_key: &str,
+) -> Result<()> {
     let mut errors: Vec<String> = vec![];
     // Announce is a best-effort post-publish notification, so it uses a tighter
     // retry profile than the irreversible publishers: a channel that cannot be
@@ -275,15 +329,14 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     // Per-version sent-marker makes a re-run idempotent: an announcer that
     // already posted for this version is skipped. Only on the live path — a
     // dry-run sends nothing, so it neither consults nor writes the marker.
-    let mut sent_marker = (!ctx.is_dry_run()).then(|| {
-        crate::sent_marker::AnnounceSentMarker::load(&ctx.config.dist, &ctx.version(), &log)
-    });
+    let mut sent_marker = (!ctx.is_dry_run())
+        .then(|| crate::sent_marker::AnnounceSentMarker::load(&ctx.config.dist, marker_key, log));
 
     dispatch_all_announcers(
         ctx,
-        &announce,
+        announce,
         &retry_policy,
-        &log,
+        log,
         deadline,
         &mut errors,
         sent_marker.as_mut(),
@@ -1525,5 +1578,66 @@ mod summary_tests {
                 .any(|m| m == "publishers = none ran (publish stage aborted before dispatch)"),
             "failure-path summary must name the abort cause; got {msgs:?}"
         );
+    }
+
+    /// Each separately tagged crate announces its own release, under its own
+    /// tag and release URL; a single crate and a lockstep workspace announce
+    /// once, under the run's tag.
+    #[test]
+    fn every_separately_tagged_crate_announces_its_own_release_in_every_config_mode() {
+        use anodizer_core::config::WebhookConfig;
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+
+        for mode in SCOPE_MODES {
+            let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+                method: "POST",
+                path_pattern: "/hook",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            }]);
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = repo.path().join("dist");
+            config.announce = Some(AnnounceConfig {
+                webhook: Some(WebhookConfig {
+                    enabled: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                    endpoint_url: Some(format!("http://{addr}/hook")),
+                    message_template: Some(
+                        "{{ .ProjectName }} {{ .Tag }} {{ .Version }} {{ .ReleaseURL }}"
+                            .to_string(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            for krate in ["core", "app"] {
+                ctx.record_release_url(krate, &format!("https://example.test/{krate}"));
+            }
+            let root_tag = ctx.template_vars().get("Tag").cloned();
+            AnnounceStage.run(&mut ctx).unwrap();
+
+            let mut bodies: Vec<String> = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.body.clone())
+                .collect();
+            bodies.sort();
+            let expected: Vec<&str> = match mode {
+                "per-crate" => vec![
+                    "app app-v2.0.0 2.0.0 https://example.test/app",
+                    "core core-v1.0.0 1.0.0 https://example.test/core",
+                ],
+                _ => vec!["demo v1.0.0 1.0.0 https://example.test/app"],
+            };
+            assert_eq!(bodies, expected, "{mode}");
+            assert_eq!(ctx.template_vars().get("Tag").cloned(), root_tag, "{mode}");
+        }
     }
 }

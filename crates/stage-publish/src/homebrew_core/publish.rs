@@ -25,12 +25,12 @@ use crate::util::TokenSource;
 /// bumps its formula. `targets` is an out-param so a mid-loop error still
 /// yields rollback evidence for the PRs that already opened.
 pub(crate) fn publish_to_homebrew_core(
-    ctx: &Context,
+    ctx: &mut Context,
     log: &StageLogger,
     targets: &mut Vec<HomebrewCoreTargetSnapshot>,
 ) -> Result<()> {
     let entries = match ctx.config.homebrew_cores {
-        Some(ref v) if !v.is_empty() => v,
+        Some(ref v) if !v.is_empty() => v.clone(),
         _ => return Ok(()),
     };
     for (idx, cfg) in entries.iter().enumerate() {
@@ -39,6 +39,9 @@ pub(crate) fn publish_to_homebrew_core(
             .clone()
             .unwrap_or_else(|| format!("homebrew_cores[{}]", idx));
         log.status(&format!("processing homebrew-core bump '{}'", label));
+        let entry_crate = super::resolve::entry_crate_name(ctx, cfg);
+        let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &entry_crate)?;
+        let ctx: &Context = &mut scope;
 
         // Skip gates
         if let Some(skip) = cfg.skip.as_ref() {

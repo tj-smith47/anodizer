@@ -2663,3 +2663,75 @@ fn checksum_byte_stable_for_same_inputs() {
         "formatted checksum line must be byte-identical for same hash + filename"
     );
 }
+
+/// Two crates' archives get a combined file each, named for each crate's
+/// own version, when the crates are tagged separately; crates sharing one
+/// version share one file holding both. No file is written over by a later
+/// crate in any config mode.
+#[test]
+fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_mode() {
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = dist.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        for krate in &crates {
+            let archive = dist.join(format!("{krate}.tar.gz"));
+            fs::write(&archive, krate.as_bytes()).unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: String::new(),
+                path: archive,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        ChecksumStage.run(&mut ctx).unwrap();
+
+        let expected: Vec<(String, Vec<String>)> = match mode {
+            "per-crate" => crates
+                .iter()
+                .map(|k| {
+                    (
+                        format!("{k}_{}_checksums.txt", scope_mode_version(mode, k)),
+                        vec![format!("{k}.tar.gz")],
+                    )
+                })
+                .collect(),
+            _ => vec![(
+                "demo_1.0.0_checksums.txt".to_string(),
+                crates.iter().map(|k| format!("{k}.tar.gz")).collect(),
+            )],
+        };
+        let mut written: Vec<String> = fs::read_dir(&dist)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with("_checksums.txt"))
+            .collect();
+        written.sort();
+        let mut want: Vec<String> = expected.iter().map(|(f, _)| f.clone()).collect();
+        want.sort();
+        assert_eq!(written, want, "{mode}");
+        for (file, archives) in &expected {
+            let body = fs::read_to_string(dist.join(file)).unwrap();
+            let mut named: Vec<&str> = body
+                .lines()
+                .map(|l| l.split_once("  ").unwrap().1)
+                .collect();
+            named.sort();
+            let mut archives: Vec<&str> = archives.iter().map(String::as_str).collect();
+            archives.sort();
+            assert_eq!(named, archives, "{mode}: {file}");
+        }
+    }
+}

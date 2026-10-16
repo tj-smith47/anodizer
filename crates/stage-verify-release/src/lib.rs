@@ -322,8 +322,17 @@ impl Stage for VerifyReleaseStage {
         };
         let mut totals = CrateVerifyOutcome::default();
         for crate_cfg in &crates {
-            let outcome =
-                verify_one_crate(ctx, &log, &rt, &cfg, crate_cfg, &scope, &mut run_state)?;
+            let crate_scope =
+                anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+            let outcome = verify_one_crate(
+                &crate_scope,
+                &log,
+                &rt,
+                &cfg,
+                crate_cfg,
+                &scope,
+                &mut run_state,
+            )?;
             totals.absorb(&outcome);
         }
         let mut issues = run_state.issues;
@@ -526,7 +535,17 @@ pub fn run_asset_gate(ctx: &mut Context) -> Result<bool> {
     };
     let mut run_state = VerifyRun::default();
     for crate_cfg in &crates {
-        verify_one_crate(ctx, &log, &rt, &cfg, crate_cfg, &scope, &mut run_state)?;
+        let crate_scope =
+            anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+        verify_one_crate(
+            &crate_scope,
+            &log,
+            &rt,
+            &cfg,
+            crate_cfg,
+            &scope,
+            &mut run_state,
+        )?;
     }
     if run_state.issues.is_empty() {
         Ok(true)

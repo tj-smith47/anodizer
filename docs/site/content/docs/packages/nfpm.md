@@ -76,6 +76,17 @@ Not applicable — nFPM generates package files locally. Uploading them to a pac
 - **One file name per package**: every job of the run (each crate, config, format and target) must render a distinct package file name. Two that render the same one fail the stage before any package is written, with an error naming both jobs and the file; give them distinct `file_name_template`s.
 - **`msix` needs nfpm >= 2.46.0**: older nfpm binaries don't know the msix packager; anodizer names the version requirement in the error when packaging fails.
 
+## Per-crate versions
+
+{{ crate_scope_vars(what="each crate's `nfpms:` entries, the package file name and the package version included,") }}
+
+The package name defaults to the project name. When more than one crate declares `nfpms:` entries, it defaults to each crate's own name instead, so `core` and `app` build `core_1.0.0_linux_amd64.deb` and `app_2.0.0_linux_amd64.deb` rather than two packages of one name. An `id` must be unique across every crate's `nfpms:` entries, and a crate may leave `id` unset on one entry only:
+
+```text
+nfpm: duplicate config ID 'deb' (crates 'core' and 'app'); give each nfpm config a distinct `id`
+nfpm: crate 'app' has more than one nfpm config without an `id`; give each a distinct `id`
+```
+
 ## Republish / update behavior
 
 Not applicable — this is a local packaging stage with no remote to publish to.

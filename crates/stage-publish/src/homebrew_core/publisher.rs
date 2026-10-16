@@ -147,9 +147,15 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
         }
         let log = ctx.logger("publish");
         let deadline = ctx.retry_deadline();
-        let version = ctx.version();
         let mut targets: Vec<crate::util::PrReconcileTarget> = Vec::new();
         for cfg in &cfgs {
+            let entry_crate = super::resolve::entry_crate_name(ctx, cfg);
+            let Ok(mut scope) = anodizer_core::crate_scope::own_crate_scope(ctx, &entry_crate)
+            else {
+                return Ok(ReconcileState::Absent);
+            };
+            let ctx: &Context = &mut scope;
+            let version = ctx.version();
             let Ok(formula) = resolve_formula_name(ctx, cfg) else {
                 return Ok(ReconcileState::Absent);
             };

@@ -154,16 +154,37 @@ fn take_per_format_lintian_overrides(
 pub(crate) fn validate_unique_config_ids(
     crates: &[anodizer_core::config::CrateConfig],
 ) -> Result<()> {
-    let mut seen_ids = std::collections::HashSet::new();
+    // An unset `id` is `default` within its own crate: two crates each with
+    // one unnamed config are two packages, not a collision.
+    let mut explicit: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for krate in crates {
-        if let Some(ref nfpm_configs) = krate.nfpms {
-            for cfg in nfpm_configs {
-                let id = cfg.id.as_deref().unwrap_or("default");
-                if !seen_ids.insert(id.to_string()) {
-                    bail!(
-                        "nfpm: duplicate config ID '{}' (each nfpm config must have a unique ID)",
-                        id
-                    );
+        let mut unnamed = 0usize;
+        for cfg in krate.nfpms.iter().flatten() {
+            match cfg.id.as_deref() {
+                Some(id) => {
+                    if let Some(first) = explicit.insert(id, &krate.name) {
+                        if first == krate.name {
+                            bail!(
+                                "nfpm: crate '{first}' has more than one nfpm config with \
+                                 id '{id}'; give each a distinct `id`"
+                            );
+                        }
+                        bail!(
+                            "nfpm: duplicate config ID '{id}' (crates '{first}' and '{}'); \
+                             give each nfpm config a distinct `id`",
+                            krate.name
+                        );
+                    }
+                }
+                None => {
+                    unnamed += 1;
+                    if unnamed > 1 {
+                        bail!(
+                            "nfpm: crate '{}' has more than one nfpm config without an `id`; \
+                             give each a distinct `id`",
+                            krate.name
+                        );
+                    }
                 }
             }
         }

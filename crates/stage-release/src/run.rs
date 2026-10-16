@@ -1,6 +1,7 @@
 use anodizer_core::artifact::{ArtifactKind, matches_id_filter};
 use anodizer_core::context::Context;
-use anodizer_core::release_tag::{anchor_crate_tag, resolve_release_tag};
+use anodizer_core::crate_scope::CrateScope;
+use anodizer_core::release_tag::resolve_release_tag;
 use anodizer_core::scm::ScmTokenType;
 use anodizer_core::stage::Stage;
 use anyhow::{Context as _, Result};
@@ -49,15 +50,6 @@ impl Stage for super::ReleaseStage {
         }
 
         let selected = ctx.options.selected_crates.clone();
-        // `--snapshot` means "build without publishing", so it must take the same
-        // no-live-API path as `--dry-run`: emit the "would create …" telemetry and
-        // return before `dispatch_to_scm_backend`. Without this, snapshot fell
-        // through to the live SCM backend, which bails on a missing token (and
-        // would create a real release if one were present). Mirrors the
-        // `!is_dry_run() && !is_snapshot()` guard the GitHub backend already uses
-        // for release-ID capture.
-        let dry_run = ctx.is_dry_run() || ctx.is_snapshot();
-
         // Collect crates that have a `release` block.
         let crates: Vec<_> = ctx
             .config
@@ -80,40 +72,60 @@ impl Stage for super::ReleaseStage {
         // scope value for the stage's duration, so no task-local is needed.
         let _retry_scope = anodizer_core::retry::RetryScope::enter("release");
 
+        let mut first_released: Option<String> = None;
         for crate_cfg in &crates {
             let Some(release_cfg) = crate_cfg.release.as_ref() else {
                 continue;
             };
-            if should_skip_release(ctx, release_cfg, &crate_cfg.name, &log)? {
-                // No release exists for this crate; record it so the
-                // verify-release gate does not hunt for its assets.
-                if !ctx
-                    .stage_outputs
-                    .release_skipped_crates
-                    .contains(&crate_cfg.name)
-                {
-                    ctx.stage_outputs
-                        .release_skipped_crates
-                        .push(crate_cfg.name.clone());
+            // The skip template renders under the crate's own tag, so the tag
+            // is resolved first; a crate whose tag cannot be resolved is
+            // still allowed to skip on what the run-wide values say.
+            let tag = match resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref()) {
+                Ok(tag) => tag,
+                Err(e) => {
+                    if should_skip_release(ctx, release_cfg, &crate_cfg.name, &log)? {
+                        record_release_skip(ctx, &crate_cfg.name);
+                        continue;
+                    }
+                    return Err(e);
                 }
+            };
+            let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &log);
+            let ctx: &mut Context = &mut scope;
+            if should_skip_release(ctx, release_cfg, &crate_cfg.name, &log)? {
+                record_release_skip(ctx, &crate_cfg.name);
                 continue;
             }
             validate_release_flags(release_cfg, &crate_cfg.name)?;
             let crate_token = crate::repository_token(ctx, release_cfg, ctx.token_type)?;
-            release_one_crate(
-                ctx,
-                &log,
-                &rt,
-                &crate_token,
-                crate_cfg,
-                release_cfg,
-                dry_run,
-            )?;
+            release_one_crate(ctx, &log, &rt, &crate_token, crate_cfg, release_cfg, &tag)?;
+            first_released.get_or_insert_with(|| crate_cfg.name.clone());
         }
+        restore_root_release_url(ctx, first_released.as_deref());
 
         ctx.stage_outputs.release_stage_ran = true;
 
         Ok(())
+    }
+}
+
+/// Record that `crate_name` has no release in this run, so the
+/// verify-release gate does not hunt for its assets.
+fn record_release_skip(ctx: &mut Context, crate_name: &str) {
+    let skipped = &mut ctx.stage_outputs.release_skipped_crates;
+    if !skipped.iter().any(|c| c == crate_name) {
+        skipped.push(crate_name.to_string());
+    }
+}
+
+/// Give the run's own `ReleaseURL` the URL of the first crate released, as
+/// its own `Tag` is the first crate's: each crate's URL was set only inside
+/// its own scope.
+fn restore_root_release_url(ctx: &mut Context, first_released: Option<&str>) {
+    if let Some(url) =
+        first_released.and_then(|name| ctx.stage_outputs.crate_release_urls.get(name).cloned())
+    {
+        ctx.set_release_url(&url);
     }
 }
 
@@ -191,9 +203,14 @@ fn release_one_crate(
     token: &Option<String>,
     crate_cfg: &anodizer_core::config::CrateConfig,
     release_cfg: &anodizer_core::config::ReleaseConfig,
-    dry_run: bool,
+    tag: &str,
 ) -> Result<()> {
     let crate_name = crate_cfg.name.clone();
+    let tag = tag.to_string();
+    // `--snapshot` builds without publishing, so it takes the same no-live-API
+    // path as `--dry-run`: a snapshot reaching the SCM backend would bail on a
+    // missing token, or create a real release when one is present.
+    let dry_run = ctx.is_dry_run() || ctx.is_snapshot();
 
     // Prefer the single-track AGGREGATE body when the changelog stage produced
     // one: for a lockstep / flat-aggregate / single-crate workspace the release
@@ -229,14 +246,13 @@ fn release_one_crate(
 
     ctx.refresh_artifacts_var();
 
-    let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
-    // Every `{{ Tag }}` this crate's release renders — header, footer, blob
-    // directory, announce body, compare link — must name the tag the release
-    // is created on, not the run-wide base tag another family supplied. The
-    // body is the biggest consumer of it, so it is composed AFTER the anchor;
-    // composing first left each crate's header and footer showing whichever
-    // tag the previous crate in the loop anchored.
-    anchor_crate_tag(ctx, crate_cfg, &tag, log);
+    // The caller anchored `Tag` and the version variables to this crate's
+    // tag. `ReleaseURL` is this crate's too before the body is composed, so
+    // a header or footer naming it links this crate's release. Paths that
+    // never reach the forge's own URL (dry run, snapshot, `--publish-only`
+    // over a published release, a backend returning `None`) keep this
+    // derived one; the created release's URL replaces it below.
+    ensure_release_url(ctx, release_cfg, &tag, &crate_cfg.name)?;
 
     let release_body = compose_full_release_body(ctx, release_cfg, &crate_name, &changelog_body)?;
 
@@ -247,16 +263,6 @@ fn release_one_crate(
         &crate_cfg.name,
         log,
     );
-
-    // Derive a default `ReleaseURL` from the SCM repo + tag BEFORE the
-    // dry-run / backend branches. Without it, any path that never reaches
-    // the authoritative `html_url` (dry-run, snapshot, `--publish-only`
-    // consuming an already-published release, a backend that returns
-    // `None`) leaves `ReleaseURL` unset, and the announce / webhook / email
-    // stages then fail to render `{{ ReleaseURL }}` (`Variable 'ReleaseURL'
-    // not found in context`). The authoritative URL from the create path
-    // still overwrites this default at the end of `release_one_crate`.
-    ensure_release_url(ctx, release_cfg, &tag, &crate_cfg.name)?;
 
     let release_name = resolve_release_name(ctx, release_cfg, &crate_cfg.name)?;
 
@@ -343,7 +349,7 @@ fn release_one_crate(
                 &tag,
             );
         }
-        ctx.set_release_url(&release_url);
+        ctx.record_release_url(&crate_name, &release_url);
     }
 
     Ok(())
@@ -407,59 +413,80 @@ pub fn derive_release_urls(ctx: &mut Context) -> Result<()> {
     // keeps this earlier pass from printing them a second time.
     let quiet =
         anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
+    let mut first: Option<String> = None;
     for crate_cfg in &crates {
         let Some(release_cfg) = crate_cfg.release.as_ref() else {
             continue;
         };
+        let tag = match resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref()) {
+            Ok(tag) => tag,
+            Err(e) => {
+                if should_skip_release(ctx, release_cfg, &crate_cfg.name, &quiet)? {
+                    continue;
+                }
+                return Err(e);
+            }
+        };
+        let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
+        let ctx: &mut Context = &mut scope;
         if should_skip_release(ctx, release_cfg, &crate_cfg.name, &quiet)? {
             continue;
         }
-        let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
         ensure_release_url(ctx, release_cfg, &tag, &crate_cfg.name)?;
         anodizer_core::download_url::seed_missing_download_urls_for_crate(ctx, crate_cfg)?;
+        first.get_or_insert_with(|| crate_cfg.name.clone());
     }
+    restore_root_release_url(ctx, first.as_deref());
     Ok(())
 }
 
-/// Set a default `ReleaseURL` template var derived from the active SCM
-/// repo + tag when one is not already present.
+/// Set `ReleaseURL` to `crate_name`'s release URL: the one recorded for it
+/// ([`Context::record_release_url`]), else one derived from the crate's SCM
+/// repo and `tag` and recorded.
 ///
 /// `ReleaseURL` is fully derivable from `(provider, download_base, owner,
-/// repo, tag)` — the same inputs [`compose_release_url`] uses for the live
-/// create path. Deriving it up front guarantees announce / webhook / email
-/// templates can always render `{{ ReleaseURL }}`, even on paths that never
-/// hit the create backend (dry-run, snapshot, `--publish-only` against an
-/// already-published release, or a backend returning `None`).
+/// repo, tag)`, the same inputs [`compose_release_url`] uses for the live
+/// create path. Deriving it up front lets announce, webhook and email
+/// templates render `{{ ReleaseURL }}` on paths that never reach the create
+/// backend (dry-run, snapshot, `--publish-only` against an already-published
+/// release, or a backend returning `None`).
 ///
-/// No-op when:
-/// - `ReleaseURL` is already set to a non-empty value (the authoritative
-///   `html_url` from a prior crate's create, or a re-entry), or
-/// - the crate has no resolvable `<provider>` repo block (nothing to derive
-///   an owner/repo from) — the live path would also produce no URL here, so
-///   leaving it unset matches existing behavior rather than inventing a URL
-///   against an unconfigured repo.
+/// A crate with no resolvable `<provider>` repo block derives nothing; when
+/// the crates tag separately its scope then has no `ReleaseURL`, since the
+/// run-wide one names another crate's release.
 fn ensure_release_url(
     ctx: &mut Context,
     release_cfg: &anodizer_core::config::ReleaseConfig,
     tag: &str,
     crate_name: &str,
 ) -> Result<()> {
-    if ctx
-        .template_vars()
-        .get("ReleaseURL")
-        .is_some_and(|u| !u.is_empty())
+    if !ctx
+        .stage_outputs
+        .crate_release_urls
+        .contains_key(crate_name)
+        && let Some(repo) = resolve_release_repo(release_cfg, ctx.token_type, ctx)?
     {
-        return Ok(());
+        let download_base = dry_run_download_base(ctx);
+        let url = compose_release_url(ctx.token_type, &download_base, &repo.owner, &repo.name, tag);
+        ctx.logger("release").verbose(&format!(
+            "derived default ReleaseURL '{url}' for crate '{crate_name}'"
+        ));
+        ctx.stage_outputs
+            .crate_release_urls
+            .insert(crate_name.to_string(), url);
     }
-    let Some(repo) = resolve_release_repo(release_cfg, ctx.token_type, ctx)? else {
-        return Ok(());
-    };
-    let download_base = dry_run_download_base(ctx);
-    let url = compose_release_url(ctx.token_type, &download_base, &repo.owner, &repo.name, tag);
-    ctx.set_release_url(&url);
-    ctx.logger("release").verbose(&format!(
-        "derived default ReleaseURL '{url}' for crate '{crate_name}'"
-    ));
+    match ctx
+        .stage_outputs
+        .crate_release_urls
+        .get(crate_name)
+        .cloned()
+    {
+        Some(url) => ctx.set_release_url(&url),
+        None if anodizer_core::crate_scope::crates_tagged_separately(ctx) => {
+            ctx.template_vars_mut().unset("ReleaseURL");
+        }
+        None => {}
+    }
     Ok(())
 }
 
@@ -1097,11 +1124,12 @@ mod tests {
 
     #[test]
     fn ensure_release_url_preserves_authoritative_url_already_set() {
-        // The create path's authoritative `html_url` must NOT be clobbered by
-        // the derived default when both run (the derive guard fires first, the
-        // create overwrite fires last — but a re-entry must respect the set value).
+        // The create path's authoritative `html_url`, recorded for the crate,
+        // is not replaced by the derived default when the crate's scope is
+        // entered again.
         let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
-        ctx.set_release_url(
+        ctx.record_release_url(
+            "anodizer",
             "https://github.com/tj-smith47/anodizer/releases/tag/v1.0.0-authoritative",
         );
         let release_cfg = ReleaseConfig {

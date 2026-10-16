@@ -281,10 +281,13 @@ pub(crate) fn run_post_pipeline(
         let selected = select_custom_publishers(ctx, publishers, log);
         if !selected.is_empty() {
             log.status("running custom publishers...");
-            let ran = crate::commands::publisher::run_publishers(
+            let crate_vars =
+                crate::commands::publisher::artifact_crate_vars(ctx, ctx.artifacts.all())?;
+            let ran = crate::commands::publisher::run_publishers_in_crate_scopes(
                 &selected,
                 ctx.artifacts.all(),
                 ctx.template_vars(),
+                &crate_vars,
                 dry_run,
                 log,
                 ctx.options.parallelism,

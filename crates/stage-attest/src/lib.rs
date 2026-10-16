@@ -40,6 +40,7 @@ use anodizer_core::config::{
     AttestationArtifactKind, AttestationConfig, AttestationMode, default_attestable_kinds,
 };
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 // Subject model
@@ -364,14 +365,15 @@ impl Stage for AttestStage {
         // per-crate mode).
         let multi_crate = crates.len() > 1;
 
-        let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();
-        let version = ctx.version();
-
         let selected_desc = describe_selection(selected.as_deref());
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
 
         for crate_name in &crates {
+            let mut scope = own_crate_scope(ctx, crate_name)?;
+            let ctx: &mut Context = &mut scope;
+            let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();
+            let version = ctx.version();
             let subjects = collect_subjects(ctx, crate_name, selected.as_deref(), dry_run)?;
             if subjects.is_empty() {
                 // Enabled but nothing matched: log a warn (not a silent

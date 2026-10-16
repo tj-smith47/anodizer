@@ -75,6 +75,8 @@ pub fn resolve_release_tag(
         (rendered, source)
     } else if let Some(known) = known_tag_for_crate(ctx, crate_cfg) {
         (known, "the known release tag")
+    } else if let Some(own) = own_release_tag(ctx, crate_cfg) {
+        (own, "the crate's own tag")
     } else {
         let source = "tag_template";
         let rendered = ctx
@@ -89,6 +91,18 @@ pub fn resolve_release_tag(
         );
     }
     Ok(rendered)
+}
+
+/// A separately tagged crate's own tag when the run records none for it
+/// ([`crate::crate_scope::resolve_crate_tag`]: its planned version, else its
+/// family's tag in the checkout). Rendering its `tag_template` under the
+/// run's variables would spell the first crate's version. A snapshot or
+/// nightly run renders every crate under its one synthesized version.
+fn own_release_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Option<String> {
+    if ctx.is_snapshot() || ctx.is_nightly() || !crate::crate_scope::crates_tagged_separately(ctx) {
+        return None;
+    }
+    crate::crate_scope::resolve_crate_tag(ctx, crate_cfg)
 }
 
 /// What to tell the operator when a release tag resolves to nothing.
@@ -217,30 +231,63 @@ fn scope_to_tag_family(ctx: &Context, crate_cfg: &CrateConfig, rendered: String)
     }
 }
 
-/// Re-anchor `Tag`, the version vars and `PreviousTag` to one crate's own
-/// release tag.
+/// The template variables a crate's own release tag sets
+/// ([`crate_tag_vars`]): `Tag` and the version variables
+/// ([`TAG_VERSION_VARS`](crate::context::TAG_VERSION_VARS)), `PrefixedTag`,
+/// `PreviousTag` and `PrefixedPreviousTag`.
+pub const CRATE_TAG_VARS: &[&str] = &[
+    "Tag",
+    "Version",
+    "RawVersion",
+    "Base",
+    "Major",
+    "Minor",
+    "Patch",
+    "Prerelease",
+    "BuildMetadata",
+    "PrefixedTag",
+    "PreviousTag",
+    "PrefixedPreviousTag",
+];
+
+/// The variables one crate's release tag sets, each with its value or
+/// `None` to unset it, and whether the version variables are among them.
 ///
 /// A run-wide `Tag` is whichever family the version base came from, so in a
 /// workspace creating several families every crate but that one would render
-/// `{{ Tag }}` — release header, blob directory, announce body, compare link
-/// — against a tag its release was never created on. `Version` and its parts
+/// `{{ Tag }}` (release header, blob directory, announce body, compare link)
+/// against a tag its release was never created on. `Version` and its parts
 /// are read from the tag's own text (`app-v2024.02.03` gives `2024.02.03`),
-/// except in a snapshot or nightly run, which keeps its synthesized version.
-/// `PreviousTag` moves with them: one left behind from another family would
-/// bound a changelog range that spans two tracks.
-pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, log: &StageLogger) {
+/// except in a snapshot or nightly run, which keeps its synthesized version,
+/// and for a tag outside the crate's family (a `release.tag` override), which
+/// leaves them alone. `PrefixedTag` is the tag with its monorepo namespace or
+/// `tag.tag_prefix`, as the run-wide one is. `PreviousTag` is the previous tag
+/// of the crate's own family: one left behind from another family would bound
+/// a changelog range that spans two tracks, so a failed lookup unsets it.
+///
+/// [`anchor_crate_tag`] applies these to the context, and a crate's template
+/// scope ([`crate::crate_scope::CrateScope`]) applies the same list, so the
+/// release and every stage rendering for that crate agree.
+pub fn crate_tag_vars(
+    ctx: &Context,
+    crate_cfg: &CrateConfig,
+    tag: &str,
+    log: Option<&StageLogger>,
+) -> (Vec<(&'static str, Option<String>)>, bool) {
     let tag_template = crate_cfg.tag_family_template();
     let siblings = ctx.config.sibling_tag_families_of(&tag_template);
-    let excluded = crate::git::excluded_sibling_prefixes(
-        &tag_template,
-        ctx.config.monorepo_tag_prefix(),
-        &siblings,
-    );
-    if !excluded.is_empty() {
-        log.verbose(&format!(
-            "previous-tag search for family '{tag_template}' excludes sibling prefixes: {}",
-            excluded.join(", ")
-        ));
+    if let Some(log) = log {
+        let excluded = crate::git::excluded_sibling_prefixes(
+            &tag_template,
+            ctx.config.monorepo_tag_prefix(),
+            &siblings,
+        );
+        if !excluded.is_empty() {
+            log.verbose(&format!(
+                "previous-tag search for family '{tag_template}' excludes sibling prefixes: {}",
+                excluded.join(", ")
+            ));
+        }
     }
     let previous = crate::git::find_previous_tag_in_family(
         tag,
@@ -250,9 +297,6 @@ pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, l
         ctx.config.monorepo_tag_prefix(),
         &siblings,
     );
-    // A snapshot or nightly run keeps its own synthesized Version; anywhere
-    // else the crate's tag spells the version its templates render, so a
-    // second tag family does not inherit the first family's Version.
     let own_version = if ctx.is_snapshot() || ctx.is_nightly() {
         None
     } else {
@@ -263,24 +307,74 @@ pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, l
             &siblings,
         )
     };
-    match own_version {
-        Some(semver) => ctx.set_tag_version_vars(&semver, tag),
-        None => ctx.template_vars_mut().set("Tag", tag),
-    }
+    let has_version = own_version.is_some();
+    let mut vars: Vec<(&'static str, Option<String>)> = match own_version {
+        Some(semver) => crate::context::tag_version_pairs(&semver, tag)
+            .into_iter()
+            .map(|(k, v)| (k, Some(v)))
+            .collect(),
+        None => vec![("Tag", Some(tag.to_string()))],
+    };
+    vars.push(("PrefixedTag", Some(prefixed_tag(ctx, tag))));
     match previous {
-        Ok(Some(prev)) => ctx.template_vars_mut().set("PreviousTag", &prev),
+        Ok(Some(prev)) => {
+            vars.push(("PrefixedPreviousTag", Some(prefixed_tag(ctx, &prev))));
+            vars.push(("PreviousTag", Some(prev)));
+        }
         Ok(None) => {
-            ctx.template_vars_mut().unset("PreviousTag");
+            vars.push(("PreviousTag", None));
+            vars.push(("PrefixedPreviousTag", None));
         }
         Err(e) => {
-            // A failed lookup must degrade to "no previous tag", never to the
-            // run-wide value inherited from another family: that would bound a
-            // changelog range spanning two tracks.
-            ctx.template_vars_mut().unset("PreviousTag");
-            log.verbose(&format!(
-                "previous-tag lookup for crate '{}' failed: {e:#}",
-                crate_cfg.name
-            ));
+            if let Some(log) = log {
+                log.verbose(&format!(
+                    "previous-tag lookup for crate '{}' failed: {e:#}",
+                    crate_cfg.name
+                ));
+            }
+            vars.push(("PreviousTag", None));
+            vars.push(("PrefixedPreviousTag", None));
+        }
+    }
+    (vars, has_version)
+}
+
+/// `tag` with the run's tag namespace in front: the `monorepo.tag_prefix`
+/// when one is set (unless the tag already carries it), else
+/// `tag.tag_prefix`, composed as the run-wide `PrefixedTag` is.
+fn prefixed_tag(ctx: &Context, tag: &str) -> String {
+    match ctx.config.monorepo_tag_prefix() {
+        Some(ns) if !ns.is_empty() => {
+            if tag.starts_with(ns) {
+                tag.to_string()
+            } else {
+                format!("{ns}{tag}")
+            }
+        }
+        _ => {
+            let tag_prefix = ctx
+                .config
+                .tag
+                .as_ref()
+                .and_then(|t| t.tag_prefix.as_deref())
+                .unwrap_or("");
+            crate::git::compose_prefix(tag_prefix, tag)
+        }
+    }
+}
+
+/// Re-anchor `Tag`, the version vars, `PrefixedTag` and `PreviousTag` to one
+/// crate's own release tag ([`crate_tag_vars`]), in place. A caller that
+/// must give the run's own values back afterwards anchors through
+/// [`crate::crate_scope::CrateScope::anchor`] instead.
+pub fn anchor_crate_tag(ctx: &mut Context, crate_cfg: &CrateConfig, tag: &str, log: &StageLogger) {
+    let (vars, _) = crate_tag_vars(ctx, crate_cfg, tag, Some(log));
+    for (key, value) in vars {
+        match value {
+            Some(v) => ctx.template_vars_mut().set(key, &v),
+            None => {
+                ctx.template_vars_mut().unset(key);
+            }
         }
     }
 }

@@ -47,18 +47,26 @@ pub(crate) fn fill_deb_arch_variant(
     rendered_cfg.deb.get_or_insert_default().arch_variant = Some(variant);
 }
 
-/// Resolve the package name following this precedence:
-/// explicit `package_name`, then project-level `project_name`, then the
-/// crate name as last-resort fallback.
+/// Resolve the package name following this precedence: explicit
+/// `package_name`; the crate's name when more than one crate declares
+/// `nfpms:`, so two crates' packages never share a name; the project-level
+/// `project_name`; the crate name as last-resort fallback.
 pub(crate) fn resolve_pkg_name(
     nfpm_cfg: &anodizer_core::config::NfpmConfig,
-    project_name: &str,
+    ctx: &Context,
     crate_name: &str,
 ) -> String {
     if let Some(n) = nfpm_cfg.package_name.as_deref() {
-        n.to_string()
-    } else if !project_name.is_empty() {
-        project_name.to_string()
+        return n.to_string();
+    }
+    let packaging_crates = ctx
+        .config
+        .crate_universe()
+        .into_iter()
+        .filter(|c| c.nfpms.as_ref().is_some_and(|v| !v.is_empty()))
+        .count();
+    if packaging_crates <= 1 && !ctx.config.project_name.is_empty() {
+        ctx.config.project_name.clone()
     } else {
         crate_name.to_string()
     }
@@ -442,7 +450,7 @@ pub fn nfpm_yaml_configs_for_crate(
 
         // Same name resolution the live build threads to the YAML's `name:`,
         // so the offline-validated config is byte-identical to the shipped one.
-        let pkg_name = resolve_pkg_name(nfpm_cfg, &ctx.config.project_name, crate_name);
+        let pkg_name = resolve_pkg_name(nfpm_cfg, ctx, crate_name);
 
         for (target, amd64_variant, binary_paths, lib_paths) in &platform_groups {
             let (base_os, base_arch) = target

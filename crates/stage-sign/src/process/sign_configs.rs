@@ -252,6 +252,11 @@ pub(crate) fn process_sign_configs(
         };
 
         for signed_binary in &artifact_paths {
+            let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(
+                ctx,
+                &signed_binary.crate_name,
+            )?;
+            let ctx: &mut Context = &mut scope;
             let artifact_path = &signed_binary.path;
             let artifact_crate_name = &signed_binary.crate_name;
             let artifact_metadata = &signed_binary.metadata;

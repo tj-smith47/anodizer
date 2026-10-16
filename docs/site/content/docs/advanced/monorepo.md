@@ -208,6 +208,12 @@ anodizer release --crate my-core
 anodizer release --crate my-cli
 ```
 
+### Per-crate template variables
+
+{{ crate_scope_vars(what="every artifact, package, upload, release and announcement of a crate") }}
+
+A top-level entry that is not declared under a crate (`npms:`, `uploads:`, `artifactories:`, a `makeselfs:` or `appimages:` group, a custom publisher) renders in the scope of the crate whose artifacts it handles; an entry over several separately tagged crates renders under the run's own tag and warns naming the crates. The repository-level artifacts (the source archive, the source RPM, the install script, templated files, SBOMs of the whole project) render under the release owner, the first crate with a `release:` block.
+
 ### Per-crate vs root changelogs
 
 Each crate can keep its own `crates/<name>/CHANGELOG.md`, contribute to a shared

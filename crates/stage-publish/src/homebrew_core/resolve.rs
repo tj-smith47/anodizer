@@ -89,20 +89,25 @@ pub(crate) fn resolve_pr_token(
 /// Resolve the formula name: `cfg.name` (templated), else the first
 /// `ids:`-scoped crate name, else the primary crate name, else the project
 /// name.
+/// The crate a `homebrew_cores:` entry bumps: its first `ids` entry, else
+/// the primary crate, the crate its default formula name comes from. The
+/// entry renders under that crate's own version and tag.
+pub(crate) fn entry_crate_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> String {
+    cfg.ids
+        .as_ref()
+        .and_then(|ids| ids.iter().find(|id| !id.is_empty()))
+        .cloned()
+        .or_else(|| ctx.config.primary_crate_name().map(str::to_string))
+        .unwrap_or_else(|| ctx.config.project_name.clone())
+}
+
 pub(crate) fn resolve_formula_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> Result<String> {
     if let Some(raw) = cfg.name.as_deref().filter(|n| !n.is_empty()) {
         return ctx
             .render_template(raw)
             .context("homebrew-core: render name template");
     }
-    if let Some(first) = cfg.ids.as_ref().and_then(|ids| ids.first()) {
-        return Ok(first.clone());
-    }
-    Ok(ctx
-        .config
-        .primary_crate_name()
-        .map(str::to_string)
-        .unwrap_or_else(|| ctx.config.project_name.clone()))
+    Ok(entry_crate_name(ctx, cfg))
 }
 
 /// Resolve the formula repository `(owner, name)` — the configured

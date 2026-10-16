@@ -202,8 +202,26 @@ pub(crate) fn publish_uploads_recording(
         let flags = entry_collect_flags(entry);
 
         if ctx.is_dry_run() {
-            let target_url = ctx
-                .render_url(target_template)
+            let artifacts = collect_upload_artifacts_owned(
+                ctx,
+                "uploads",
+                mode,
+                entry.ids.as_deref(),
+                entry.exclude.as_deref(),
+                entry.exts.as_deref(),
+                flags,
+                entry.extra_files.as_deref(),
+                log,
+            )?;
+            // The summary line renders in the scope of the crate whose
+            // artifacts the entry uploads.
+            let entry_vars = anodizer_core::crate_scope::artifacts_crate_vars(
+                ctx,
+                artifacts.iter().map(|a| a.crate_name.as_str()),
+                "uploads",
+                log,
+            )?;
+            let target_url = anodizer_core::template::render_url(target_template, &entry_vars)
                 .with_context(|| format!("uploads: failed to render target URL for '{}'", name))?;
             log.status(&format!(
                 "(dry-run) would upload artifacts to '{}' at {} (mode={}, method={}, user={})",
@@ -261,17 +279,6 @@ pub(crate) fn publish_uploads_recording(
                 named_env_var
             ));
 
-            let artifacts = collect_upload_artifacts_owned(
-                ctx,
-                "uploads",
-                mode,
-                entry.ids.as_deref(),
-                entry.exclude.as_deref(),
-                entry.exts.as_deref(),
-                flags,
-                entry.extra_files.as_deref(),
-                log,
-            )?;
             log.status(&format!(
                 "(dry-run) {} matched",
                 anodizer_core::text::count_noun(artifacts.len(), "artifact", "artifacts")
@@ -1027,6 +1034,88 @@ mod tests {
             logged.contains("would upload artifacts to 'named'"),
             "the entry after the skipped one must still run; got: {logged}"
         );
+    }
+
+    /// The dry-run summary line renders in the scope of the crate whose
+    /// artifacts the entry matched, in every config mode, and an entry over
+    /// several separately tagged crates renders under the run's tag and warns
+    /// naming them.
+    #[test]
+    fn the_dry_run_summary_renders_in_the_matched_crates_scope_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            let entry = |name: &str, ids: Option<Vec<String>>| UploadConfig {
+                name: Some(name.to_string()),
+                target: format!(
+                    "https://uploads.example.com/{name}/{{{{ .Tag }}}}/{{{{ .Version }}}}/"
+                ),
+                ids,
+                ..Default::default()
+            };
+            config.uploads = Some(vec![
+                entry("app-only", Some(vec!["app".to_string()])),
+                entry("every", None),
+            ]);
+            let options = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            ctx.set_env_source(MapEnvSource::new());
+            let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+            for krate in &crates {
+                let file = repo.path().join(format!("{krate}.tar.gz"));
+                std::fs::write(&file, krate.as_bytes()).unwrap();
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Archive,
+                    name: format!("{krate}.tar.gz"),
+                    path: file,
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: krate.clone(),
+                    metadata: HashMap::from([("id".to_string(), krate.clone())]),
+                    size: None,
+                });
+            }
+            let (log, capture) =
+                StageLogger::with_capture("uploads", anodizer_core::log::Verbosity::Normal);
+            publish_uploads(&ctx, &log).unwrap();
+            let logged: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+
+            let app_tag = match mode {
+                "per-crate" => "app-v2.0.0",
+                _ => "v1.0.0",
+            };
+            let app = format!(
+                "(dry-run) would upload artifacts to 'app-only' at https://uploads.example.com/app-only/{app_tag}/{}/",
+                scope_mode_version(mode, "app")
+            );
+            assert!(
+                logged.iter().any(|m| m.starts_with(&app)),
+                "{mode}: no `{app}` in {logged:?}"
+            );
+            let root_tag = if mode == "per-crate" {
+                "core-v1.0.0"
+            } else {
+                "v1.0.0"
+            };
+            let every = format!(
+                "(dry-run) would upload artifacts to 'every' at https://uploads.example.com/every/{root_tag}/1.0.0/"
+            );
+            assert!(
+                logged.iter().any(|m| m.starts_with(&every)),
+                "{mode}: no `{every}` in {logged:?}"
+            );
+            let warned = logged.iter().any(|m| {
+                m == "uploads handles artifacts of crates app, core, which are tagged separately; \
+                       it renders under the run's own tag core-v1.0.0"
+            });
+            assert_eq!(warned, mode == "per-crate", "{mode}: {logged:?}");
+        }
     }
 
     /// Build a live (non-dry-run) context over the given entries with the env

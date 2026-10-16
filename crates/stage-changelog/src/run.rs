@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use anodizer_core::config::{ChangelogConfig, ChangelogGroup, ContentSource};
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope_if_tagged;
 use anodizer_core::git::find_latest_tag_matching_with_prefix;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
@@ -166,6 +167,8 @@ impl Stage for super::ChangelogStage {
 
         let mut combined_markdown = String::new();
         for crate_cfg in &crates {
+            let mut scope = own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+            let ctx: &mut Context = &mut scope;
             let mut markdown =
                 render_crate_changelog(ctx, &log, crate_cfg, &opts, &use_source, &mut enricher)?;
             if let Some(ref ai) = ai_cfg {

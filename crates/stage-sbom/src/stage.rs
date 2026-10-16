@@ -108,6 +108,16 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
     }
 
     if use_builtin {
+        // The built-in document describes the whole project, so it is named
+        // under the release owner's version.
+        let owner = ctx.config.release_owner_crate_name().to_string();
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
+        let ctx: &mut Context = &mut scope;
+        let version = ctx
+            .template_vars()
+            .get("Version")
+            .cloned()
+            .unwrap_or(version);
         return run_sbom_builtin(ctx, dist, sbom_cfg, &project_name, &version);
     }
 
@@ -228,6 +238,13 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
     for (artifact_path, artifact_meta, artifact_target, artifact_kind, artifact_crate) in
         &artifact_list
     {
+        // A subject's document renders under the subject's crate; the
+        // whole-project `artifacts: any` document under the release owner's.
+        let scope_crate = artifact_crate
+            .clone()
+            .unwrap_or_else(|| ctx.config.release_owner_crate_name().to_string());
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &scope_crate)?;
+        let ctx: &mut Context = &mut scope;
         // The generator runs with `dist` as its working directory, so an
         // artifact that lives outside dist (a build binary under `target/`)
         // must be named absolutely or the tool resolves it against dist and

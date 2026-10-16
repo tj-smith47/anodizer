@@ -30,8 +30,8 @@ use super::*;
 /// tag-resolution question the loop never needed to ask.
 pub(super) fn crate_version(ctx: &Context, krate: &CrateConfig) -> String {
     anodizer_core::crate_scope::resolve_crate_tag(ctx, krate)
-        .and_then(|tag| anodizer_core::git::parse_semver_tag(&tag).ok())
-        .map(|semver| semver.version_string())
+        .and_then(|tag| anodizer_core::crate_scope::crate_vars_for_tag(ctx, krate, &tag).ok())
+        .and_then(|vars| vars.get("Version").cloned())
         .unwrap_or_else(|| ctx.version())
 }
 

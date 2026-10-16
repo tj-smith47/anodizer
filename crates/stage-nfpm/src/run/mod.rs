@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::NfpmScripts;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope;
 use anodizer_core::stage::Stage;
 
 use crate::command::{is_arch_supported_for_format, nfpm_command, validate_format};
@@ -130,13 +131,6 @@ impl Stage for NfpmStage {
             return Ok(());
         }
 
-        // Resolve version from template vars
-        let version = ctx
-            .template_vars()
-            .get("Version")
-            .cloned()
-            .unwrap_or_else(|| "0.0.0".to_string());
-
         // when the global skip_sign is active, zero out
         // all nFPM signature configuration in the generated YAML.
         let skip_sign = ctx.should_skip("sign");
@@ -148,6 +142,13 @@ impl Stage for NfpmStage {
 
         let mut planned = PlannedOutputs::default();
         for krate in &crates {
+            let mut scope = own_crate_scope(ctx, &krate.name)?;
+            let ctx: &mut Context = &mut scope;
+            let version = ctx
+                .template_vars()
+                .get("Version")
+                .cloned()
+                .unwrap_or_else(|| "0.0.0".to_string());
             collect_nfpm_jobs_for_crate(
                 ctx,
                 &log,
@@ -313,7 +314,7 @@ fn process_nfpm_format(
     require_deb_apk_maintainer(&ctx.config, nfpm_cfg, crate_name, format)?;
     require_msix_essentials(nfpm_cfg, crate_name, format)?;
 
-    let pkg_name_owned = resolve_pkg_name(nfpm_cfg, &ctx.config.project_name, crate_name);
+    let pkg_name_owned = resolve_pkg_name(nfpm_cfg, ctx, crate_name);
     let pkg_name: &str = pkg_name_owned.as_str();
     let ext = format_extension(format);
 

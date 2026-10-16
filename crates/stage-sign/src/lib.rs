@@ -404,7 +404,7 @@ impl Stage for DockerSignStage {
                     .filter(|a| {
                         crate::helpers::sign_ids_match(&a.metadata, docker_sign_cfg.ids.as_ref())
                     })
-                    .map(|a| (a.path.clone(), a.metadata.clone()))
+                    .map(|a| (a.path.clone(), a.metadata.clone(), a.crate_name.clone()))
                     .collect();
 
                 if anodizer_core::artifact::ids_filter_eliminated_all(
@@ -531,7 +531,12 @@ impl Stage for DockerSignStage {
                     crate::tuf_cache::keyless_cosign_host_locks(&envs, ctx.env_source(), &log)
                 });
 
-                for ((image_path, metadata), image) in image_paths.iter().zip(&per_image) {
+                for ((image_path, metadata, crate_name), image) in
+                    image_paths.iter().zip(&per_image)
+                {
+                    let mut scope =
+                        anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, crate_name)?;
+                    let ctx: &mut Context = &mut scope;
                     let RenderedImageSign {
                         signed_ref,
                         argv: fully_resolved,

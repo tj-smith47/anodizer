@@ -15,10 +15,12 @@ use crate::process::{
     render_args_without_artifact,
 };
 
-/// A docker image selected for signing: its reference and build metadata.
+/// A docker image selected for signing: its reference, build metadata and
+/// the crate that built it.
 pub(crate) type ImageEntry = (
     std::path::PathBuf,
     std::collections::HashMap<String, String>,
+    String,
 );
 
 /// One image's fully rendered sign invocation.
@@ -86,7 +88,9 @@ pub(crate) fn render_image_signs(
     }
 
     let mut per_image: Vec<RenderedImageSign> = Vec::with_capacity(image_paths.len());
-    for (image_path, metadata) in image_paths {
+    for (image_path, metadata, crate_name) in image_paths {
+        let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, crate_name)?;
+        let ctx: &mut Context = &mut scope;
         let image_str = image_path.to_string_lossy();
         let digest_val = set_image_template_vars(ctx, metadata);
 
