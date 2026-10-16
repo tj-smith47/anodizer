@@ -48,7 +48,15 @@ jobs:
         run: |
           "${RUNNER_TEMP}/actionlint" -color
 
-      # yq ships preinstalled on the ubuntu-latest runner image.
+      # The lockstep audit reads each clippy command through shfmt's syntax
+      # tree; the toolchain this also installs is not used here.
+      - name: Install shfmt
+        uses: ./.github/actions/setup-rust
+        with:
+          cache: "false"
+          shfmt: "true"
+
+      # yq and jq ship preinstalled on the ubuntu-latest runner image.
       - name: Audit job timeouts
         run: .claude/scripts/audit-job-timeouts.sh
 

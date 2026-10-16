@@ -1565,9 +1565,13 @@ fn lint_table_offenders(path: &str, text: &str) -> Vec<String> {
 }
 
 /// A cargo config's `[build]` and `[target.*]` rustflags that allow the
-/// spawn lint or a group holding it (`-A`, `--allow`), or cap every lint
-/// (`--cap-lints`), and an `[env]` `CLIPPY_CONF_DIR` or `CLIPPY_ARGS`, which
-/// silence it with no attribute in the source.
+/// spawn lint or a group holding it (`-A`, `--allow`), cap every lint
+/// (`--cap-lints`) or keep a lint a warning under `-D warnings`
+/// (`--force-warn`), an `[env]` `CLIPPY_CONF_DIR` or `CLIPPY_ARGS` in any
+/// case, and an `[alias]` that runs clippy, each of which silences it with no
+/// attribute in the source. Clippy's own arguments come after rustflags and
+/// rustc takes the last level given, so a rustflags `-W warnings` or
+/// `-W <lint>` is overridden by `-D warnings` and is left alone.
 fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
     let config: toml::Table = match text.parse() {
         Ok(config) => config,
@@ -1584,38 +1588,60 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
             }
         }
     }
+    let words_of = |value: &toml::Value| -> Vec<String> {
+        match value {
+            toml::Value::String(s) => s.split_whitespace().map(str::to_string).collect(),
+            toml::Value::Array(items) => items
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     let mut offenders = Vec::new();
     // [env] reaches clippy-driver, which cargo starts as a rustc invocation,
-    // so it can point clippy at another config or replace its arguments.
+    // so it can point clippy at another config or replace its arguments. A
+    // Windows process reads its environment in any case.
     if let Some(env) = config.get("env").and_then(toml::Value::as_table) {
-        for key in ["CLIPPY_CONF_DIR", "CLIPPY_ARGS"] {
-            if env.contains_key(key) {
+        for key in env.keys() {
+            if ["CLIPPY_CONF_DIR", "CLIPPY_ARGS"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+            {
                 offenders.push(format!(
                     "{path}: [env] {key} reaches clippy-driver, where another config or argument list silences clippy::disallowed_methods; remove it"
                 ));
             }
         }
     }
+    if let Some(aliases) = config.get("alias").and_then(toml::Value::as_table) {
+        for (alias, expansion) in aliases {
+            if words_of(expansion).first().map(String::as_str) == Some("clippy") {
+                offenders.push(format!(
+                    "{path}: [alias] {alias} runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name"
+                ));
+            }
+        }
+    }
     for (section, flags) in sections {
-        let words: Vec<&str> = match flags {
-            toml::Value::String(s) => s.split_whitespace().collect(),
-            toml::Value::Array(items) => items.iter().filter_map(toml::Value::as_str).collect(),
-            _ => Vec::new(),
-        };
+        let words = words_of(flags);
         for (i, word) in words.iter().enumerate() {
-            let next = words.get(i + 1).copied().unwrap_or("");
-            let allowed = match *word {
+            let word = word.as_str();
+            let next = words.get(i + 1).map_or("", String::as_str);
+            let allowed = match word {
                 "-A" | "--allow" => Some(next),
                 w => w
                     .strip_prefix("--allow=")
                     .or_else(|| w.strip_prefix("-A").filter(|l| !l.is_empty())),
             };
-            let caps = *word == "--cap-lints" || word.starts_with("--cap-lints=");
-            if caps || allowed.is_some_and(names_the_spawn_lint) {
+            let caps = word == "--cap-lints" || word.starts_with("--cap-lints=");
+            let forces = word == "--force-warn" || word.starts_with("--force-warn=");
+            if caps || forces || allowed.is_some_and(names_the_spawn_lint) {
                 offenders.push(format!(
                     "{path}: [{section}] rustflags `{word}{}` silences clippy::disallowed_methods; \
                      allow each lint it means by name in the source",
-                    if *word == "-A" || *word == "--allow" || *word == "--cap-lints" {
+                    if matches!(word, "-A" | "--allow" | "--cap-lints" | "--force-warn") {
                         format!(" {next}")
                     } else {
                         String::new()
@@ -1625,6 +1651,51 @@ fn rustflags_offenders(path: &str, text: &str) -> Vec<String> {
         }
     }
     offenders
+}
+
+/// Every cargo config cargo reads for a crate inside the workspace: the
+/// `.cargo/config.toml` and the legacy `.cargo/config` of the crate's
+/// directory and of each directory up to the workspace root. A legacy file is
+/// an offender of its own, since cargo reads it in place of a
+/// `config.toml` beside it with only a deprecation warning, and both are
+/// read through [`rustflags_offenders`]. Returns the configs found and the
+/// offenders.
+fn cargo_config_offenders(
+    root: &std::path::Path,
+    crate_dirs: &[std::path::PathBuf],
+) -> (usize, Vec<String>) {
+    let root = root
+        .canonicalize()
+        .expect("canonicalize the workspace root");
+    let mut configs = std::collections::BTreeSet::new();
+    for dir in crate_dirs {
+        let dir = dir.canonicalize().expect("canonicalize a crate directory");
+        for at in dir.ancestors().take_while(|at| at.starts_with(&root)) {
+            for name in ["config", "config.toml"] {
+                let file = at.join(".cargo").join(name);
+                if file.is_file() {
+                    configs.insert(file);
+                }
+            }
+        }
+    }
+    let mut offenders = Vec::new();
+    for file in &configs {
+        let shown = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        if file.file_name().is_some_and(|name| name == "config") {
+            offenders.push(format!(
+                "{shown}: cargo reads this legacy config in place of a .cargo/config.toml beside it, with only a deprecation warning; move its settings into .cargo/config.toml and remove it"
+            ));
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {shown}: {e}"));
+        offenders.extend(rustflags_offenders(&shown, &text));
+    }
+    (configs.len(), offenders)
 }
 
 /// Clippy reads its config from the first `.clippy.toml` or `clippy.toml`
@@ -1720,10 +1791,12 @@ fn every_spawn_exemption_is_a_listed_recorder() {
         }
     }
     assert!(manifests > 30, "the scan read {manifests} crate manifests");
-    offenders.extend(rustflags_offenders(
-        ".cargo/config.toml",
-        &read(".cargo/config.toml"),
-    ));
+    let (configs, found) = cargo_config_offenders(
+        &workspace,
+        &crate::test_helpers::test_sources::workspace_crate_dirs(),
+    );
+    assert!(configs > 0, "the scan read no cargo config");
+    offenders.extend(found);
     let mut roots = 0usize;
     for path in workspace_sources() {
         let shown = path.display().to_string().replace('\\', "/");
@@ -2085,6 +2158,10 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
         "[build]\nrustflags = \"--cap-lints=allow\"\n",
         "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-A\", \"clippy::all\"]\n",
         "[target.'cfg(unix)']\nrustflags = [\"--cap-lints\", \"allow\"]\n",
+        "[build]\nrustflags = [\"--force-warn\", \"clippy::disallowed_methods\"]\n",
+        "[build]\nrustflags = \"--force-warn=clippy::style\"\n",
+        "[env]\nclippy_conf_dir = \"elsewhere\"\n",
+        "[env]\nClippy_Args = \"-Aclippy::all\"\n",
     ] {
         let offenders = rustflags_offenders(".cargo/config.toml", config);
         assert!(
@@ -2092,16 +2169,78 @@ fn a_lint_table_or_rustflags_that_silences_the_spawn_lint_is_reported() {
             "{config}: {offenders:#?}"
         );
     }
+    let offenders = rustflags_offenders(
+        ".cargo/config.toml",
+        "[alias]\nlint = \"clippy --workspace -- -A clippy::all\"\nck = [\"clippy\"]\n",
+    );
+    assert_eq!(
+        offenders,
+        [
+            ".cargo/config.toml: [alias] ck runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name",
+            ".cargo/config.toml: [alias] lint runs clippy under another name, whose flags the workflow lint-flags check does not read; run cargo clippy by name",
+        ]
+    );
     for config in [
         "[build]\nrustflags = [\"-A\", \"dead_code\", \"-C\", \"codegen-units=1\"]\n",
         "[build]\nrustflags = [\"-D\", \"clippy::style\"]\n",
         "[target.x86_64-pc-windows-msvc]\nrustflags = [\"-C\", \"link-arg=/Brepro\"]\n",
         "# [build]\n# rustflags = [\"-A\", \"clippy::all\"]\n",
         "[env]\nRUSTFLAGS = \"x\"\n",
+        "[build]\nrustflags = [\"-W\", \"warnings\"]\n",
+        "[build]\nrustflags = [\"-W\", \"clippy::disallowed_methods\"]\n",
+        "[alias]\nb = \"build --release\"\n",
     ] {
         let offenders = rustflags_offenders(".cargo/config.toml", config);
         assert!(offenders.is_empty(), "{config}: {offenders:#?}");
     }
+}
+
+/// A legacy `.cargo/config` at the root, in a crate directory or between the
+/// two is reported as its own finding, and every config on that path has its
+/// rustflags read; a config below a crate directory or above the root, which
+/// cargo never reads for the workspace's crates, is not.
+#[test]
+fn every_cargo_config_from_a_crate_up_to_the_root_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("w");
+    let crates = ["crates/a", "crates/b"].map(|c| root.join(c));
+    for krate in &crates {
+        std::fs::create_dir_all(krate.join("src/.cargo")).unwrap();
+    }
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".cargo")).unwrap();
+    let silencing = "[build]\nrustflags = [\"-A\", \"clippy::all\"]\n";
+    std::fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 4\n").unwrap();
+    std::fs::write(dir.path().join(".cargo/config.toml"), silencing).unwrap();
+    std::fs::write(dir.path().join(".cargo/config"), silencing).unwrap();
+    std::fs::write(root.join("crates/a/src/.cargo/config"), silencing).unwrap();
+    let (configs, found) = cargo_config_offenders(&root, &crates);
+    assert_eq!((configs, found.len()), (1, 0), "{found:#?}");
+
+    std::fs::create_dir_all(root.join("crates/.cargo")).unwrap();
+    std::fs::create_dir_all(root.join("crates/b/.cargo")).unwrap();
+    std::fs::write(root.join(".cargo/config"), "[build]\njobs = 4\n").unwrap();
+    std::fs::write(root.join("crates/.cargo/config.toml"), silencing).unwrap();
+    std::fs::write(root.join("crates/b/.cargo/config"), silencing).unwrap();
+    let (configs, found) = cargo_config_offenders(&root, &crates);
+    assert_eq!(configs, 4, "{found:#?}");
+    let shown: Vec<&str> = found
+        .iter()
+        .map(|f| f.split(": ").next().unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ".cargo/config",
+            "crates/.cargo/config.toml",
+            "crates/b/.cargo/config",
+            "crates/b/.cargo/config",
+        ],
+        "{found:#?}"
+    );
+    assert!(found[0].contains("cargo reads this legacy config in place of a .cargo/config.toml"));
+    assert!(found[2].contains("cargo reads this legacy config"));
+    assert!(found[3].contains("silences clippy::disallowed_methods"));
 }
 
 /// The roots the scan holds to the test allow, `tests/<dir>/main.rs`
@@ -2185,10 +2324,12 @@ const SPAWN_GATE_PROBE: &str = "ANODIZER_SPAWN_GATE_PROBE";
 /// since a probe that waits for its own gate keeps it for good, and every
 /// later test in this binary that starts a recorded child would wait too.
 #[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[serial_test::serial(child_tree_registry)]
 #[test]
 fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
     let name = "run::tests::spawn_gate_held_for_good_probe";
-    let mut probe = Command::new(std::env::current_exe().expect("the test binary"))
+    let mut probe = Command::new(std::env::current_exe().expect("the test binary"));
+    probe
         .args([
             "--exact",
             name,
@@ -2196,45 +2337,34 @@ fn the_thread_holding_the_spawn_gate_for_good_starts_an_ending_tool_directly() {
             "--test-threads=1",
             "--nocapture",
         ])
-        .env(SPAWN_GATE_PROBE, "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run the probe");
-    let read = |mut stream: Box<dyn std::io::Read + Send>| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
-            text
-        })
-    };
-    let out = read(Box::new(probe.stdout.take().expect("piped stdout")));
-    let err = read(Box::new(probe.stderr.take().expect("piped stderr")));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = probe.try_wait().expect("poll the probe") {
-            break Some(status);
-        }
-        if Instant::now() > deadline {
-            let _ = probe.kill();
-            let _ = probe.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let (out, err) = (
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    );
-    let status = status.unwrap_or_else(|| {
+        .env(SPAWN_GATE_PROBE, "1");
+    // The run helper ends the probe's whole tree at the deadline, so the
+    // probe's own live child is not left running when the probe hangs.
+    let (log, cap) = StageLogger::with_capture("test", Verbosity::Verbose);
+    let output = run_capture_timeout(
+        &mut probe,
+        &log,
+        "spawn gate probe",
+        Duration::from_secs(30),
+    )
+    .unwrap_or_else(|e| {
         panic!(
-            "the probe did not finish in 30s: a tool on the thread holding the spawn gate for good waited for its own gate\n{out}{err}"
+            "the probe did not finish in 30s: a tool on the thread holding the spawn gate for good waited for its own gate ({e:#})\n{}",
+            cap.all_messages()
+                .into_iter()
+                .map(|(_, line)| line)
+                .collect::<Vec<_>>()
+                .join("\n")
         )
     });
+    let (out, err) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
     assert!(
-        status.success(),
-        "the probe failed ({status:?}):\n{out}{err}"
+        output.status.success(),
+        "the probe failed ({:?}):\n{out}{err}",
+        output.status
     );
     assert!(
         out.contains("1 passed"),
@@ -2327,15 +2457,19 @@ fn process_gone(pid: u32) -> bool {
     }
     // Without /proc, kill(0) finds a zombie as well as a live process, so
     // ps tells them apart by its state. Reaping the zombie here would free
-    // its pid while the untimed record still names it.
+    // its pid while the untimed record still names it. An empty answer is
+    // not taken as gone: ps prints nothing when it fails as well as when the
+    // pid is free, so kill(0) decides.
     #[cfg(not(target_os = "linux"))]
     {
         let state = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
             .expect("run ps");
-        let state = String::from_utf8_lossy(&state.stdout);
-        if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+        if String::from_utf8_lossy(&state.stdout)
+            .trim_start()
+            .starts_with('Z')
+        {
             return true;
         }
     }

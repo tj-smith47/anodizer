@@ -3929,6 +3929,20 @@ fn a_scanner_whose_inline_program_is_broken_fails_loudly() {
     );
 }
 
+/// Whether the tools the lockstep audit runs are on `PATH`: yq and jq, and
+/// shfmt, through whose syntax tree check 13 reads every clippy command. A
+/// missing yq or jq skips; shfmt is held as [`shfmt_available`] holds it, so
+/// under `CI` these tests cannot pass with check 13 unread.
+fn lockstep_tools_available() -> bool {
+    for tool in ["yq", "jq"] {
+        if Command::new(tool).arg("--version").output().is_err() {
+            eprintln!("{tool} not on PATH; skipping");
+            return false;
+        }
+    }
+    shfmt_available()
+}
+
 /// Copy the files the lockstep audit reads into a fresh root, so a test can
 /// alter one of them without touching the repository.
 fn lockstep_root() -> TempDir {
@@ -3956,8 +3970,7 @@ fn lockstep_root() -> TempDir {
 /// job and does not read the missing value as 0.
 #[test]
 fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
-    if Command::new("yq").arg("--version").output().is_err() {
-        eprintln!("yq not on PATH; skipping");
+    if !lockstep_tools_available() {
         return;
     }
     let root = lockstep_root();
@@ -3993,8 +4006,7 @@ fn lockstep_audit_fails_a_publish_oidc_job_without_a_timeout() {
 /// expression whose condition is the macOS leg, passes.
 #[test]
 fn lockstep_audit_holds_clippy_on_every_host_os() {
-    if Command::new("yq").arg("--version").output().is_err() {
-        eprintln!("yq not on PATH; skipping");
+    if !lockstep_tools_available() {
         return;
     }
     let ci = ".github/workflows/ci.yml";
@@ -4105,15 +4117,15 @@ fn lockstep_audit_holds_clippy_on_every_host_os() {
     }
 }
 
-/// RUSTFLAGS and its kin, and CLIPPY_CONF_DIR, take over the repository's
-/// cargo and clippy configs, and a `cargo clippy` command's own flags can
-/// allow the spawn lint. The audit fails each spelling in a workflow, an
-/// action and the Taskfile, and passes the commands and mentions that set
-/// nothing.
+/// RUSTFLAGS and its kin, CLIPPY_CONF_DIR, CLIPPY_ARGS, CARGO_HOME and a
+/// cargo config written outside the checkout take over the repository's cargo
+/// and clippy configs, and a clippy command's own flags can lower the spawn
+/// lint. The audit fails each spelling in a workflow, an action and the
+/// Taskfile, the names case-folded and the commands read through shfmt's
+/// syntax tree, and passes the commands and mentions that set nothing.
 #[test]
 fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
-    if Command::new("yq").arg("--version").output().is_err() {
-        eprintln!("yq not on PATH; skipping");
+    if !lockstep_tools_available() {
         return;
     }
     let ci = ".github/workflows/ci.yml";
@@ -4150,7 +4162,30 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             tasks,
             clippy_cmd,
-            "      - cargo clippy --all-targets -- -D warnings\n      - echo \"RUSTFLAGS is unset; -A is not passed\"\n",
+            "      - cargo clippy --all-targets -- -D warnings\n      - echo \"cargo clippy is run with -D warnings; -A is not passed\"\n",
+        ),
+        // `-W <lint>` leaves the lint an error under -D warnings, and a
+        // `-W warnings` before `-D warnings` is overridden by it.
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -W clippy::disallowed_methods --warn=clippy::all\n",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -W warnings -D warnings\n",
+        ),
+        // A quoted command is read as the shell reads it.
+        (
+            tasks,
+            clippy_cmd,
+            "      - sh -c \"cargo clippy --all-targets -- -D warnings\"\n",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo +stable --locked clippy --all-targets -- -D warnings\n",
         ),
         (
             ci,
@@ -4169,13 +4204,26 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             ci,
             ci_env,
             "env:\n  RUSTFLAGS: -A clippy::disallowed_methods\n  CARGO_TERM_COLOR: always\n",
-            "ci.yml sets env.RUSTFLAGS",
+            "sets env.RUSTFLAGS",
+        ),
+        // A Windows process reads its environment in any case.
+        (
+            ci,
+            ci_env,
+            "env:\n  rustflags: -A clippy::disallowed_methods\n  CARGO_TERM_COLOR: always\n",
+            "sets env.rustflags",
         ),
         (
             ci,
             job_env,
             "    env:\n      RUSTC_WRAPPER: sccache\n      CARGO_ENCODED_RUSTFLAGS: x\n",
             "env.CARGO_ENCODED_RUSTFLAGS, which cargo",
+        ),
+        (
+            ci,
+            job_env,
+            "    env:\n      RUSTC_WRAPPER: sccache\n      Cargo_Home: /x\n",
+            "env.Cargo_Home, which cargo",
         ),
         (
             ci,
@@ -4186,26 +4234,82 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         (
             ci,
             clippy_step,
+            "        run: task clippy\n        env:\n          clippy_args: -Aclippy::all\n\n      - name: Install mingw",
+            "env.clippy_args",
+        ),
+        (
+            ci,
+            clippy_step,
             "        run: task clippy\n        env:\n          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -Aclippy::all\n\n      - name: Install mingw",
             "env.CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS",
+        ),
+        // An action input that exports RUSTFLAGS
+        // (actions-rust-lang/setup-rust-toolchain's `rustflags`).
+        (
+            ci,
+            "          components: clippy\n",
+            "          components: clippy\n          RustFlags: -Aclippy::all\n",
+            "sets jobs.clippy.steps.1.with.RustFlags",
         ),
         (
             ci,
             "        run: task clippy\n\n",
             "        run: |\n          export RUSTFLAGS=\"-A clippy::style\"\n          task clippy\n\n",
-            "assigns one of",
+            "names RUSTFLAGS",
         ),
         (
             ci,
             "        run: task clippy\n\n",
             "        run: echo \"CARGO_BUILD_RUSTFLAGS=-Awarnings\" >> \"$GITHUB_ENV\" && task clippy\n\n",
-            "assigns one of",
+            "names CARGO_BUILD_RUSTFLAGS",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: |\n          echo \"RUSTFLAGS<<EOF\" >> \"$GITHUB_ENV\"\n          echo \"-Aclippy::all\" >> \"$GITHUB_ENV\"\n          echo EOF >> \"$GITHUB_ENV\"\n          task clippy\n\n",
+            "names RUSTFLAGS",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: set rustflags=-Aclippy::all&& task clippy\n\n",
+            "names rustflags",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        shell: pwsh\n        run: $env:RustFlags = '-Aclippy::all'; task clippy\n\n",
+            "names RustFlags",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: printf '[build]\\nrustflags = [\"-Aclippy::all\"]\\n' >> ~/.cargo/config.toml && task clippy\n\n",
+            "names .cargo/config, a cargo config outside",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: |\n          cat > \"$CARGO_HOME/config.toml\" <<'EOT'\n          [build]\n          EOT\n          task clippy\n\n",
+            "names CARGO_HOME",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        run: cp ci-cargo.toml ~/.cargo/ && task clippy\n\n",
+            "names .cargo/, a cargo config outside",
+        ),
+        (
+            ci,
+            "        run: task clippy\n\n",
+            "        shell: pwsh\n        run: Copy-Item c.toml $HOME\\.cargo\\config.toml; task clippy\n\n",
+            "names .cargo\\config, a cargo config outside",
         ),
         (
             tasks,
             task_env,
             "env:\n  RUSTFLAGS: -A clippy::all\n  ANODIZER_COLOR:",
-            "Taskfile.yml sets env.RUSTFLAGS",
+            "sets env.RUSTFLAGS",
         ),
         (
             tasks,
@@ -4235,19 +4339,91 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets -- -D warnings --cap-lints warn\n",
-            "whose --cap-lints can allow",
+            "whose --cap-lints caps every lint",
         ),
         (
             tasks,
             clippy_cmd,
             "      - cargo clippy --all-targets \\\n          -- -D warnings --cap-lints=allow\n",
-            "whose --cap-lints=allow can allow",
+            "whose --cap-lints=allow caps every lint",
         ),
         (
             tasks,
             clippy_cmd,
-            "      - cargo clippy --all-targets --config 'build.rustflags=[\"-Awarnings\"]' -- -D warnings\n",
-            "whose --config sets rustflags",
+            "      - cargo clippy --all-targets -- -D warnings --force-warn clippy::disallowed_methods\n",
+            "whose --force-warn keeps a lint a warning",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings --force-warn=clippy::all\n",
+            "whose --force-warn=clippy::all keeps a lint a warning",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings -W warnings\n",
+            "whose -W warnings after -D warnings",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -Dwarnings --warn=warnings\n",
+            "whose --warn=warnings after -D warnings",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets --config 'env.CLIPPY_CONF_DIR=\"/x\"' -- -D warnings\n",
+            "whose --config can set rustflags",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo --config ci.toml clippy --all-targets -- -D warnings\n",
+            "whose --config can set rustflags",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo +nightly clippy --all-targets -- -D warnings -A clippy::all\n",
+            "runs `cargo +nightly clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo-clippy clippy --all-targets -- -D warnings -A clippy::all\n",
+            "runs `cargo-clippy clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - '\"$CARGO\" clippy --all-targets'\n",
+            "runs `$CARGO clippy --all-targets` without -D warnings",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - bash -lc 'cargo clippy --all-targets -- -D warnings --force-warn clippy::style'\n",
+            "runs `cargo clippy --all-targets -- -D warnings --force-warn clippy::style`, whose --force-warn",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - git ls-files | xargs -r cargo clippy -- -D warnings --cap-lints=warn\n",
+            "runs `cargo clippy -- -D warnings --cap-lints=warn`, whose --cap-lints=warn",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - |\n        bash <<'EOS'\n        cargo clippy --all-targets -- -D warnings -A clippy::all\n        EOS\n",
+            "runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A",
+        ),
+        (
+            tasks,
+            clippy_cmd,
+            "      - cargo clippy --all-targets -- -D warnings (\n",
+            "holds a clippy command shfmt cannot parse",
         ),
         (
             tasks,
@@ -4269,10 +4445,47 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
         assert_eq!(code, 1, "{rel} {to:?}:\n{output}");
         assert!(output.contains(finding), "{rel} {to:?}:\n{output}");
     }
+    // A finding names the file and the line the name or the command sits on.
+    let root = lockstep_root();
+    edit(
+        root.path(),
+        ci,
+        "        run: task clippy\n\n",
+        "        run: |\n          task clippy\n          export RUSTFLAGS=-Aclippy::all\n\n",
+    );
+    edit(
+        root.path(),
+        tasks,
+        clippy_cmd,
+        "      - cargo clippy --all-targets -- -D warnings -A clippy::all\n",
+    );
+    let line_of = |rel: &str, needle: &str| {
+        let text = std::fs::read_to_string(root.path().join(rel)).unwrap();
+        text[..text.find(needle).expect("the edited line")]
+            .matches('\n')
+            .count()
+            + 1
+    };
+    let (exported, flagged) = (
+        line_of(ci, "export RUSTFLAGS"),
+        line_of(tasks, "-A clippy::all"),
+    );
+    let (code, output) = run_audit("audit-workflow-lockstep.sh", root.path());
+    assert_eq!(code, 1, "{output}");
+    for finding in [
+        format!(
+            "lint flags: {ci}:{exported} jobs.clippy.steps.2.run names RUSTFLAGS, which cargo or clippy reads"
+        ),
+        format!(
+            "lint flags: {tasks}:{flagged} tasks.clippy.cmds.0 runs `cargo clippy --all-targets -- -D warnings -A clippy::all`, whose -A"
+        ),
+    ] {
+        assert!(output.contains(&finding), "{finding}\n{output}");
+    }
     for (body, finding) in [
         (
             "      run: cargo clippy --workspace\n",
-            "probe/action.yml runs.steps.0.run runs",
+            "runs.steps.0.run runs `cargo clippy --workspace` without -D warnings",
         ),
         (
             "      run: task clippy\n      env:\n        CLIPPY_CONF_DIR: /x\n",
@@ -4308,8 +4521,7 @@ fn lockstep_audit_fails_lint_flags_set_outside_the_repository_configs() {
 /// Release badge red. The audit holds both halves.
 #[test]
 fn lockstep_audit_holds_the_release_nightly_mutex_and_the_bump_commit_group() {
-    if Command::new("yq").arg("--version").output().is_err() {
-        eprintln!("yq not on PATH; skipping");
+    if !lockstep_tools_available() {
         return;
     }
     let root = lockstep_root();

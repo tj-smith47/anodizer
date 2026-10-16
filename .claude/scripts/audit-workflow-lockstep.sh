@@ -68,14 +68,18 @@
 #      while every job still passes.
 #  13. Lint flags from the environment: cargo takes RUSTFLAGS,
 #      CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS and
-#      CARGO_TARGET_<triple>_RUSTFLAGS over .cargo/config.toml, and clippy
-#      takes CLIPPY_CONF_DIR over the clippy.toml lookup, so any of them set
-#      in a workflow, an action or the Taskfile (an env or vars key at any
-#      level, or an assignment in a command) can allow or drop the spawn lint
-#      with nothing in the repository's configs showing it. Every
-#      `cargo clippy` command there keeps `-D warnings` and carries no `-A`,
-#      `--allow`, `--cap-lints` or `--config` rustflags. None is set today,
-#      so no exemption marker exists.
+#      CARGO_TARGET_<triple>_RUSTFLAGS over .cargo/config.toml, merges a config
+#      under CARGO_HOME with it, and clippy takes CLIPPY_CONF_DIR over the
+#      clippy.toml lookup, so any of them set in a workflow, an action or the
+#      Taskfile (a key at any level, `with:` inputs included, or a name or a
+#      ~/.cargo config path anywhere in a string, case-folded as a Windows
+#      process reads its environment) can allow or drop the spawn lint with
+#      nothing in the repository's configs showing it. Every clippy run there
+#      (`cargo [+toolchain] [options] clippy`, `cargo-clippy`, `clippy-driver`,
+#      read through shfmt's syntax tree, inside `sh -c`, `xargs` and heredocs
+#      too) keeps `-D warnings` and carries no `-A`, `--allow`, `--cap-lints`,
+#      `--force-warn`, `-W warnings` or `--config`. None is set today, so no
+#      exemption marker exists.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -86,6 +90,8 @@ ROOT="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT"
 
 command -v yq >/dev/null 2>&1 || { echo "audit-workflow-lockstep: yq is required but not found on PATH." >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || { echo "audit-workflow-lockstep: jq is required but not found on PATH." >&2; exit 2; }
+command -v shfmt >/dev/null 2>&1 || { echo "audit-workflow-lockstep: shfmt is required but not found on PATH; check 13 reads each clippy command through its syntax tree. Install it from https://github.com/mvdan/sh/releases." >&2; exit 2; }
 
 REL=".github/workflows/release.yml"
 OIDC=".github/workflows/publish-oidc.yml"
@@ -120,6 +126,16 @@ yqr() {
     # consumer drops any final line that lacks one — which would silently skip
     # the LAST from-artifact/artifact-workflow/Taskfile-cmd value from its check.
     printf '%s\n' "$out"
+}
+
+# jq wrapper with the same exit 2 on a failure as yqr. Its output streams
+# through, since a substitution would drop the NUL separators it prints.
+jqr() {
+    jq "$@" || {
+        echo "audit-workflow-lockstep: jq failed on: jq $* — refusing to report a pass on unread input." >&2
+        kill -TERM "$$"
+        exit 2
+    }
 }
 
 sorted_words() { tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' '; }
@@ -570,41 +586,115 @@ done < <(yqr -r '
 shopt -s globstar nullglob
 LINT_FLAG_FILES=(.github/workflows/*.yml .github/workflows/*.yaml .github/actions/**/action.yml .github/actions/**/action.yaml "$TASKFILE")
 shopt -u globstar nullglob
-LINT_FLAG_VARS='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS|CLIPPY_CONF_DIR'
-for f in "${LINT_FLAG_FILES[@]}"; do
-    while IFS= read -r at; do
-        [[ -n "$at" ]] || continue
-        fail "lint flags: ${f} sets ${at}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
-    done < <(yqr -r '.. | select((key | tag) == "!!str" and (key | test("^('"$LINT_FLAG_VARS"')$"))) | path | join(".")' "$f")
-    while IFS= read -r at; do
-        [[ -n "$at" ]] || continue
-        fail "lint flags: ${f} ${at} assigns one of ${LINT_FLAG_VARS//|/, } in its command text, which cargo or clippy reads over the repository's own config. Remove it."
-    done < <(yqr -r '.. | select(tag == "!!str") | select(test("(^|[^A-Za-z0-9_])('"$LINT_FLAG_VARS"')=")) | path | join(".")' "$f")
-    while IFS=$'\t' read -r at command; do
-        [[ -n "$at" ]] || continue
-        read -r -a words <<<"$command"
-        denies=0
-        for i in "${!words[@]}"; do
-            word="${words[$i]}"
-            next="${words[$((i + 1))]:-}"
-            case "$word" in
-                -A* | --allow | --allow=* | --cap-lints | --cap-lints=*)
-                    fail "lint flags: ${f} ${at} runs \`${command}\`, whose ${word} can allow the spawn lint. Allow a lint by name in the source." ;;
-                --config | --config=*)
-                    if [[ "$word$next" == *rustflags* ]]; then
-                        fail "lint flags: ${f} ${at} runs \`${command}\`, whose --config sets rustflags over the repository's own config. Remove it."
-                    fi ;;
-                -Dwarnings | --deny=warnings) denies=1 ;;
-                -D | --deny) [[ "$next" == warnings ]] && denies=1 ;;
-            esac
-        done
-        if (( denies == 0 )); then
-            fail "lint flags: ${f} ${at} runs \`${command}\` without -D warnings, so a disallowed spawn it finds is a warning that does not fail. Add -- -D warnings."
+LINT_FLAG_VARS='RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS|CLIPPY_CONF_DIR|CLIPPY_ARGS|CARGO_HOME'
+LINT_FLAG_MENTION="(^|[^A-Za-z0-9_])(${LINT_FLAG_VARS})([^A-Za-z0-9_]|$)"
+# `.cargo/config`, `.cargo/config.toml` (either separator), or the `.cargo`
+# directory itself as a path's last part (`cp f ~/.cargo/`, `cd ~/.cargo`).
+CARGO_CONFIG_MENTION='\.cargo([/\\]config|[/\\]?([^A-Za-z0-9_./\\-]|$))'
+CLIPPY_JQ="$LIB_DIR/clippy-commands.jq"
+GHA_OPEN='${{'
+GHA_CLOSE='}}'
+
+# The flags of one clippy run, from its cargo (or cargo-clippy, clippy-driver)
+# word on. rustc takes the last level given for a lint, so `-W warnings`
+# after `-D warnings` turns every warning back into a warning (before it, it
+# is overridden), and `--force-warn` keeps a lint a warning under
+# `-D warnings`; `-W <lint>` leaves the lint an error under `-D warnings`
+# and is left alone.
+lint_flag_words() {
+    local f="$1" where="$2" line="$3"
+    shift 3
+    local -a words=("$@")
+    local shown="${words[*]}" denies=0 i word next
+    for i in "${!words[@]}"; do
+        word="${words[$i]}"
+        next="${words[$((i + 1))]:-}"
+        case "$word" in
+            -A* | --allow | --allow=*)
+                fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} can allow the spawn lint. Allow a lint by name in the source." ;;
+            --cap-lints | --cap-lints=*)
+                fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} caps every lint, the spawn lint included. Remove it." ;;
+            --force-warn | --force-warn=*)
+                fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} keeps a lint a warning that -D warnings does not fail. Remove it." ;;
+            -Wwarnings | --warn=warnings)
+                if (( denies == 1 )); then
+                    fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} after -D warnings turns every warning back into a warning. Remove it."
+                fi ;;
+            -W | --warn)
+                if [[ "$next" == warnings ]] && (( denies == 1 )); then
+                    fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose ${word} warnings after -D warnings turns every warning back into a warning. Remove it."
+                fi ;;
+            --config | --config=*)
+                fail "lint flags: ${f}:${line} ${where} runs \`${shown}\`, whose --config can set rustflags, an [env] CLIPPY_CONF_DIR or a whole config file over the repository's own config. Remove it." ;;
+            -Dwarnings | --deny=warnings) denies=1 ;;
+            -D | --deny) [[ "$next" == warnings ]] && denies=1 ;;
+        esac
+    done
+    if (( denies == 0 )); then
+        fail "lint flags: ${f}:${line} ${where} runs \`${shown}\` without -D warnings, so a disallowed spawn it finds is a warning that does not fail. Add -- -D warnings."
+    fi
+}
+
+# Every clippy run in one script, read from shfmt's syntax tree, so quoting,
+# a backslash-newline and a run inside `sh -c '…'`, `bash -lc "…"`, `xargs`
+# or a heredoc are read as the shell reads them. A GitHub expression is not
+# shell syntax and is read as one word.
+lint_flag_script() {
+    local f="$1" where="$2" base="$3" depth="$4" text="$5" tree rest kind at payload
+    local -a words
+    while [[ "$text" == *"$GHA_OPEN"*"$GHA_CLOSE"* ]]; do
+        rest="${text#*"$GHA_OPEN"}"
+        text="${text%%"$GHA_OPEN"*}__expression__${rest#*"$GHA_CLOSE"}"
+    done
+    if ! tree=$(shfmt -ln bash --to-json <<<"$text" 2>&1); then
+        fail "lint flags: ${f}:${base} ${where} holds a clippy command shfmt cannot parse (${tree//$'\n'/ }), so its flags cannot be read. Write it as a plain shell command."
+        return 0
+    fi
+    while IFS= read -r -d '' kind && IFS= read -r -d '' at && IFS= read -r -d '' payload; do
+        at=$((base + at - 1))
+        if [[ "$kind" == C ]]; then
+            mapfile -d $'\037' -t words < <(printf '%s' "$payload")
+            lint_flag_words "$f" "$where" "$at" "${words[@]}"
+        elif (( depth >= 4 )); then
+            fail "lint flags: ${f}:${at} ${where} nests script strings more than four deep, so its clippy flags are not read. Write the command plainly."
+        else
+            lint_flag_script "$f" "$where" "$at" $((depth + 1)) "$payload"
         fi
-    # A backslash-newline continues the command, so it is read as a space;
-    # the pattern goes in through the environment, which yq's string lexer
-    # cannot spell.
-    done < <(LINT_CONTINUED='\\\n' yqr -r '.. | select(tag == "!!str") | (path | join(".")) as $p | sub(strenv(LINT_CONTINUED); " ") | match("cargo[[:space:]]+clippy[^;&|\n]*"; "g") | $p + "\t" + (.string | sub("[[:space:]]+"; " ") | sub(" $"; ""))' "$f")
+    done < <(jqr -j -f "$CLIPPY_JQ" <<<"$tree")
+}
+
+# A name a Windows process reads in any case, so the match is case-folded.
+lint_flag_mentions() {
+    local f="$1" where="$2" at="$3" text="$4" row rest named
+    shopt -s nocasematch
+    while IFS= read -r row; do
+        rest="$row"
+        while [[ "$rest" =~ $LINT_FLAG_MENTION ]]; do
+            fail "lint flags: ${f}:${at} ${where} names ${BASH_REMATCH[2]}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
+            rest="${rest#*"${BASH_REMATCH[2]}"}"
+        done
+        if [[ "$row" =~ $CARGO_CONFIG_MENTION ]]; then
+            named="${BASH_REMATCH[0]%[^A-Za-z0-9_./\\-]}"
+            fail "lint flags: ${f}:${at} ${where} names ${named}, a cargo config outside the repository's own .cargo/config.toml, whose rustflags and [env] cargo merges with it unseen. Remove it."
+        fi
+        at=$((at + 1))
+    done <<<"$text"
+    shopt -u nocasematch
+}
+
+for f in "${LINT_FLAG_FILES[@]}"; do
+    while IFS=$'\t' read -r at line; do
+        [[ -n "$at" ]] || continue
+        fail "lint flags: ${f}:${line} sets ${at}, which cargo or clippy reads over the repository's own config, so it can allow the spawn lint unseen. Remove it."
+    done < <(yqr -r '.. | select((key | tag) == "!!str" and (key | test("(?i)^('"$LINT_FLAG_VARS"')$"))) | (path | join(".")) + "\t" + (key | line | tostring)' "$f")
+    while IFS= read -r -d '' at && IFS= read -r -d '' line && IFS= read -r -d '' style && IFS= read -r -d '' text; do
+        # A block scalar's text starts on the line after its indicator.
+        [[ "$style" == literal || "$style" == folded ]] && line=$((line + 1))
+        lint_flag_mentions "$f" "$at" "$line" "$text"
+        if [[ "${text,,}" =~ cargo.*clippy|clippy-driver ]]; then
+            lint_flag_script "$f" "$at" "$line" 1 "$text"
+        fi
+    done < <(yqr -o json -I0 '[.. | select(tag == "!!str") | select(test("(?i)(rustflags|clippy|cargo_home|\.cargo)")) | {"p": (path | join(".")), "l": line, "s": style, "v": .}]' "$f" | jqr -j '.[] | .p, "\u0000", (.l | tostring), "\u0000", .s, "\u0000", .v, "\u0000"')
 done
 
 if [[ -n "$failures" ]]; then
