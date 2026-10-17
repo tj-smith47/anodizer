@@ -447,12 +447,15 @@ pub fn run_selection(ctx: &Context) -> &[String] {
         .map_or(&ctx.options.selected_crates, |p| &p.run_selection)
 }
 
-/// Run `body` once per crate of [`publish_pass_crates`], each time with the
-/// selection narrowed to that crate and the artifacts to the ones it owns,
-/// or once as it is when there is no pass to run. An artifact owned by no
+/// Run `body` once per crate of [`publish_pass_crates`], each time in that
+/// crate's own scope ([`own_crate_scope`]) with the selection narrowed to
+/// it and the artifacts to the ones it owns, or once as it is when there is
+/// no pass to run. A top-level entry a publisher renders in a pass (a
+/// top-level cask, an `aur_sources` entry, an upload) reads the version of
+/// the crate the pass publishes. An artifact owned by no
 /// crate of the passes goes with the first pass, so it is published once.
-/// The selection and the artifacts are restored after every pass, and the
-/// first error ends the loop.
+/// The scope, the selection and the artifacts are restored after every
+/// pass, and the first error ends the loop.
 ///
 /// # Errors
 ///
@@ -475,7 +478,7 @@ pub fn for_each_publish_pass(
             crate_name: crate_name.clone(),
             run_selection: run_selection.clone(),
         });
-        let result = body(ctx);
+        let result = own_crate_scope(ctx, crate_name).and_then(|mut scope| body(&mut scope));
         ctx.artifacts.restore(aside);
         ctx.options.selected_crates = run_selection.clone();
         ctx.publish_pass = None;
@@ -508,6 +511,32 @@ pub fn crate_scoped_vars(ctx: &Context, crate_name: &str) -> Result<crate::templ
         return Ok(vars);
     };
     crate_vars_for_tag(ctx, crate_cfg, &tag)
+}
+
+/// [`crate_scoped_vars`] for a crate that may have no tag, as
+/// [`own_crate_scope_if_tagged`] scopes one: a crate with no release tag (a
+/// library no tag names, a crate this run does not release) takes the run's
+/// values with its `CrateName`, where [`crate_scoped_vars`] stops a real run.
+///
+/// # Errors
+///
+/// The crate's tag is not a version.
+pub fn crate_scoped_vars_if_tagged(
+    ctx: &Context,
+    crate_name: &str,
+) -> Result<crate::template::TemplateVars> {
+    let mut vars = ctx.template_vars().clone();
+    vars.set("CrateName", crate_name);
+    if !crates_tagged_separately(ctx) || ctx.is_snapshot() || ctx.is_nightly() {
+        return Ok(vars);
+    }
+    let Some(crate_cfg) = ctx.config.find_crate(crate_name) else {
+        return Ok(vars);
+    };
+    match resolve_crate_tag(ctx, crate_cfg) {
+        Some(tag) => crate_vars_for_tag(ctx, crate_cfg, &tag),
+        None => Ok(vars),
+    }
 }
 
 /// The version `crate_name`'s artifacts and packages were stamped with:

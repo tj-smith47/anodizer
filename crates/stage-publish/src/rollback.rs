@@ -236,8 +236,24 @@ pub(crate) fn pass_for_crates(
         // in scope here (it lived in the process that produced the
         // report), so `on_rollback` fires with an empty `{{ .Reason }}`
         // rather than a fabricated one.
-        let (outcome, disposition) =
-            execute_rollback_step(&row, &evidence, publishers, &aux, ctx, "rollback", "");
+        // A row's templates (a formula name, a repository, a token) render
+        // under the version of the crate that published it.
+        let scope = match row.crate_name.as_deref() {
+            Some(krate) => anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, krate),
+            None => Ok(anodizer_core::crate_scope::CrateScope::unchanged(ctx)),
+        };
+        let (outcome, disposition) = match scope {
+            Ok(mut scope) => execute_rollback_step(
+                &row, &evidence, publishers, &aux, &mut scope, "rollback", "",
+            ),
+            Err(e) => {
+                log.warn(&format!("skipped rollback for '{label}' — {e:#}"));
+                (
+                    PublisherOutcome::RollbackFailed(format!("{e:#}")),
+                    RollbackDisposition::Failed,
+                )
+            }
+        };
         match disposition {
             RollbackDisposition::RolledBack => rolled_back += 1,
             RollbackDisposition::Failed => failed += 1,

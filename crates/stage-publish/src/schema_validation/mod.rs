@@ -437,7 +437,9 @@ fn validators() -> Vec<Box<dyn PublisherSchemaValidator>> {
 /// publisher, field, and expectation. With no registered validators this is a
 /// no-op that returns `Ok(())`.
 ///
-/// `resolve_tag` is threaded to each validator so its per-crate render is
+/// The validators run once per publish pass
+/// ([`anodizer_core::crate_scope::for_each_publish_pass`]), as the publishers
+/// do. `resolve_tag` is threaded to each validator so its per-crate render is
 /// scoped to that crate's own version. Production callers pass
 /// [`anodizer_core::crate_scope::resolve_crate_tag`]; tests inject a fixed-tag
 /// closure.
@@ -447,39 +449,46 @@ pub fn validate_publisher_schemas(
     resolve_tag: TagResolver<'_>,
 ) -> Result<()> {
     let mut findings: Vec<SchemaFinding> = Vec::new();
-    for validator in validators() {
-        let publisher = validator.publisher();
-        // A publisher excluded by `--skip` / `--publishers` never dispatches, so
-        // its artifact schema is irrelevant to this run. Validating it anyway
-        // would block a scoped publish (e.g. `--publishers npm`) on an unselected
-        // publisher's config — the guard must mirror the dispatch's deselection.
-        if ctx.publisher_deselected(publisher) {
+    // The publish stage runs once per separately tagged crate, in that
+    // crate's scope over its own artifacts, so a top-level entry is rendered
+    // here as each pass renders it.
+    anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| {
+        for validator in validators() {
+            let publisher = validator.publisher();
+            // A publisher excluded by `--skip` / `--publishers` never dispatches, so
+            // its artifact schema is irrelevant to this run. Validating it anyway
+            // would block a scoped publish (e.g. `--publishers npm`) on an unselected
+            // publisher's config — the guard must mirror the dispatch's deselection.
+            if ctx.publisher_deselected(publisher) {
+                log.verbose(&format!(
+                    "publisher '{publisher}' deselected; skipping schema validation"
+                ));
+                continue;
+            }
+            let outcome = validator
+                .validate(ctx, resolve_tag)
+                .with_context(|| format!("schema-validate publisher '{publisher}' artifacts"));
+            // A whole-publisher render that disqualifies itself (a project-wide
+            // manifest with nothing to name) is a skip for that publisher, not the
+            // end of the pass: the publishers after it still have to be validated
+            // before the release runs them.
+            let result = crate::publisher_helpers::absorb_entry_skip(
+                ctx, log, publisher, publisher, outcome,
+            )?
+            .unwrap_or_default();
             log.verbose(&format!(
-                "publisher '{publisher}' deselected; skipping schema validation"
+                "publisher '{}' produced {}",
+                publisher,
+                count_noun(
+                    result.len(),
+                    "schema-validation finding",
+                    "schema-validation findings"
+                )
             ));
-            continue;
+            findings.extend(result);
         }
-        let outcome = validator
-            .validate(ctx, resolve_tag)
-            .with_context(|| format!("schema-validate publisher '{publisher}' artifacts"));
-        // A whole-publisher render that disqualifies itself (a project-wide
-        // manifest with nothing to name) is a skip for that publisher, not the
-        // end of the pass: the publishers after it still have to be validated
-        // before the release runs them.
-        let result =
-            crate::publisher_helpers::absorb_entry_skip(ctx, log, publisher, publisher, outcome)?
-                .unwrap_or_default();
-        log.verbose(&format!(
-            "publisher '{}' produced {}",
-            publisher,
-            count_noun(
-                result.len(),
-                "schema-validation finding",
-                "schema-validation findings"
-            )
-        ));
-        findings.extend(result);
-    }
+        Ok(())
+    })?;
 
     if findings.is_empty() {
         return Ok(());

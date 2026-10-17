@@ -1471,7 +1471,13 @@ fn the_recorded_package_name_is_the_name_written_in_every_config_mode() {
         ..Default::default()
     };
     let unnamed = NfpmConfig::default();
-    let resolve = crate::run::resolve_pkg_name;
+    let resolve = |cfg: &NfpmConfig, ctx: &Context, krate: &str| {
+        crate::run::resolve_pkg_name(cfg, ctx, krate).expect("resolve")
+    };
+    let templated = NfpmConfig {
+        package_name: Some("{{ .ProjectName }}-{{ .CrateName }}".to_string()),
+        ..Default::default()
+    };
 
     let single = ctx_for(&[Some("v{{ .Version }}")]);
     assert_eq!(resolve(&named, &single, "alpha"), "myapp");
@@ -1485,6 +1491,17 @@ fn the_recorded_package_name_is_the_name_written_in_every_config_mode() {
     assert_eq!(resolve(&unnamed, &per_crate, "alpha"), "alpha");
     assert_eq!(resolve(&unnamed, &per_crate, "beta"), "beta");
     assert_eq!(resolve(&named, &per_crate, "beta"), "myapp");
+
+    // A templated name renders each crate's own name in every mode, the
+    // lockstep pair included, whose packages otherwise share the project name.
+    for (ctx, krate) in [
+        (&single, "alpha"),
+        (&lockstep, "alpha"),
+        (&lockstep, "beta"),
+        (&per_crate, "beta"),
+    ] {
+        assert_eq!(resolve(&templated, ctx, krate), format!("proj-{krate}"));
+    }
 }
 
 #[test]

@@ -21,7 +21,7 @@
 //!
 //! | prior vs new claim | remedy |
 //! |---|---|
-//! | different crate | `{{ .CrateName }}` |
+//! | different crate | `{{ .CrateName }}` (in nfpm's `package_name`, since a package manager knows a package by name) |
 //! | same crate, target and amd64 variant, different config entry | a distinct name template per entry (plus `{{ .Binary }}` when the entries select different binaries) |
 //! | same crate, target, amd64 variant and config entry | `{{ .Binary }}` |
 //! | same crate and target, different amd64 variant | `{{ .Amd64 }}` |
@@ -177,14 +177,22 @@ fn collision_message(claim: &Claim<'_>, prev: &Prior) -> String {
     let same_crate = prev.crate_name == claim.crate_name;
     let same_target = same_crate && prev.target.as_deref() == claim.target;
     let (reason, remedy) = if !same_crate {
-        let reason = format!(
-            "The collision is between crates '{}' and '{}', so no target variable can \
-             separate them",
-            prev.crate_name, claim.crate_name
-        );
-        let remedy = match var(claim, "CrateName") {
-            Some(v) => add(&v, &format!("{v}_{{{{ .Os }}}}_{{{{ .Arch }}}}")),
-            None => distinct("each crate's entry"),
+        let reason = "No target variable can separate two crates".to_string();
+        let remedy = match (package_name_key(claim.stage), var(claim, "CrateName")) {
+            // A package manager knows a package by its name, not its file: two
+            // crates' packages told apart only by file name install as one.
+            (Some(pkg_key), Some(v)) => {
+                let named = format!("set a `{pkg_key}` carrying '{v}' (e.g. \"{v}\")");
+                match claim.name_template {
+                    Some(_) => format!(
+                        "{named} and name the file from it with '{{{{ .PackageName }}}}' in the \
+                         `{key}`"
+                    ),
+                    None => named,
+                }
+            }
+            (None, Some(v)) => add(&v, &format!("{v}_{{{{ .Os }}}}_{{{{ .Arch }}}}")),
+            (_, None) => distinct("each crate's entry"),
         };
         (reason, remedy)
     } else if same_target
@@ -278,14 +286,26 @@ fn collision_message(claim: &Claim<'_>, prev: &Prior) -> String {
             (reason, remedy)
         }
     };
+    let owners = if same_crate {
+        format!("crate '{}'", claim.crate_name)
+    } else {
+        format!("crates '{}' and '{}'", prev.crate_name, claim.crate_name)
+    };
     format!(
-        "{stage}: {source} rendered the same {artifact} '{rendered}' more than once for crate \
-         '{crate_name}', so one {artifact} would silently overwrite another. {reason}: \
-         {remedy} so each {artifact} gets a distinct path.",
+        "{stage}: {source} rendered the same {artifact} '{rendered}' more than once for \
+         {owners}, so one {artifact} would silently overwrite another. {reason}: {remedy} so \
+         each {artifact} gets a distinct path.",
         stage = claim.stage,
         rendered = claim.rendered,
-        crate_name = claim.crate_name,
     )
+}
+
+/// The config key naming the package itself, for a stage whose output a
+/// package manager identifies by that name. Only nfpm's guard spans several
+/// crates and builds named packages; the archive guard spans crates too, but
+/// an archive has no name beyond its file.
+fn package_name_key(stage: &str) -> Option<&'static str> {
+    (stage == "nfpms").then_some("package_name")
 }
 
 #[cfg(test)]
@@ -375,6 +395,65 @@ mod tests {
         guard.check(c).expect("first archive must pass");
         c.target = Some("x86_64-unknown-linux-gnu");
         guard.check(c).unwrap_err().to_string()
+    }
+
+    /// Two crates of a lockstep workspace whose unnamed `nfpms:` entries both
+    /// take the project name render one default package file.
+    fn two_crates_of_one_nfpm_package(name_template: Option<&str>) -> String {
+        let nfpm = exposed(&["CrateName", "Os", "Arch", "Target", "PackageName"]);
+        let mut guard = ArchPathGuard::new();
+        let path = Path::new("dist/linux/demo_1.0.0_linux_amd64.deb");
+        let mut c = claim(
+            path,
+            "",
+            "core",
+            Some("x86_64-unknown-linux-gnu"),
+            None,
+            &nfpm,
+        );
+        c.stage = "nfpms";
+        c.artifact = "package";
+        c.template_key = "file_name_template";
+        c.name_template = name_template;
+        guard.check(c).expect("first package must pass");
+        c.crate_name = "app";
+        guard.check(c).unwrap_err().to_string()
+    }
+
+    /// Two crates' packages told apart only by file name would carry one
+    /// package name, which a package manager installs as one package, so the
+    /// remedy names `package_name`; the nfpm page quotes the message.
+    #[test]
+    fn a_cross_crate_nfpm_collision_advises_a_package_name_the_nfpm_page_quotes() {
+        let default = two_crates_of_one_nfpm_package(None);
+        assert!(
+            default.contains(
+                "set a `package_name` carrying '{{ .CrateName }}' (e.g. \"{{ .CrateName }}\")"
+            ),
+            "{default}"
+        );
+        assert!(
+            !default.contains("file_name_template` carrying"),
+            "{default}"
+        );
+        let templated = two_crates_of_one_nfpm_package(Some("{{ .ProjectName }}.deb"));
+        assert!(
+            templated.contains("name the file from it with '{{ .PackageName }}'"),
+            "{templated}"
+        );
+
+        let doc = crate::test_helpers::docs_pages::read_docs_page("packages/nfpm.md");
+        let quoted: Vec<String> = crate::test_helpers::docs_pages::fenced_blocks(&doc)
+            .into_iter()
+            .filter(|block| block.info == "text")
+            .map(|block| collapse(&block.body))
+            .filter(|body| body.starts_with("nfpms: the conventional default filename"))
+            .collect();
+        assert_eq!(
+            quoted,
+            vec![collapse(&default)],
+            "nfpm.md quotes:\n{default}"
+        );
     }
 
     /// The archives page quotes this guard's output. A quoted message that
@@ -767,7 +846,11 @@ mod tests {
         guard.check(c).unwrap();
         c.crate_name = "mytool";
         let err = guard.check(c).unwrap_err().to_string();
-        assert!(err.contains("between crates 'myapp' and 'mytool'"), "{err}");
+        assert!(
+            err.contains("more than once for crates 'myapp' and 'mytool', so"),
+            "{err}"
+        );
+        assert!(!err.contains("for crate '"), "{err}");
         assert!(err.contains("add '{{ .CrateName }}'"), "{err}");
         assert!(!err.contains("'{{ .Arch }}'"), "{err}");
         assert!(!err.contains("'{{ .Binary }}'"), "{err}");

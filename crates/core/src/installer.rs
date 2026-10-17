@@ -63,7 +63,7 @@ const UNAME_ARCH_CASES: &[(&str, &str)] = &[
 
 /// Template-var keys [`render_installer_cases`] mutates while rendering each
 /// target's asset name (via `seed_target_vars` inside
-/// [`crate::archive_name::render_archive_asset_name`]); snapshotted and restored
+/// [`crate::archive_name::render_archive_asset_name_with_variant`]); snapshotted and restored
 /// so a sibling `template_files:` entry that reads `{{ Os }}` / `{{ Arch }}`
 /// still sees its own values, not the last target's.
 const SEEDED_VARS: &[&str] = &[
@@ -761,7 +761,7 @@ pub fn installer_crate(config: &Config) -> Option<CrateConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive_name::render_archive_asset_name;
+    use crate::archive_name::render_archive_asset_name_with_variant;
     use crate::config::{
         ArchiveConfig, ArchivesConfig, BuildConfig, Config, Defaults, FormatOverride,
     };
@@ -955,7 +955,7 @@ mod tests {
         out
     }
 
-    /// Every rendered installer arm must equal `render_archive_asset_name` for
+    /// Every rendered installer arm must equal `render_archive_asset_name_with_variant` for
     /// the target it serves — the agreement that keeps a `curl | sh` URL from
     /// 404ing. Exercised against anodizer's real hyphen `name_template` (the
     /// current shipping config: R8 here is hardening, the names already match).
@@ -971,8 +971,14 @@ mod tests {
             let (os, arch) = map_target(target);
             let key = format!("{os}-{arch}");
             let format = if os == "windows" { "zip" } else { "tar.gz" };
-            let expected =
-                render_archive_asset_name(&mut ctx, name_template, target, format).unwrap();
+            let expected = render_archive_asset_name_with_variant(
+                &mut ctx,
+                name_template,
+                target,
+                format,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 arms.get(&key),
                 Some(&expected),
@@ -1004,11 +1010,12 @@ mod tests {
             let (os, arch) = map_target(target);
             let key = format!("{os}-{arch}");
             let format = if os == "windows" { "zip" } else { "tar.gz" };
-            let expected = render_archive_asset_name(
+            let expected = render_archive_asset_name_with_variant(
                 &mut ctx,
                 crate::archive_name::DEFAULT_NAME_TEMPLATE,
                 target,
                 format,
+                None,
             )
             .unwrap();
             assert_eq!(arms.get(&key), Some(&expected));

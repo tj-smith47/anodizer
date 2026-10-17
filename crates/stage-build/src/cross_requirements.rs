@@ -63,9 +63,9 @@ pub fn cross_tool_requirements(ctx: &Context) -> Vec<EnvRequirement> {
         .unwrap_or_default();
 
     let mut tools: BTreeSet<String> = BTreeSet::new();
-    let is_skipped = anodizer_core::build_plan::skipped_in(ctx);
 
     for krate in ctx.config.selected_crates(selected) {
+        let is_skipped = anodizer_core::build_plan::skipped_in(ctx, krate);
         let strategy = krate
             .cross
             .clone()

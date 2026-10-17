@@ -102,15 +102,17 @@ fn active_nix_configs(ctx: &Context) -> Vec<&anodizer_core::config::NixConfig> {
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.nix.as_ref())
-        .filter(|n| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.nix.as_ref()?)))
+        .filter(|(c, n)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 n.skip.as_ref(),
                 n.skip_upload.as_ref(),
                 n.if_condition.as_deref(),
             )
         })
+        .map(|(_, n)| n)
         .collect()
 }
 
@@ -274,6 +276,7 @@ impl anodizer_core::Publisher for NixPublisher {
                     .is_some_and(|n| {
                         !crate::publisher_helpers::entry_inactive(
                             ctx,
+                            Some(c.name.as_str()),
                             n.skip.as_ref(),
                             n.skip_upload.as_ref(),
                             n.if_condition.as_deref(),

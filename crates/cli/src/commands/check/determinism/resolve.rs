@@ -245,12 +245,16 @@ pub(super) fn resolve_docker_configs(
         let Some(entries) = krate.dockers_v2.as_ref() else {
             continue;
         };
+        // The docker stage renders each crate's images under its own tag.
+        let mut scope =
+            anodizer_core::crate_scope::own_crate_scope_if_tagged(&mut ctx, &krate.name)?;
+        let ctx: &mut anodizer_core::context::Context = &mut scope;
         for (idx, entry) in entries.iter().enumerate() {
             // A truthy `skip:` drops the entry — propagate a render/eval error
             // rather than treating a broken `skip:` template as `false`.
-            if anodizer_stage_docker::is_docker_v2_skipped(&entry.skip, &ctx).with_context(
-                || format!("dockers_v2[{idx}]: evaluate skip for crate {}", krate.name),
-            )? {
+            if anodizer_stage_docker::is_docker_v2_skipped(&entry.skip, ctx).with_context(|| {
+                format!("dockers_v2[{idx}]: evaluate skip for crate {}", krate.name)
+            })? {
                 continue;
             }
             // Propagate the dockerfile render error (never swallow) so a broken
@@ -272,7 +276,7 @@ pub(super) fn resolve_docker_configs(
             // docker stage renders them, before the base image resolves, so
             // `BaseImage` / `BaseImageDigest` are undefined for them in both.
             let build_args = anodizer_stage_docker::render_v2_kv_map(
-                &mut ctx,
+                ctx,
                 entry.build_args.as_ref(),
                 "build_arg",
             )?;

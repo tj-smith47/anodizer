@@ -64,15 +64,17 @@ pub(crate) fn active_cargo_configs(
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.cargo.as_ref())
-        .filter(|cargo| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.cargo.as_ref()?)))
+        .filter(|(c, cargo)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 cargo.skip.as_ref(),
                 None,
                 cargo.if_condition.as_deref(),
             )
         })
+        .map(|(_, cargo)| cargo)
         .collect()
 }
 

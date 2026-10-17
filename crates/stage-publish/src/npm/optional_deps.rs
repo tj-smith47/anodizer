@@ -313,7 +313,7 @@ fn expected_platform_identities(
         let entries = crate_build_target_entries(
             c,
             &default_targets,
-            anodizer_core::build_plan::skipped_in(ctx),
+            anodizer_core::build_plan::skipped_in(ctx, c),
         );
 
         let mut crate_targets: BTreeSet<String> = BTreeSet::new();
@@ -511,6 +511,33 @@ pub(crate) fn generate_layout(
     provenance_override: Option<bool>,
     log: &StageLogger,
 ) -> Result<OptionalDepsLayout> {
+    generate_layout_in(
+        ctx,
+        ctx.template_vars(),
+        cfg,
+        crate_name,
+        version,
+        provenance_override,
+        log,
+    )
+}
+
+/// [`generate_layout`] with the per-platform names and `skip_metapackage`
+/// rendered under `vars`, for a caller that holds only `&Context` and
+/// renders in a crate's own scope
+/// ([`crate_scoped_vars`](anodizer_core::crate_scope::crate_scoped_vars)).
+// Each parameter is an independent input of the layout; the `vars` beside
+// `ctx` is the one a `&Context` caller cannot set on the context itself.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_layout_in(
+    ctx: &Context,
+    vars: &anodizer_core::template::TemplateVars,
+    cfg: &NpmConfig,
+    crate_name: &str,
+    version: &str,
+    provenance_override: Option<bool>,
+    log: &StageLogger,
+) -> Result<OptionalDepsLayout> {
     let metapackage = resolve_metapackage(cfg, crate_name).to_string();
     let bin = resolve_bin(cfg, &metapackage).to_string();
     let libc_aware = cfg.libc_aware;
@@ -540,7 +567,7 @@ pub(crate) fn generate_layout(
     };
     let skip_metapackage = match cfg.skip_metapackage.as_ref() {
         Some(s) => s
-            .try_evaluates_to_true(|t| ctx.render_template(t))
+            .try_evaluates_to_true(|t| anodizer_core::template::render(t, vars))
             .context("npm: render skip_metapackage template")?,
         None => false,
     };
@@ -592,7 +619,7 @@ pub(crate) fn generate_layout(
                 name
             }
             PlatformNaming::Template { template, scope } => render_platform_name(
-                ctx,
+                vars,
                 template,
                 scope,
                 target,

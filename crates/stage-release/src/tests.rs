@@ -3420,6 +3420,40 @@ fn test_dry_run_with_templated_extra_files() {
         !dist.join("RELEASE-NOTES.md").exists(),
         "a dry run must not write a templated extra file into dist"
     );
+
+    // The same config assembled for a real run writes the rendered file
+    // under its `dst` name, so the dry run above reached the writer.
+    let crate_cfg = ctx.config.crates[0].clone();
+    let release_cfg = crate_cfg.release.clone().unwrap();
+    let mut real = TestContextBuilder::new()
+        .project_name("myapp")
+        .tag("v2.0.0")
+        .dist(dist.clone())
+        .crates(vec![crate_cfg.clone()])
+        .build();
+    let entries = super::run::assemble_artifact_entries(
+        &mut real,
+        tlog(),
+        &crate_cfg,
+        &release_cfg,
+        None,
+        None,
+        false,
+        false,
+    )
+    .expect("assemble entries");
+    let notes = dist.join("RELEASE-NOTES.md");
+    assert!(
+        entries
+            .iter()
+            .any(|(p, name)| *p == notes && name.as_deref() == Some("RELEASE-NOTES.md")),
+        "{entries:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&notes).unwrap(),
+        "Release myapp 2.0.0"
+    );
+
     std::fs::write(&tpl_src, "Release {{ .Nope }}").unwrap();
     let err = stage.run(&mut ctx).unwrap_err();
     assert!(
@@ -7329,6 +7363,69 @@ fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
                 ctx.template_vars().get("ReleaseURL").map(String::as_str),
                 Some(format!("https://github.com/o/r/releases/tag/{first_tag}").as_str()),
                 "{mode}"
+            );
+        }
+    }
+}
+
+/// A snapshot or nightly run releases under the version it synthesizes,
+/// which is no tag, so no previous tag of the family is found; the header
+/// still renders `PreviousTag` and `PrefixedPreviousTag` (empty) in every
+/// config mode instead of failing the run on an undefined variable.
+#[test]
+fn a_snapshot_or_nightly_release_header_renders_the_previous_tag_in_every_config_mode() {
+    use anodizer_core::config::ScmRepoConfig;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    let repo = two_family_repo();
+    for nightly in [false, true] {
+        for mode in SCOPE_MODES {
+            let config = scope_mode_config(mode, |c| {
+                c.release = Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "o".to_string(),
+                        name: "r".to_string(),
+                        token: None,
+                    }),
+                    header: Some(anodizer_core::config::ContentSource::Inline(
+                        "HDR {{ .Tag }} prev=[{{ .PreviousTag }}][{{ .PrefixedPreviousTag }}]"
+                            .to_string(),
+                    )),
+                    ..Default::default()
+                });
+            });
+            let options = ContextOptions {
+                snapshot: !nightly,
+                nightly,
+                // A nightly is a real release; the dry run keeps it off the API.
+                dry_run: nightly,
+                verbose: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            let synthesized = "v1.0.1-SNAPSHOT-abc1234";
+            ctx.template_vars_mut().set("Tag", synthesized);
+            ctx.template_vars_mut().set("Version", &synthesized[1..]);
+            ctx.template_vars_mut().set("RawVersion", &synthesized[1..]);
+            ctx.template_vars_mut().unset("PreviousTag");
+            ctx.template_vars_mut().unset("PrefixedPreviousTag");
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            ReleaseStage
+                .run(&mut ctx)
+                .unwrap_or_else(|e| panic!("{mode} nightly={nightly}: {e:#}"));
+            let notes: Vec<String> = capture
+                .all_messages()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| m.contains("HDR "))
+                .collect();
+            assert!(
+                !notes.is_empty() && notes.iter().all(|m| m.contains("prev=[")),
+                "{mode} nightly={nightly}: {notes:?}"
             );
         }
     }

@@ -2653,7 +2653,8 @@ fn checksum_byte_stable_for_same_inputs() {
 /// Two crates' archives get a combined file each, named for each crate's
 /// own version, when the crates are tagged separately; crates sharing one
 /// version share one file holding both, registered once with both crates
-/// named. No file is written over by a later crate in any config mode.
+/// named. No file is written over by a later crate, and each file is
+/// written and logged once, in any config mode.
 #[test]
 fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_mode() {
     use anodizer_core::context::ContextOptions;
@@ -2682,6 +2683,8 @@ fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_m
                 size: None,
             });
         }
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
         ChecksumStage.run(&mut ctx).unwrap();
 
         let expected: Vec<(String, Vec<String>)> = match mode {
@@ -2699,6 +2702,12 @@ fn every_crates_combined_checksums_file_holds_its_own_archives_in_every_config_m
                 crates.iter().map(|k| format!("{k}.tar.gz")).collect(),
             )],
         };
+        let logged = capture
+            .all_messages()
+            .into_iter()
+            .filter(|(_, m)| m.starts_with("combined checksums → "))
+            .count();
+        assert_eq!(logged, expected.len(), "{mode}: one line per file");
         let mut written: Vec<String> = fs::read_dir(&dist)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

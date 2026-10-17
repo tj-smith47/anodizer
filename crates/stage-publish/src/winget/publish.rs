@@ -409,15 +409,17 @@ pub(crate) fn active_winget_configs(ctx: &Context) -> Vec<&anodizer_core::config
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.winget.as_ref())
-        .filter(|w| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.winget.as_ref()?)))
+        .filter(|(c, w)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 None,
                 w.skip_upload.as_ref(),
                 w.if_condition.as_deref(),
             )
         })
+        .map(|(_, w)| w)
         .collect()
 }
 
@@ -485,6 +487,7 @@ impl anodizer_core::Publisher for WingetPublisher {
                     .is_some_and(|w| {
                         !crate::publisher_helpers::entry_inactive(
                             ctx,
+                            Some(c.name.as_str()),
                             None,
                             w.skip_upload.as_ref(),
                             w.if_condition.as_deref(),
@@ -622,6 +625,7 @@ impl anodizer_core::Publisher for WingetPublisher {
                     // upstream search for a submission that will not happen.
                     let active = !crate::publisher_helpers::entry_inactive(
                         ctx,
+                        Some(crate_name),
                         None,
                         derived.skip_upload.as_ref(),
                         derived.if_condition.as_deref(),
@@ -849,17 +853,18 @@ impl anodizer_core::Publisher for WingetPublisher {
             ctx.config
                 .crate_universe()
                 .into_iter()
-                .filter_map(|c| c.publish.as_ref().and_then(|p| p.winget.as_ref())),
-            |w| {
+                .filter_map(|c| Some((c, c.publish.as_ref()?.winget.as_ref()?))),
+            |(c, w)| {
                 // Winget has no `skip` field; gate on skip_upload + if only.
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     None,
                     w.skip_upload.as_ref(),
                     w.if_condition.as_deref(),
                 )
             },
-            |w| w.repository.as_ref(),
+            |(_, w)| w.repository.as_ref(),
         ))
     }
 }

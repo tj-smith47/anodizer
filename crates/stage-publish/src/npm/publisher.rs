@@ -83,6 +83,7 @@ fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::NpmConfig> {
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -594,10 +595,6 @@ impl anodizer_core::Publisher for NpmPublisher {
             .primary_crate_name()
             .map(str::to_string)
             .unwrap_or_else(|| ctx.config.project_name.clone());
-        let version = match anodizer_core::crate_scope::crate_artifact_version(ctx, &crate_name) {
-            Ok(v) => v,
-            Err(e) => return Ok(PreflightCheck::Blocker(format!("npm: {e:#}"))),
-        };
 
         let mut acc = PreflightCheck::Pass;
         // The OIDC request env is process-wide, not per-entry, and every arm
@@ -617,6 +614,14 @@ impl anodizer_core::Publisher for NpmPublisher {
             let Ok(registry) = crate::npm::manifest::resolve_registry(ctx, cfg) else {
                 continue;
             };
+            let entry_vars = match entry_scope_vars(ctx, cfg, &crate_name) {
+                Ok(v) => v,
+                Err(e) => {
+                    acc = merge(acc, PreflightCheck::Blocker(format!("npm: {e:#}")));
+                    continue;
+                }
+            };
+            let version = entry_vars.get("Version").cloned().unwrap_or_default();
             // The package this entry publishes under its own name: the
             // postinstall package, or the optional-deps metapackage. Named in
             // every message below so a multi-entry `npms:` says WHICH entry.
@@ -733,7 +738,9 @@ impl anodizer_core::Publisher for NpmPublisher {
                 anodizer_core::config::NpmMode::Postinstall => vec![entry_name.clone()],
                 anodizer_core::config::NpmMode::OptionalDeps => {
                     let skip_meta = match cfg.skip_metapackage.as_ref() {
-                        Some(s) => match s.try_evaluates_to_true(|t| ctx.render_template(t)) {
+                        Some(s) => match s.try_evaluates_to_true(|t| {
+                            anodizer_core::template::render(t, &entry_vars)
+                        }) {
                             Ok(b) => b,
                             Err(e) => {
                                 acc = merge(
@@ -770,8 +777,9 @@ impl anodizer_core::Publisher for NpmPublisher {
                             );
                             Vec::new()
                         } else {
-                            match super::optional_deps::generate_layout(
+                            match super::optional_deps::generate_layout_in(
                                 ctx,
+                                &entry_vars,
                                 cfg,
                                 &crate_name,
                                 &version,
@@ -820,6 +828,37 @@ impl anodizer_core::Publisher for NpmPublisher {
             }
         }
         Ok(acc)
+    }
+}
+
+/// The template variables an `npms:` entry's preflight renders under: the
+/// scope of the one crate whose archives the entry packs, as `reconcile`
+/// and the publish read it ([`artifacts_crate_scope`]). Before the build
+/// there are no archives, so the crates are the entry's `ids:`, else
+/// `primary`. Entries over several separately tagged crates render in the
+/// run's own scope, as the publish does.
+///
+/// [`artifacts_crate_scope`]: anodizer_core::crate_scope::artifacts_crate_scope
+///
+/// # Errors
+///
+/// The crate has no resolvable tag, or its tag is not a version.
+fn entry_scope_vars(
+    ctx: &Context,
+    cfg: &anodizer_core::config::NpmConfig,
+    primary: &str,
+) -> anyhow::Result<anodizer_core::template::TemplateVars> {
+    let mut crates = crate::npm::manifest::entry_crates(ctx, cfg);
+    if crates.is_empty() {
+        crates = cfg
+            .ids
+            .clone()
+            .filter(|ids| !ids.is_empty())
+            .unwrap_or_else(|| vec![primary.to_string()]);
+    }
+    match anodizer_core::crate_scope::sole_crate(crates.iter().map(String::as_str)) {
+        Some(name) => anodizer_core::crate_scope::crate_scoped_vars(ctx, name),
+        None => Ok(ctx.template_vars().clone()),
     }
 }
 
@@ -992,6 +1031,73 @@ mod preflight_tests {
             {
                 anodizer_core::PreflightCheck::Warning(m) => {
                     assert!(m.contains(&want), "{mode}: {m}")
+                }
+                other => panic!("{mode}: expected Warning, got {other:?}"),
+            }
+        }
+    }
+
+    /// An entry over `app`'s binaries names its per-platform packages and
+    /// probes their version in `app`'s own scope, as reconcile and the
+    /// publish do: per crate `app` is `2.0.0` and its `ProjectName` is `app`
+    /// while the run's root scope is `core`'s `1.0.0`; single-crate and
+    /// lockstep runs are `demo` at `1.0.0`.
+    #[test]
+    fn npm_preflight_names_each_platform_package_in_its_crates_scope_in_every_config_mode() {
+        use anodizer_core::artifact::{Artifact, ArtifactKind};
+        use anodizer_core::config::{NpmMode, StringOrBool};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let (addr, _c) = spawn_oneshot_http_responder(vec![
+                canned_http_response("200 OK", r#"{"username":"me"}"#),
+                canned_http_response("200 OK", r#"{"name":"pkg"}"#),
+            ]);
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |c| {
+                c.builds = Some(vec![anodizer_core::config::BuildConfig {
+                    binary: Some("demo".to_string()),
+                    targets: Some(vec!["x86_64-unknown-linux-gnu".to_string()]),
+                    ..Default::default()
+                }]);
+            });
+            config.npms = Some(vec![NpmConfig {
+                registry: Some(format!("http://{addr}")),
+                token: Some("good-token".to_string()),
+                auth: NpmAuthMode::Token,
+                mode: NpmMode::OptionalDeps,
+                metapackage: Some("demo".to_string()),
+                bin: Some("demo".to_string()),
+                platform_name_template: Some("{{ .ProjectName }}-{{ .Version }}-{{ .Os }}".into()),
+                skip_metapackage: Some(StringOrBool::Bool(true)),
+                ids: Some(vec!["app".to_string()]),
+                targets: Some(vec!["x86_64-unknown-linux-gnu".to_string()]),
+                libc_aware: false,
+                ..Default::default()
+            }]);
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            ctx.set_env_source(anodizer_core::MapEnvSource::new());
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::UploadableBinary,
+                path: repo.path().join("demo"),
+                name: "demo".to_string(),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: "app".to_string(),
+                metadata: Default::default(),
+                size: None,
+            });
+            // A separately tagged crate's scope names the project after the
+            // crate, as its release does.
+            let v = scope_mode_version(mode, "app");
+            let project = if mode == "per-crate" { "app" } else { "demo" };
+            let want = format!("{project}-{v}-linux@{v}");
+            match super::NpmPublisher::new()
+                .preflight(&ctx)
+                .expect("preflight ok")
+            {
+                anodizer_core::PreflightCheck::Warning(m) => {
+                    assert!(m.contains(&want), "{mode}: want {want}: {m}")
                 }
                 other => panic!("{mode}: expected Warning, got {other:?}"),
             }

@@ -595,6 +595,35 @@ mod tests {
         }
     }
 
+    /// The packaging tools every Linux CI job that runs these tests installs:
+    /// nfpm through setup-rust's `nfpm` input, dpkg-deb with the ubuntu
+    /// image. `rpm` comes only with the coverage job's `coverage-tools`, so the
+    /// ubuntu test leg skips an rpm check.
+    const CI_LINUX_TOOLS: &[&str] = &["nfpm", "dpkg-deb"];
+
+    /// Whether every one of `tools` runs here. A missing one fails the test
+    /// under `CI` on Linux when CI installs it ([`CI_LINUX_TOOLS`]), and is
+    /// otherwise a skip `test` reports with the reason.
+    fn tools_present(log: &StageLogger, test: &str, tools: &[&str]) -> bool {
+        let missing: Vec<String> = tools
+            .iter()
+            .map(|tool| (tool, test_tool_probe(tool)))
+            .filter(|(_, (present, _))| !present)
+            .map(|(tool, (_, why))| {
+                let required = cfg!(target_os = "linux")
+                    && std::env::var_os("CI").is_some()
+                    && CI_LINUX_TOOLS.contains(tool);
+                assert!(!required, "{test}: {why}, which CI installs on Linux");
+                why
+            })
+            .collect();
+        if missing.is_empty() {
+            return true;
+        }
+        log.status(&format!("SKIP {test}: {}", missing.join(" ")));
+        false
+    }
+
     /// An `NfpmConfig` exercising every YAML-affecting field with values nfpm's
     /// schema accepts.
     fn every_option_nfpm_cfg() -> NfpmConfig {
@@ -1329,13 +1358,11 @@ mod tests {
     #[test]
     fn dpkg_deb_control_matches_then_bites() {
         let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
-        let (nfpm_present, nfpm_why) = test_tool_probe("nfpm");
-        let (dpkg_present, dpkg_why) = test_tool_probe("dpkg-deb");
-        if !nfpm_present || !dpkg_present {
-            log.status(&format!(
-                "SKIP dpkg_deb_control_matches_then_bites: {nfpm_why} \
-                 {dpkg_why} (gated .deb layer unexercised)"
-            ));
+        if !tools_present(
+            &log,
+            "dpkg_deb_control_matches_then_bites",
+            &["nfpm", "dpkg-deb"],
+        ) {
             return;
         }
 
@@ -1383,13 +1410,7 @@ mod tests {
     #[test]
     fn rpm_control_matches_then_bites() {
         let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
-        let (nfpm_present, nfpm_why) = test_tool_probe("nfpm");
-        let (rpm_present, rpm_why) = test_tool_probe("rpm");
-        if !nfpm_present || !rpm_present {
-            log.status(&format!(
-                "SKIP rpm_control_matches_then_bites: {nfpm_why} \
-                 {rpm_why} (gated .rpm layer unexercised)"
-            ));
+        if !tools_present(&log, "rpm_control_matches_then_bites", &["nfpm", "rpm"]) {
             return;
         }
 
@@ -1434,21 +1455,20 @@ mod tests {
 
     /// Every crate's built `.deb` is checked against the version that crate's
     /// packages were stamped with: its own tag's when the crates tag
-    /// separately, the run's otherwise. Built with the real `nfpm`; skipped
-    /// (visible marker) when `nfpm` or `dpkg-deb` is absent.
+    /// separately, the run's otherwise. Built with the real `nfpm`; without
+    /// `nfpm` or `dpkg-deb` it fails under `CI` on Linux and skips elsewhere
+    /// ([`tools_present`]).
     #[test]
     fn each_crates_built_package_is_checked_against_its_own_version_in_every_config_mode() {
         use anodizer_core::test_helpers::tag_families::{
             SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
         };
         let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
-        let (nfpm_present, nfpm_why) = test_tool_probe("nfpm");
-        let (dpkg_present, dpkg_why) = test_tool_probe("dpkg-deb");
-        if !nfpm_present || !dpkg_present {
-            log.status(&format!(
-                "SKIP each_crates_built_package_is_checked_against_its_own_version: \
-                 {nfpm_why} {dpkg_why} (gated .deb layer unexercised)"
-            ));
+        if !tools_present(
+            &log,
+            "each_crates_built_package_is_checked_against_its_own_version",
+            &["nfpm", "dpkg-deb"],
+        ) {
             return;
         }
         for mode in SCOPE_MODES {
@@ -1530,14 +1550,12 @@ mod tests {
             scope_mode_config,
         };
         let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
-        for tool in ["nfpm", "dpkg-deb", "rpm"] {
-            let (present, why) = test_tool_probe(tool);
-            if !present {
-                log.status(&format!(
-                    "SKIP a_zero_padded_release_passes_the_package_check: {why}"
-                ));
-                return;
-            }
+        if !tools_present(
+            &log,
+            "a_zero_padded_release_passes_the_package_check",
+            &["nfpm", "dpkg-deb", "rpm"],
+        ) {
+            return;
         }
         for mode in SCOPE_MODES {
             let repo = padded_family_repo();
@@ -1673,11 +1691,7 @@ mod tests {
     #[test]
     fn nfpm_builds_deb_with_arch_variant() {
         let log = StageLogger::new("publish", anodizer_core::log::Verbosity::Normal);
-        let (nfpm_present, nfpm_why) = test_tool_probe("nfpm");
-        if !nfpm_present {
-            log.status(&format!(
-                "SKIP nfpm_builds_deb_with_arch_variant: {nfpm_why}"
-            ));
+        if !tools_present(&log, "nfpm_builds_deb_with_arch_variant", &["nfpm"]) {
             return;
         }
 

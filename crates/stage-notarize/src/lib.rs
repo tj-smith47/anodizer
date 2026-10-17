@@ -133,7 +133,7 @@ pub fn env_requirements(
     let Some(cfg) = ctx.config.notarize.as_ref() else {
         return Vec::new();
     };
-    if anodizer_core::env_preflight::entry_inactive(ctx, cfg.skip.as_ref(), None, None) {
+    if anodizer_core::env_preflight::entry_inactive(ctx, None, cfg.skip.as_ref(), None, None) {
         return Vec::new();
     }
     let mut out = Vec::new();

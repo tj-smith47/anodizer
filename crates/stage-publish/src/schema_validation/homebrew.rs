@@ -68,8 +68,9 @@ impl PublisherSchemaValidator for HomebrewSchemaValidator {
             // Render + validate the per-crate formula/cask under THIS crate's
             // own version (workspace per-crate independent-version mode renders
             // each crate's `version`/`url` against its own version, not the
-            // first crate's). The top-level `homebrew_casks:` loop below is
-            // project-wide and stays under the global scope.
+            // first crate's). The top-level `homebrew_casks:` loop below
+            // renders in the scope of the publish pass it runs in, as the
+            // publisher does.
             let crate_findings =
                 validate_crate_scoped(ctx, self.publisher(), crate_name, resolve_tag, |ctx| {
                     let mut findings = Vec::new();
@@ -1434,5 +1435,42 @@ end
             format!("{err:#}").contains("sha256"),
             "the returned error must name the missing sha256, got: {err:#}"
         );
+    }
+
+    /// A top-level `homebrew_casks:` entry is validated once per publish
+    /// pass, in the pass crate's scope, as the publisher renders it: the
+    /// `app` pass of a per-crate run renders it under `app`'s version.
+    #[test]
+    fn a_top_level_cask_is_validated_in_each_publish_pass_scope_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.homebrew_casks = Some(vec![HomebrewCaskConfig {
+                if_condition: Some(
+                    "{% if CrateName | default(value=\"\") == \"app\" and Version == \"2.0.0\" %}{{ throw(message=\"rendered in the app pass\") }}{% endif %}true"
+                        .to_string(),
+                ),
+                ..Default::default()
+            }]);
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            let log = ctx.logger("publish");
+            let result = crate::schema_validation::validate_publisher_schemas(
+                &mut ctx,
+                &log,
+                &anodizer_core::crate_scope::resolve_crate_tag,
+            );
+            if mode == "per-crate" {
+                let err = result.expect_err("the app pass renders the entry");
+                assert!(
+                    format!("{err:#}").contains("rendered in the app pass"),
+                    "{err:#}"
+                );
+            } else {
+                result.unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            }
+        }
     }
 }

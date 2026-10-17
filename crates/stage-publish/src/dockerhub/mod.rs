@@ -637,6 +637,7 @@ fn active_dockerhub_configs(ctx: &Context) -> Vec<&anodizer_core::config::Docker
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -850,6 +851,7 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         for entry in ctx.config.dockerhub.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

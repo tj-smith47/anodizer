@@ -402,9 +402,15 @@ pub fn env_requirements(
         .config
         .crate_universe()
         .into_iter()
-        .flat_map(|c| c.flatpaks.iter().flatten())
-        .any(|cfg| {
-            !anodizer_core::env_preflight::entry_inactive(ctx, cfg.skip.as_ref(), None, None)
+        .flat_map(|c| c.flatpaks.iter().flatten().map(move |cfg| (c, cfg)))
+        .any(|(c, cfg)| {
+            !anodizer_core::env_preflight::entry_inactive(
+                ctx,
+                Some(c.name.as_str()),
+                cfg.skip.as_ref(),
+                None,
+                None,
+            )
         });
     if !configured {
         return Vec::new();

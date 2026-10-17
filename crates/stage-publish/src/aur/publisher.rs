@@ -264,15 +264,17 @@ pub(crate) fn active_aur_configs(ctx: &Context) -> Vec<&anodizer_core::config::A
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.aur.as_ref())
-        .filter(|a| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.aur.as_ref()?)))
+        .filter(|(c, a)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 a.skip.as_ref(),
                 a.skip_upload.as_ref(),
                 a.if_condition.as_deref(),
             )
         })
+        .map(|(_, a)| a)
         .collect()
 }
 
@@ -485,15 +487,17 @@ impl anodizer_core::Publisher for AurOurPublisher {
             .config
             .crate_universe()
             .into_iter()
-            .filter_map(|c| c.publish.as_ref()?.aur.as_ref())
-            .filter(|a| {
+            .filter_map(|c| Some((c, c.publish.as_ref()?.aur.as_ref()?)))
+            .filter(|(c, a)| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),
                 )
             })
+            .map(|(_, a)| a)
             .map(|a| (a.private_key.as_deref(), a.git_ssh_command.as_deref()))
             .collect::<Vec<_>>();
         Ok(aur_ssh_auth_preflight(ctx, entries, "aur"))

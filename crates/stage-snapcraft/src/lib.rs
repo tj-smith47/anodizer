@@ -48,12 +48,12 @@ pub use yaml::snapcraft_snap_yamls_for_crate;
 pub fn build_env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
-    let any = ctx
-        .config
-        .crate_universe()
-        .into_iter()
-        .flat_map(|c| c.snapcrafts.iter().flatten())
-        .any(|s| !snap_entry_skipped(ctx, s));
+    let any = ctx.config.crate_universe().into_iter().any(|c| {
+        c.snapcrafts
+            .iter()
+            .flatten()
+            .any(|s| !snap_entry_skipped(ctx, &c.name, s))
+    });
     if !any {
         return Vec::new();
     }
@@ -73,12 +73,12 @@ pub fn build_env_requirements(
 pub fn publish_env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
-    let any = ctx
-        .config
-        .crate_universe()
-        .into_iter()
-        .flat_map(|c| c.snapcrafts.iter().flatten())
-        .any(|s| s.publish == Some(true) && !snap_entry_skipped(ctx, s));
+    let any = ctx.config.crate_universe().into_iter().any(|c| {
+        c.snapcrafts
+            .iter()
+            .flatten()
+            .any(|s| s.publish == Some(true) && !snap_entry_skipped(ctx, &c.name, s))
+    });
     if !any {
         return Vec::new();
     }
@@ -92,15 +92,14 @@ pub fn publish_env_requirements(
     ]
 }
 
-/// True when a `snapcrafts:` entry's `skip:` template resolves truthy at
-/// preflight time (unrenderable templates count as active so preflight
-/// over-collects rather than under-collects).
+/// True when a `snapcrafts:` entry of `crate_name` has a `skip:` that
+/// resolves truthy in the crate's own scope at preflight time (unrenderable
+/// templates count as active so preflight over-collects rather than
+/// under-collects).
 fn snap_entry_skipped(
     ctx: &anodizer_core::context::Context,
+    crate_name: &str,
     s: &anodizer_core::config::SnapcraftConfig,
 ) -> bool {
-    s.skip.as_ref().is_some_and(|v| {
-        v.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-            .unwrap_or(false)
-    })
+    anodizer_core::env_preflight::entry_inactive(ctx, Some(crate_name), s.skip.as_ref(), None, None)
 }

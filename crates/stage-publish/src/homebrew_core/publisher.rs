@@ -136,6 +136,7 @@ fn active_homebrew_core_configs(ctx: &Context) -> Vec<&anodizer_core::config::Ho
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -489,6 +490,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
         for cfg in ctx.config.homebrew_cores.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

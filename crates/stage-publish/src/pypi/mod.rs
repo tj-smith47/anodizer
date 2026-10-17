@@ -20,6 +20,7 @@
 //! stored API token or a short-lived token issued via PyPI Trusted Publishing
 //! (GitHub Actions OIDC) — see [`publisher::PypiPublisher`] and `oidc`.
 
+mod names;
 pub(crate) mod oidc;
 pub(crate) mod pep;
 mod preflight;

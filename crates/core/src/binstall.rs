@@ -1254,11 +1254,12 @@ metadata.binstall = { pkg-url = "https://old.example.com/stale", disabled-strate
             } else {
                 "tar.gz"
             };
-            let expected = crate::archive_name::render_archive_asset_name(
+            let expected = crate::archive_name::render_archive_asset_name_with_variant(
                 &mut check_ctx,
                 name_tmpl,
                 triple,
                 fmt,
+                None,
             )
             .unwrap();
             let actual = override_asset(binstall, triple, "1.0.0");

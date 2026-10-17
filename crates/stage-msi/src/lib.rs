@@ -156,21 +156,27 @@ pub fn wix_version_tools(version: WixVersion) -> Vec<&'static str> {
 pub fn required_msi_tools(ctx: &anodizer_core::context::Context) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for krate in ctx.config.crate_universe() {
+        let vars = anodizer_core::crate_scope::crate_scoped_vars_if_tagged(ctx, &krate.name)
+            .unwrap_or_else(|_| ctx.template_vars().clone());
         for cfg in krate.msis.iter().flatten() {
             if anodizer_core::env_preflight::entry_inactive(
                 ctx,
+                Some(krate.name.as_str()),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),
             ) {
                 continue;
             }
-            // Render the wxs path like the build does; an unrenderable
-            // template falls through to the installed-tool probe.
+            // Render the wxs path like the build does, in the crate's own
+            // scope; an unrenderable template falls through to the
+            // installed-tool probe.
             let wxs = cfg
                 .wxs
                 .as_deref()
-                .map(|raw| ctx.render_template(raw).unwrap_or_else(|_| raw.to_string()))
+                .map(|raw| {
+                    anodizer_core::template::render(raw, &vars).unwrap_or_else(|_| raw.to_string())
+                })
                 .unwrap_or_default();
             for tool in wix_version_tools(wix::resolve_wix_version_quiet(cfg, &wxs)) {
                 if !out.iter().any(|t| t == tool) {

@@ -175,20 +175,18 @@ impl Stage for AnnounceStage {
 fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     let log = ctx.logger("announce");
 
-    // Operator-selection gate, folded into `announce_decision` as its FIRST
-    // arm. AnnounceStage broadcasts to webhooks/Slack/Twitter/Mastodon/Bluesky
-    // (external, irreversible sends) but runs as a pipeline stage OUTSIDE the
-    // trait-based dispatch chokepoint, so the uniform `--skip` / `--publishers`
-    // filter does not reach it. The enum is the single source of truth for the
-    // deselect predicate (shared with the pre-publish guard), and it is
-    // evaluated here BEFORE snapshot/nightly/refresh so an operator who ran
-    // `--publishers cargo` (or `--skip=announce`) does NOT re-broadcast on a
-    // partial re-publish, with no side effect run first. Deselection needs no
-    // announce config, so this fires even when `config.announce` is absent
-    // (the deselect line wins over "no announce config"). The skip is never
-    // silent.
+    // Operator-selection gate: AnnounceStage broadcasts to webhooks, Slack,
+    // Mastodon, Bluesky and the rest (external, irreversible sends) but runs
+    // as a pipeline stage OUTSIDE the trait-based dispatch chokepoint, so the
+    // uniform `--skip` / `--publishers` filter does not reach it. It is the
+    // first arm of `announce_decision`, checked alone here, BEFORE
+    // snapshot/nightly/refresh, so an operator who ran `--publishers cargo`
+    // (or `--skip=announce`) does NOT re-broadcast on a partial re-publish,
+    // and so no skip or `if` template renders outside a crate's scope.
+    // Deselection needs no announce config, so this fires even when
+    // `config.announce` is absent. The skip is never silent.
     let announce = ctx.config.announce.clone().unwrap_or_default();
-    if let AnnounceDecision::Deselected = announce_decision(ctx, &announce)? {
+    if ctx.publisher_deselected("announce") {
         log.status(&ctx.deselected_reason("announce"));
         return Ok(());
     }
@@ -227,7 +225,7 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
         let released = crates_released_in_this_run(ctx);
         if released.is_empty() {
-            log.status("skipped announce — no crate was released in this run");
+            log.status(NOTHING_RELEASED);
         }
         for crate_name in released {
             let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
@@ -250,6 +248,11 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     let marker_key = ctx.version();
     send_announcements(ctx, &announce, &log, &marker_key)
 }
+
+/// What the announce stage, and the pre-publish render check before it,
+/// logs when the crates tag separately and the run releases none of them:
+/// there is no release to announce, so nothing is rendered or sent.
+pub(crate) const NOTHING_RELEASED: &str = "skipped announce — no crate was released in this run";
 
 /// The selected crates this run releases: each one whose tag the run knows
 /// (the declared tag, or its family's tag at HEAD) and whose release the
@@ -1654,6 +1657,54 @@ mod summary_tests {
             };
             assert_eq!(bodies, expected, "{mode}");
             assert_eq!(ctx.template_vars().get("Tag").cloned(), root_tag, "{mode}");
+        }
+    }
+
+    /// The announce `skip` template renders only in each released crate's
+    /// scope when the crates tag separately, never in the run's root scope;
+    /// a single crate and a lockstep workspace render it in the run's scope.
+    #[test]
+    fn the_announce_skip_renders_only_in_each_crates_scope_in_every_config_mode() {
+        use anodizer_core::config::WebhookConfig;
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+
+        for mode in SCOPE_MODES {
+            let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+                method: "POST",
+                path_pattern: "/hook",
+                response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            }]);
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = repo.path().join("dist");
+            config.announce = Some(AnnounceConfig {
+                skip: Some(anodizer_core::config::StringOrBool::String(
+                    "{% if Version == \"9.9.9\" %}{{ throw(message=\"rendered in the root scope\") }}{% endif %}false"
+                        .to_string(),
+                )),
+                webhook: Some(WebhookConfig {
+                    enabled: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                    endpoint_url: Some(format!("http://{addr}/hook")),
+                    message_template: Some("{{ .Tag }}".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            if mode == "per-crate" {
+                ctx.template_vars_mut().set("Version", "9.9.9");
+            }
+            AnnounceStage
+                .run(&mut ctx)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            let sent = requests.lock().unwrap().len();
+            assert_eq!(sent, if mode == "per-crate" { 2 } else { 1 }, "{mode}");
         }
     }
 

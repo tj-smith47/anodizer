@@ -238,7 +238,7 @@ pub fn render_recorded_url(
 /// later run renders the record again in another scope. Text inside a
 /// string literal and a field of another value (`.Env.Tag`) are left as
 /// written.
-fn with_scoped_vars_fixed(block: &str, vars: &TemplateVars) -> String {
+pub(super) fn with_scoped_vars_fixed(block: &str, vars: &TemplateVars) -> String {
     let names = crate::crate_scope::crate_scoped_var_names();
     let bytes = block.as_bytes();
     let mut out = String::with_capacity(block.len());

@@ -90,6 +90,7 @@ pub(crate) fn run_uploads(
             let Some(snap_configs) = krate.snapcrafts.as_ref() else {
                 continue;
             };
+            let vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &krate.name)?;
 
             for snap_cfg in snap_configs {
                 // Pull the pre-rendered skip flag in parallel with the
@@ -141,8 +142,8 @@ pub(crate) fn run_uploads(
                             Some(templates) => {
                                 let mut out = Vec::new();
                                 for tmpl in templates {
-                                    let rendered =
-                                        ctx.render_template(tmpl).with_context(|| {
+                                    let rendered = anodizer_core::template::render(tmpl, &vars)
+                                        .with_context(|| {
                                             format!("snapcraft: render channel template '{tmpl}'")
                                         })?;
                                     if !rendered.is_empty() {
@@ -160,7 +161,7 @@ pub(crate) fn run_uploads(
                         .grade
                         .as_deref()
                         .map(|g| {
-                            ctx.render_template(g)
+                            anodizer_core::template::render(g, &vars)
                                 .with_context(|| format!("snapcraft: render grade template '{g}'"))
                         })
                         .transpose()?;

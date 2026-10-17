@@ -106,7 +106,7 @@ pub(crate) fn collect_flatpak_crates(
 }
 
 /// Returns true when at least one flatpak config across the supplied crates is
-/// not skipped by its `skip:` template.
+/// not skipped by its `skip:` template, rendered in its crate's own scope.
 pub(crate) fn any_flatpak_enabled(
     ctx: &Context,
     crates: &[anodizer_core::config::CrateConfig],
@@ -115,10 +115,11 @@ pub(crate) fn any_flatpak_enabled(
         let Some(cfgs) = c.flatpaks.as_ref() else {
             continue;
         };
+        let vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &c.name)?;
         for cfg in cfgs {
             let off = match cfg.skip.as_ref() {
                 Some(d) => d
-                    .try_evaluates_to_true(|s| ctx.render_template(s))
+                    .try_evaluates_to_true(|s| anodizer_core::template::render(s, &vars))
                     .with_context(|| {
                         format!("flatpak: render skip template for crate {}", c.name)
                     })?,

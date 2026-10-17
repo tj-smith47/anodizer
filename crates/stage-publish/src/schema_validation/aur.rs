@@ -166,8 +166,14 @@ impl PublisherSchemaValidator for AurSchemaValidator {
         }
 
         // Top-level `aur_sources:` array (not per-crate). Empty when unset or
-        // every entry is skipped.
-        for (i, rendered) in render_top_level_aur_source(ctx, &log)? {
+        // every entry is skipped. Rendered under the release owner's tag, as
+        // the publisher renders it.
+        let owner = ctx.config.release_owner_crate_name().to_string();
+        let top_level = {
+            let scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
+            render_top_level_aur_source(&scope, &log)?
+        };
+        for (i, rendered) in top_level {
             validate_rendered(&mut findings, &rendered, strict, &log)?;
             let git_url = ctx
                 .config
@@ -1699,5 +1705,58 @@ mod tests {
             "the page quotes the finding line the pass produced, got: {finding}"
         );
         assert!(lines.next().is_none(), "one finding: {message}");
+    }
+
+    /// The validator renders a top-level `aur_sources` entry under the
+    /// release owner's tag, as the publisher does, whichever crate's release
+    /// the root scope holds.
+    #[test]
+    fn a_top_level_aur_source_is_validated_under_the_release_owners_tag_in_every_config_mode() {
+        use anodizer_core::config::AurSourceConfig;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            let owner = config.release_owner_crate_name().to_string();
+            config.aur_sources = Some(vec![AurSourceConfig {
+                description: Some("a thing".to_string()),
+                if_condition: Some(format!(
+                    "{{{{ ne .Version \"{}\" }}}}",
+                    scope_mode_version(mode, &owner)
+                )),
+                ..Default::default()
+            }]);
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            let last = ctx.config.crates.last().cloned().expect("a crate");
+            let tag = if mode == "per-crate" {
+                "app-v2.0.0"
+            } else {
+                "v1.0.0"
+            };
+            anodizer_core::release_tag::anchor_crate_tag(
+                &mut ctx,
+                &last,
+                tag,
+                anodizer_core::test_helpers::test_logger(),
+            );
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            AurSchemaValidator
+                .validate(
+                    &mut ctx,
+                    &crate::schema_validation::test_current_version_resolver(),
+                )
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            assert!(
+                capture
+                    .all_messages()
+                    .iter()
+                    .any(|(_, m)| m == "skipped aur_sources[0] — `if` condition evaluated falsy"),
+                "{mode}: {:?}",
+                capture.all_messages()
+            );
+        }
     }
 }

@@ -71,9 +71,11 @@ pub(crate) fn cargo_publish_plan(
             let Some(ref cargo_cfg) = publish.cargo else {
                 continue;
             };
+            let vars = anodizer_core::crate_scope::crate_scoped_vars_if_tagged(ctx, &c.name)?;
+            let render = |t: &str| anodizer_core::template::render(t, &vars);
             if let Some(ref d) = cargo_cfg.skip {
                 let off = d
-                    .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                    .try_evaluates_to_true(render)
                     .with_context(|| format!("cargo: render skip template for '{}'", c.name))?;
                 if off {
                     log.status(&format!(
@@ -86,7 +88,7 @@ pub(crate) fn cargo_publish_plan(
             let proceed = anodizer_core::config::evaluate_if_condition(
                 cargo_cfg.if_condition.as_deref(),
                 &format!("cargo publisher for crate '{}'", c.name),
-                |t| ctx.render_template(t),
+                render,
             )?;
             if !proceed {
                 log.status(&format!(

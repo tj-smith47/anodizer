@@ -102,7 +102,7 @@ pub fn env_requirements(
     let Some(a) = ctx.config.announce.as_ref() else {
         return Vec::new();
     };
-    if entry_inactive(ctx, a.skip.as_ref(), None, a.if_condition.as_deref()) {
+    if entry_inactive(ctx, None, a.skip.as_ref(), None, a.if_condition.as_deref()) {
         return Vec::new();
     }
 

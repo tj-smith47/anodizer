@@ -48,6 +48,7 @@ fn iru_config_inactive(ctx: &Context) -> bool {
     cfg.url.as_deref().unwrap_or("").trim().is_empty()
         || crate::publisher_helpers::entry_inactive(
             ctx,
+            None,
             cfg.skip.as_ref(),
             None,
             cfg.if_condition.as_deref(),

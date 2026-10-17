@@ -80,7 +80,15 @@ Not applicable — nFPM generates package files locally. Uploading them to a pac
 
 {{ crate_scope_vars(what="each crate's `nfpms:` entries, the package file name and the package version included,") }}
 
-The package name defaults to the project name. When the crates tag their own versions and more than one crate declares `nfpms:` entries, it defaults to each crate's own name instead, so `core-v1.0.0` and `app-v2.0.0` build `core_1.0.0_linux_amd64.deb` and `app_2.0.0_linux_amd64.deb` rather than two packages of one name. A single crate and a lockstep workspace keep the project name for every crate's packages; set `package_name` on each entry when two crates of a lockstep workspace each build a package.
+The package name defaults to the project name. When the crates tag their own versions and more than one crate declares `nfpms:` entries, it defaults to each crate's own name instead, so `core-v1.0.0` and `app-v2.0.0` build `core_1.0.0_linux_amd64.deb` and `app_2.0.0_linux_amd64.deb` rather than two packages of one name. A single crate and a lockstep workspace keep the project name for every crate's packages, so when two crates of a lockstep workspace each build a package, set `package_name` (a template) to a name of each crate's own, such as `{{ .CrateName }}`. Without it the two packages render one file and the stage stops:
+
+```text
+nfpms: the conventional default filename rendered the same package
+'demo_1.0.0_linux_amd64.deb' more than once for crates 'core' and 'app', so one
+package would silently overwrite another. No target variable can separate two
+crates: set a `package_name` carrying '{{ .CrateName }}' (e.g. "{{ .CrateName }}")
+so each package gets a distinct path.
+```
 
 An `id` must be unique across every crate's `nfpms:` entries. A crate may leave `id` unset on one entry only, and that entry's id is `default`, so no entry may name `id: default` beside it:
 
@@ -98,7 +106,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `package_name` | string | crate name | Package name |
+| `package_name` | string (template) | project name; crate name when the crates tag separately | Package name |
 | `formats` | list | **required** | Package formats: `deb`, `rpm`, `apk`, `archlinux`, `termux.deb`, `ipk`, `msix`. At least one entry is required — a config with no `formats` produces no package. |
 | `vendor` | string | Cargo first author | Distributing entity recorded in the rpm/deb `Vendor` field. Auto-derives from the crate's first `Cargo.toml` author (with any `<email>` suffix stripped); set to override. See [Vendor](#vendor). |
 | `homepage` | string | none | Homepage URL |

@@ -69,15 +69,17 @@ fn active_scoop_configs(ctx: &Context) -> Vec<&anodizer_core::config::ScoopConfi
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.scoop.as_ref())
-        .filter(|s| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.scoop.as_ref()?)))
+        .filter(|(c, s)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 None,
                 s.skip_upload.as_ref(),
                 s.if_condition.as_deref(),
             )
         })
+        .map(|(_, s)| s)
         .collect()
 }
 
@@ -201,6 +203,7 @@ impl anodizer_core::Publisher for ScoopPublisher {
                     .is_some_and(|s| {
                         !crate::publisher_helpers::entry_inactive(
                             ctx,
+                            Some(c.name.as_str()),
                             None,
                             s.skip_upload.as_ref(),
                             s.if_condition.as_deref(),

@@ -239,6 +239,7 @@ pub(crate) fn active_release_configs(ctx: &Context) -> Vec<&anodizer_core::confi
             };
             !anodizer_core::env_preflight::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 release_cfg.skip.as_ref(),
                 None,
                 None,

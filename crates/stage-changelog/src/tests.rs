@@ -6271,3 +6271,50 @@ fn a_release_notes_template_renders_under_each_crates_own_tag_in_every_config_mo
         );
     }
 }
+
+/// The group titles, `title`, `divider` and `paths` of a crate's changelog
+/// render in the crate's own scope: a separately tagged crate reads its own
+/// version, and with one tag for the run every crate reads the run's.
+#[test]
+fn a_crates_changelog_options_render_under_its_own_version_in_every_config_mode() {
+    use anodizer_core::config::{ChangelogConfig, ChangelogGroup};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    let repo = two_family_repo();
+    let cfg = ChangelogConfig {
+        title: Some("title {{ .Version }}".to_string()),
+        divider: Some("divider {{ .Version }}".to_string()),
+        paths: Some(vec!["dir-{{ .Version }}".to_string()]),
+        groups: Some(vec![ChangelogGroup {
+            title: "group {{ .Version }}".to_string(),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let log = anodizer_core::test_helpers::test_logger();
+    for mode in SCOPE_MODES {
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            Default::default(),
+        );
+        let opts = crate::run::resolve_changelog_opts(&mut ctx, log, Some(&cfg)).expect(mode);
+        let mut scope =
+            anodizer_core::crate_scope::own_crate_scope_if_tagged(&mut ctx, "app").expect(mode);
+        let scoped = crate::run::render_crate_opts(&mut scope, log, Some(&cfg), &opts).expect(mode);
+        let v = scope_mode_version(mode, "app");
+        assert_eq!(
+            scoped.title.as_deref(),
+            Some(format!("title {v}").as_str()),
+            "{mode}"
+        );
+        assert_eq!(
+            scoped.divider.as_deref(),
+            Some(format!("divider {v}").as_str()),
+            "{mode}"
+        );
+        assert_eq!(scoped.paths, vec![format!("dir-{v}")], "{mode}");
+        assert_eq!(scoped.groups[0].title, format!("group {v}"), "{mode}");
+    }
+}

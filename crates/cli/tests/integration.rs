@@ -4714,6 +4714,183 @@ crates:
     // Anodizer matches this behavior for debugging and downstream stage consumption.
 }
 
+/// Write a workspace of `mode` (`single`, `lockstep`, `per-crate`) whose
+/// config enables every stage that writes a file: archives, nfpm, checksum
+/// and release templated files, source, template_files, sign, sbom, blob,
+/// uploads, a custom publisher and announce. Each crate's tag points at HEAD.
+fn every_stage_fixture(dir: &Path, mode: &str) {
+    let crates: &[(&str, &str, &str)] = match mode {
+        "single" => &[("app", "v{{ Version }}", "1.0.0")],
+        "lockstep" => &[
+            ("core", "v{{ Version }}", "1.0.0"),
+            ("app", "v{{ Version }}", "1.0.0"),
+        ],
+        _ => &[
+            ("core", "core-v{{ Version }}", "1.0.0"),
+            ("app", "app-v{{ Version }}", "2.0.0"),
+        ],
+    };
+    let members: Vec<String> = crates
+        .iter()
+        .map(|(n, _, _)| format!("\"crates/{n}\""))
+        .collect();
+    let mut cargo = format!(
+        "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+        members.join(", ")
+    );
+    if mode == "lockstep" {
+        cargo.push_str("[workspace.package]\nversion = \"1.0.0\"\n");
+    }
+    fs::write(dir.join("Cargo.toml"), cargo).unwrap();
+    let mut yaml = String::from("project_name: demo\n");
+    let ind = if mode == "per-crate" {
+        yaml.push_str("workspaces:\n  - name: ws\n    crates:\n");
+        "    "
+    } else {
+        yaml.push_str("crates:\n");
+        ""
+    };
+    let mut tags = Vec::new();
+    for (name, template, version) in crates {
+        let src = dir.join("crates").join(name).join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
+        let version_line = if mode == "lockstep" {
+            "version.workspace = true".to_string()
+        } else {
+            format!("version = \"{version}\"")
+        };
+        fs::write(
+            dir.join("crates").join(name).join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\n{version_line}\nedition = \"2021\"\ndescription = \"d\"\nlicense = \"MIT\"\n"
+            ),
+        )
+        .unwrap();
+        for line in [
+            format!("  - name: {name}"),
+            format!("    path: crates/{name}"),
+            format!("    tag_template: \"{template}\""),
+            "    archives:".into(),
+            "      - formats: [tar.gz]".into(),
+            "    nfpms:".into(),
+            "      - formats: [deb]".into(),
+            "        maintainer: \"m <m@x.io>\"".into(),
+            format!("        package_name: {name}"),
+            "    checksum:".into(),
+            "      templated_extra_files:".into(),
+            "        - src: tf.tpl".into(),
+            "          dst: \"ck_{{ .Version }}.txt\"".into(),
+            "    release:".into(),
+            "      github: { owner: o, name: demo }".into(),
+            "      extra_files: [extra.txt]".into(),
+            "      templated_extra_files:".into(),
+            "        - src: tf.tpl".into(),
+            "          dst: \"rel_{{ .Version }}.txt\"".into(),
+            "    blobs:".into(),
+            "      - provider: s3".into(),
+            "        bucket: b".into(),
+            "        region: us-east-1".into(),
+            "        endpoint: \"http://127.0.0.1:1\"".into(),
+            "        templated_extra_files:".into(),
+            "          - src: tf.tpl".into(),
+            "            dst: \"blob_{{ .Version }}.txt\"".into(),
+        ] {
+            yaml.push_str(&format!("{ind}{line}\n"));
+        }
+        tags.push(template.replace("{{ Version }}", version));
+    }
+    yaml.push_str(
+        "signs:\n  - artifacts: all\n    cmd: gpg\n    args: [\"--detach-sig\"]\n\
+         sboms:\n  - artifacts: archive\n\
+         source:\n  enabled: true\n\
+         template_files:\n  - src: tf.tpl\n    dst: \"tf_{{ .Version }}.txt\"\n\
+         announce:\n  webhook:\n    enabled: true\n    endpoint_url: \"http://127.0.0.1:1/hook\"\n    message_template: \"{{ .Tag }}\"\n\
+         publishers:\n  - name: custom\n    cmd: \"echo {{ .ArtifactName }}\"\n    artifact_types: [archive]\n\
+         uploads:\n  - name: probe\n    target: \"http://127.0.0.1:1/up/{{ .Version }}/\"\n    username: u\n    password: p\n",
+    );
+    fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    fs::write(dir.join("tf.tpl"), "TF {{ .Tag }} {{ .Version }}\n").unwrap();
+    fs::write(dir.join("extra.txt"), "x\n").unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = anodizer_core::test_helpers::output_with_spawn_retry(
+            || {
+                let mut cmd = Command::new("git");
+                cmd.args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                    .args(args)
+                    .current_dir(dir);
+                cmd
+            },
+            "git",
+        );
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "https://github.com/o/demo.git"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "feat: init"]);
+    tags.dedup();
+    for tag in &tags {
+        git(&["tag", tag]);
+    }
+}
+
+/// A dry run of every stage that writes a file leaves only `config.yaml`
+/// in dist, so the next real run is not refused, in every config mode.
+#[test]
+fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode() {
+    for mode in ["single", "lockstep", "per-crate"] {
+        let tmp = TempDir::new().unwrap();
+        every_stage_fixture(tmp.path(), mode);
+        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+            .args(["release", "--dry-run", "--timeout", "5m"])
+            .current_dir(tmp.path())
+            .env("GITHUB_TOKEN", "x")
+            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+            .env("AWS_ACCESS_KEY_ID", "AKIAPROBE")
+            .env("AWS_SECRET_ACCESS_KEY", "probe")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode}: dry run failed:\n{stderr}");
+        for ran in [
+            "would run: nfpm",
+            "would generate cyclonedx SBOM",
+            "combined checksums",
+            "would create GitHub Release",
+            "rel_1.0.0.txt",
+        ] {
+            assert!(stderr.contains(ran), "{mode}: no `{ran}` in:\n{stderr}");
+        }
+        let dist = tmp.path().join("dist");
+        let mut left: Vec<String> = Vec::new();
+        let mut stack = vec![dist.clone()];
+        while let Some(at) = stack.pop() {
+            for entry in fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    left.push(
+                        path.strip_prefix(&dist)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
+                }
+            }
+        }
+        assert_eq!(left, vec!["config.yaml".to_string()], "{mode}:\n{stderr}");
+    }
+}
+
 /// E2E #12: Check command with nested custom config path validates correctly.
 #[test]
 fn test_e2e_check_nested_custom_config() {

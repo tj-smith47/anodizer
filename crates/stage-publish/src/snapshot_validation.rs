@@ -113,7 +113,13 @@ fn validate_emissions_with_resolver(
     // real URL, and the release stage's authoritative post-upload populate
     // still overwrites it.
     for crate_cfg in &crates {
-        match anodizer_core::download_url::seed_missing_download_urls_for_crate(ctx, crate_cfg)? {
+        let mut scope =
+            anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+        let seeded = anodizer_core::download_url::seed_missing_download_urls_for_crate(
+            &mut scope, crate_cfg,
+        )?;
+        drop(scope);
+        match seeded {
             Some(prefix) => log.verbose(&format!(
                 "seeded derived download URLs for crate '{}' ({prefix}/<asset>)",
                 crate_cfg.name
@@ -467,8 +473,21 @@ fn derived_names_consumed(ctx: &mut Context, crate_cfg: &CrateConfig) -> bool {
 /// template files bind none of the `Installer*` vars ships no derived name
 /// through this path, so it must not trip the cross-check).
 fn installer_consumes_derived(ctx: &mut Context, crate_cfg: &CrateConfig) -> bool {
-    anodizer_core::installer::installer_crate(&ctx.config).is_some_and(|c| c.name == crate_cfg.name)
-        && anodizer_core::installer::template_files_consume_installer_vars(ctx)
+    if !anodizer_core::installer::installer_crate(&ctx.config)
+        .is_some_and(|c| c.name == crate_cfg.name)
+    {
+        return false;
+    }
+    // The templatefiles stage renders under the release owner's tag, so the
+    // probe does too; a scope that cannot be entered counts as consumption,
+    // as an entry that fails to render does.
+    let owner = ctx.config.release_owner_crate_name().to_string();
+    match anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner) {
+        Ok(mut scope) => {
+            anodizer_core::installer::template_files_consume_installer_vars(&mut scope)
+        }
+        Err(_) => true,
+    }
 }
 
 /// Cross-check the auto-derived per-target asset names (what
@@ -1110,6 +1129,61 @@ mod tests {
         }
     }
 
+    /// A crate's `release.skip` decides whether its archives get a derived
+    /// download URL under that crate's own version, the run's when the crates
+    /// share one.
+    #[test]
+    fn a_crates_release_skip_decides_its_download_url_seed_in_every_config_mode() {
+        use anodizer_core::config::{ReleaseConfig, ScmRepoConfig, StringOrBool};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                c.release = Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "o".to_string(),
+                        name: "r".to_string(),
+                        token: None,
+                    }),
+                    skip: Some(StringOrBool::String(
+                        "{{ if eq .Version \"2.0.0\" }}true{{ end }}".to_string(),
+                    )),
+                    ..Default::default()
+                });
+            });
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            ctx.set_env_source(anodizer_core::MapEnvSource::new());
+            for name in &names {
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Archive,
+                    path: std::path::PathBuf::from(format!("/dist/{name}.tar.gz")),
+                    name: format!("{name}.tar.gz"),
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: name.clone(),
+                    metadata: HashMap::new(),
+                    size: None,
+                });
+            }
+            validate_emissions(&mut ctx, &log()).unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            for name in &names {
+                let seeded = ctx
+                    .artifacts
+                    .all()
+                    .iter()
+                    .find(|a| a.crate_name == *name)
+                    .is_some_and(|a| a.metadata.contains_key("url"));
+                assert_eq!(
+                    seeded,
+                    scope_mode_version(mode, name) != "2.0.0",
+                    "{mode}: crate {name}"
+                );
+            }
+        }
+    }
+
     /// Same produced archive, but a correct `pkg_url` whose asset name (after
     /// substituting cargo-binstall's `{ target }`) equals the produced asset.
     /// Must pass.
@@ -1477,6 +1551,50 @@ mod tests {
         installer_fixture_with_template(
             "case \"${OS}-${ARCH}\" in\n{{ InstallerAssetCases }}\nesac\n",
         )
+    }
+
+    /// The installer consumption probe renders each `template_files:` entry
+    /// under the release owner's version, as the templatefiles stage does, so
+    /// an entry gated on that version is read in every config mode.
+    #[test]
+    fn the_installer_probe_renders_under_the_release_owners_version_in_every_config_mode() {
+        use anodizer_core::config::{
+            ArchiveConfig, ArchivesConfig, ReleaseConfig, StringOrBool, TemplateFileConfig,
+        };
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let config = scope_mode_config(mode, |c| {
+                if c.name == "app" {
+                    c.release = Some(ReleaseConfig::default());
+                    c.archives = ArchivesConfig::Configs(vec![ArchiveConfig {
+                        formats: Some(vec!["tar.gz".to_string()]),
+                        ..Default::default()
+                    }]);
+                    c.builds = Some(vec![BuildConfig {
+                        binary: Some("demo".to_string()),
+                        targets: Some(vec!["x86_64-unknown-linux-gnu".to_string()]),
+                        ..Default::default()
+                    }]);
+                }
+            });
+            let app = config.find_crate("app").cloned().expect("app");
+            let src = repo.path().join("install.sh.tera");
+            std::fs::write(&src, "{{ InstallerAssetCases }}\n").expect("write template");
+            let mut ctx = scope_mode_ctx(repo.path(), config, Default::default());
+            ctx.config.template_files = Some(vec![TemplateFileConfig {
+                src: src.to_string_lossy().into_owned(),
+                dst: "install.sh".to_string(),
+                skip: Some(StringOrBool::String(format!(
+                    "{{{{ if ne .Version \"{}\" }}}}true{{{{ end }}}}",
+                    scope_mode_version(mode, "app")
+                ))),
+                ..Default::default()
+            }]);
+            assert!(installer_consumes_derived(&mut ctx, &app), "{mode}");
+        }
     }
 
     /// [`installer_only_fixture`] with caller-supplied template contents, so

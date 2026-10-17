@@ -99,7 +99,6 @@ fn refuse_ambiguous_output(ctx: &Context, has_single_target: bool) -> Result<()>
         anyhow::bail!("--output requires --single-target (only one binary can be copied)");
     }
     let default_targets = ctx.config.effective_default_targets();
-    let skipped = anodizer_core::build_plan::skipped_in(ctx);
     let per_crate: Vec<(&str, usize)> = ctx
         .config
         .selected_crates(&ctx.options.selected_crates)
@@ -108,7 +107,7 @@ fn refuse_ambiguous_output(ctx: &Context, has_single_target: bool) -> Result<()>
             let producing = anodizer_core::build_plan::crate_build_target_entries(
                 c,
                 &default_targets,
-                &skipped,
+                anodizer_core::build_plan::skipped_in(ctx, c),
             )
             .into_iter()
             .filter(|entry| !entry.targets.is_empty())

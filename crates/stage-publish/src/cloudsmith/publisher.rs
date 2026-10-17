@@ -173,6 +173,7 @@ pub(crate) fn active_cloudsmith_configs(
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -454,6 +455,7 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         for entry in ctx.config.cloudsmiths.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

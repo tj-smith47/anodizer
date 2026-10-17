@@ -1202,7 +1202,7 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `msix` | object | — | MSIX-specific configuration (Windows app packages).<br><br>Only consumed when `formats` includes `msix`. nfpm requires `publisher`, `properties.logo`, and at least one `applications` entry; everything else has derived defaults.<br><br><code>msix:</code><br><code>  publisher: "CN=My Company, O=My Company, C=US"</code><br><code>  properties:</code><br><code>    logo: assets/logo.png</code><br><code>  applications:</code><br><code>    - id: MyApp</code><br><code>      executable: myapp.exe</code> |
 | `mtime` | string | — | Default modification time for files in the package. |
 | `overrides` | map | — | Per-format setting overrides (e.g., {"deb": {compression: "xz"}}). |
-| `package_name` | string | — | Package name (defaults to crate name). |
+| `package_name` | string | — | Package name, a template (`{{ .CrateName }}` gives each crate's package its own name). Defaults to the project name, or to the crate name when the crates tag separately and more than one builds a package. |
 | `prerelease` | string | — | Prerelease version suffix. |
 | `priority` | string | — | Package priority (e.g. "optional", "required"). |
 | `provides` | list of string | — | Virtual packages provided by this package. |

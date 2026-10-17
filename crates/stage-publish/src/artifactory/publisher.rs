@@ -3,7 +3,7 @@ use crate::publisher_helpers::count_noun;
 
 // ArtifactoryPublisher (Publisher trait wrapper)
 
-// Wraps [`publish_to_artifactory`] in the [`anodizer_core::Publisher`] trait
+// Wraps [`publish_to_artifactory_recording`] in the [`anodizer_core::Publisher`] trait
 // so the dispatch path (see [`crate::registry::configured_publishers`])
 // can drive Artifactory uploads alongside every other publisher.
 //
@@ -11,7 +11,7 @@ use crate::publisher_helpers::count_noun;
 // server-side deletable). `required = false`.
 //
 // Rollback shape: per uploaded URL, issue an HTTP DELETE with the same
-// credential cascade `publish_to_artifactory` uses (basic auth from
+// credential cascade `publish_to_artifactory_recording` uses (basic auth from
 // `username` + `password` plus per-entry `ARTIFACTORY_<NAME>_SECRET`
 // override; the legacy `ARTIFACTORY_TOKEN` bearer is a last-resort
 // fallback when no entry name was threaded through evidence). DELETEs
@@ -42,6 +42,7 @@ fn active_artifactory_configs(ctx: &Context) -> Vec<&anodizer_core::config::Arti
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -265,6 +266,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
         for entry in ctx.config.artifactories.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

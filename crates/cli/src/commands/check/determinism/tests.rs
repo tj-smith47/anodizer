@@ -1056,3 +1056,41 @@ fn signature_allowlist_collects_per_workspace_signs() {
         "per-workspace signature suffix must be collected, got {patterns:?}"
     );
 }
+
+/// A release-mode probe renders each crate's `dockers_v2` entries under that
+/// crate's own tag, as the docker stage does: a separately tagged crate reads
+/// its own version, a single crate and a lockstep workspace the run's.
+#[test]
+#[serial_test::serial(cwd)]
+fn each_crates_docker_entries_resolve_under_its_own_version_in_every_config_mode() {
+    use anodizer_core::config::DockerV2Config;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_version, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let config = scope_mode_config(mode, |c| {
+            c.dockers_v2 = Some(vec![DockerV2Config {
+                dockerfile: format!("{}/Dockerfile.{{{{ .Version }}}}", c.name),
+                ..Default::default()
+            }]);
+        });
+        let expected: Vec<String> = config
+            .crates
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}/Dockerfile.{}",
+                    c.name,
+                    scope_mode_version(mode, &c.name)
+                )
+            })
+            .collect();
+        let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+        let log = StageLogger::new("test", Verbosity::Quiet);
+        let resolved = resolve_docker_configs(Some(&config), None, false, &log)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let dockerfiles: Vec<String> = resolved.into_iter().map(|r| r.dockerfile).collect();
+        assert_eq!(dockerfiles, expected, "{mode}");
+    }
+}

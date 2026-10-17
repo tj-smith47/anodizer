@@ -206,15 +206,17 @@ fn active_krew_configs(ctx: &Context) -> Vec<&anodizer_core::config::KrewConfig>
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.krew.as_ref())
-        .filter(|k| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.krew.as_ref()?)))
+        .filter(|(c, k)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 k.skip.as_ref(),
                 k.skip_upload.as_ref(),
                 k.if_condition.as_deref(),
             )
         })
+        .map(|(_, k)| k)
         .collect()
 }
 
@@ -336,6 +338,7 @@ impl anodizer_core::Publisher for KrewPublisher {
                     .is_some_and(|k| {
                         !crate::publisher_helpers::entry_inactive(
                             ctx,
+                            Some(c.name.as_str()),
                             k.skip.as_ref(),
                             k.skip_upload.as_ref(),
                             k.if_condition.as_deref(),
@@ -652,17 +655,18 @@ impl anodizer_core::Publisher for KrewPublisher {
             ctx.config
                 .crate_universe()
                 .into_iter()
-                .filter_map(|c| c.publish.as_ref().and_then(|p| p.krew.as_ref())),
-            |k| {
+                .filter_map(|c| Some((c, c.publish.as_ref()?.krew.as_ref()?))),
+            |(c, k)| {
                 // Krew carries a `skip` field, unlike scoop/homebrew/winget.
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     k.skip.as_ref(),
                     k.skip_upload.as_ref(),
                     k.if_condition.as_deref(),
                 )
             },
-            |k| k.repository.as_ref(),
+            |(_, k)| k.repository.as_ref(),
         ))
     }
 }

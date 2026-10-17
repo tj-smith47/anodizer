@@ -233,16 +233,22 @@ fn active_homebrew_formula_configs(ctx: &Context) -> Vec<&anodizer_core::config:
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.homebrew.as_ref())
-        .filter(|h| !formula_inactive(ctx, h))
+        .filter_map(|c| Some((c, c.publish.as_ref()?.homebrew.as_ref()?)))
+        .filter(|(c, h)| !formula_inactive(ctx, &c.name, h))
+        .map(|(_, h)| h)
         .collect()
 }
 
-/// True when a `publish.homebrew` formula's `skip_upload:` / `if:` leave it
-/// out of this run.
-fn formula_inactive(ctx: &Context, formula: &anodizer_core::config::HomebrewConfig) -> bool {
+/// True when crate `crate_name`'s `publish.homebrew` formula's
+/// `skip_upload:` / `if:` leave it out of this run.
+fn formula_inactive(
+    ctx: &Context,
+    crate_name: &str,
+    formula: &anodizer_core::config::HomebrewConfig,
+) -> bool {
     crate::publisher_helpers::entry_inactive(
         ctx,
+        Some(crate_name),
         None,
         formula.skip_upload.as_ref(),
         formula.if_condition.as_deref(),
@@ -252,10 +258,10 @@ fn formula_inactive(ctx: &Context, formula: &anodizer_core::config::HomebrewConf
 /// True when [`publish_cask`](fn@super::publish_cask) pushes this crate's cask
 /// on its own commit: it names its own tap, or the formula whose tap commit
 /// it would ride is gated off this run.
-fn cask_pushed_alone(ctx: &Context, crate_cask: &super::CrateCask<'_>) -> bool {
+fn cask_pushed_alone(ctx: &Context, crate_name: &str, crate_cask: &super::CrateCask<'_>) -> bool {
     crate_cask
         .same_tap()
-        .is_none_or(|formula| formula_inactive(ctx, formula))
+        .is_none_or(|formula| formula_inactive(ctx, crate_name, formula))
 }
 
 /// Top-level `homebrew_casks:` entries whose `skip_upload:`/`if:` evaluates
@@ -269,6 +275,7 @@ fn active_homebrew_cask_configs(ctx: &Context) -> Vec<&anodizer_core::config::Ho
         .filter(|c| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 None,
                 c.skip_upload.as_ref(),
                 c.if_condition.as_deref(),
@@ -287,7 +294,7 @@ fn active_own_tap_crate_casks(ctx: &Context) -> Vec<(String, super::CrateCask<'_
         .selected_crates(&ctx.options.selected_crates)
         .into_iter()
         .filter_map(|c| Some((c.name.clone(), super::CrateCask::of(c.publish.as_ref()?)?)))
-        .filter(|(_, c)| cask_pushed_alone(ctx, c) && own_tap_cask_active(ctx, c))
+        .filter(|(name, c)| cask_pushed_alone(ctx, name, c) && own_tap_cask_active(ctx, name, c))
         .collect()
 }
 
@@ -296,12 +303,13 @@ fn active_own_tap_crate_casks(ctx: &Context) -> Vec<(String, super::CrateCask<'_
 /// cask's own `skip_upload:` wins and an unset one inherits the formula's
 /// (so a formula `skip_upload: true` skips a cask that sets none); the
 /// cask's own `if:` wins and an absent or empty one inherits the formula's.
-fn own_tap_cask_active(ctx: &Context, crate_cask: &super::CrateCask<'_>) -> bool {
+fn own_tap_cask_active(ctx: &Context, crate_name: &str, crate_cask: &super::CrateCask<'_>) -> bool {
     use anodizer_core::config::active_if_gate;
     let parent = crate_cask.parent();
     let cask = crate_cask.cask;
     !crate::publisher_helpers::entry_inactive(
         ctx,
+        Some(crate_name),
         None,
         cask.skip_upload.as_ref().or(parent.skip_upload.as_ref()),
         active_if_gate(cask.if_condition.as_deref())
@@ -564,7 +572,7 @@ impl anodizer_core::Publisher for HomebrewPublisher {
                 c.publish
                     .as_ref()
                     .and_then(|p| p.homebrew.as_ref())
-                    .is_some_and(|h| !formula_inactive(ctx, h))
+                    .is_some_and(|h| !formula_inactive(ctx, &c.name, h))
             })
             .map(|c| c.name.clone())
             .collect();
@@ -772,9 +780,9 @@ impl anodizer_core::Publisher for HomebrewPublisher {
             ctx.config
                 .crate_universe()
                 .into_iter()
-                .filter_map(|c| c.publish.as_ref().and_then(|p| p.homebrew.as_ref())),
-            |h| !formula_inactive(ctx, h),
-            |h| h.repository.as_ref(),
+                .filter_map(|c| Some((c, c.publish.as_ref()?.homebrew.as_ref()?))),
+            |(c, h)| !formula_inactive(ctx, &c.name, h),
+            |(_, h)| h.repository.as_ref(),
         );
         let crate_casks = crate::publisher_preflight::for_each_active_github_repo(
             ctx,
@@ -784,10 +792,10 @@ impl anodizer_core::Publisher for HomebrewPublisher {
             ctx.config
                 .crate_universe()
                 .into_iter()
-                .filter_map(|c| super::CrateCask::of(c.publish.as_ref()?))
-                .filter(|c| cask_pushed_alone(ctx, c)),
-            |c| own_tap_cask_active(ctx, &c),
-            |c| c.repository(),
+                .filter_map(|c| Some((c.name.as_str(), super::CrateCask::of(c.publish.as_ref()?)?)))
+                .filter(|(name, c)| cask_pushed_alone(ctx, name, c)),
+            |(name, c)| own_tap_cask_active(ctx, name, &c),
+            |(_, c)| c.repository(),
         );
         let casks = crate::publisher_preflight::for_each_active_github_repo(
             ctx,
@@ -799,6 +807,7 @@ impl anodizer_core::Publisher for HomebrewPublisher {
                 // Casks have no `skip` field; gate on skip_upload + if only.
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    None,
                     None,
                     cask.skip_upload.as_ref(),
                     cask.if_condition.as_deref(),

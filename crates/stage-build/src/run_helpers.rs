@@ -299,12 +299,26 @@ pub(crate) fn seed_determinism_state(ctx: &mut Context) -> Result<Option<i64>> {
 pub(crate) struct BuildExec<'a> {
     pub log: &'a StageLogger,
     pub template_vars: &'a TemplateVars,
+    /// Each crate's own template variables
+    /// ([`own_crate_scope_if_tagged`](anodizer_core::crate_scope::own_crate_scope_if_tagged)),
+    /// which a job's hooks and `mod_timestamp` render with; `None` renders
+    /// every job with `template_vars`.
+    pub crate_vars: Option<&'a std::collections::BTreeMap<String, TemplateVars>>,
     pub dist_dir: &'a Path,
     pub dry_run: bool,
     /// The run's reproducible timestamp from
     /// [`Context::resolve_reproducible_mtime`], stamped on a
     /// `reproducible: true` build's binary.
     pub reproducible_epoch: Option<i64>,
+}
+
+impl BuildExec<'_> {
+    /// The template variables `crate_name`'s jobs render with.
+    pub(crate) fn vars_for(&self, crate_name: &str) -> &TemplateVars {
+        self.crate_vars
+            .and_then(|vars| vars.get(crate_name))
+            .unwrap_or(self.template_vars)
+    }
 }
 
 /// Dry-run path: log what each job would do and register artifacts without
@@ -323,7 +337,7 @@ pub(crate) fn run_dry_run(
                 HookRunContext {
                     dry_run: true,
                     log: exec.log,
-                    template_vars: Some(exec.template_vars),
+                    template_vars: Some(exec.vars_for(&job.crate_name)),
                     build_env: Some(&job.build_env),
                     extra_env: None,
                 },
@@ -350,7 +364,7 @@ pub(crate) fn run_dry_run(
                 HookRunContext {
                     dry_run: true,
                     log: exec.log,
-                    template_vars: Some(exec.template_vars),
+                    template_vars: Some(exec.vars_for(&job.crate_name)),
                     build_env: Some(&job.build_env),
                     extra_env: None,
                 },
@@ -494,7 +508,7 @@ pub(crate) fn run_sequential(
                 HookRunContext {
                     dry_run: false,
                     log: exec.log,
-                    template_vars: Some(exec.template_vars),
+                    template_vars: Some(exec.vars_for(&job.crate_name)),
                     build_env: Some(&job.build_env),
                     extra_env: None,
                 },
@@ -547,9 +561,9 @@ pub(crate) fn run_sequential(
         if let Some(ref ts) = job.mod_timestamp
             && resolved_bin.exists()
         {
-            let rendered_ts = ctx
-                .render_template(ts)
-                .with_context(|| format!("build: render mod_timestamp template '{ts}'"))?;
+            let rendered_ts =
+                anodizer_core::template::render(ts, exec.vars_for(&job.crate_name))
+                    .with_context(|| format!("build: render mod_timestamp template '{ts}'"))?;
             let mtime = anodizer_core::util::parse_mod_timestamp(&rendered_ts)?;
             anodizer_core::util::set_file_mtime(&resolved_bin, mtime)?;
             exec.log.verbose(&child_log.redact(&format!(
@@ -565,7 +579,7 @@ pub(crate) fn run_sequential(
                 HookRunContext {
                     dry_run: false,
                     log: exec.log,
-                    template_vars: Some(exec.template_vars),
+                    template_vars: Some(exec.vars_for(&job.crate_name)),
                     build_env: Some(&job.build_env),
                     extra_env: None,
                 },
@@ -617,7 +631,6 @@ pub(crate) fn run_parallel(
 
     let retry_scope = anodizer_core::retry::current_scope();
     for chunk in build_jobs.chunks(parallelism) {
-        let template_vars = exec.template_vars;
         let log = exec.log;
         let reproducible_epoch = exec.reproducible_epoch;
         let results: Vec<Result<BuildResult>> = std::thread::scope(|s| {
@@ -649,7 +662,7 @@ pub(crate) fn run_parallel(
                     let build_env = job.build_env.clone();
                     let job_mod_timestamp = job.mod_timestamp.clone();
                     let job_amd64_variant = job.amd64_variant.clone();
-                    let thread_tvars = template_vars.clone();
+                    let thread_tvars = exec.vars_for(&job.crate_name).clone();
                     let thread_log = log.clone();
                     let warn_log = log.clone();
 
@@ -1906,6 +1919,7 @@ mod run_helpers_tests {
         BuildExec {
             log,
             template_vars: tvars,
+            crate_vars: None,
             dist_dir,
             dry_run: true,
             reproducible_epoch: None,
@@ -2171,6 +2185,7 @@ mod run_helpers_tests {
         let exec = BuildExec {
             log: &log,
             template_vars: &tvars,
+            crate_vars: None,
             dist_dir: &dist,
             dry_run: false,
             reproducible_epoch: None,
@@ -2439,6 +2454,7 @@ mod run_exec_tests {
         BuildExec {
             log,
             template_vars: tvars,
+            crate_vars: None,
             dist_dir: dist,
             dry_run: false,
             reproducible_epoch,
@@ -3135,6 +3151,7 @@ mod run_exec_tests {
         let exec = BuildExec {
             log: &log,
             template_vars: &tvars,
+            crate_vars: None,
             dist_dir: &dist,
             dry_run: true,
             reproducible_epoch: None,

@@ -271,3 +271,138 @@ fn a_row_left_in_place_is_named_with_its_crate_in_a_per_crate_run() {
         assert_eq!(got, expected, "{mode}");
     }
 }
+
+/// A crate's homebrew formula gated with `if:` on a version is published
+/// when the gate names the crate's own version and reported skipped by
+/// config otherwise, in every config mode: per crate, `app` releases
+/// `2.0.0` while the run's root scope is `core`'s `1.0.0`, so a gate on
+/// `1.0.0` must skip `app` and a gate on `2.0.0` must not.
+#[test]
+fn a_crates_if_gate_on_its_own_version_decides_its_row_in_every_config_mode() {
+    use anodizer_core::config::{HomebrewConfig, PublishConfig, RepositoryConfig};
+    use anodizer_core::publish_report::SkipReason;
+    use anodizer_core::test_helpers::tag_families::scope_mode_version;
+
+    for mode in SCOPE_MODES {
+        let own = scope_mode_version(mode, "app");
+        for gate in ["1.0.0", "2.0.0"] {
+            let repo = two_family_repo();
+            let dist = tempfile::tempdir().expect("dist");
+            let mut config = scope_mode_config(mode, |c| {
+                if c.name == "app" {
+                    c.publish = Some(PublishConfig {
+                        homebrew: Some(HomebrewConfig {
+                            repository: Some(RepositoryConfig {
+                                owner: Some("o".to_string()),
+                                name: Some("tap".to_string()),
+                                ..Default::default()
+                            }),
+                            if_condition: Some(format!(r#"{{{{ eq .Version "{gate}" }}}}"#)),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    });
+                }
+            });
+            config.dist = dist.path().to_path_buf();
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            ctx.artifacts.add(artifact("app", "app-a.tar.gz"));
+            if mode != "single" {
+                ctx.artifacts.add(artifact("core", "core-a.tar.gz"));
+            }
+            let publishers: Vec<Box<dyn Publisher>> = vec![Box::new(
+                crate::homebrew::publisher::HomebrewPublisher::new(),
+            )];
+            let log = ctx.logger("publish-test");
+            let _ = PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers);
+            let report = ctx.publish_report().expect("report");
+            let row = report
+                .results
+                .iter()
+                .find(|r| r.crate_name.as_deref().is_none_or(|c| c == "app"))
+                .unwrap_or_else(|| panic!("{mode}: no row for app: {:?}", report.results));
+            let skipped = matches!(
+                row.outcome,
+                PublisherOutcome::Skipped(SkipReason::ConfigSkipped)
+            );
+            assert_eq!(
+                skipped,
+                gate != own,
+                "{mode}: gate {gate} for app at {own}: {:?}",
+                row.outcome
+            );
+        }
+    }
+}
+
+/// A publisher whose rollback records the `CrateName` and `Version` it sees.
+struct RollbackRecording {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Publisher for RollbackRecording {
+    fn name(&self) -> &str {
+        "assets"
+    }
+    fn group(&self) -> PublisherGroup {
+        PublisherGroup::Assets
+    }
+    fn required(&self) -> bool {
+        false
+    }
+    fn skips_on_nightly(&self) -> bool {
+        false
+    }
+    fn run(&self, _ctx: &mut Context) -> anyhow::Result<PublishEvidence> {
+        Ok(PublishEvidence::new("assets"))
+    }
+    fn rollback(&self, ctx: &mut Context, _evidence: &PublishEvidence) -> anyhow::Result<()> {
+        let var = |k: &str| ctx.template_vars().get(k).cloned().unwrap_or_default();
+        self.seen
+            .lock()
+            .expect("lock")
+            .push((var("CrateName"), var("Version")));
+        Ok(())
+    }
+}
+
+#[test]
+fn each_rollback_row_renders_under_its_crates_version_in_every_config_mode() {
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = tempfile::tempdir().expect("dist");
+        let mut ctx = mode_ctx(mode, repo.path(), dist.path());
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let publishers: Vec<Box<dyn Publisher>> =
+            vec![Box::new(RollbackRecording { seen: seen.clone() })];
+        let log = ctx.logger("publish-test");
+        PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers).expect("publish");
+        let run_id = crate::derive_run_id(&ctx);
+        let root_version = ctx.version();
+        crate::rollback::pass_for_crates(&mut ctx, &run_id, &publishers, None)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let mut seen = seen.lock().expect("lock").clone();
+        seen.sort();
+        if mode == "per-crate" {
+            assert_eq!(
+                seen,
+                vec![
+                    ("app".to_string(), "2.0.0".to_string()),
+                    ("core".to_string(), "1.0.0".to_string()),
+                ],
+                "{mode}"
+            );
+        } else {
+            assert_eq!(seen.len(), 1, "{mode}: {seen:?}");
+            assert_eq!(seen[0].1, root_version, "{mode}");
+        }
+        assert_eq!(ctx.version(), root_version, "{mode}: the root is restored");
+    }
+}

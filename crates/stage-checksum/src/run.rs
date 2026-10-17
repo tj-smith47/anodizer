@@ -10,7 +10,7 @@
 //! to rewrite combined files so signature artifacts that happen to be
 //! uploadable end up in the final sums (the refresh hook).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -123,7 +123,7 @@ impl Stage for ChecksumStage {
         // across N per-crate combined files.
         let mut seen_extra_paths: std::collections::HashSet<PathBuf> =
             std::collections::HashSet::new();
-        let mut combined_files: HashMap<PathBuf, SharedCombinedFile> = HashMap::new();
+        let mut combined_files: BTreeMap<PathBuf, SharedCombinedFile> = BTreeMap::new();
 
         for crate_cfg in &crates {
             let crate_name = &crate_cfg.name;
@@ -166,12 +166,10 @@ impl Stage for ChecksumStage {
             if !resolved.split {
                 let combined_artifact = write_combined_file(
                     ctx,
-                    &log,
                     &resolved,
                     &dist,
                     crate_name,
                     combined_lines,
-                    dry_run,
                     &mut combined_files,
                 )?;
                 // A file several crates share is one artifact, owned by the
@@ -191,6 +189,22 @@ impl Stage for ChecksumStage {
             }
 
             propagate_checksum_metadata(ctx, &artifact_checksums);
+        }
+
+        // A file the crates share holds every crate's lines only once the
+        // last of them is hashed, so each is written once, here.
+        for (path, shared) in &combined_files {
+            if !dry_run {
+                std::fs::create_dir_all(&dist)
+                    .with_context(|| format!("checksum: create dist dir {}", dist.display()))?;
+                std::fs::write(path, shared.content())
+                    .with_context(|| format!("checksum: write combined file {}", path.display()))?;
+            }
+            log.status(&format!(
+                "{}combined checksums → {}",
+                if dry_run { "(dry-run) " } else { "" },
+                path.display()
+            ));
         }
 
         for artifact in new_artifacts {
@@ -632,13 +646,11 @@ fn hash_and_emit_sidecars(
 #[allow(clippy::too_many_arguments)]
 fn write_combined_file(
     ctx: &mut Context,
-    log: &StageLogger,
     resolved: &ResolvedChecksumConfig,
     dist: &Path,
     crate_name: &str,
     combined_lines: Vec<String>,
-    dry_run: bool,
-    combined_files: &mut HashMap<PathBuf, SharedCombinedFile>,
+    combined_files: &mut BTreeMap<PathBuf, SharedCombinedFile>,
 ) -> Result<Artifact> {
     // Default routed through `ChecksumConfig::DEFAULT_NAME_TEMPLATE` so the
     // Canonical fallback lives next to its sibling resolved_*() accessors
@@ -667,33 +679,10 @@ fn write_combined_file(
     }
     sort_checksum_lines(&mut shared.lines);
 
-    // Each line gets "\n" appended, then all are joined
-    // with no separator (strings.Join(lines, "")).
-    let content: String = shared.lines.iter().map(|l| format!("{}\n", l)).collect();
-
     // Set the Checksums template variable so release body templates can
-    // reference {{ .Checksums }}.
-    ctx.template_vars_mut().set("Checksums", &content);
-
-    // Only write files in non-dry-run mode; hash computation and artifact
-    // registration always happen so downstream stages (sign, release) can
-    // reference checksums.
-    if !dry_run {
-        std::fs::create_dir_all(dist)
-            .with_context(|| format!("checksum: create dist dir {}", dist.display()))?;
-        let mut combined_file = File::create(&combined_path).with_context(|| {
-            format!("checksum: create combined file {}", combined_path.display())
-        })?;
-        write!(combined_file, "{}", content).with_context(|| {
-            format!("checksum: write combined file {}", combined_path.display())
-        })?;
-    }
-
-    log.status(&format!(
-        "{}combined checksums → {}",
-        if dry_run { "(dry-run) " } else { "" },
-        combined_path.display()
-    ));
+    // reference {{ .Checksums }}. The file itself is written once the stage
+    // has hashed every crate sharing it.
+    ctx.template_vars_mut().set("Checksums", &shared.content());
 
     let combined_name = combined_path
         .file_name()
@@ -748,6 +737,13 @@ pub const COMBINED_CHECKSUM_CRATES: &str = "crates";
 struct SharedCombinedFile {
     lines: Vec<String>,
     crates: Vec<String>,
+}
+
+impl SharedCombinedFile {
+    /// The file's text: each line ends in `\n`, joined with no separator.
+    fn content(&self) -> String {
+        self.lines.iter().map(|l| format!("{l}\n")).collect()
+    }
 }
 
 /// Write the per-source computed hash back into the source artifact's

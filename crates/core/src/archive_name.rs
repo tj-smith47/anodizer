@@ -12,7 +12,7 @@
 //! Centralising the default templates, the per-target variant seeding, and the
 //! format→extension / format→`pkg_fmt` mappings here guarantees those derived
 //! names cannot drift from the archive stage's own output: a `pkg_url` derived
-//! through [`render_archive_asset_name`] resolves to byte-identical bytes as the
+//! through [`render_archive_asset_name_with_variant`] resolves to byte-identical bytes as the
 //! archive the release uploads, eliminating the "binstall 404" class by
 //! construction.
 
@@ -437,30 +437,18 @@ pub fn render_archive_stem(ctx: &mut Context, name_template: &str, target: &str)
 }
 
 /// Render a complete archive *asset filename* (stem + format extension) for a
-/// single target.
-///
-/// `format` is the archive format string as configured (`tar.gz`, `zip`,
-/// `tar.xz`, …); it becomes the file extension exactly as the archive stage
-/// writes it (`{stem}.{format}`). Returns the full asset filename, e.g.
-/// `anodizer-1.2.3-linux-amd64.tar.gz`.
-pub fn render_archive_asset_name(
-    ctx: &mut Context,
-    name_template: &str,
-    target: &str,
-    format: &str,
-) -> Result<String> {
-    render_archive_asset_name_with_variant(ctx, name_template, target, format, None)
-}
-
-/// [`render_archive_asset_name`] with the group's amd64 micro-architecture
-/// level overlaid — the exact seeding sequence the archive stage performs
+/// single target, with the group's amd64 micro-architecture level overlaid — the exact seeding sequence the archive stage performs
 /// ([`seed_target_vars`] then [`seed_amd64_variant_var`] with the group's
 /// `amd64_variant` metadata), so a derived name for a v2/v3-tuned target
 /// carries the same `amd64v3`-style suffix the uploaded archive does.
 ///
 /// Config-time callers obtain `amd64_variant` from
 /// [`crate::build_env::config_time_amd64_variant`]; `None` renders the
-/// baseline (identical to [`render_archive_asset_name`]).
+/// baseline.
+///
+/// `format` is the archive format string as configured (`tar.gz`, `zip`,
+/// `tar.xz`, …); it becomes the file extension exactly as the archive stage
+/// writes it (`{stem}.{format}`), e.g. `anodizer-1.2.3-linux-amd64.tar.gz`.
 pub fn render_archive_asset_name_with_variant(
     ctx: &mut Context,
     name_template: &str,
@@ -607,7 +595,14 @@ mod tests {
             "anodizer-linux-amd64-gnu.tar.gz"
         );
         assert_eq!(
-            render_archive_asset_name(&mut c, TEMPLATE, "aarch64-apple-darwin", "tar.gz").unwrap(),
+            render_archive_asset_name_with_variant(
+                &mut c,
+                TEMPLATE,
+                "aarch64-apple-darwin",
+                "tar.gz",
+                None
+            )
+            .unwrap(),
             "anodizer-darwin-arm64-.tar.gz"
         );
         let mut vars = c.template_vars().clone();
@@ -690,11 +685,12 @@ mod tests {
     #[test]
     fn custom_template_renders_with_format_ext() {
         let mut c = ctx();
-        let name = render_archive_asset_name(
+        let name = render_archive_asset_name_with_variant(
             &mut c,
             "{{ ProjectName }}-{{ Version }}-{{ Os }}-{{ Arch }}",
             "x86_64-pc-windows-msvc",
             "zip",
+            None,
         )
         .unwrap();
         assert_eq!(name, "anodizer-1.2.3-windows-amd64.zip");

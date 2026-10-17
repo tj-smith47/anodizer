@@ -10,7 +10,9 @@ use super::{Amd64Variant, FileInfo, StringOrU32};
 pub struct NfpmConfig {
     /// Unique identifier for cross-referencing this nFPM config.
     pub id: Option<String>,
-    /// Package name (defaults to crate name).
+    /// Package name, a template (`{{ .CrateName }}` gives each crate's
+    /// package its own name). Defaults to the project name, or to the crate
+    /// name when the crates tag separately and more than one builds a package.
     pub package_name: Option<String>,
     /// Package formats to produce: deb, rpm, apk, archlinux, termux.deb, ipk,
     /// msix (at least one required).

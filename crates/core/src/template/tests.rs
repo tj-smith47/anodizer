@@ -5196,3 +5196,21 @@ fn every_url_in_a_template_is_masked_and_every_block_kept() {
         r#"{{ "plain \"quoted\" text" }} {{ .Tag }}"#
     );
 }
+
+/// Non-ASCII text outside a string literal is copied as written, one whole
+/// character at a time, and a scoped variable right after it is still fixed
+/// to its value.
+#[test]
+fn a_recorded_block_keeps_non_ascii_text_outside_a_literal() {
+    let mut vars = TemplateVars::new();
+    vars.set("Tag", "app-v2.0.0");
+    vars.set("Version", "2.0.0");
+    assert_eq!(
+        super::render::with_scoped_vars_fixed("{{ 🚀 .Tag café .Version ü }}", &vars),
+        "{{ 🚀 \"app-v2.0.0\" café \"2.0.0\" ü }}"
+    );
+    assert_eq!(
+        super::render::with_scoped_vars_fixed("{{ é.Tag }}", &vars),
+        "{{ é\"app-v2.0.0\" }}"
+    );
+}

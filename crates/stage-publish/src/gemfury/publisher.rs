@@ -218,6 +218,7 @@ fn active_gemfury_configs(ctx: &Context) -> Vec<&anodizer_core::config::GemFuryC
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -366,6 +367,7 @@ impl anodizer_core::Publisher for GemFuryPublisher {
         for cfg in ctx.config.gemfury.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

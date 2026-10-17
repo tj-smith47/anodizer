@@ -55,6 +55,12 @@ fn entry_collect_flags(entry: &UploadConfig) -> CollectFlags {
     }
 }
 
+/// [`publish_uploads_recording`] with the written URLs dropped.
+#[cfg(test)]
+fn publish_uploads(ctx: &Context, log: &StageLogger) -> Result<UploadsSummary> {
+    publish_uploads_recording(ctx, log, &std::sync::Mutex::new(Vec::new()))
+}
+
 /// Upload release artifacts to one or more generic HTTP endpoints via the
 /// shared HTTP-PUT/POST machinery.
 ///
@@ -62,13 +68,8 @@ fn entry_collect_flags(entry: &UploadConfig) -> CollectFlags {
 /// than from per-crate publish configs. Each entry specifies a target URL
 /// template, optional credentials, artifact filters, and the
 /// checksum/signature/meta inclusion toggles. The per-artifact upload loop is
-/// shared with Artifactory.
-pub fn publish_uploads(ctx: &Context, log: &StageLogger) -> Result<UploadsSummary> {
-    publish_uploads_recording(ctx, log, &std::sync::Mutex::new(Vec::new()))
-}
-
-/// [`publish_uploads`], appending every URL a request of this run wrote to
-/// `written` as it succeeds. The publisher builds its evidence — the
+/// shared with Artifactory. Every URL a request of this run wrote is appended
+/// to `written` as it succeeds. The publisher builds its evidence — the
 /// `Succeeded` row and the `Failed` row alike — from that list, so a
 /// rollback deletes what this run wrote and nothing a configured entry
 /// merely names.
@@ -440,7 +441,7 @@ pub(crate) fn target_origin(target: &str) -> Option<String> {
     Some(format!("{scheme}://{host_port}"))
 }
 
-// Wraps [`publish_uploads`] in the [`anodizer_core::Publisher`] trait so the
+// Wraps [`publish_uploads_recording`] in the [`anodizer_core::Publisher`] trait so the
 // dispatch path drives generic HTTP uploads alongside every other publisher.
 //
 // Group: [`anodizer_core::PublisherGroup::Assets`] (uploadable bytes,
@@ -448,7 +449,7 @@ pub(crate) fn target_origin(target: &str) -> Option<String> {
 // release continues, unless an entry opts in with `required: true`.
 //
 // Rollback shape: per uploaded URL, issue an HTTP DELETE with the same
-// credential cascade `publish_uploads` uses (basic auth from `username` +
+// credential cascade `publish_uploads_recording` uses (basic auth from `username` +
 // `password` plus the per-entry `UPLOAD_<NAME>_{USERNAME,SECRET}` override).
 simple_publisher!(
     UploadsPublisher,
@@ -471,6 +472,7 @@ fn active_upload_configs(ctx: &Context) -> Vec<&anodizer_core::config::UploadCon
         .filter(|entry| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -563,6 +565,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             // (public mirror / pre-signed URL) setup.
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -737,6 +740,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
         for entry in ctx.config.uploads.iter().flatten() {
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                None,
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -857,7 +861,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
 }
 
 /// Resolve `(username, password)` for a generic upload entry at rollback time,
-/// mirroring the exact credential cascade `publish_uploads` uses (config →
+/// mirroring the exact credential cascade `publish_uploads_recording` uses (config →
 /// `UPLOAD_<NAME>_USERNAME` / `UPLOAD_<NAME>_SECRET` env). Returns `None` when
 /// the entry is no longer present in config (operator pruned the YAML between
 /// publish and rollback) so the caller falls back to an unauthenticated

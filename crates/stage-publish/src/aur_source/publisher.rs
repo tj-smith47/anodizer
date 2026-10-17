@@ -171,10 +171,11 @@ fn any_aur_source_active(ctx: &Context) -> bool {
         .config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.aur_source.as_ref())
-        .any(|a| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.aur_source.as_ref()?)))
+        .any(|(c, a)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 a.skip.as_ref(),
                 a.skip_upload.as_ref(),
                 a.if_condition.as_deref(),
@@ -183,6 +184,7 @@ fn any_aur_source_active(ctx: &Context) -> bool {
     let top_level_active = ctx.config.aur_sources.iter().flatten().any(|a| {
         !crate::publisher_helpers::entry_inactive(
             ctx,
+            None,
             a.skip.as_ref(),
             a.skip_upload.as_ref(),
             a.if_condition.as_deref(),
@@ -244,15 +246,17 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .config
             .selected_crates(selected)
             .into_iter()
-            .filter_map(|c| c.publish.as_ref()?.aur_source.as_ref())
-            .filter(|a| {
+            .filter_map(|c| Some((c, c.publish.as_ref()?.aur_source.as_ref()?)))
+            .filter(|(c, a)| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),
                 )
             })
+            .map(|(_, a)| a)
             .flat_map(|a| {
                 crate::publisher_helpers::aur_ssh_requirements(
                     a.private_key.as_deref(),
@@ -267,6 +271,7 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .filter(|a| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    None,
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),
@@ -425,15 +430,17 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .config
             .crate_universe()
             .into_iter()
-            .filter_map(|c| c.publish.as_ref()?.aur_source.as_ref())
-            .filter(|a| {
+            .filter_map(|c| Some((c, c.publish.as_ref()?.aur_source.as_ref()?)))
+            .filter(|(c, a)| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),
                 )
             })
+            .map(|(_, a)| a)
             .map(|a| (a.private_key.as_deref(), a.git_ssh_command.as_deref()));
         let top_level = ctx
             .config
@@ -443,6 +450,7 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .filter(|a| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    None,
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),

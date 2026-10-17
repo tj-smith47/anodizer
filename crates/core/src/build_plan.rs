@@ -302,20 +302,25 @@ pub fn try_build_is_skipped(
     }
 }
 
-/// [`build_is_skipped`] bound to a live context — the `skip:` gate with the
-/// context's own template renderer already supplied.
+/// [`build_is_skipped`] bound to a live context for `krate`'s builds — the
+/// `skip:` gate rendered in the crate's own scope, as the build stage plans
+/// it ([`own_crate_scope_if_tagged`](crate::crate_scope::own_crate_scope_if_tagged)):
+/// a separately tagged crate's `{{ .Version }}` is its own, and a crate with
+/// no tag takes the run's values.
 ///
 /// Every consumer of the "which builds does THIS run release" question needs
 /// the same adapter, so it is spelled here rather than at each call site:
 /// pass the result straight to [`crate_primary_binary_name`],
 /// [`crate_target_list`] or [`crate_build_target_entries`].
-pub fn skipped_in(ctx: &Context) -> impl Fn(&BuildConfig) -> bool + '_ {
-    move |build| build_is_skipped(build, |t| ctx.render_template(t))
+pub fn skipped_in<'a>(ctx: &'a Context, krate: &CrateConfig) -> impl Fn(&BuildConfig) -> bool + 'a {
+    let vars = crate::crate_scope::crate_scoped_vars_if_tagged(ctx, &krate.name)
+        .unwrap_or_else(|_| ctx.template_vars().clone());
+    move |build| build_is_skipped(build, |t| crate::template::render(t, &vars))
 }
 
 /// [`crate_primary_binary_name`] resolved against a live context.
 pub fn crate_primary_binary_name_in(ctx: &Context, krate: &CrateConfig) -> String {
-    crate_primary_binary_name(krate, skipped_in(ctx))
+    crate_primary_binary_name(krate, skipped_in(ctx, krate))
 }
 
 /// [`crate_target_list`] resolved against a live context.
@@ -324,7 +329,7 @@ pub fn crate_target_list_in(
     krate: &CrateConfig,
     default_targets: &[String],
 ) -> Vec<String> {
-    crate_target_list(krate, default_targets, skipped_in(ctx))
+    crate_target_list(krate, default_targets, skipped_in(ctx, krate))
 }
 
 /// The binary an archive's assets are named after on one target — the value

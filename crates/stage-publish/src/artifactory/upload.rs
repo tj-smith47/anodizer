@@ -394,20 +394,21 @@ impl ArtifactoryUploadSummary {
     }
 }
 
-/// Upload artifacts to Artifactory via HTTP PUT.
-///
-/// This is a top-level publisher: it reads from `ctx.config.artifactories`
-/// and ignores per-crate publish configs.  Each entry specifies a target
-/// URL template, credentials, and optional filters.
-pub fn publish_to_artifactory(
+/// [`publish_to_artifactory_recording`] with the written URLs dropped.
+#[cfg(test)]
+pub(crate) fn publish_to_artifactory(
     ctx: &Context,
     log: &StageLogger,
 ) -> Result<ArtifactoryUploadSummary> {
     publish_to_artifactory_recording(ctx, log, &std::sync::Mutex::new(Vec::new()))
 }
 
-/// [`publish_to_artifactory`], appending every URL a PUT of this run wrote
-/// to `written` as it succeeds. The publisher builds its evidence — the
+/// Upload artifacts to Artifactory via HTTP PUT.
+///
+/// This is a top-level publisher: it reads from `ctx.config.artifactories`
+/// and ignores per-crate publish configs.  Each entry specifies a target
+/// URL template, credentials, and optional filters. Every URL a PUT of this
+/// run wrote is appended to `written` as it succeeds. The publisher builds its evidence — the
 /// `Succeeded` row and the `Failed` row alike — from that list, so a
 /// rollback deletes what this run wrote and nothing a configured entry
 /// merely names.

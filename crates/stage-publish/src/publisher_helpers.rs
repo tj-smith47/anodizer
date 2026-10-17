@@ -855,14 +855,17 @@ pub(crate) fn resolve_token_with_ladder(
 /// renders falsy. Mirrors the run-path gating for requirement derivation —
 /// a `skip: true` entry must not demand credentials from preflight.
 /// Anything unrenderable is treated as ACTIVE so preflight over-collects;
-/// under-collecting would be silent.
+/// under-collecting would be silent. `crate_name` is the crate declaring
+/// the entry, whose own scope the gates render in
+/// ([`anodizer_core::env_preflight::entry_inactive`]).
 pub(crate) fn entry_inactive(
     ctx: &anodizer_core::context::Context,
+    crate_name: Option<&str>,
     skip: Option<&anodizer_core::config::StringOrBool>,
     skip_upload: Option<&anodizer_core::config::StringOrBool>,
     if_condition: Option<&str>,
 ) -> bool {
-    anodizer_core::env_preflight::entry_inactive(ctx, skip, skip_upload, if_condition)
+    anodizer_core::env_preflight::entry_inactive(ctx, crate_name, skip, skip_upload, if_condition)
 }
 
 /// True when `target` is admitted by an optional `targets:` allowlist: an

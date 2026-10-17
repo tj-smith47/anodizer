@@ -111,6 +111,7 @@ fn schemastore_active(ctx: &Context) -> bool {
     let cfg = &ctx.config.schemastore;
     let globally_inactive = crate::publisher_helpers::entry_inactive(
         ctx,
+        None,
         cfg.skip.as_ref(),
         None,
         cfg.if_condition.as_deref(),
@@ -118,6 +119,7 @@ fn schemastore_active(ctx: &Context) -> bool {
     let any_schema_active = cfg.schemas.iter().any(|s| {
         !crate::publisher_helpers::entry_inactive(
             ctx,
+            None,
             s.skip.as_ref(),
             None,
             s.if_condition.as_deref(),

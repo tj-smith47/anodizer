@@ -187,21 +187,23 @@ fn custom_os_package_publisher_selected(ctx: &Context) -> bool {
         if ctx.publisher_deselected(&name) {
             return false;
         }
-        if let Some(skip) = p.skip.as_ref()
-            && skip
-                .try_evaluates_to_true(|s| ctx.render_template(s))
-                .unwrap_or(false)
-        {
-            return false;
-        }
-        !matches!(
-            anodizer_core::config::evaluate_if_condition(
+        // A top-level publisher runs once per publish pass, each pass in its
+        // crate's own scope, so it is selected when any pass would run it.
+        let passes = anodizer_core::crate_scope::publish_pass_crates(ctx);
+        let active = |crate_name: Option<&str>| {
+            !anodizer_core::env_preflight::entry_inactive(
+                ctx,
+                crate_name,
+                p.skip.as_ref(),
+                None,
                 p.if_condition.as_deref(),
-                &format!("publisher '{name}'"),
-                |s| ctx.render_template(s),
-            ),
-            Ok(false)
-        )
+            )
+        };
+        if passes.is_empty() {
+            active(None)
+        } else {
+            passes.iter().any(|c| active(Some(c)))
+        }
     })
 }
 

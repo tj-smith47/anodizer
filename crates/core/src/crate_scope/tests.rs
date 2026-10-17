@@ -440,6 +440,7 @@ const SCOPE_HELPERS: &[&str] = &[
     "own_crate_scope",
     "own_crate_scope_if_tagged",
     "crate_scoped_vars",
+    "crate_scoped_vars_if_tagged",
     "crate_vars_for_tag",
     "crate_artifact_version",
     "with_own_crate_scope",
@@ -448,8 +449,15 @@ const SCOPE_HELPERS: &[&str] = &[
     "with_artifacts_crate_scope",
     "artifacts_crate_scope",
     "each_artifact_crate_vars",
+    "for_each_publish_pass",
     "CrateScope",
 ];
+
+/// Functions of this module that tell a body which mode it runs in. A body
+/// that asks has chosen its scope per mode: the code after the question runs
+/// each crate in its own scope when the crates tag separately, and at the
+/// root otherwise, where the root is every crate's scope.
+const MODE_SWITCHES: &[&str] = &["crates_tagged_separately"];
 
 /// Stage functions that run a body inside a crate scope, each defined by a
 /// body that names a [`SCOPE_HELPERS`] entry or a wrapper listed before it.
@@ -461,114 +469,338 @@ const SCOPE_WRAPPERS: &[&str] = &[
 ];
 
 /// Function bodies that read a version variable outside any crate scope,
-/// each as (path suffix, function, reason).
-const ROOT_SCOPE_BODIES: &[(&str, &str, &str)] = &[
+/// each as (path suffix, impl type or empty for a free function, function,
+/// reason). A listed body also stops the search up its callers' chains, so
+/// an entry point listed here covers the bodies it alone calls.
+const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
     (
         "cli/src/commands/release/split.rs",
+        "",
         "run_split",
         "records the run's own variables in context.json for the merge, which re-enters each crate's scope from its tag",
     ),
     (
         "cli/src/commands/release/pipeline_run.rs",
+        "",
         "render_release_notes_tmpl",
         "writes the run's one release-notes.md; handle_release_notes_override renders the template again in each separately tagged crate's scope",
     ),
     (
         "cli/src/commands/release/pipeline_run.rs",
+        "",
         "apply_nightly_template_vars",
         "sets the run's synthesized nightly version, which every crate takes: a nightly has no crate tag",
     ),
     (
         "cli/src/commands/release/pipeline_run.rs",
+        "",
         "apply_snapshot_template_vars",
         "sets the run's synthesized snapshot version, which every crate takes: a snapshot has no crate tag",
     ),
     (
-        "stage-announce/src/announcers/mattermost.rs",
-        "send",
-        ANNOUNCER_METHOD,
+        "cli/src/commands/release/milestones.rs",
+        "",
+        "milestone_names",
+        "renders each released family's milestone from its tag at HEAD through crate_vars_for_tag when several families are released; with one family the run's tag is that family's",
     ),
     (
-        "stage-announce/src/announcers/email.rs",
-        "send",
-        ANNOUNCER_METHOD,
+        "cli/src/commands/notify.rs",
+        "",
+        "run_with_ctx",
+        "`anodizer notify` sends one operator message for the whole run in the run's scope; the announce stage calls the same announcers inside each released crate's scope",
     ),
     (
-        "stage-announce/src/announcers/discourse.rs",
-        "send",
-        ANNOUNCER_METHOD,
+        "core/src/version.rs",
+        "",
+        "first_non_release_version",
+        "checks the run's version, then each crate's own tag through resolve_crate_tag",
     ),
     (
-        "stage-announce/src/announcers/reddit.rs",
-        "send",
-        ANNOUNCER_METHOD,
+        "core/src/release_tag.rs",
+        "",
+        "resolve_release_tag",
+        "renders the tag template that decides a crate's tag, before a scope for that tag can exist",
+    ),
+    ("core/src/scm.rs", "", "release_url_template", TEMPLATE_TEXT),
+    (
+        "core/src/config/accessors.rs",
+        "Config",
+        "populate_derived_tag_templates",
+        TEMPLATE_TEXT,
     ),
     (
-        "stage-announce/src/announcers/bluesky.rs",
-        "send",
-        ANNOUNCER_METHOD,
+        "core/src/git/tags/family.rs",
+        "",
+        "prefix_tag_template",
+        TEMPLATE_TEXT,
+    ),
+    (
+        "core/src/git/tags/family.rs",
+        "",
+        "per_crate_tag_family_template",
+        TEMPLATE_TEXT,
+    ),
+    (
+        "stage-release/src/run.rs",
+        "",
+        "should_skip_release",
+        "called in each crate's anchored scope, and before it only when the crate's tag does not resolve, where the run's version is the only one",
+    ),
+    (
+        "stage-release/src/publisher.rs",
+        "GithubReleasePublisher",
+        "preflight",
+        "checks each release repository's reachability and token before any tag exists; the repository, token and fail_on_error templates name no release",
+    ),
+    (
+        "stage-publish/src/reconcile_report.rs",
+        "ReconcileReport",
+        "probe_selected",
+        "the preflight probe runs before any tag exists and checks the planned version; the publish dispatch reconciles again inside each pass's scope",
+    ),
+    (
+        "stage-docker/src/promote.rs",
+        "DockerPromoter",
+        "promote",
+        PROMOTE,
+    ),
+    (
+        "stage-publish/src/npm/promote.rs",
+        "NpmPromoter",
+        "promote",
+        PROMOTE,
+    ),
+    (
+        "stage-snapcraft/src/promote.rs",
+        "SnapcraftPromoter",
+        "promote",
+        PROMOTE,
+    ),
+    (
+        "stage-release/src/promote.rs",
+        "GithubReleasePromoter",
+        "promote",
+        PROMOTE,
+    ),
+    (
+        "stage-release/src/promote.rs",
+        "",
+        "preflight",
+        "checks that every release repository promote would flip resolves with a token; the repository and token templates name no release",
+    ),
+    (
+        "stage-changelog/src/run.rs",
+        "ChangelogStage",
+        "run",
+        "writes the run's one combined changelog under the run's tag; each crate's section renders in its own scope",
+    ),
+    (
+        "stage-appbundle/src/lib.rs",
+        "AppBundleStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-appimage/src/lib.rs",
+        "AppImageStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-archive/src/run.rs",
+        "ArchiveStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-dmg/src/lib.rs",
+        "DmgStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-msi/src/lib.rs",
+        "MsiStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-nsis/src/lib.rs",
+        "NsisStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    (
+        "stage-pkg/src/stage.rs",
+        "PkgStage",
+        "run",
+        PROJECT_NAME_RESTORE,
+    ),
+    ("stage-attest/src/lib.rs", "AttestStage", "run", TOP_LEVEL),
+    (
+        "stage-notarize/src/lib.rs",
+        "NotarizeStage",
+        "run",
+        TOP_LEVEL,
+    ),
+    ("stage-upx/src/lib.rs", "UpxStage", "run", TOP_LEVEL),
+    ("stage-sign/src/lib.rs", "DockerSignStage", "run", TOP_LEVEL),
+    (
+        "stage-sign/src/process/sign_configs.rs",
+        "",
+        "process_sign_configs",
+        TOP_LEVEL,
+    ),
+    ("stage-sbom/src/stage.rs", "", "run_sbom", TOP_LEVEL),
+    (
+        "stage-makeself/src/lib.rs",
+        "",
+        "collect_makeself_config_jobs",
+        TOP_LEVEL,
+    ),
+    (
+        "stage-checksum/src/run.rs",
+        "",
+        "load_global_defaults",
+        TOP_LEVEL,
+    ),
+    (
+        "stage-announce/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-appimage/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-blob/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-docker/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-makeself/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-notarize/src/lib.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-sbom/src/stage.rs",
+        "",
+        "env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-sign/src/lib.rs",
+        "",
+        "docker_sign_env_requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-upx/src/lib.rs",
+        "",
+        "required_upx_tools",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-publish/src/uploads.rs",
+        "UploadsPublisher",
+        "requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "stage-release/src/publisher.rs",
+        "GithubReleasePublisher",
+        "requirements",
+        ENV_REQUIREMENTS,
+    ),
+    (
+        "core/src/context/populate.rs",
+        "Context",
+        "populate_metadata_var",
+        "fills the run's top-level `Metadata` variables once while the context is set up, before any crate scope exists",
     ),
     (
         "stage-blob/src/store.rs",
+        "",
         "build_s3_store",
         "renders the bucket region, a connection setting that names no release, in its caller's scope",
     ),
     (
-        "stage-docker/src/promote.rs",
-        "resolve_source_tag",
-        "renders for the version the promote command was given",
-    ),
-    (
         "stage-publish/src/snapshot_validation.rs",
+        "",
         "synthesized_version_fallback",
         "the synthesized snapshot or nightly version, which every crate takes",
     ),
     (
         "stage-publish/src/run_summary.rs",
+        "RunSummary",
         "from_context_with_report",
         "the run summary is keyed on the run's own tag",
     ),
     (
-        "stage-publish/src/dispatch.rs",
-        "ledger_fast_path",
-        "reads a run summary by the run's own tag, the key from_context_with_report writes",
-    ),
-    (
-        "stage-publish/src/schemastore/publish/execute.rs",
-        "run_real",
-        "one pull request carries every schema entry, so its branch is keyed on the run's version; each versioned schema is planned in its own crate's scope",
-    ),
-    (
-        "stage-publish/src/gemfury/publisher.rs",
-        "preflight",
-        "a reachability probe, for which any version serves: a 404 counts as reachable",
-    ),
-    (
         "stage-publish/src/preflight/checkers.rs",
+        "",
         "run_preflight_inner",
         "runs before the tags exist and reads each crate's version from planned_crate_versions, the run's only for a crate with none planned",
     ),
-    (
-        "stage-publish/src/preflight/simulation.rs",
-        "run_cargo_publish_simulation_with",
-        "reads each crate's planned version, the run's only for a crate with none planned",
-    ),
 ];
 
-/// The reason for an announcer method that reads a version.
-const ANNOUNCER_METHOD: &str = "an `Announcer` method, which `dispatch_all_announcers` and `render_all_announcers` call inside the crate scope `announce_body` and `validate_announce_templates` open";
+/// The reason for a body that builds template text for a later render.
+const TEMPLATE_TEXT: &str =
+    "builds template text holding `{{ Version }}` for a later render and reads no variable itself";
 
-/// The number of function bodies in the stages and the release command that
-/// read a version variable, so a new one is counted and classified.
-const VERSION_READING_BODIES: usize = 131;
+/// The reason for a promote command.
+const PROMOTE: &str = "renders for the version the promote command was given";
 
-/// The unit a source belongs to: a stage crate, a module of the publish
-/// stage, or the release command.
+/// The reason for a packaging stage's `run`.
+const PROJECT_NAME_RESTORE: &str = "saves the root `ProjectName` to restore it after the per-crate loop, which renders inside each crate's scope";
+
+/// The reason for a stage driven by a top-level block.
+const TOP_LEVEL: &str =
+    "a top-level block belongs to no crate, so it renders in the run's own scope";
+
+/// The reason for a requirements check.
+const ENV_REQUIREMENTS: &str =
+    "lists the tools and credentials the run needs before any stage runs, from the run's own scope";
+
+/// The fewest version-reading bodies the scan may find. A count below it
+/// means the matcher stopped seeing reads. It is never raised to admit a new
+/// body: the scan names each new body that reads outside a scope.
+const VERSION_READING_FLOOR: usize = 100;
+
+/// The unit a source belongs to: core, a stage crate, a module of the
+/// publish stage, or the release command. `crate_scope.rs`, which builds
+/// the scopes, `context/render.rs`, whose render methods take their
+/// caller's template and render it in their caller's scope, and the test
+/// helpers are no unit.
 fn scope_unit(path: &std::path::Path) -> Option<String> {
     let path = path.to_string_lossy().replace('\\', "/");
     let rel = &path[path.rfind("/crates/")? + "/crates/".len()..];
     let mut parts = rel.split('/');
     let krate = parts.next()?;
+    if krate == "core" {
+        let own = rel == "core/src/crate_scope.rs"
+            || rel == "core/src/context/render.rs"
+            || rel.starts_with("core/src/test_helpers/");
+        return (!own).then(|| "core".to_string());
+    }
     if krate == "stage-publish" {
         let rest: Vec<&str> = parts.skip(1).collect();
         let first = rest.first()?;
@@ -594,35 +826,74 @@ fn names_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// A body reads a crate-scoped variable
+/// The byte offsets in `body` where it reads a crate-scoped variable
 /// ([`crate_scoped_var_names`]): the run's version or tag, a render for a
-/// given version, a scoped variable read from the vars, the vars rendered
-/// directly, or a string literal that names one inside `{{ }}`.
-fn reads_a_version(text: &str) -> bool {
-    const READS: &[&str] = &["ctx.version()", "ctx.tag()", "render_template_for_version("];
-    if READS.iter().any(|r| text.contains(r)) {
-        return true;
+/// given version, a template that is not a string literal (a config field)
+/// handed to one of [`RENDER_CALLS`], a scoped variable read from the vars,
+/// the vars rendered directly, or a string literal that names one inside
+/// `{{ }}`. `in_literal[i]` holds for each byte inside a literal.
+fn version_reads(
+    body: &str,
+    literals: &[std::ops::Range<usize>],
+    in_literal: &[bool],
+) -> Vec<usize> {
+    let code = |p: &usize| !in_literal[*p];
+    let mut at: Vec<usize> = Vec::new();
+    for read in ["ctx.version()", "ctx.tag()", "render_template_for_version("] {
+        at.extend(body.match_indices(read).map(|(i, _)| i).filter(code));
+    }
+    for render in RENDER_CALLS {
+        for (i, call) in body.match_indices(render) {
+            let arg = body[i + call.len()..]
+                .trim_start()
+                .trim_start_matches('&')
+                .trim_start();
+            let literal = arg.starts_with('"') || arg.starts_with("r\"") || arg.starts_with("r#");
+            if !literal && code(&i) {
+                at.push(i);
+            }
+        }
     }
     let names = crate_scoped_var_names();
     let vars_get = crate::test_helpers::test_sources::cached_regex(
         r#"template_vars\(\)\s*\.get\("([A-Za-z]+)"\)"#,
     );
-    if vars_get
-        .captures_iter(text)
-        .any(|c| names.contains(&c.get(1).map_or("", |m| m.as_str())))
-    {
-        return true;
+    at.extend(
+        vars_get
+            .captures_iter(body)
+            .filter(|c| names.contains(&c.get(1).map_or("", |m| m.as_str())))
+            .filter_map(|c| c.get(0).map(|m| m.start()))
+            .filter(code),
+    );
+    if body.contains("template_vars()") {
+        for call in ["template::render(", "render_with_vars("] {
+            at.extend(body.match_indices(call).map(|(i, _)| i).filter(code));
+        }
     }
-    if (text.contains("template::render(") || text.contains("render_with_vars("))
-        && text.contains("template_vars()")
-    {
-        return true;
-    }
-    crate::test_helpers::test_sources::literal_spans(text)
-        .into_iter()
-        .map(|span| &text[span])
-        .any(|lit| lit.contains("{{") && names.iter().any(|v| names_variable(lit, v)))
+    at.extend(
+        literals
+            .iter()
+            .filter(|span| {
+                let lit = &body[(*span).clone()];
+                lit.contains("{{") && names.iter().any(|v| names_variable(lit, v))
+            })
+            .map(|span| span.start),
+    );
+    at.sort_unstable();
+    at.dedup();
+    at
 }
+
+/// The `Context` methods that render a template their caller hands them
+/// (`context/render.rs`), each as the call spelling read in a body.
+const RENDER_CALLS: &[&str] = &[
+    ".render_template(",
+    ".render_url(",
+    ".render_template_with_env(",
+    ".render_template_opt(",
+    ".render_template_strict(",
+    ".skip_with_log(",
+];
 
 /// `var` appears in template text `lit` as a variable of its own, not as a
 /// field of another value (`.Env.Version`).
@@ -639,27 +910,352 @@ fn names_variable(lit: &str, var: &str) -> bool {
     })
 }
 
+/// The offset of the `}` that closes the block holding offset `from`, or
+/// the end of `body`, with braces inside literals left out.
+fn block_end(body: &str, in_literal: &[bool], from: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, c) in body[from..].char_indices() {
+        if in_literal[from + i] {
+            continue;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return from + i,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    body.len()
+}
+
+/// The name a `let` binds the statement holding offset `at` to, if it is
+/// one: `let scope = …` gives `scope`, `let _ = …` gives `_`.
+fn bound_name(body: &str, in_literal: &[bool], at: usize) -> Option<String> {
+    let start = body[..at]
+        .char_indices()
+        .rev()
+        .find(|(i, c)| matches!(c, ';' | '{' | '}') && !in_literal[*i])
+        .map_or(0, |(i, _)| i + 1);
+    crate::test_helpers::test_sources::cached_regex(
+        r"^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b",
+    )
+    .captures(&body[start..at])
+    .map(|c| c[1].to_string())
+}
+
+/// The start of the `let` whose initializer holds offset `at` inside a
+/// branch (`let scope = if snapshot { CrateScope::unchanged(ctx) } else {
+/// CrateScope::enter(…)? };`), so the guard covers the block the `let` sits
+/// in. Each enclosing block is climbed while its opener is an `if`, an
+/// `else`, a `match` or a match arm; a loop, a closure or a function body
+/// stops the climb.
+fn let_holding(body: &str, in_literal: &[bool], at: usize) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut pos = at;
+    loop {
+        let mut depth = 0usize;
+        let mut opener = None;
+        for i in (0..pos).rev() {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b'}' => depth += 1,
+                b'{' if depth == 0 => {
+                    opener = Some(i);
+                    break;
+                }
+                b'{' => depth -= 1,
+                _ => {}
+            }
+        }
+        let opener = opener?;
+        let mut depth = 0usize;
+        let mut stmt = 0;
+        for i in (0..opener).rev() {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b'}' => depth += 1,
+                b'{' if depth == 0 => {
+                    stmt = i + 1;
+                    break;
+                }
+                b'{' => depth -= 1,
+                b';' if depth == 0 => {
+                    stmt = i + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // A block statement (`if … { … }`) ends with no `;`, so the
+        // statement holding the opener starts after the last such block.
+        let mut depth = 0usize;
+        let mut from = stmt;
+        for i in stmt..opener {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && !body[i + 1..opener].trim_start().starts_with("else") {
+                        from = i + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let head = body[from..opener].trim();
+        if crate::test_helpers::test_sources::cached_regex(r"^let\s").is_match(head) {
+            return Some(from + (body[from..].len() - body[from..].trim_start().len()));
+        }
+        let branch = crate::test_helpers::test_sources::cached_regex(
+            r"(?s)^(?:if\b|match\b|.*\belse$|.*=>$)",
+        );
+        if !branch.is_match(head) {
+            return None;
+        }
+        pos = stmt;
+    }
+}
+
+/// The byte ranges of `body` a crate scope covers. Each scope helper or
+/// wrapper named in code, after the signature (offset `start`), covers the
+/// code after it to the end of the block holding it. A guard bound by `let`
+/// stops at its `drop(…)`, and one bound to `_` at the end of its
+/// statement, since Rust drops it there.
+fn scope_extents(
+    body: &str,
+    in_literal: &[bool],
+    start: usize,
+    helpers: &[&str],
+) -> Vec<std::ops::Range<usize>> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let word = cached_regex(r"[A-Za-z_][A-Za-z0-9_]*");
+    let mut extents = Vec::new();
+    for m in word.find_iter(&body[start..]) {
+        let at = start + m.start();
+        if !helpers.contains(&m.as_str()) || in_literal[at] {
+            continue;
+        }
+        let at = let_holding(body, in_literal, at).unwrap_or(at);
+        let mut end = block_end(body, in_literal, at);
+        match bound_name(body, in_literal, at).as_deref() {
+            Some("_") => {
+                end = body[at..end]
+                    .char_indices()
+                    .find(|(i, c)| *c == ';' && !in_literal[at + i])
+                    .map_or(end, |(i, _)| at + i);
+            }
+            Some(guard) => {
+                let drop = cached_regex(format!(r"\bdrop\(\s*{guard}\s*\)"));
+                if let Some(d) = drop
+                    .find_iter(&body[at..end])
+                    .map(|d| at + d.start())
+                    .find(|d| !in_literal[*d])
+                {
+                    end = d;
+                }
+            }
+            None => {}
+        }
+        extents.push(at..end);
+    }
+    extents
+}
+
+/// The `impl` blocks of `text`, each as (first line, last line, type), the
+/// last line found as [`function_bodies`](crate::test_helpers::test_sources::function_bodies)
+/// finds the end of a `fn`: the `}` at the item's indent.
+fn impl_blocks(text: &str) -> Vec<(usize, usize, String, bool)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let head = crate::test_helpers::test_sources::cached_regex(r"^(\s*)(?:unsafe\s+)?impl\b");
+    let mut blocks = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(c) = head.captures(line) else {
+            continue;
+        };
+        let end = if line.trim_end().ends_with('}') {
+            i
+        } else {
+            let closing = format!("{}}}", &c[1]);
+            lines[i + 1..]
+                .iter()
+                .position(|l| *l == closing)
+                .map_or(lines.len() - 1, |p| i + 1 + p)
+        };
+        let header = lines[i..=end].join("\n");
+        let header = header.split('{').next().unwrap_or_default();
+        let stage =
+            crate::test_helpers::test_sources::cached_regex(r"\bStage\s+for\b").is_match(header);
+        blocks.push((i, end, impl_type(header), stage));
+    }
+    blocks
+}
+
+/// The type an `impl` header implements for: `impl<'a> Announcer for
+/// Mattermost<'a>` gives `Mattermost`.
+fn impl_type(header: &str) -> String {
+    let rest = header.trim_start();
+    let rest = rest.strip_prefix("unsafe").unwrap_or(rest).trim_start();
+    let mut rest = rest.strip_prefix("impl").unwrap_or(rest).trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0usize;
+        for (i, c) in rest.char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        rest = &rest[i + 1..];
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let target = rest.rsplit_once(" for ").map_or(rest, |(_, t)| t).trim();
+    let target = target.trim_start_matches('&').trim_start();
+    let target = target.strip_prefix("mut ").unwrap_or(target).trim_start();
+    let path = target
+        .split(|c: char| c == '<' || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    path.rsplit("::").next().unwrap_or_default().to_string()
+}
+
 /// One function body of the scan.
 struct ScanBody {
     path: String,
     krate: String,
+    /// The type of the `impl` block holding the function, empty for a free
+    /// function.
+    owner: String,
     name: String,
     unit: Option<String>,
     reads: bool,
-    scoped: bool,
-    /// Identifiers the body uses after its signature, a field name and a
-    /// nested `fn` name excluded.
-    uses: std::collections::BTreeSet<String>,
-    /// Identifiers written after `::`.
-    qualified: std::collections::BTreeSet<String>,
+    /// The line of the first read no scope in the body covers.
+    bare_read: Option<String>,
+    /// A `Stage::run` method, which the pipeline calls at the root: a
+    /// dotted `.run(` in another body never names it.
+    stage_run: bool,
+    /// Each use of an identifier after the signature outside the literals,
+    /// a field name and a nested `fn` name excluded.
+    uses: Vec<Use>,
 }
 
-/// What the scan found: the bodies that read a version with no crate scope
-/// over them (path, function), the stale allow-list entries, and the number
-/// of reading bodies.
+/// One use of an identifier in a body: how it is reached and whether a
+/// scope in the body covers it.
+struct Use {
+    word: String,
+    /// Written after `.` (a method call), after `self.`, or neither.
+    dotted: bool,
+    on_self: bool,
+    /// The path written before it (`anodizer_stage_x::`, `Self::`), empty
+    /// for none.
+    prefix: String,
+    /// Followed by `(`: a call, not a reference to the function as a value.
+    call: bool,
+    /// The body binds the word itself (a parameter, a `let`, a closure
+    /// parameter, a `for` pattern), so a use of it that is no call names
+    /// that binding.
+    bound: bool,
+    covered: bool,
+}
+
+/// The library name a workspace crate is imported by: `stage-x` gives
+/// `anodizer_stage_x`.
+fn lib_ident(krate: &str) -> String {
+    format!("anodizer_{}", krate.replace('-', "_"))
+}
+
+/// Does `u`, a use in `caller`, reach the function of body `callee`? A
+/// method is reached by a `.name(` call (`self.name(` only on its own type)
+/// or a `Type::name` / `Self::name` path; a free function by its bare name
+/// or a module path. Within its crate that is enough; from another crate the
+/// path must name the callee's crate, or the caller's file must import the
+/// word from it.
+fn reaches(
+    u: &Use,
+    caller: &ScanBody,
+    callee: &ScanBody,
+    imports: &std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    >,
+) -> bool {
+    let last = u
+        .prefix
+        .trim_end_matches("::")
+        .rsplit("::")
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let same = caller.krate == callee.krate;
+    let lib = lib_ident(&callee.krate);
+    let imported = |w: &str| {
+        imports
+            .get(&caller.path)
+            .and_then(|i| i.get(w))
+            .is_some_and(|libs| libs.contains(&lib))
+    };
+    let foreign = u.prefix.contains(&lib) || imported(&u.word);
+    if u.dotted && !u.call {
+        return false;
+    }
+    if !callee.owner.is_empty() {
+        if u.dotted {
+            if u.on_self {
+                return same && caller.owner == callee.owner;
+            }
+            return same || imported(&callee.owner);
+        }
+        if last == "Self" {
+            return same && caller.owner == callee.owner;
+        }
+        return last == callee.owner && (same || u.prefix.contains(&lib) || imported(last));
+    }
+    if u.dotted || last.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return false;
+    }
+    if u.prefix.is_empty() && u.bound {
+        return false;
+    }
+    // `extrafiles::resolve` reaches a `resolve` only in a source of the
+    // `extrafiles` module (a re-export from a submodule included).
+    if !last.is_empty()
+        && !["crate", "self", "super", lib.as_str()].contains(&last)
+        && !callee.path.contains(&format!("/{last}/"))
+        && !callee.path.contains(&format!("/{last}.rs"))
+    {
+        return false;
+    }
+    same || foreign
+}
+
+impl ScanBody {
+    fn shown(&self) -> String {
+        if self.owner.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}::{}", self.owner, self.name)
+        }
+    }
+}
+
+/// What the scan found: the bodies that read a version where no crate
+/// scope covers the read and some path runs them outside one (path,
+/// function), one line per such body naming the read and that path, the
+/// stale allow-list entries, and the number of reading bodies.
 #[derive(Debug, PartialEq)]
 struct ScopeScan {
     bare: Vec<(String, String)>,
+    details: Vec<String>,
     stale: Vec<(String, String)>,
     reading: usize,
 }
@@ -692,63 +1288,39 @@ fn test_only_fns(text: &str) -> std::collections::BTreeSet<String> {
     found
 }
 
-/// Is body `k` inside a crate scope: it names a helper, or it has callers
-/// and each of them is. A body already on `stack` is part of a cycle, which
-/// adds no caller from outside it; a chain past 16 levels is read as
-/// unscoped.
-fn in_scope(
-    k: usize,
-    bodies: &[ScanBody],
-    callers: &dyn Fn(usize) -> Vec<usize>,
-    stack: &mut Vec<usize>,
-    unscoped: &mut std::collections::BTreeSet<usize>,
-) -> bool {
-    if bodies[k].scoped {
-        return true;
-    }
-    if unscoped.contains(&k) {
-        return false;
-    }
-    if stack.contains(&k) {
-        return true;
-    }
-    if stack.len() > 16 {
-        return false;
-    }
-    let up = callers(k);
-    stack.push(k);
-    let scoped = !up.is_empty()
-        && up
-            .iter()
-            .all(|&c| in_scope(c, bodies, callers, stack, unscoped));
-    stack.pop();
-    if !scoped {
-        unscoped.insert(k);
-    }
-    scoped
+/// Why a body can run outside every crate scope.
+enum Unscoped {
+    NoCaller,
+    Cycle,
+    From(usize),
 }
 
-/// Scan `sources` (path, production text, function bodies) for a body in a
-/// stage or the release command that reads a crate-scoped variable outside
-/// a crate scope. A body is in scope when it names a scope helper or
-/// wrapper, or when every body that calls it is, at every level up; a call
-/// is a use of its name in the same crate, or in another crate through a
-/// path or an import. A body no one calls is in scope only by naming a
-/// helper.
+/// Scan `sources` (path, production text, function bodies) for a body in
+/// core, a stage or the release command that reads a crate-scoped variable
+/// outside a crate scope.
+///
+/// A read is covered when a scope helper or wrapper named earlier in the
+/// body is still in force there ([`scope_extents`]). A call is a use of the
+/// callee's name in the same crate, or in another crate through a path or
+/// an import, and it is covered the same way. A body runs unscoped when no
+/// body calls it, when only a cycle no outside caller enters calls it, or
+/// when a body that runs unscoped calls it at an uncovered site. A body that
+/// runs unscoped and holds an uncovered read is reported.
 fn scope_scan(
     sources: &[(std::path::PathBuf, String, Vec<String>)],
-    allowed: &[(&str, &str, &str)],
+    allowed: &[(&str, &str, &str, &str)],
 ) -> ScopeScan {
-    use crate::test_helpers::test_sources::{cached_regex, without_comments};
+    use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
     use std::collections::{BTreeMap, BTreeSet};
     let helpers: Vec<&str> = SCOPE_HELPERS
         .iter()
         .chain(SCOPE_WRAPPERS)
+        .chain(MODE_SWITCHES)
         .copied()
         .collect();
     let word = cached_regex(r"[A-Za-z_][A-Za-z0-9_]*");
     let mut bodies: Vec<ScanBody> = Vec::new();
-    let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut imports: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for (path, text, raw_bodies) in sources {
         let shown = path.to_string_lossy().replace('\\', "/");
         let Some(start) = shown.rfind("/crates/") else {
@@ -756,17 +1328,49 @@ fn scope_scan(
         };
         let rel = shown[start + "/crates/".len()..].to_string();
         let krate = rel.split('/').next().unwrap_or_default().to_string();
-        if crate::test_helpers::test_sources::declared_under_test_cfg(path).is_ok() {
+        // A test-support module is compiled into a production build only by
+        // a test feature (`cfg(any(test, feature = "test-support"))`), which
+        // `declared_under_test_cfg` does not read as test-only.
+        let test_support = rel.ends_with("/testing.rs") || rel.contains("/test_helpers/");
+        if test_support || crate::test_helpers::test_sources::declared_under_test_cfg(path).is_ok()
+        {
             continue;
         }
         let test_only = test_only_fns(text);
-        let text = without_comments(text);
-        let used: BTreeSet<String> = cached_regex(r"(?s)\buse\s[^;]*;")
-            .find_iter(&text)
-            .flat_map(|m| word.find_iter(m.as_str()).map(|w| w.as_str().to_string()))
-            .collect();
+        let impls = impl_blocks(text);
+        let stripped = without_comments(text);
+        let mut used: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for m in cached_regex(r"(?s)\buse\s[^;]*;").find_iter(&stripped) {
+            let words: Vec<&str> = word.find_iter(m.as_str()).map(|w| w.as_str()).collect();
+            let libs: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|w| w.starts_with("anodizer_"))
+                .collect();
+            for w in &words {
+                used.entry(w.to_string())
+                    .or_default()
+                    .extend(libs.iter().map(|l| l.to_string()));
+            }
+        }
         imports.insert(rel.clone(), used);
+        let mut cursor = 0;
         for raw in raw_bodies {
+            let line = raw.lines().next().and_then(|first| {
+                let at = cursor + text.get(cursor..)?.find(first)?;
+                cursor = at + first.len();
+                Some(text[..at].matches('\n').count())
+            });
+            let (owner, stage) = line
+                .and_then(|l| {
+                    impls
+                        .iter()
+                        .filter(|(s, e, _, _)| *s <= l && l <= *e)
+                        .max_by_key(|(s, _, _, _)| *s)
+                })
+                .map_or((String::new(), false), |(_, _, t, stage)| {
+                    (t.clone(), *stage)
+                });
             let body = without_comments(raw);
             let Some(name) = cached_regex(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
                 .captures(&body)
@@ -777,10 +1381,61 @@ fn scope_scan(
             if test_only.contains(&name) {
                 continue;
             }
-            let after = body.find('{').map_or("", |i| &body[i..]);
-            let mut uses = BTreeSet::new();
-            let mut qualified = BTreeSet::new();
+            let literals = literal_spans(&body);
+            let mut in_literal = vec![false; body.len() + 1];
+            for span in &literals {
+                in_literal[span.clone()].fill(true);
+            }
+            let start = body.find('{').unwrap_or(body.len());
+            let extents = scope_extents(&body, &in_literal, start, &helpers);
+            let covered = |p: usize| extents.iter().any(|e| e.contains(&p));
+            let reads = version_reads(&body, &literals, &in_literal);
+            let bare_read = reads.iter().copied().find(|&p| !covered(p)).map(|p| {
+                let from = body[..p].rfind('\n').map_or(0, |i| i + 1);
+                let to = body[p..].find('\n').map_or(body.len(), |i| p + i);
+                body[from..to].trim().to_string()
+            });
+            let after = &body[start..];
+            let path_before = cached_regex(r"((?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+)$");
+            // `bindings`: where each name the body binds takes effect, for a
+            // call; `named`: every name the body binds or writes as a field,
+            // for a function passed by name.
+            let mut bindings: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut named: BTreeSet<&str> = BTreeSet::new();
+            for (name, at) in cached_regex(
+                r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)|\bfor\s+([A-Za-z_]\w*)\s+in\b|\|\s*(?:mut\s+)?([A-Za-z_]\w*)\s*[|,:]|,\s*([A-Za-z_]\w*)\s*(?::[^,|]*)?\||[(,]\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*[&A-Za-z(\[]",
+            )
+            .captures_iter(&body)
+            .inspect(|c| {
+                if let Some(m) = c.iter().skip(1).flatten().next() {
+                    named.insert(m.as_str());
+                }
+            })
+            .filter_map(|c| {
+                // A `let` binds from the end of its statement, so
+                // `let f = f(ctx);` still calls the function `f`.
+                if let Some(m) = c.get(1) {
+                    let end = body[m.end()..].find(';').map_or(body.len(), |i| m.end() + i);
+                    return Some((m.as_str(), end));
+                }
+                // `name: value` inside the body is a struct field, not a
+                // parameter.
+                if c.get(5).is_some_and(|m| m.start() >= start) {
+                    return None;
+                }
+                c.iter()
+                    .skip(1)
+                    .flatten()
+                    .next()
+                    .map(|m| (m.as_str(), m.start()))
+            }) {
+                bindings.entry(name).or_insert(at);
+            }
+            let mut uses = Vec::new();
             for m in word.find_iter(after) {
+                if in_literal[start + m.start()] {
+                    continue;
+                }
                 let before = &after[..m.start()];
                 let rest = after[m.end()..].trim_start();
                 let lead = before.trim_end();
@@ -794,78 +1449,251 @@ fn scope_scan(
                 if rest.starts_with(':') && !rest.starts_with("::") {
                     continue;
                 }
-                if before.ends_with("::") {
-                    qualified.insert(m.as_str().to_string());
+                // `publisher::block` names a module, not the function `publisher`.
+                if rest.starts_with("::") && !rest.starts_with("::<") {
+                    continue;
                 }
-                uses.insert(m.as_str().to_string());
+                let dotted = lead.ends_with('.') && !lead.ends_with("..");
+                // A call of a closure or parameter bound earlier in the body
+                // (`let resolve = |i| …; resolve(0)`) calls no function.
+                let bound = if rest.starts_with('(') {
+                    bindings
+                        .get(m.as_str())
+                        .is_some_and(|&at| at < start + m.start())
+                } else {
+                    named.contains(m.as_str())
+                };
+                uses.push(Use {
+                    word: m.as_str().to_string(),
+                    dotted,
+                    on_self: dotted && lead[..lead.len() - 1].trim_end().ends_with("self"),
+                    prefix: path_before
+                        .captures(before)
+                        .map_or(String::new(), |c| c[1].to_string()),
+                    call: rest.starts_with('(') || rest.starts_with("::<"),
+                    bound,
+                    covered: covered(start + m.start()),
+                });
             }
             bodies.push(ScanBody {
                 path: rel.clone(),
                 krate: krate.clone(),
+                owner,
                 unit: scope_unit(path),
-                reads: reads_a_version(&body),
-                scoped: helpers.iter().any(|h| names_word(after, h)),
+                reads: !reads.is_empty(),
+                bare_read,
+                stage_run: stage && name == "run",
                 name,
                 uses,
-                qualified,
             });
         }
     }
-    let mut by_use: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let n = bodies.len();
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, b) in bodies.iter().enumerate() {
-        for u in &b.uses {
-            by_use.entry(u.clone()).or_default().push(i);
+        by_name.entry(b.name.as_str()).or_default().push(i);
+    }
+    let mut callees: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n];
+    let mut called = vec![false; n];
+    for (c, caller) in bodies.iter().enumerate() {
+        let mut edges: BTreeMap<usize, bool> = BTreeMap::new();
+        for u in &caller.uses {
+            for &k in by_name.get(u.word.as_str()).into_iter().flatten() {
+                if k != c && !bodies[k].stage_run && reaches(u, caller, &bodies[k], &imports) {
+                    *edges.entry(k).or_insert(true) &= u.covered;
+                }
+            }
+        }
+        for (k, covered) in edges {
+            callees[c].push((k, covered));
+            called[k] = true;
         }
     }
-    let callers = |k: usize| -> Vec<usize> {
-        let callee = &bodies[k];
-        by_use
-            .get(&callee.name)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&c| c != k)
-            .filter(|&c| {
-                let caller = &bodies[c];
-                caller.krate == callee.krate
-                    || caller.qualified.contains(&callee.name)
-                    || imports
-                        .get(&caller.path)
-                        .is_some_and(|i| i.contains(&callee.name))
-            })
-            .collect()
+    let mut reached: Vec<bool> = called.iter().map(|c| !c).collect();
+    let mut stack: Vec<usize> = (0..n).filter(|&k| reached[k]).collect();
+    while let Some(c) = stack.pop() {
+        for &(k, _) in &callees[c] {
+            if !reached[k] {
+                reached[k] = true;
+                stack.push(k);
+            }
+        }
+    }
+    let entered = cycles_entered_from_outside(&callees, &reached);
+    let mut why: Vec<Option<Unscoped>> = (0..n)
+        .map(|k| {
+            if !called[k] {
+                Some(Unscoped::NoCaller)
+            } else if !reached[k] && !entered[k] {
+                Some(Unscoped::Cycle)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let listed = |k: usize| {
+        allowed.iter().any(|(suffix, owner, name, _)| {
+            bodies[k].path.ends_with(suffix) && bodies[k].owner == *owner && bodies[k].name == *name
+        })
     };
-    let mut unscoped = BTreeSet::new();
+    let mut stack: Vec<usize> = (0..n).filter(|&k| why[k].is_some()).collect();
+    while let Some(c) = stack.pop() {
+        if listed(c) {
+            continue;
+        }
+        for &(k, covered) in &callees[c] {
+            if !covered && why[k].is_none() {
+                why[k] = Some(Unscoped::From(c));
+                stack.push(k);
+            }
+        }
+    }
     let mut reading = 0;
     let mut bare = Vec::new();
+    let mut details = Vec::new();
     let mut matched: BTreeSet<(String, String)> = BTreeSet::new();
+    for (k, body) in bodies.iter().enumerate() {
+        if why[k].is_none() {
+            continue;
+        }
+        let entry = allowed.iter().find(|(suffix, owner, name, _)| {
+            body.path.ends_with(suffix) && body.owner == *owner && body.name == *name
+        });
+        let calls_out = callees[k].iter().any(|&(_, covered)| !covered);
+        if let Some((suffix, owner, name, _)) = entry
+            && (body.bare_read.is_some() || calls_out)
+        {
+            matched.insert((suffix.to_string(), shown_name(owner, name)));
+        }
+    }
     for (k, body) in bodies.iter().enumerate() {
         if body.unit.is_none() || !body.reads {
             continue;
         }
         reading += 1;
-        if in_scope(k, &bodies, &callers, &mut Vec::new(), &mut unscoped) {
+        let (Some(read), Some(unscoped)) = (&body.bare_read, &why[k]) else {
+            continue;
+        };
+        if listed(k) {
             continue;
         }
-        match allowed
-            .iter()
-            .find(|(suffix, name, _)| body.path.ends_with(suffix) && body.name == *name)
-        {
-            Some((suffix, name, _)) => {
-                matched.insert((suffix.to_string(), name.to_string()));
+        let how = match unscoped {
+            Unscoped::NoCaller => "no body calls it".to_string(),
+            Unscoped::Cycle => {
+                "only a cycle of bodies no outside caller enters calls it".to_string()
             }
-            None => bare.push((body.path.clone(), body.name.clone())),
-        }
+            Unscoped::From(c) => {
+                let mut chain = vec![format!("{} {}", bodies[*c].path, bodies[*c].shown())];
+                let mut at = *c;
+                while let Some(Unscoped::From(up)) = &why[at] {
+                    if chain.len() > 8 {
+                        break;
+                    }
+                    chain.push(format!("{} {}", bodies[*up].path, bodies[*up].shown()));
+                    at = *up;
+                }
+                let root = match &why[at] {
+                    Some(Unscoped::Cycle) => ", in a cycle no outside caller enters",
+                    Some(Unscoped::NoCaller) => ", which no body calls",
+                    _ => "",
+                };
+                let first = chain.remove(0);
+                if chain.is_empty() {
+                    format!("{first} calls it outside a crate scope{root}")
+                } else {
+                    format!(
+                        "{first} calls it outside a crate scope, called from {}{root}",
+                        chain.join(" <- ")
+                    )
+                }
+            }
+        };
+        details.push(format!("{} {}: `{read}`: {how}", body.path, body.shown()));
+        bare.push((body.path.clone(), body.shown()));
     }
     let stale = allowed
         .iter()
-        .map(|(suffix, name, _)| (suffix.to_string(), name.to_string()))
+        .map(|(suffix, owner, name, _)| (suffix.to_string(), shown_name(owner, name)))
         .filter(|entry| !matched.contains(entry))
         .collect();
     ScopeScan {
         bare,
+        details,
         stale,
         reading,
+    }
+}
+
+/// For each body not reached from a body no one calls, whether a body
+/// outside its cycle calls it: the bodies of a strongly connected component
+/// of `callees` that some other component calls are entered from outside.
+/// Only the components no other component calls run with no scope above
+/// them.
+fn cycles_entered_from_outside(callees: &[Vec<(usize, bool)>], reached: &[bool]) -> Vec<bool> {
+    let n = callees.len();
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (c, out) in callees.iter().enumerate() {
+        for &(k, _) in out {
+            callers[k].push(c);
+        }
+    }
+    // Kosaraju: finish order over the callee edges, then components over the
+    // caller edges in reverse finish order.
+    let mut order = Vec::new();
+    let mut seen = vec![false; n];
+    for root in (0..n).filter(|&k| !reached[k]) {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while let Some((at, next)) = stack.pop() {
+            if let Some(&(k, _)) = callees[at].get(next) {
+                stack.push((at, next + 1));
+                if !reached[k] && !seen[k] {
+                    seen[k] = true;
+                    stack.push((k, 0));
+                }
+            } else {
+                order.push(at);
+            }
+        }
+    }
+    let mut component = vec![usize::MAX; n];
+    for (id, &root) in order.iter().rev().enumerate() {
+        if component[root] != usize::MAX {
+            continue;
+        }
+        component[root] = id;
+        let mut stack = vec![root];
+        while let Some(at) = stack.pop() {
+            for &c in &callers[at] {
+                if !reached[c] && component[c] == usize::MAX {
+                    component[c] = id;
+                    stack.push(c);
+                }
+            }
+        }
+    }
+    let mut entered_components = std::collections::BTreeSet::new();
+    for (c, out) in callees.iter().enumerate() {
+        for &(k, _) in out {
+            if !reached[k] && (reached[c] || component[c] != component[k]) {
+                entered_components.insert(component[k]);
+            }
+        }
+    }
+    (0..n)
+        .map(|k| !reached[k] && entered_components.contains(&component[k]))
+        .collect()
+}
+
+/// `Type::name` for a method, `name` for a free function.
+fn shown_name(owner: &str, name: &str) -> String {
+    if owner.is_empty() {
+        name.to_string()
+    } else {
+        format!("{owner}::{name}")
     }
 }
 
@@ -882,7 +1710,7 @@ fn every_body_that_reads_a_version_runs_in_a_crate_scope_or_names_its_reason() {
         .find(|s| s.path.ends_with("core/src/crate_scope.rs"))
         .expect("crate_scope.rs");
     let defined = without_comments(&crate_scope_rs.text);
-    for helper in SCOPE_HELPERS {
+    for helper in SCOPE_HELPERS.iter().chain(MODE_SWITCHES) {
         assert!(
             defined.contains(&format!("pub fn {helper}"))
                 || defined.contains(&format!("pub struct {helper}")),
@@ -914,21 +1742,26 @@ fn every_body_that_reads_a_version_runs_in_a_crate_scope_or_names_its_reason() {
     assert!(
         scan.bare.is_empty(),
         "these bodies read a crate-scoped variable outside any crate scope; scope \
-         each crate's reads ({}), or list the body with its reason: {:#?}",
+         each crate's reads ({}), or list the body with its reason:\n{}",
         SCOPE_HELPERS
             .iter()
             .chain(SCOPE_WRAPPERS)
             .copied()
             .collect::<Vec<_>>()
             .join(", "),
-        scan.bare
+        scan.details.join("\n")
     );
     assert!(
         scan.stale.is_empty(),
         "these listed bodies run in a crate scope or read no version; remove them: {:?}",
         scan.stale
     );
-    assert_eq!(scan.reading, VERSION_READING_BODIES, "the population moved");
+    assert!(
+        scan.reading >= VERSION_READING_FLOOR,
+        "the scan found {} version-reading bodies, fewer than {VERSION_READING_FLOOR}: \
+         the read matcher has stopped seeing reads; fix the matcher",
+        scan.reading
+    );
 }
 
 /// The body scan reads both ways: a bare read in any stage is reported
@@ -938,7 +1771,7 @@ fn every_body_that_reads_a_version_runs_in_a_crate_scope_or_names_its_reason() {
 fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     use crate::test_helpers::test_sources::function_bodies;
     const PROBE: &str = "pub fn probe_bare(ctx: &anodizer_core::context::Context) -> String { ctx.render_template(\"{{ .Version }}\").unwrap_or_default() }\n";
-    let scan = |files: &[(&str, &str)], allowed: &[(&str, &str, &str)]| {
+    let scan = |files: &[(&str, &str)], allowed: &[(&str, &str, &str, &str)]| {
         let sources: Vec<(std::path::PathBuf, String, Vec<String>)> = files
             .iter()
             .map(|(p, t)| {
@@ -1007,6 +1840,48 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     assert_eq!(found(reached).bare, Vec::<(String, String)>::new());
     assert_eq!(found(reached).reading, 2);
 
+    // A module path segment that shares a reading function's name is no call
+    // of it.
+    let segment = "fn publisher(ctx: &Context) -> String {\n    ctx.version()\n}\n\
+                   pub fn top(ctx: &mut Context) -> Result<()> {\n    with_crate_scope(ctx, c, r, |ctx| Ok(publisher(ctx)))?;\n    Ok(())\n}\n\
+                   pub fn other(ctx: &Context) -> bool {\n    is_any(ctx, crate::homebrew::publisher::block)\n}\n";
+    assert!(found(segment).bare.is_empty());
+    // A call of a closure the body bound is no call of the function of that
+    // name; a call before the binding is.
+    let local = "fn resolve(ctx: &Context) -> String {\n    ctx.version()\n}\n\
+                 pub fn top(ctx: &mut Context) -> Result<()> {\n    with_crate_scope(ctx, c, r, |ctx| Ok(resolve(ctx)))?;\n    Ok(())\n}\n\
+                 pub fn other(n: i64) -> i64 {\n    let resolve = |i: i64| i + n;\n    resolve(1)\n}\n";
+    assert!(found(local).bare.is_empty());
+    let early = local.replace(
+        "    let resolve = |i: i64| i + n;\n    resolve(1)",
+        "    let _ = resolve(ctx);\n    let resolve = |i: i64| i + n;\n    resolve(1)",
+    );
+    assert_eq!(
+        found(&early).bare,
+        vec![bare("stage-x/src/lib.rs", "resolve")]
+    );
+    let field = local.replace(
+        "    let resolve = |i: i64| i + n;\n    resolve(1)",
+        "    let t = T { resolve: resolve(ctx) };\n    t.n",
+    );
+    assert_eq!(
+        found(&field).bare,
+        vec![bare("stage-x/src/lib.rs", "resolve")]
+    );
+    let other_module = local.replace(
+        "    let resolve = |i: i64| i + n;\n    resolve(1)",
+        "    crate::extrafiles::resolve(n)",
+    );
+    assert!(found(&other_module).bare.is_empty());
+    let shadowed = local.replace(
+        "    let resolve = |i: i64| i + n;\n    resolve(1)",
+        "    let resolve = resolve(ctx);\n    resolve.len() as i64",
+    );
+    assert_eq!(
+        found(&shadowed).bare,
+        vec![bare("stage-x/src/lib.rs", "resolve")]
+    );
+
     // A second caller outside any scope, an anchor that restores nothing, and
     // a body no one calls are bare.
     let twice = format!("{reached}pub fn other(ctx: &Context) {{\n    let _ = mid(ctx);\n}}\n");
@@ -1047,14 +1922,20 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
 
     // An allow-list entry covers its body and is stale once the body is
     // scoped or gone.
-    let listed = [("stage-x/src/lib.rs", "probe_bare", "why")];
+    let listed = [("stage-x/src/lib.rs", "", "probe_bare", "why")];
     let probe = scan(&[("stage-x/src/lib.rs", PROBE)], &listed);
     assert!(probe.bare.is_empty() && probe.stale.is_empty());
     let gone = scan(&[("stage-x/src/lib.rs", "fn f() {}\n")], &listed);
     assert_eq!(gone.stale, vec![bare("stage-x/src/lib.rs", "probe_bare")]);
 
-    // Only the stages and the release command are read.
-    assert_eq!(scan(&[("core/src/x.rs", PROBE)], &[]).reading, 0);
+    // Core, the stages and the release command are read; the module that
+    // builds the scopes and other crates are not.
+    assert_eq!(
+        scan(&[("core/src/x.rs", PROBE)], &[]).bare,
+        vec![bare("core/src/x.rs", "probe_bare")]
+    );
+    assert_eq!(scan(&[("core/src/crate_scope.rs", PROBE)], &[]).reading, 0);
+    assert_eq!(scan(&[("cli/src/main.rs", PROBE)], &[]).reading, 0);
     let unit = |p: &str| scope_unit(std::path::Path::new(p));
     assert_eq!(
         unit("/w/crates/stage-publish/src/npm/publish.rs").as_deref(),
@@ -1064,7 +1945,127 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
         unit("/w/crates/cli/src/commands/release/run.rs").as_deref(),
         Some("cli/release")
     );
-    assert_eq!(unit("/w/crates/core/src/context/mod.rs"), None);
+    assert_eq!(
+        unit("/w/crates/core/src/env_preflight.rs").as_deref(),
+        Some("core")
+    );
+    assert_eq!(unit("/w/crates/core/src/test_helpers/mod.rs"), None);
+
+    // A scope covers only the code after it, up to the end of its block or
+    // the drop of its guard.
+    let lexical = [
+        (
+            "after_drop",
+            "pub fn f(ctx: &mut Context, n: &str) -> Result<String> {\n    {\n        let _scope = own_crate_scope(ctx, n)?;\n    }\n    Ok(ctx.render_template(\"{{ .Version }}\")?)\n}\n",
+        ),
+        (
+            "before_enter",
+            "pub fn f(ctx: &mut Context, n: &str) -> Result<String> {\n    let v = ctx.render_template(\"{{ .Version }}\")?;\n    let _scope = own_crate_scope(ctx, n)?;\n    Ok(v)\n}\n",
+        ),
+        (
+            "explicit_drop",
+            "pub fn f(ctx: &mut Context, n: &str) -> Result<String> {\n    let scope = own_crate_scope(ctx, n)?;\n    drop(scope);\n    Ok(ctx.version())\n}\n",
+        ),
+        (
+            "dropped_at_once",
+            "pub fn f(ctx: &mut Context, n: &str) -> Result<String> {\n    let _ = own_crate_scope(ctx, n)?;\n    Ok(ctx.version())\n}\n",
+        ),
+        (
+            "helper_in_a_string",
+            "pub fn f(ctx: &Context) -> Result<String> {\n    if ctx.version().is_empty() {\n        anyhow::bail!(\"call own_crate_scope before rendering\");\n    }\n    Ok(ctx.version())\n}\n",
+        ),
+        (
+            "user_template",
+            "pub fn f(ctx: &Context, cfg: &NfpmConfig) -> String {\n    ctx.render_template(cfg.file_name_template.as_deref().unwrap_or_default()).unwrap_or_default()\n}\n",
+        ),
+    ];
+    for (case, text) in lexical {
+        assert_eq!(
+            found(text).bare,
+            vec![bare("stage-x/src/lib.rs", "f")],
+            "{case}"
+        );
+        assert_eq!(found(text).reading, 1, "{case}");
+    }
+    let inside = "pub fn f(ctx: &mut Context, n: &str) -> Result<String> {\n    let scope = own_crate_scope(ctx, n)?;\n    let v = scope.render_template(&cfg.name)?;\n    drop(scope);\n    Ok(v)\n}\n";
+    assert!(found(inside).bare.is_empty());
+    // A guard a `let` binds from a branch covers the block the `let` sits
+    // in, after a block statement before it too; a guard a branch only
+    // enters for its own block does not.
+    let branch_let = "pub fn f(ctx: &mut Context, n: &str, snap: bool) -> Result<String> {\n    if snap {\n        log();\n    }\n    let mut scope = if snap {\n        CrateScope::unchanged(ctx)\n    } else {\n        own_crate_scope(ctx, n)?\n    };\n    let ctx: &mut Context = &mut scope;\n    Ok(ctx.version())\n}\n";
+    assert!(
+        found(branch_let).bare.is_empty(),
+        "{:?}",
+        found(branch_let).details
+    );
+    let match_let = "pub fn f(ctx: &Context, n: Option<&str>) -> Result<String> {\n    let vars = match n {\n        Some(n) => crate_scoped_vars(ctx, n)?,\n        None => ctx.template_vars().clone(),\n    };\n    Ok(render(\"{{ .Version }}\", &vars)?)\n}\n";
+    assert!(
+        found(match_let).bare.is_empty(),
+        "{:?}",
+        found(match_let).details
+    );
+    let branch_only = "pub fn f(ctx: &mut Context, n: &str, per: bool) -> Result<String> {\n    if per {\n        let _scope = own_crate_scope(ctx, n)?;\n        log();\n    }\n    Ok(ctx.version())\n}\n";
+    assert_eq!(
+        found(branch_only).bare,
+        vec![bare("stage-x/src/lib.rs", "f")]
+    );
+    // A `Stage::run` is called by the pipeline at the root, never by a
+    // dotted `.run(` in another body of its crate.
+    let stage_run = "fn drive(p: &dyn Publisher, ctx: &mut Context) {\n    let _scope = own_crate_scope(ctx, \"a\");\n    p.run(ctx);\n}\n\
+                     impl Stage for S {\n    fn run(&self, ctx: &mut Context) -> Result<()> {\n        let _ = ctx.version();\n        Ok(())\n    }\n}\n";
+    assert_eq!(
+        found(stage_run).bare,
+        vec![bare("stage-x/src/lib.rs", "S::run")]
+    );
+
+    // A callee reached only from an uncovered call site of an unscoped
+    // caller, a guard in a sibling branch included, is bare; so is a cycle
+    // no outside caller enters.
+    let sibling = "fn leaf(ctx: &Context) -> String {\n    ctx.version()\n}\n\
+                   pub fn top(ctx: &mut Context, n: &str, per: bool) -> Result<String> {\n    if per {\n        let _scope = own_crate_scope(ctx, n)?;\n        return Ok(String::new());\n    }\n    Ok(leaf(ctx))\n}\n";
+    let scan_sibling = found(sibling);
+    assert_eq!(scan_sibling.bare, vec![bare("stage-x/src/lib.rs", "leaf")]);
+    assert_eq!(
+        scan_sibling.details,
+        vec![
+            "stage-x/src/lib.rs leaf: `ctx.version()`: stage-x/src/lib.rs top calls it \
+             outside a crate scope, which no body calls"
+                .to_string()
+        ]
+    );
+    let cycle = "fn a(ctx: &Context, n: u32) -> String {\n    if n == 0 { ctx.version() } else { b(ctx, n - 1) }\n}\n\
+                 fn b(ctx: &Context, n: u32) -> String {\n    a(ctx, n)\n}\n";
+    let scan_cycle = found(cycle);
+    assert_eq!(scan_cycle.bare, vec![bare("stage-x/src/lib.rs", "a")]);
+    assert!(
+        scan_cycle.details[0].ends_with("only a cycle of bodies no outside caller enters calls it"),
+        "{:?}",
+        scan_cycle.details
+    );
+    let entered = format!(
+        "{cycle}pub fn top(ctx: &mut Context, n: &str) -> Result<()> {{\n    let s = own_crate_scope(ctx, n)?;\n    let _ = a(&s, 1);\n    Ok(())\n}}\n"
+    );
+    assert!(found(&entered).bare.is_empty());
+
+    // An allow-list entry names the impl type, so a same-named method of
+    // another type in the file is not covered by it.
+    let methods = "pub struct Listed;\nimpl Publisher for Listed {\n    fn preflight(&self, ctx: &Context) -> String {\n        ctx.version()\n    }\n}\n\
+                   pub(crate) struct Extra;\nimpl Extra {\n    pub(crate) fn preflight(&self, ctx: &Context) -> String {\n        ctx.version()\n    }\n}\n";
+    let listed_method = [("stage-x/src/lib.rs", "Listed", "preflight", "why")];
+    let by_type = scan(&[("stage-x/src/lib.rs", methods)], &listed_method);
+    assert_eq!(
+        by_type.bare,
+        vec![bare("stage-x/src/lib.rs", "Extra::preflight")]
+    );
+    assert!(by_type.stale.is_empty());
+    assert_eq!(
+        impl_type("impl<'a> Announcer for Mattermost<'a> "),
+        "Mattermost"
+    );
+    assert_eq!(
+        impl_type("impl<T: Clone> crate::x::Store<T>\nwhere T: Send\n"),
+        "Store"
+    );
 }
 
 /// The `crate_scope_vars` shortcode names exactly the variables a crate's
@@ -1126,7 +2127,13 @@ fn a_publish_pass_runs_per_separately_tagged_crate_and_restores_the_run() {
         // (pass crate, selected crates, run selection, artifact names)
         type Pass = (Option<String>, Vec<String>, Vec<String>, Vec<String>);
         let mut passes: Vec<Pass> = Vec::new();
+        let mut versions: Vec<(Option<String>, Option<String>)> = Vec::new();
+        let root_version = ctx.template_vars().get("Version").cloned();
         for_each_publish_pass(&mut ctx, |ctx| {
+            versions.push((
+                publish_pass_crate(ctx),
+                ctx.template_vars().get("Version").cloned(),
+            ));
             passes.push((
                 publish_pass_crate(ctx),
                 ctx.options.selected_crates.clone(),
@@ -1160,6 +2167,23 @@ fn a_publish_pass_runs_per_separately_tagged_crate_and_restores_the_run() {
             assert_eq!(passes[0].0, None, "{mode}");
             assert_eq!(passes[0].3.len(), 3, "{mode}");
         }
+        for (pass, version) in &versions {
+            let expected = match pass {
+                Some(krate) => Some(
+                    crate::test_helpers::tag_families::scope_mode_version(mode, krate).to_string(),
+                ),
+                None => root_version.clone(),
+            };
+            assert_eq!(
+                version, &expected,
+                "{mode}: the pass for {pass:?} reads its crate's version"
+            );
+        }
+        assert_eq!(
+            ctx.template_vars().get("Version").cloned(),
+            root_version,
+            "{mode}: the run's version is restored"
+        );
         assert!(ctx.publish_pass.is_none(), "{mode}");
         assert!(ctx.options.selected_crates.is_empty(), "{mode}");
         let names: Vec<&str> = ctx

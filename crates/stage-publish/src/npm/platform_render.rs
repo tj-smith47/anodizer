@@ -15,21 +15,21 @@ use super::optional_deps::{MetaCommand, PlatformPackage, join_bin_dir, validate_
 
 /// Render one per-platform package name from `platform_name_template`.
 ///
-/// Beyond the standard release context, seeds the artifact's per-target
+/// Beyond `scope_vars` (the crate scope the name renders in), seeds the artifact's per-target
 /// scope (`Os` / `Arch` / `Target` / `Abi` and the variant variables, the
 /// amd64 level from `amd64_variant`) and the npm selectors from
 /// [`NpmTriple::name_template_vars`]. A rendered name without a leading `@`
 /// is prefixed with `scope` when one is configured; the final name is
 /// validated as a legal npm name.
 pub(super) fn render_platform_name(
-    ctx: &Context,
+    scope_vars: &anodizer_core::template::TemplateVars,
     template: &str,
     scope: Option<&str>,
     target: &str,
     amd64_variant: Option<&str>,
     triple: &NpmTriple,
 ) -> Result<String> {
-    let mut vars = ctx.template_vars().clone();
+    let mut vars = scope_vars.clone();
     anodizer_core::archive_name::seed_artifact_target_vars(&mut vars, Some(target), amd64_variant);
     for (key, value) in triple.name_template_vars() {
         vars.set(key, value);

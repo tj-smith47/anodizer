@@ -37,14 +37,17 @@ pub(crate) fn collect_snapcraft_targets(ctx: &Context) -> Vec<SnapcraftTarget> {
         let Some(snap_configs) = krate.snapcrafts.as_ref() else {
             continue;
         };
+        // The gates and channels render as the build and upload paths do,
+        // in the crate's own scope.
+        let vars = anodizer_core::crate_scope::crate_scoped_vars_if_tagged(ctx, &krate.name)
+            .unwrap_or_else(|_| ctx.template_vars().clone());
+        let render = |t: &str| anodizer_core::template::render(t, &vars);
         for snap_cfg in snap_configs {
             if !snap_cfg.publish.unwrap_or(false) {
                 continue;
             }
             if let Some(ref d) = snap_cfg.skip {
-                let off = d
-                    .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                    .unwrap_or(false);
+                let off = d.try_evaluates_to_true(render).unwrap_or(false);
                 if off {
                     continue;
                 }
@@ -55,7 +58,7 @@ pub(crate) fn collect_snapcraft_targets(ctx: &Context) -> Vec<SnapcraftTarget> {
             let proceed = anodizer_core::config::evaluate_if_condition(
                 snap_cfg.if_condition.as_deref(),
                 "snapcraft target",
-                |t| ctx.render_template(t),
+                render,
             )
             .unwrap_or(true);
             if !proceed {
@@ -79,7 +82,7 @@ pub(crate) fn collect_snapcraft_targets(ctx: &Context) -> Vec<SnapcraftTarget> {
             let channel = snap_cfg.channel_templates.as_ref().and_then(|tmpls| {
                 tmpls
                     .iter()
-                    .filter_map(|t| ctx.render_template(t).ok().filter(|s| !s.is_empty()))
+                    .filter_map(|t| render(t).ok().filter(|s| !s.is_empty()))
                     .next()
             });
             out.push(SnapcraftTarget {

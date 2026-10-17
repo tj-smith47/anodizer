@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use anodizer_core::artifact::ArtifactKind;
 use anodizer_core::config::{BuildIgnore, BuildOverride, BuilderKind, CrossStrategy};
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::own_crate_scope_if_tagged;
 use anodizer_core::env_expand::expand_env as expand_env_vars;
 use anodizer_core::stage::Stage;
 use anodizer_core::target::map_target;
@@ -128,11 +129,19 @@ impl Stage for super::BuildStage {
         let effective_parallelism = if build_jobs.len() > 1 { 1 } else { parallelism };
 
         let template_vars = ctx.template_vars().clone();
+        let crate_vars = crates
+            .iter()
+            .map(|c| {
+                let scope = own_crate_scope_if_tagged(ctx, &c.name)?;
+                Ok((c.name.clone(), scope.template_vars().clone()))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
         let dist_dir = ctx.config.dist.clone();
 
         let exec = BuildExec {
             log: &log,
             template_vars: &template_vars,
+            crate_vars: Some(&crate_vars),
             dist_dir: &dist_dir,
             dry_run,
             reproducible_epoch,
@@ -196,6 +205,8 @@ fn plan_build_jobs(
     let mut copy_jobs: Vec<BuildJob> = Vec::new();
 
     for crate_cfg in crates {
+        let mut scope = own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
+        let ctx: &mut Context = &mut scope;
         // Determine builds for this crate via the shared planner SSOT: a
         // non-empty `builds:` list as-is, else a synthesized default `--bin
         // <crate>` build when the crate declares a binary named after itself.

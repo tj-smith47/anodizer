@@ -263,7 +263,11 @@ pub const CRATE_TAG_VARS: &[&str] = &[
 /// leaves them alone. `PrefixedTag` is the tag with its monorepo namespace or
 /// `tag.tag_prefix`, as the run-wide one is. `PreviousTag` is the previous tag
 /// of the crate's own family: one left behind from another family would bound
-/// a changelog range that spans two tracks, so a failed lookup unsets it.
+/// a changelog range that spans two tracks, so a failed lookup empties it.
+/// A tag with no previous tag of its family (a first release, or the version
+/// a snapshot or nightly run synthesizes, which is no tag at all) leaves it
+/// empty too, so a template naming it still renders, as the run-wide value
+/// does when git reports no previous tag.
 ///
 /// [`anchor_crate_tag`] applies these to the context, and a crate's template
 /// scope ([`crate::crate_scope::CrateScope`]) applies the same list, so the
@@ -322,8 +326,8 @@ pub fn crate_tag_vars(
             vars.push(("PreviousTag", Some(prev)));
         }
         Ok(None) => {
-            vars.push(("PreviousTag", None));
-            vars.push(("PrefixedPreviousTag", None));
+            vars.push(("PreviousTag", Some(String::new())));
+            vars.push(("PrefixedPreviousTag", Some(String::new())));
         }
         Err(e) => {
             if let Some(log) = log {
@@ -332,8 +336,8 @@ pub fn crate_tag_vars(
                     crate_cfg.name
                 ));
             }
-            vars.push(("PreviousTag", None));
-            vars.push(("PrefixedPreviousTag", None));
+            vars.push(("PreviousTag", Some(String::new())));
+            vars.push(("PrefixedPreviousTag", Some(String::new())));
         }
     }
     (vars, has_version)
@@ -585,7 +589,10 @@ mod tests {
             ctx.template_vars().get("Tag").map(String::as_str),
             Some("operator-v2.4.0"),
         );
-        assert_eq!(ctx.template_vars().get("PreviousTag"), None);
+        assert_eq!(
+            ctx.template_vars().get("PreviousTag").map(String::as_str),
+            Some("")
+        );
     }
 
     /// A crate's own tag sets the version vars from its text, so a second

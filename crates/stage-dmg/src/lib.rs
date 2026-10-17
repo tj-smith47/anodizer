@@ -868,10 +868,11 @@ pub fn env_requirements(
         .config
         .crate_universe()
         .into_iter()
-        .flat_map(|c| c.dmgs.iter().flatten())
-        .any(|cfg| {
+        .flat_map(|c| c.dmgs.iter().flatten().map(move |cfg| (c, cfg)))
+        .any(|(c, cfg)| {
             !anodizer_core::env_preflight::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

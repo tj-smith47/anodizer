@@ -113,15 +113,17 @@ fn active_chocolatey_configs(ctx: &Context) -> Vec<&anodizer_core::config::Choco
     ctx.config
         .selected_crates(selected)
         .into_iter()
-        .filter_map(|c| c.publish.as_ref()?.chocolatey.as_ref())
-        .filter(|ch| {
+        .filter_map(|c| Some((c, c.publish.as_ref()?.chocolatey.as_ref()?)))
+        .filter(|(c, ch)| {
             !crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 ch.skip.as_ref(),
                 None,
                 ch.if_condition.as_deref(),
             )
         })
+        .map(|(_, ch)| ch)
         .collect()
 }
 
@@ -225,9 +227,10 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
             .selected_crates(&selected)
             .into_iter()
             .filter_map(|c| Some((c, c.publish.as_ref()?.chocolatey.as_ref()?)))
-            .filter(|(_, ch)| {
+            .filter(|(c, ch)| {
                 !crate::publisher_helpers::entry_inactive(
                     ctx,
+                    Some(c.name.as_str()),
                     ch.skip.as_ref(),
                     None,
                     ch.if_condition.as_deref(),
@@ -464,6 +467,7 @@ impl anodizer_core::Publisher for ChocolateyPublisher {
             };
             if crate::publisher_helpers::entry_inactive(
                 ctx,
+                Some(c.name.as_str()),
                 ch.skip.as_ref(),
                 None,
                 ch.if_condition.as_deref(),

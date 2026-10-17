@@ -314,7 +314,7 @@ fn process_nfpm_format(
     require_deb_apk_maintainer(&ctx.config, nfpm_cfg, crate_name, format)?;
     require_msix_essentials(nfpm_cfg, crate_name, format)?;
 
-    let pkg_name_owned = resolve_pkg_name(nfpm_cfg, ctx, crate_name);
+    let pkg_name_owned = resolve_pkg_name(nfpm_cfg, ctx, crate_name)?;
     let pkg_name: &str = pkg_name_owned.as_str();
     let ext = format_extension(format);
 

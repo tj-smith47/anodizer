@@ -53,14 +53,18 @@ pub(crate) fn fill_deb_arch_variant(
 /// and more than one crate declares `nfpms:`, so two separately versioned
 /// crates' packages never share a name; the project-level `project_name`;
 /// the crate name as last-resort fallback. A single crate and a lockstep
-/// workspace keep the project name.
+/// workspace keep the project name. An explicit `package_name` is a template
+/// rendered with `CrateName` set to `crate_name`.
 pub(crate) fn resolve_pkg_name(
     nfpm_cfg: &anodizer_core::config::NfpmConfig,
     ctx: &Context,
     crate_name: &str,
-) -> String {
+) -> Result<String> {
     if let Some(n) = nfpm_cfg.package_name.as_deref() {
-        return n.to_string();
+        let mut vars = ctx.template_vars().clone();
+        vars.set("CrateName", crate_name);
+        return anodizer_core::template::render(n, &vars)
+            .with_context(|| format!("nfpm: render package_name for crate '{crate_name}'"));
     }
     let packaging_crates = ctx
         .config
@@ -70,11 +74,11 @@ pub(crate) fn resolve_pkg_name(
         .count();
     let per_crate =
         anodizer_core::crate_scope::crates_tagged_separately(ctx) && packaging_crates > 1;
-    if !per_crate && !ctx.config.project_name.is_empty() {
+    Ok(if !per_crate && !ctx.config.project_name.is_empty() {
         ctx.config.project_name.clone()
     } else {
         crate_name.to_string()
-    }
+    })
 }
 
 /// Populate the per-target template variables (`Os`, `Arch`, `Target`,
@@ -455,7 +459,7 @@ pub fn nfpm_yaml_configs_for_crate(
 
         // Same name resolution the live build threads to the YAML's `name:`,
         // so the offline-validated config is byte-identical to the shipped one.
-        let pkg_name = resolve_pkg_name(nfpm_cfg, ctx, crate_name);
+        let pkg_name = resolve_pkg_name(nfpm_cfg, ctx, crate_name)?;
 
         for (target, amd64_variant, binary_paths, lib_paths) in &platform_groups {
             let (base_os, base_arch) = target

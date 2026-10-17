@@ -22,6 +22,7 @@ use crate::render::{render_crate_changelog, render_group_titles, wrap_with_heade
 
 /// Resolved options for the native changelog pipeline (everything not
 /// touched by the `release-notes` / `github-native` early returns).
+#[derive(Clone)]
 pub(crate) struct ChangelogOpts {
     pub(crate) sort_order: String,
     pub(crate) exclude_filters: Vec<String>,
@@ -169,8 +170,15 @@ impl Stage for super::ChangelogStage {
         for crate_cfg in &crates {
             let mut scope = own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
             let ctx: &mut Context = &mut scope;
-            let mut markdown =
-                render_crate_changelog(ctx, &log, crate_cfg, &opts, &use_source, &mut enricher)?;
+            let crate_opts = render_crate_opts(ctx, &log, changelog_cfg.as_ref(), &opts)?;
+            let mut markdown = render_crate_changelog(
+                ctx,
+                &log,
+                crate_cfg,
+                &crate_opts,
+                &use_source,
+                &mut enricher,
+            )?;
             if let Some(ref ai) = ai_cfg {
                 markdown = crate::ai::enhance_with_ai(ctx, ai, &markdown, &log)?;
             }
@@ -217,6 +225,52 @@ impl Stage for super::ChangelogStage {
 
 // Helpers
 
+/// `opts` with the fields a crate's own changelog renders (the group
+/// titles, `paths`, `title` and `divider`) rendered again in the crate's
+/// scope `ctx`, so a separately tagged crate's `{{ .Version }}` is its own.
+/// Groups `opts` dropped for AI enhancement stay dropped.
+pub(crate) fn render_crate_opts(
+    ctx: &mut Context,
+    log: &StageLogger,
+    cfg: Option<&ChangelogConfig>,
+    opts: &ChangelogOpts,
+) -> Result<ChangelogOpts> {
+    let mut scoped = opts.clone();
+    if !opts.groups.is_empty() {
+        let raw_groups: Vec<ChangelogGroup> =
+            cfg.and_then(|c| c.groups.clone()).unwrap_or_default();
+        scoped.groups = render_group_titles(ctx, log, raw_groups)?;
+    }
+    let (paths, title, divider) = render_crate_fields(ctx, log, cfg)?;
+    scoped.paths = paths;
+    scoped.title = title;
+    scoped.divider = divider;
+    Ok(scoped)
+}
+
+/// The `paths`, `title` and `divider` of `cfg` rendered in `ctx`'s scope.
+fn render_crate_fields(
+    ctx: &Context,
+    log: &StageLogger,
+    cfg: Option<&ChangelogConfig>,
+) -> Result<(Vec<String>, Option<String>, Option<String>)> {
+    let paths: Vec<String> = cfg
+        .and_then(|c| c.paths.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| ctx.render_template_strict(&p, "changelog path", log))
+        .collect::<Result<Vec<_>>>()?;
+    let title = cfg
+        .and_then(|c| c.title.clone())
+        .map(|t| ctx.render_template_strict(&t, "changelog title", log))
+        .transpose()?;
+    let divider = cfg
+        .and_then(|c| c.divider.clone())
+        .map(|d| ctx.render_template_strict(&d, "changelog divider", log))
+        .transpose()?;
+    Ok((paths, title, divider))
+}
+
 /// Whether AI enhancement is active for this run.
 ///
 /// Returns `true` only when `changelog.ai.use` is set to a name that
@@ -258,7 +312,7 @@ pub(crate) fn github_native_has_repo(ctx: &Context) -> bool {
 /// Resolve the native pipeline's options: filters, groups, header/footer
 /// content (post-`ContentSource::resolve`), abbrev, format template, and
 /// pre-rendered path/title/divider templates.
-fn resolve_changelog_opts(
+pub(crate) fn resolve_changelog_opts(
     ctx: &mut Context,
     log: &StageLogger,
     cfg: Option<&ChangelogConfig>,
@@ -297,20 +351,7 @@ fn resolve_changelog_opts(
         .map(|c| c.resolved_abbrev())
         .unwrap_or(ChangelogConfig::DEFAULT_ABBREV);
     let format_template: Option<String> = cfg.and_then(|c| c.format.clone());
-    let raw_paths: Vec<String> = cfg.and_then(|c| c.paths.clone()).unwrap_or_default();
-    let raw_title: Option<String> = cfg.and_then(|c| c.title.clone());
-    let raw_divider: Option<String> = cfg.and_then(|c| c.divider.clone());
-
-    let paths: Vec<String> = raw_paths
-        .into_iter()
-        .map(|p| ctx.render_template_strict(&p, "changelog path", log))
-        .collect::<Result<Vec<_>>>()?;
-    let title = raw_title
-        .map(|t| ctx.render_template_strict(&t, "changelog title", log))
-        .transpose()?;
-    let divider = raw_divider
-        .map(|d| ctx.render_template_strict(&d, "changelog divider", log))
-        .transpose()?;
+    let (paths, title, divider) = render_crate_fields(ctx, log, cfg)?;
 
     Ok(ChangelogOpts {
         sort_order,

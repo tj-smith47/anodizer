@@ -42,14 +42,23 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
 
     let mut errors: Vec<String> = vec![];
     // Separately tagged crates each announce under their own tag, so each
-    // released crate's templates are rendered in its own scope. With no crate
-    // tag resolved yet the root render still runs, so a config-shape error
-    // (a zero `category_id`, an empty SMTP username) fails the guard anyway.
-    let released = if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+    // released crate's templates are rendered in its own scope, and a run
+    // whose tagged crates all skip their release announces nothing. With no
+    // crate tag resolved yet the root render still runs, so a config-shape
+    // error (a zero `category_id`, an empty SMTP username) fails the guard.
+    let separately = anodizer_core::crate_scope::crates_tagged_separately(ctx);
+    let released: Vec<String> = if separately {
         crate::run::crates_released_in_this_run(ctx)
+            .into_iter()
+            .filter(|name| !release_skip_configured(ctx, name))
+            .collect()
     } else {
         vec![]
     };
+    if separately && released.is_empty() && any_crate_tag_known(ctx) {
+        log.status(crate::run::NOTHING_RELEASED);
+        return Ok(());
+    }
     if !released.is_empty() {
         for crate_name in released {
             let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
@@ -62,7 +71,7 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
             errors.extend(
                 crate_errors
                     .into_iter()
-                    .map(|e| format!("{e} (crate '{crate_name}')")),
+                    .map(|e| with_crate_on_first_line(&e, &crate_name)),
             );
         }
     } else {
@@ -77,6 +86,51 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
         bail!("announce template render failed:\n{}", errors.join("\n"));
     }
     Ok(())
+}
+
+/// Whether `crate_name`'s `release.skip` renders truthy in its own scope.
+/// The guard runs before the release stage, so the stage's record of the
+/// crates it skipped is still empty; once that stage ran, the record is read
+/// instead.
+fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
+    if ctx.stage_outputs.release_stage_ran {
+        return false;
+    }
+    let Some(skip) = ctx
+        .config
+        .find_crate(crate_name)
+        .and_then(|c| c.release.as_ref())
+        .and_then(|r| r.skip.as_ref())
+    else {
+        return false;
+    };
+    // An unrenderable skip keeps the crate, so the guard renders its
+    // templates and reports what the stage would hit.
+    let Ok(vars) = anodizer_core::crate_scope::crate_scoped_vars(ctx, crate_name) else {
+        return false;
+    };
+    skip.try_evaluates_to_true(|t| anodizer_core::template::render(t, &vars))
+        .unwrap_or(false)
+}
+
+/// Whether the run knows the tag of any selected crate, so an empty
+/// released list means every tagged crate skipped its release.
+fn any_crate_tag_known(ctx: &Context) -> bool {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .any(|c| anodizer_core::release_tag::known_tag_for_crate(ctx, c).is_some())
+}
+
+/// `e` with `(crate '<name>')` at the end of its first line: an engine
+/// error spans several lines and ends on a caret line, where a suffix would
+/// read as part of the excerpt.
+fn with_crate_on_first_line(e: &str, crate_name: &str) -> String {
+    let tag = format!(" (crate '{crate_name}')");
+    match e.split_once('\n') {
+        Some((first, rest)) => format!("{first}{tag}\n{rest}"),
+        None => format!("{e}{tag}"),
+    }
 }
 
 #[cfg(test)]
@@ -471,6 +525,76 @@ mod tests {
         }
     }
 
+    /// A run whose separately tagged crates all skip their release announces
+    /// nothing, so the guard renders nothing and passes, where a root render
+    /// would fail on the `ReleaseURL` no release set. The guard runs before
+    /// the release stage, so it reads each crate's `release.skip` (a literal
+    /// and a template on the crate's own version) and also passes once the
+    /// stage recorded the skips. One release (single crate, lockstep) is
+    /// still announced by the stage, so the guard renders it and fails on the
+    /// same undefined variable the stage would.
+    #[test]
+    fn a_run_that_releases_no_crate_passes_the_guard_in_every_config_mode() {
+        use anodizer_core::config::{ReleaseConfig, StringOrBool};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        let repo = two_family_repo();
+        for (mode, recorded) in SCOPE_MODES.iter().flat_map(|m| [(*m, false), (*m, true)]) {
+            let mut config = scope_mode_config(mode, |c| {
+                let skip = if c.name == "app" {
+                    StringOrBool::String(format!(
+                        r#"{{{{ eq .Version "{}" }}}}"#,
+                        scope_mode_version(mode, "app")
+                    ))
+                } else {
+                    StringOrBool::Bool(true)
+                };
+                c.release = Some(ReleaseConfig {
+                    skip: Some(skip),
+                    ..Default::default()
+                });
+            });
+            config.announce = Some(AnnounceConfig {
+                webhook: Some(WebhookConfig {
+                    enabled: enabled(),
+                    endpoint_url: Some("https://hooks.example.com/x".to_string()),
+                    message_template: Some("released {{ .ReleaseURL }}".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            if recorded {
+                ctx.stage_outputs.release_stage_ran = true;
+                ctx.stage_outputs.release_skipped_crates =
+                    ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+            }
+            let log = ctx.logger("prepublish-guard");
+            let result = validate_announce_templates(&mut ctx, &log);
+            if mode == "per-crate" {
+                result.unwrap_or_else(|e| panic!("{mode} (recorded: {recorded}): {e:#}"));
+            } else {
+                let msg = format!("{:#}", result.expect_err(mode));
+                assert!(msg.contains("ReleaseURL"), "{mode}: {msg}");
+            }
+        }
+    }
+
+    /// A crate's name sits on the first line of its render error, before the
+    /// engine's excerpt and caret line.
+    #[test]
+    fn the_crate_is_named_on_the_first_line_of_a_multi_line_error() {
+        assert_eq!(
+            with_crate_on_first_line("webhook: render failed\n  {{ .Nope }}\n     ^", "app"),
+            "webhook: render failed (crate 'app')\n  {{ .Nope }}\n     ^"
+        );
+        assert_eq!(
+            with_crate_on_first_line("webhook: bad", "app"),
+            "webhook: bad (crate 'app')"
+        );
+    }
+
     /// The pre-publish render renders each separately tagged crate's
     /// templates under that crate's own tag, so a template that breaks only
     /// for the second crate fails the guard before anything is published.
@@ -498,10 +622,11 @@ mod tests {
             let result = validate_announce_templates(&mut ctx, &log);
             if mode == "per-crate" {
                 let msg = format!("{:#}", result.expect_err(mode));
-                assert!(
-                    msg.contains("webhook") && msg.contains("(crate 'app')"),
-                    "{msg}"
-                );
+                let first = msg
+                    .lines()
+                    .find(|l| l.contains("webhook"))
+                    .unwrap_or_default();
+                assert!(first.contains("(crate 'app')"), "{msg}");
                 assert!(!msg.contains("(crate 'core')"), "{msg}");
             } else {
                 result.expect(mode);

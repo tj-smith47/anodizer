@@ -754,23 +754,45 @@ pub fn env_ref_requirements(source: &str, value: &str) -> Vec<SourcedRequirement
 /// a `skip: true` entry must not demand tools or credentials from
 /// preflight. Anything unrenderable is treated as ACTIVE so preflight
 /// over-collects and never silently drops a requirement.
+///
+/// `crate_name` is the crate that declares the entry, `None` for a
+/// top-level entry. The gates render in that crate's own scope
+/// ([`crate_scoped_vars`](crate::crate_scope::crate_scoped_vars)), so a
+/// separately tagged crate's `if: '{{ eq .Version "2.0.0" }}'` reads its own
+/// version; a crate with no release tag renders in the run's scope, and a
+/// top-level entry renders in the scope of the crate the publish pass in
+/// progress publishes, else in the run's own.
 pub fn entry_inactive(
     ctx: &crate::context::Context,
+    crate_name: Option<&str>,
     skip: Option<&crate::config::StringOrBool>,
     skip_upload: Option<&crate::config::StringOrBool>,
     if_condition: Option<&str>,
 ) -> bool {
-    let truthy = |v: &crate::config::StringOrBool| {
-        v.try_evaluates_to_true(|t| ctx.render_template(t))
-            .unwrap_or(false)
+    let owner = crate_name
+        .map(str::to_string)
+        .or_else(|| crate::crate_scope::publish_pass_crate(ctx));
+    let scoped;
+    let vars = match owner {
+        Some(name) => match crate::crate_scope::crate_scoped_vars_if_tagged(ctx, &name) {
+            Ok(v) => {
+                scoped = v;
+                &scoped
+            }
+            // The crate's tag is not a version: the run path stops on it, so
+            // the entry counts as active here.
+            Err(_) => return false,
+        },
+        None => ctx.template_vars(),
     };
+    let render = |t: &str| crate::template::render(t, vars);
+    let truthy = |v: &crate::config::StringOrBool| v.try_evaluates_to_true(render).unwrap_or(false);
     if skip.is_some_and(truthy) || skip_upload.is_some_and(truthy) {
         return true;
     }
     crate::config::active_if_gate(if_condition).is_some_and(|cond| {
         matches!(
-            crate::config::evaluate_if_condition(Some(cond), "preflight", |t| ctx
-                .render_template(t)),
+            crate::config::evaluate_if_condition(Some(cond), "preflight", render),
             Ok(false)
         )
     })
@@ -820,7 +842,13 @@ pub fn configured_build_targets(ctx: &crate::context::Context) -> Vec<String> {
     };
     for krate in ctx.config.crate_universe() {
         for t in crate::build_plan::crate_target_list(krate, &default_targets, |build| {
-            entry_inactive(ctx, build.skip.as_ref(), None, None)
+            entry_inactive(
+                ctx,
+                Some(krate.name.as_str()),
+                build.skip.as_ref(),
+                None,
+                None,
+            )
         }) {
             push(&t);
         }
@@ -1498,7 +1526,7 @@ mod tests {
         let mut expected: Vec<String> = Vec::new();
         for krate in ctx.config.crate_universe() {
             for t in crate::build_plan::crate_target_list(krate, &default_targets, |b| {
-                entry_inactive(&ctx, b.skip.as_ref(), None, None)
+                entry_inactive(&ctx, Some(krate.name.as_str()), b.skip.as_ref(), None, None)
             }) {
                 if !expected.contains(&t) {
                     expected.push(t);
@@ -1550,5 +1578,60 @@ mod tests {
             vec!["A".to_string()],
             "each block runs to its own close, so A is read and B keeps its default"
         );
+    }
+
+    /// A crate's `skip:` and `if:` read the version of the crate that
+    /// declares the entry: `app`'s gate on its own version is active and a
+    /// gate on any other version is inactive, in every config mode. Per
+    /// crate the root scope is `core`'s `1.0.0`, so a gate on `1.0.0` for
+    /// `app` (released as `2.0.0`) is inactive there and active in the
+    /// single-crate and lockstep modes, where both crates are `1.0.0`. A
+    /// top-level entry reads the publish pass's crate.
+    #[test]
+    fn a_crates_skip_and_if_gates_read_its_own_version_in_every_config_mode() {
+        use crate::config::StringOrBool;
+        use crate::context::ContextOptions;
+        use crate::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, |_| {}),
+                ContextOptions::default(),
+            );
+            let own = scope_mode_version(mode, "app");
+            for version in ["1.0.0", "2.0.0", "9.9.9"] {
+                let gate = format!(r#"{{{{ eq .Version "{version}" }}}}"#);
+                let skip = StringOrBool::String(format!(r#"{{{{ ne .Version "{version}" }}}}"#));
+                let expect_inactive = version != own;
+                assert_eq!(
+                    entry_inactive(&ctx, Some("app"), None, None, Some(&gate)),
+                    expect_inactive,
+                    "{mode}: if {gate} for app at {own}"
+                );
+                assert_eq!(
+                    entry_inactive(&ctx, Some("app"), Some(&skip), None, None),
+                    expect_inactive,
+                    "{mode}: skip {skip:?} for app at {own}"
+                );
+                assert_eq!(
+                    entry_inactive(&ctx, Some("app"), None, Some(&skip), None),
+                    expect_inactive,
+                    "{mode}: skip_upload {skip:?} for app at {own}"
+                );
+                ctx.publish_pass = Some(crate::crate_scope::PublishPass {
+                    crate_name: "app".to_string(),
+                    run_selection: Vec::new(),
+                });
+                assert_eq!(
+                    entry_inactive(&ctx, None, None, None, Some(&gate)),
+                    expect_inactive,
+                    "{mode}: a top-level entry in app's pass reads {own}"
+                );
+                ctx.publish_pass = None;
+            }
+        }
     }
 }

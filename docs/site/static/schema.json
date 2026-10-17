@@ -10464,7 +10464,7 @@
           "additionalProperties": true
         },
         "package_name": {
-          "description": "Package name (defaults to crate name).",
+          "description": "Package name, a template (`{{ .CrateName }}` gives each crate's package its own name). Defaults to the project name, or to the crate name when the crates tag separately and more than one builds a package.",
           "default": null,
           "type": [
             "string",
