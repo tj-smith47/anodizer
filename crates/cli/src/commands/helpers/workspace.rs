@@ -107,14 +107,7 @@ pub fn workspace_containing_crate<'a>(
     config: &'a Config,
     name: &str,
 ) -> Option<&'a WorkspaceConfig> {
-    if config.crates.iter().any(|c| c.name == name) {
-        return None;
-    }
-    config
-        .workspaces
-        .iter()
-        .flatten()
-        .find(|ws| ws.crates.iter().any(|c| c.name == name))
+    config.workspace_declaring(name)
 }
 
 /// Resolve a workspace by name from the config. Returns an error if

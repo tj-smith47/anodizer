@@ -7,6 +7,10 @@ template = "docs.html"
 
 Custom publishers let you run any command on your release artifacts, enabling integration with tools and registries that anodizer doesn't natively support.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 Depends on the command — anodizer cannot classify an arbitrary subprocess. If your command pushes to a remote service, the publisher is Assets, Manager, or Submitter depending on rollback behavior. Treat it as Submitter (no rollback) by default unless your `cmd` is provably idempotent and reversible.
@@ -75,9 +79,9 @@ Not applicable to anodizer — credentials are the responsibility of the command
 - `args` entries are template-rendered individually; quote them in YAML if they contain spaces.
 - The env whitelist means most ambient credentials are NOT visible to the subprocess — declare every var you need via `env:`.
 - `env:` entries render in order and each can read the ones above it through `.Env`; `cmd:`, `args:` and `dir:` can read the whole list (`args: ["--token={{ .Env.TOKEN }}"]`).
-- `release --prepare` and `--skip=publish` run no custom publisher; the run prints `custom publishers skipped — publish skipped`.
+- `release --snapshot`, `release --prepare` and `--skip=publish` run no custom publisher; the run prints `custom publishers skipped — publish skipped`.
 - `artifact_types` filters at dispatch time; if no artifacts match, the publisher is a no-op (no error).
-- An empty, blank or template-emptied `cmd:` fails the run with `publisher "<name>": command is empty` as soon as the publisher matches an artifact — on a dry run too, so `anodizer release --snapshot` catches the typo. A publisher whose filters match nothing is still a clean skip.
+- An empty, blank or template-emptied `cmd:` fails the run with `publisher "<name>": command is empty` as soon as the publisher matches an artifact — on a dry run too, so `anodizer release --dry-run` catches the typo (`--snapshot` skips the publish stage and runs no custom publisher). A publisher whose filters match nothing is still a clean skip.
 
 ## Artifact filters
 

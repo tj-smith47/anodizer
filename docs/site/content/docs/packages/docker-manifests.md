@@ -7,6 +7,10 @@ template = "docs.html"
 
 Docker manifests combine platform-specific images into a single multi-architecture reference, so users can `docker pull` and get the right image for their platform automatically.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 Packager + publisher — creates and pushes Docker manifest lists combining multi-arch images. Required: false (optional stage).

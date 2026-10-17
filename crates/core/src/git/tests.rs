@@ -82,6 +82,57 @@ fn parse_semver_answers_the_masterminds_new_version_table() {
     assert!(parse_semver(&format!("1.0.0-{}", "a".repeat(250))).is_ok());
 }
 
+/// Masterminds semver v3.5.0's `TestCompare` table, vendored in
+/// `tests/fixtures/masterminds_semver_v3.5.0_compare.tsv`: the order of two
+/// parsed versions is the order `Compare` gives, build metadata ignored.
+#[test]
+fn semver_order_answers_the_masterminds_compare_table() {
+    let table = include_str!("../../tests/fixtures/masterminds_semver_v3.5.0_compare.tsv");
+    let mut cases = 0;
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [a, b, expected] = fields[..] else {
+            panic!("<v1>\\t<v2>\\t<order>: {line:?}")
+        };
+        let expected = match expected {
+            "-1" => std::cmp::Ordering::Less,
+            "0" => std::cmp::Ordering::Equal,
+            "1" => std::cmp::Ordering::Greater,
+            other => panic!("order {other:?}"),
+        };
+        let a_v = parse_semver(a).unwrap_or_else(|e| panic!("{a}: {e:#}"));
+        let b_v = parse_semver(b).unwrap_or_else(|e| panic!("{b}: {e:#}"));
+        assert_eq!(a_v.cmp(&b_v), expected, "{a} against {b}");
+        cases += 1;
+    }
+    assert_eq!(cases, 19, "the vendored table holds 19 TestCompare cases");
+}
+
+/// Masterminds semver v3.5.0's `TestCoerceString` table, vendored in
+/// `tests/fixtures/masterminds_semver_v3.5.0_coerce_string.tsv`: the
+/// normalized form of a version is the string `NewVersion(…).String()`
+/// gives.
+#[test]
+fn the_normalized_version_answers_the_masterminds_coerce_string_table() {
+    let table = include_str!("../../tests/fixtures/masterminds_semver_v3.5.0_coerce_string.tsv");
+    let mut cases = 0;
+    for line in table.lines().filter(|l| !l.starts_with('#')) {
+        let (version, expected) = line.split_once('\t').expect("<version>\\t<string>");
+        let sv = parse_semver(version).unwrap_or_else(|e| panic!("{version}: {e:#}"));
+        assert_eq!(sv.normalized_version_string(), expected, "{version}");
+        assert_eq!(
+            crate::git::normalized_version(version),
+            expected,
+            "{version}"
+        );
+        cases += 1;
+    }
+    assert_eq!(
+        cases, 16,
+        "the vendored table holds 16 TestCoerceString cases"
+    );
+}
+
 /// One parser decides what a version is, for a bare version and a tag alike,
 /// as GoReleaser's Masterminds semver v3.5.0 (`NewVersion`, coercing) reads
 /// it: one to three numeric parts, a zero-padded or missing part ordered as
@@ -1791,12 +1842,22 @@ fn test_find_latest_tag_with_monorepo_prefix_and_prerelease() {
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
+    // The three tags share one commit, which git's version sort orders:
+    // the rc above its release unless the suffix setting says otherwise.
     let result =
         find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, Some("svc/")).unwrap();
+    assert_eq!(result, Some("svc/v1.1.0-rc.1".to_string()));
+    let suffix = crate::config::GitConfig {
+        prerelease_suffix: Some("-".to_string()),
+        ..Default::default()
+    };
+    let result =
+        find_latest_tag_matching_with_prefix("v{{ .Version }}", Some(&suffix), None, Some("svc/"))
+            .unwrap();
     assert_eq!(
         result,
         Some("svc/v1.1.0".to_string()),
-        "release v1.1.0 should win over v1.1.0-rc.1"
+        "release v1.1.0 should win over v1.1.0-rc.1 under the - suffix"
     );
 }
 

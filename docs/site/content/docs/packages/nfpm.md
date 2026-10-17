@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer integrates with [nFPM](https://nfpm.goreleaser.com/) to generate native Linux packages.
 
+## Version form
+
+**Version form:** the parsed version nfpm writes: a tag `v2024.01.15` packages as `2024.1.15`.
+
 ## Classification
 
 Packager — generates deb/rpm/apk/archlinux/termux.deb/ipk packages from Linux binaries, and msix app packages from Windows binaries. Required: not a publisher; always runs unless disabled.

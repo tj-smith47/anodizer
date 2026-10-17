@@ -124,6 +124,11 @@ pub(super) fn preflight_milestones(
     ctx: &mut Context,
     log: &StageLogger,
 ) -> Result<()> {
+    // A snapshot or nightly run never closes a milestone and often has no
+    // release repository to resolve, so it checks nothing here.
+    if ctx.is_snapshot() || ctx.is_nightly() {
+        return Ok(());
+    }
     // A run that skips publish closes nothing, but the names still resolve
     // here so a broken block fails before the build, not in the run that
     // publishes.
@@ -871,6 +876,36 @@ mod tests {
         }];
         preflight_milestones(&milestones, &mut ctx, &log)
             .expect("resolvable milestone must pre-flight cleanly");
+    }
+
+    /// A snapshot or nightly run closes no milestone, so its pre-flight
+    /// resolves nothing and warns about nothing: under `--strict` an
+    /// unresolvable repository would otherwise be an error.
+    #[test]
+    fn a_snapshot_or_nightly_run_checks_no_milestone_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+        for mode in SCOPE_MODES {
+            for (snapshot, nightly) in [(true, false), (false, true)] {
+                let mut ctx = Context::new(
+                    scope_mode_config(mode, |_| {}),
+                    ContextOptions {
+                        snapshot,
+                        nightly,
+                        strict: true,
+                        ..Default::default()
+                    },
+                );
+                ctx.template_vars_mut().set("Tag", "v1.0.0");
+                let log = ctx.logger("milestone");
+                let milestones = vec![MilestoneConfig {
+                    close: Some(true),
+                    name_template: Some("{{ Tag }}".into()),
+                    ..Default::default()
+                }];
+                preflight_milestones(&milestones, &mut ctx, &log)
+                    .unwrap_or_else(|e| panic!("{mode} snapshot={snapshot}: {e:#}"));
+            }
+        }
     }
 
     #[test]

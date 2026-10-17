@@ -7,6 +7,10 @@ template = "docs.html"
 
 The blob storage stage uploads release artifacts to cloud object storage. It supports Amazon S3 (and compatible backends), Google Cloud Storage, and Azure Blob Storage.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

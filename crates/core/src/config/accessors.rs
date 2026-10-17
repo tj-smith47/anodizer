@@ -44,6 +44,62 @@ impl Config {
         self.crate_universe().into_iter().find(|c| c.name == name)
     }
 
+    /// The workspace whose `crates:` list declares `name`, or `None` when the
+    /// name is a top-level crate (a top-level entry shadows a same-named
+    /// workspace entry, as in [`Self::crate_universe`]) or is unknown. After a
+    /// workspace overlay `workspaces` is cleared, so this is `None` for every
+    /// crate and the overlay's `skip:` list is already in the run's `--skip`.
+    pub fn workspace_declaring(&self, name: &str) -> Option<&WorkspaceConfig> {
+        if self.crates.iter().any(|c| c.name == name) {
+            return None;
+        }
+        self.workspaces
+            .iter()
+            .flatten()
+            .find(|ws| ws.crates.iter().any(|c| c.name == name))
+    }
+
+    /// The `skip:` list of the workspace declaring `crate_name`
+    /// ([`Self::workspace_declaring`]), empty for a top-level crate.
+    pub fn workspace_skip_for(&self, crate_name: &str) -> &[String] {
+        self.workspace_declaring(crate_name)
+            .map(|ws| ws.skip.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// Whether the run's crates tag their own versions: more than one crate
+    /// in [`Self::crate_universe`], under more than one tag family.
+    pub fn crates_tag_separately(&self) -> bool {
+        let universe = self.crate_universe();
+        let mut families: Vec<String> = universe.iter().map(|c| c.tag_family_template()).collect();
+        families.sort();
+        families.dedup();
+        universe.len() > 1 && families.len() > 1
+    }
+
+    /// The `skip:` entries every crate of the config inherits from its
+    /// workspace, in the first workspace's order: empty when a crate is
+    /// top-level. A run that applies no overlay skips these for the whole
+    /// run, as `--workspace` would for each of the workspaces.
+    pub fn workspace_skip_shared(&self) -> Vec<String> {
+        let mut lists = self.crate_universe().into_iter().map(|c| {
+            self.workspace_declaring(&c.name)
+                .map(|ws| ws.skip.as_slice())
+        });
+        let Some(Some(first)) = lists.next() else {
+            return Vec::new();
+        };
+        let rest: Option<Vec<&[String]>> = lists.collect();
+        let Some(rest) = rest else {
+            return Vec::new();
+        };
+        first
+            .iter()
+            .filter(|t| rest.iter().all(|l| l.contains(t)))
+            .cloned()
+            .collect()
+    }
+
     /// Operator-facing warnings for crate-name collisions in the universe
     /// where the colliding entries disagree on `path` — almost certainly a
     /// config mistake (two distinct crates sharing a name). The legitimate

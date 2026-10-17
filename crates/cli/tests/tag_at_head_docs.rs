@@ -59,7 +59,10 @@ fn tag_behind_head_repo() -> TempDir {
         "crates:\n  - name: demo\n    path: .\n    tag_template: \"v{{ .Version }}\"\n",
     )
     .unwrap();
-    git(dir, &["init", "-q", "-b", "master"]);
+    // The quoted lines name a seven-digit sha1 id: a sha256 repository (the
+    // default from git 3.0) or a user's `core.abbrev` would print another.
+    git(dir, &["init", "-q", "-b", "master", "--object-format=sha1"]);
+    git(dir, &["config", "core.abbrev", "7"]);
     git(
         dir,
         &[
@@ -102,7 +105,9 @@ fn quoted_runs(page: &str, section: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// Run a quoted `$ anodizer …` command line in `dir`: whether it succeeded
-/// and its non-blank output lines.
+/// and its non-blank output lines, each `\` read as `/`. The page quotes a
+/// Unix host, where `dist.join("CHANGELOG.md")` prints `./dist/CHANGELOG.md`;
+/// a Windows host prints the same path as `./dist\CHANGELOG.md`.
 fn run(dir: &Path, command: &str) -> (bool, Vec<String>) {
     let args: Vec<&str> = command
         .strip_prefix("$ anodizer ")
@@ -126,7 +131,7 @@ fn run(dir: &Path, command: &str) -> (bool, Vec<String>) {
     let lines = printed
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.trim_end().to_string())
+        .map(|line| line.trim_end().replace('\\', "/"))
         .collect();
     (out.status.success(), lines)
 }

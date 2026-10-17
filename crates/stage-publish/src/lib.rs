@@ -366,6 +366,17 @@ impl PublishStage {
         publishers: &[Box<dyn anodizer_core::Publisher>],
     ) -> Result<()> {
         anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| {
+            // `publish` in the run's `--skip` never starts the stage, so here
+            // it comes from the skip list of the pass's workspace.
+            if ctx.should_skip("publish") {
+                let crate_name = ctx.publish_pass.as_ref().map(|p| p.crate_name.clone());
+                if let Some(reason) =
+                    crate_name.and_then(|c| ctx.workspace_skip_reason(&c, "publish"))
+                {
+                    log.status(&reason);
+                }
+                return Ok(());
+            }
             Self::run_with_publishers(ctx, log, publishers)
         })?;
 

@@ -77,6 +77,14 @@ impl Stage for super::ReleaseStage {
             let Some(release_cfg) = crate_cfg.release.as_ref() else {
                 continue;
             };
+            if let Some(reason) = ["release", "github-release"]
+                .iter()
+                .find_map(|stage| ctx.workspace_skip_reason(&crate_cfg.name, stage))
+            {
+                log.status(&reason);
+                record_release_skip(ctx, &crate_cfg.name);
+                continue;
+            }
             // The skip template renders under the crate's own tag, so the tag
             // is resolved first; a crate whose tag cannot be resolved is
             // still allowed to skip on what the run-wide values say.

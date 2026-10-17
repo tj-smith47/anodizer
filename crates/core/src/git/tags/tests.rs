@@ -582,14 +582,19 @@ mod family_tag_version_tests {
 
     /// The family listing and the latest-tag search read a template the same
     /// way: over one checkout, the latest tag a release reads is the family's
-    /// highest version, and an rc of that version ranks below it.
+    /// highest version, and an rc of that version on an earlier commit ranks
+    /// below it.
     #[test]
     fn the_family_listing_and_the_latest_tag_search_agree_on_a_suffixed_template() {
         let repo = tempfile::tempdir().unwrap();
         crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+        crate::test_helpers::git_test_ok(repo.path(), &["tag", "v1.2.0-rc.1-linux"]);
+        crate::test_helpers::git_test_ok(
+            repo.path(),
+            &["commit", "-q", "--allow-empty", "-m", "release"],
+        );
         for t in [
             "v1.1.5-linux",
-            "v1.2.0-rc.1-linux",
             "v1.2.0-linux",
             "v2.0.0",
             "v1.9.0-darwin",
@@ -790,6 +795,10 @@ mod family_tag_version_tests {
             prerelease_suffix: Some("-beta".to_string()),
             ..Default::default()
         };
+        let dash = crate::config::GitConfig {
+            prerelease_suffix: Some("-".to_string()),
+            ..Default::default()
+        };
         // `v` is a single crate's or a lockstep workspace's family, `core-v`
         // one crate's family in a per-crate workspace.
         for prefix in ["v", "core-v"] {
@@ -813,18 +822,82 @@ mod family_tag_version_tests {
                     .unwrap()
             };
             let want = |v: &str| Some(format!("{prefix}{v}"));
-            assert_eq!(at_head(None), want("1.2.0"), "{prefix}: by version");
+            // git's version sort, as GoReleaser reads it, puts an rc above
+            // its release when no suffix is configured.
+            assert_eq!(at_head(None), want("1.2.0-rc.1"), "{prefix}: by version");
             assert_eq!(at_head(Some(&by_date)), want("1.0.0"), "{prefix}: by date");
-            // An unrelated suffix leaves git's own order, which puts an rc
-            // above its release.
+            // An unrelated suffix leaves git's own order.
             assert_eq!(
                 at_head(Some(&suffix)),
                 want("1.2.0-rc.1"),
                 "{prefix}: suffix"
             );
-            for gc in [None, Some(&by_date), Some(&suffix)] {
+            assert_eq!(at_head(Some(&dash)), want("1.2.0"), "{prefix}: suffix -");
+            for gc in [None, Some(&by_date), Some(&suffix), Some(&dash)] {
                 assert_eq!(at_head(gc), latest(gc), "{prefix}: {gc:?}");
             }
+        }
+    }
+
+    /// Under the default sort the highest version picks the commit: an rc
+    /// on an earlier commit than its release is not the latest tag, and an
+    /// rc on the release's own commit is, as `git tag --points-at` orders
+    /// that commit's tags.
+    #[test]
+    fn the_default_sort_orders_only_the_tags_of_one_commit_by_git() {
+        use crate::git::find_latest_tag_matching_with_prefix_in;
+        for prefix in ["v", "core-v"] {
+            let template = crate::git::prefix_tag_template(prefix);
+            let repo = tempfile::tempdir().unwrap();
+            crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", &format!("{prefix}1.2.0-rc.1")]);
+            crate::test_helpers::git_test_ok(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "release"],
+            );
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", &format!("{prefix}1.2.0")]);
+            let latest = || {
+                find_latest_tag_matching_with_prefix_in(repo.path(), &template, None, None, None)
+                    .unwrap()
+            };
+            assert_eq!(
+                latest(),
+                Some(format!("{prefix}1.2.0")),
+                "{prefix}: rc earlier"
+            );
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", &format!("{prefix}1.2.0-rc.2")]);
+            assert_eq!(
+                latest(),
+                Some(format!("{prefix}1.2.0-rc.2")),
+                "{prefix}: rc on the release"
+            );
+            // An annotated tag is peeled to its commit, and a tag on an object
+            // lists itself rather than failing the search (a tree here).
+            crate::test_helpers::git_test_ok(
+                repo.path(),
+                &["commit", "-q", "--allow-empty", "-m", "next"],
+            );
+            crate::test_helpers::git_test_ok(
+                repo.path(),
+                &["tag", "-a", "-m", "m", &format!("{prefix}1.3.0")],
+            );
+            crate::test_helpers::git_test_ok(repo.path(), &["tag", &format!("{prefix}1.3.0-rc.1")]);
+            assert_eq!(
+                latest(),
+                Some(format!("{prefix}1.3.0-rc.1")),
+                "{prefix}: annotated release"
+            );
+            let tree =
+                crate::test_helpers::git_test_stdout(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+            crate::test_helpers::git_test_ok(
+                repo.path(),
+                &["tag", &format!("{prefix}2.0.0"), tree.trim()],
+            );
+            assert_eq!(
+                latest(),
+                Some(format!("{prefix}2.0.0")),
+                "{prefix}: tag on a tree"
+            );
         }
     }
 

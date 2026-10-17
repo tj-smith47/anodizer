@@ -194,6 +194,19 @@ workspaces:
 
 Each workspace's crates produce their own tags (`core-v0.3.5`, `v0.3.5`) and their own release workflows, so a push to `master` can fan out into one release workflow per workspace.
 
+### A workspace's `skip:` in a run of several workspaces
+
+`anodizer release --workspace core` puts the workspace's `skip:` list into the run's `--skip`. A run with no `--workspace` that releases crates of several workspaces reads each list crate by crate:
+
+| Entry | Applied |
+|---|---|
+| listed by every workspace | to the whole run, as `--skip` |
+| `release`, `github-release` | to that workspace's crates, in every mode |
+| `publish`, `announce`, a publisher (`cargo`, `homebrew`, …), `blob`, `snapcraft-publish` | to that workspace's crates when the crates tag separately; a run whose crates share one tag publishes and announces once, and warns |
+| any other stage (`sign`, `archive`, …) | not applied: the stage acts on every crate at once, and the run warns |
+
+With the config above, a run that releases `my-core` and `my-cli` together sends no announcement for `my-core`.
+
 ## Key features
 
 ### Per-crate tags

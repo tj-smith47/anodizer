@@ -46,10 +46,38 @@ Four sort modes are accepted:
 
 | Value | Sort method | When to use |
 |-------|-------------|-------------|
-| `-version:refname` (default) | git-delegated lexicographic version sort | The default |
+| `-version:refname` (default) | the highest SemVer picks the commit; git's version sort (`git tag --points-at <commit> --sort=-version:refname`) orders the tags on that commit | The default |
 | `-version:creatordate` | git-delegated by tag creation date, newest first | When tags are created out of version order and creation order is the source of truth |
 | `semver` | Rust-side strict SemVer 2.0.0 sort | When you want pure-spec ordering with no shell-out; prereleases sort below their release per section 11 |
 | `smartsemver` | Rust-side SemVer + prerelease filter | When you ship release tags after prerelease tags and want changelogs to skip the prereleases automatically |
+
+Under the default, several tags on one commit are ordered the way git's
+version sort orders them, as GoReleaser reads `git tag --points-at HEAD
+--sort=-version:refname`. With no `prerelease_suffix`, git ranks a longer
+name above its own prefix, so `v1.2.0-rc.1` sorts above `v1.2.0` when both
+tag the same commit, and the release, the latest-tag search and the tag at
+HEAD all read `v1.2.0-rc.1`:
+
+```bash
+$ git tag v1.2.0-rc.1 && git tag v1.2.0          # one commit, no prerelease_suffix
+$ git tag --points-at HEAD --sort=-version:refname
+v1.2.0-rc.1
+v1.2.0
+$ git -c versionsort.suffix=- tag --points-at HEAD --sort=-version:refname
+v1.2.0
+v1.2.0-rc.1
+```
+
+Set `prerelease_suffix` to put the release first, as git's `versionsort.suffix`
+does:
+
+```yaml
+git:
+  prerelease_suffix: "-"
+```
+
+Tags on different commits are ranked by version, so an rc on an earlier
+commit than its release never outranks it.
 
 Creation-date sort:
 

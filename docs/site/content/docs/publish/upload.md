@@ -7,6 +7,10 @@ template = "docs.html"
 
 The generic upload publisher lets you upload artifacts to any HTTP server. It works the same way as the [Artifactory](/docs/publish/artifactory/) publisher but with different environment variable naming.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer generates Scoop JSON manifests and pushes them to your bucket repository.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

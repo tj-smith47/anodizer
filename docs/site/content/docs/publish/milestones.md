@@ -32,7 +32,7 @@ milestones:
 
 ## When the close runs
 
-The close runs after the release's stages, once per real release. A nightly run, `release --prepare` and any run that skips the `publish` stage (`--skip=publish`) close nothing, and print why:
+The close runs after the release's stages, once per real release. A nightly run, a snapshot run (`--snapshot`), `release --prepare` and any run that skips the `publish` stage (`--skip=publish`) close nothing, and print why:
 
 ```text
 milestone close skipped — publish skipped

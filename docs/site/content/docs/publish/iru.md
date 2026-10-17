@@ -9,6 +9,10 @@ Anodizer uploads macOS `.pkg`, `.dmg` and `.zip` artifacts to an [Iru](https://w
 
 For each artifact anodizer asks Iru for an upload location, sends the file there, and then either creates a Custom App library item or points an existing one at the new file.
 
+## Version form
+
+**Version form:** none: this publisher sends no version to the registry.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

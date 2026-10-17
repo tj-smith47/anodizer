@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer generates [Krew](https://krew.sigs.k8s.io/) plugin manifest YAML files and pushes them to your krew-index fork repository. Krew is the plugin manager for `kubectl`, and publishing to the Krew index lets users install your plugin with `kubectl krew install <name>`.
 
+## Version form
+
+**Version form:** `v` and the normalized version: a tag `v2024.01.15` sends `v2024.1.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

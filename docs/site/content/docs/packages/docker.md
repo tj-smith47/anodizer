@@ -13,6 +13,10 @@ config-load time with a migration error pointing here.
 > The `docker_v2:` spelling is still accepted as a back-compat serde alias, so
 > existing configs keep working.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 Packager — builds and pushes Docker images. Required: false (optional packager

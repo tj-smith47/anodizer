@@ -7,6 +7,18 @@ template = "docs.html"
 
 Anodizer generates Chocolatey `.nuspec` manifests and `chocolateyInstall.ps1` PowerShell scripts, packs them into `.nupkg` files, and pushes them to the [Chocolatey](https://chocolatey.org/) community repository (or a custom source). Chocolatey is the leading package manager for Windows, letting users install your tool with `choco install myapp`.
 
+## Version form
+
+**Version form:** the normalized version: a tag `v2024.01.15` sends `2024.1.15`, and `v1.2` sends `1.2.0`.
+
+This departs from GoReleaser, which writes the tag's version into the
+nuspec. Chocolatey CLI 2.0 and later normalize every package version to at
+least three parts with no leading zeros (`1.001.2` becomes `1.1.2`; see
+[Version Number Normalization](https://docs.chocolatey.org/en-us/choco/features/version-number-normalization/)),
+so a nuspec carrying `2024.01.15` is stored and looked up as `2024.1.15`.
+anodizer writes and checks that form, and the download URLs inside the
+package keep the tag's text.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

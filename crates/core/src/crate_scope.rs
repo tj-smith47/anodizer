@@ -93,7 +93,9 @@ pub fn crate_template_overrides(
 
 /// The name variables `names` set to `crate_cfg`'s name, and its recorded
 /// release URL ([`crate::context::StageOutputs::crate_release_urls`]) as
-/// `ReleaseURL`.
+/// `ReleaseURL`. When the crates tag separately a crate with no recorded
+/// URL (no `release:` block, or a skipped release) has no `ReleaseURL`: the
+/// run-wide one names another crate's release.
 fn crate_identity_vars(
     ctx: &Context,
     crate_cfg: &CrateConfig,
@@ -103,8 +105,10 @@ fn crate_identity_vars(
         .iter()
         .map(|key| (*key, Some(crate_cfg.name.clone())))
         .collect();
-    if let Some(url) = ctx.stage_outputs.crate_release_urls.get(&crate_cfg.name) {
-        vars.push(("ReleaseURL", Some(url.clone())));
+    match ctx.stage_outputs.crate_release_urls.get(&crate_cfg.name) {
+        Some(url) => vars.push(("ReleaseURL", Some(url.clone()))),
+        None if crates_tagged_separately(ctx) => vars.push(("ReleaseURL", None)),
+        None => {}
     }
     vars
 }
@@ -392,11 +396,7 @@ pub fn with_crate_scope<T>(
 /// lockstep workspace share one version and one tag, so their per-artifact
 /// templates render in the root scope.
 pub fn crates_tagged_separately(ctx: &Context) -> bool {
-    let universe = ctx.config.crate_universe();
-    let mut families: Vec<String> = universe.iter().map(|c| c.tag_family_template()).collect();
-    families.sort();
-    families.dedup();
-    universe.len() > 1 && families.len() > 1
+    ctx.config.crates_tag_separately()
 }
 
 /// Whether the repository's crates tag their own versions: more than one
@@ -544,9 +544,19 @@ pub fn for_each_publish_pass(
             crate_name: crate_name.clone(),
             run_selection: run_selection.clone(),
         });
+        // The workspace declaring the crate skips its stages and publishers
+        // for this pass alone, as `--workspace` would for the whole run.
+        let workspace_skip = ctx.config.workspace_skip_for(crate_name).to_vec();
+        let run_skip = ctx.options.skip_stages.clone();
+        for stage in workspace_skip {
+            if !ctx.options.skip_stages.contains(&stage) {
+                ctx.options.skip_stages.push(stage);
+            }
+        }
         let result = own_crate_scope(ctx, crate_name).and_then(|mut scope| body(&mut scope));
         ctx.artifacts.restore(aside);
         ctx.options.selected_crates = run_selection.clone();
+        ctx.options.skip_stages = run_skip;
         ctx.publish_pass = None;
         result?;
     }
@@ -603,6 +613,24 @@ pub fn crate_scoped_vars_if_tagged(
         Some(tag) => crate_vars_for_tag(ctx, crate_cfg, &tag),
         None => Ok(vars),
     }
+}
+
+/// The variables a root hook (`before:`, `after:`, `always:`, `on_error:`)
+/// renders with: the run's own when the crates share one version, else the
+/// release owner's scope ([`crate::config::Config::release_owner_crate_name`],
+/// through [`crate_scoped_vars_if_tagged`]), as every repository-level render
+/// reads it. The run's own `Tag` is the first selected crate's, which in a
+/// run of several tag families is not the release the hook reports.
+///
+/// # Errors
+///
+/// The release owner's tag is not a version.
+pub fn release_owner_vars(ctx: &Context) -> Result<crate::template::TemplateVars> {
+    let owner = ctx.config.release_owner_crate_name();
+    if !crates_tagged_separately(ctx) || ctx.config.find_crate(owner).is_none() {
+        return Ok(ctx.template_vars().clone());
+    }
+    crate_scoped_vars_if_tagged(ctx, owner)
 }
 
 /// The version `crate_name`'s artifacts and packages were stamped with:

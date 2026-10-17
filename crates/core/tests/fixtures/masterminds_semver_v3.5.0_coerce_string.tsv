@@ -1,0 +1,19 @@
+# Vendored from github.com/Masterminds/semver v3.5.0, version_test.go,
+# TestCoerceString: NewVersion(version).String().
+# One case per line: <version>\t<string>.
+1.2.3	1.2.3
+v1.2.3	1.2.3
+1.0	1.0.0
+v1.0	1.0.0
+1	1.0.0
+v1	1.0.0
+1.2-5	1.2.0-5
+v1.2-5	1.2.0-5
+1.2-beta.5	1.2.0-beta.5
+v1.2-beta.5	1.2.0-beta.5
+1.2.0-x.Y.0+metadata	1.2.0-x.Y.0+metadata
+v1.2.0-x.Y.0+metadata	1.2.0-x.Y.0+metadata
+1.2.0-x.Y.0+metadata-width-hypen	1.2.0-x.Y.0+metadata-width-hypen
+v1.2.0-x.Y.0+metadata-width-hypen	1.2.0-x.Y.0+metadata-width-hypen
+1.2.3-rc1-with-hypen	1.2.3-rc1-with-hypen
+v1.2.3-rc1-with-hypen	1.2.3-rc1-with-hypen

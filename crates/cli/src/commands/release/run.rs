@@ -89,7 +89,13 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
     // `--publishers npm`) is suppressed rather than printed as noise.
     let mut config = pipeline::load_config(&config_path)?;
 
-    let workspace_skip = apply_workspace_overlay_for_opts(&mut config, &opts, &log)?;
+    let mut workspace_skip = apply_workspace_overlay_for_opts(&mut config, &opts, &log)?;
+    for token in config.workspace_skip_shared() {
+        if !workspace_skip.contains(&token) {
+            workspace_skip.push(token);
+        }
+    }
+    warn_workspace_skips_not_applied_per_crate(&config, &log);
 
     helpers::infer_project_name(&mut config, &log);
     helpers::auto_detect_github(&mut config, &log, opts.snapshot)?;

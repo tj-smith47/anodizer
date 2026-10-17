@@ -7,6 +7,12 @@ template = "docs.html"
 
 Publish your crate to [crates.io](https://crates.io) with dependency-aware ordering.
 
+## Version form
+
+**Version form:** the normalized version: a tag `v2024.01.15` sends `2024.1.15`, and `v1.2` sends `1.2.0`.
+
+**Version form (cargo-binstall `pkg-url`):** the `{ version }` token when the tag's version is already normalized, else the literal URL of the release's asset: a tag `v2024.01.15` writes the URL holding `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

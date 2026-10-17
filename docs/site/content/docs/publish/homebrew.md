@@ -31,6 +31,10 @@ Anodizer generates Ruby Homebrew formulae with multi-platform support and pushes
 > (`homebrew_cores`), which opens a fork-based pull request against the core repo;
 > this publisher pushes to a tap you control.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

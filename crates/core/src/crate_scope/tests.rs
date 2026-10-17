@@ -450,6 +450,7 @@ const SCOPE_HELPERS: &[&str] = &[
     "artifacts_crate_scope",
     "each_artifact_crate_vars",
     "for_each_publish_pass",
+    "release_owner_vars",
     "CrateScope",
 ];
 

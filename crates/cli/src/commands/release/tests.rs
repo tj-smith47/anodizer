@@ -3020,3 +3020,120 @@ fn milestone_close_lines_quoted_in_the_docs() -> Vec<String> {
     );
     in_section
 }
+
+/// A run with no `--workspace` puts a `skip:` entry every workspace lists
+/// into the run's `--skip`, and names each other entry it cannot apply to
+/// its workspace's crates alone: a stage that acts on every crate at once,
+/// and, when the crates share one tag, the publish and announce stages. The
+/// release stage reads each crate's workspace in every mode, so `release`
+/// is never named.
+#[test]
+fn a_workspace_skip_is_applied_or_named_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        let crates = std::mem::take(&mut config.crates);
+        config.workspaces = Some(
+            crates
+                .into_iter()
+                .map(|c| WorkspaceConfig {
+                    name: format!("ws-{}", c.name),
+                    skip: if c.name == "app" && mode != "single" {
+                        vec![]
+                    } else {
+                        ["announce", "sign", "release"].map(String::from).to_vec()
+                    },
+                    crates: vec![c],
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        let (log, capture) = StageLogger::with_capture("release", Verbosity::Normal);
+        super::context_setup::warn_workspace_skips_not_applied_per_crate(&config, &log);
+        let (shared, warnings): (Vec<&str>, Vec<String>) = match mode {
+            "single" => (vec!["announce", "sign", "release"], vec![]),
+            "lockstep" => (
+                vec![],
+                vec![
+                    "workspace 'ws-core' skips announce, which a run without --workspace applies \
+                     to no crate: the crates share one tag, so announce runs once for all of \
+                     them; run `anodizer release --workspace ws-core` to skip it"
+                        .to_string(),
+                    "workspace 'ws-core' skips sign, which a run without --workspace applies to \
+                     no crate: sign acts on every crate at once; run `anodizer release \
+                     --workspace ws-core` to skip it"
+                        .to_string(),
+                ],
+            ),
+            _ => (
+                vec![],
+                vec![
+                    "workspace 'ws-core' skips sign, which a run without --workspace applies to \
+                     no crate: sign acts on every crate at once; run `anodizer release \
+                     --workspace ws-core` to skip it"
+                        .to_string(),
+                ],
+            ),
+        };
+        assert_eq!(config.workspace_skip_shared(), shared, "{mode}");
+        assert_eq!(capture.warn_messages(), warnings, "{mode}");
+    }
+}
+
+/// Every root hook lane (`before:`, `after:`, `always:`, `on_error:`)
+/// renders in the release owner's scope: the first crate with a `release:`
+/// block, so a run of two tag families whose first crate releases nothing
+/// reports the owner's tag, while a single crate and a lockstep workspace
+/// render their one tag.
+#[test]
+fn every_root_hook_lane_renders_in_the_release_owners_scope_in_every_config_mode() {
+    use anodizer_core::config::{HookEntry, HooksConfig};
+    use anodizer_core::test_helpers::shell_script::{HookShell, read_output};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    let shell = HookShell::on_this_host();
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let out_dir = tempfile::tempdir().unwrap();
+        let out = out_dir.path().join("lanes.txt");
+        let lane = |name: &str| {
+            Some(HooksConfig {
+                hooks: Some(vec![HookEntry::Simple(shell.append_literal(
+                    &format!("{name} {{{{ .Tag }}}} {{{{ .Version }}}}"),
+                    &out,
+                ))]),
+                post: None,
+            })
+        };
+        let mut config = scope_mode_config(mode, |c| {
+            if c.name == "app" {
+                c.release = Some(Default::default());
+            }
+        });
+        config.before = lane("before");
+        config.after = lane("after");
+        config.always = lane("always");
+        config.on_error = lane("on_error");
+        let ctx = scope_mode_ctx(repo.path(), config, Default::default());
+        let (log, capture) = StageLogger::with_capture("release", Verbosity::Quiet);
+        let config = ctx.config.clone();
+        crate::commands::helpers::run_root_before_hooks(&ctx, &config, false, &log).unwrap();
+        crate::commands::helpers::run_root_after_hooks(&ctx, &config, false, &log).unwrap();
+        crate::commands::helpers::finish_with_always_hooks(&ctx, Ok(()), &log).unwrap();
+        super::on_error::fire_release_on_error(&ctx, &anyhow::anyhow!("boom"), &log);
+
+        let tag = if mode == "per-crate" {
+            "app-v2.0.0 2.0.0"
+        } else {
+            "v1.0.0 1.0.0"
+        };
+        let expected: String = ["before", "after", "always", "on_error"]
+            .iter()
+            .map(|l| format!("{l} {tag}\n"))
+            .collect();
+        assert_eq!(read_output(&out).unwrap(), expected, "{mode}");
+        assert_eq!(capture.warn_count(), 0, "{mode}");
+    }
+}

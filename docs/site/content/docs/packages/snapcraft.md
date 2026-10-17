@@ -7,6 +7,10 @@ template = "docs.html"
 
 The snapcraft stage builds `.snap` packages from your Linux binaries and optionally publishes them to the [Snap Store](https://snapcraft.io/).
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 Packager + optional Submitter — builds snap packages from Linux binaries and, when `publish: true` is set, uploads them to the Snap Store. The Snap Store upload is a Submitter-group operation (no rollback; already-installed snaps keep the revision).

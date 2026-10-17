@@ -9,6 +9,10 @@ Anodizer bumps an **existing formula in [`Homebrew/homebrew-core`](https://githu
 
 This mirrors the semantics of [`brew bump-formula-pr`](https://docs.brew.sh/Manpage#bump-formula-pr-options-formula) and the [`mislav/bump-homebrew-formula-action`](https://github.com/mislav/bump-homebrew-formula-action) GitHub Action — so a project migrating from that action drops the workflow step and keeps its existing secret.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## homebrew-core vs. the Homebrew tap
 
 Two different Homebrew targets, two different publishers:

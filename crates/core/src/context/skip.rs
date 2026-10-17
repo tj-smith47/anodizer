@@ -217,11 +217,43 @@ fn dedup_preserving_order<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a s
     items.filter(|s| seen.insert(*s)).collect()
 }
 
+/// Whether a workspace's `skip:` entry `token` is honoured crate by crate in
+/// a run that spans several workspaces (no `--workspace` overlay): the
+/// release, publish and announce stages and every publisher run per crate
+/// and read the crate's workspace list; every other stage acts on the whole
+/// run at once and reads only the run's `--skip`.
+pub fn workspace_skip_applies_per_crate(token: &str) -> bool {
+    [
+        "release",
+        "publish",
+        "announce",
+        "blob",
+        "snapcraft-publish",
+    ]
+    .contains(&token)
+        || PublisherKind::iter().any(|k| !k.is_publish_stage() && k.token() == token)
+}
+
 impl Context {
     /// Whether `stage_name` (or a publisher name — the skip list is unified) is
     /// in the operator's `--skip` denylist.
     pub fn should_skip(&self, stage_name: &str) -> bool {
         self.options.skip_stages.iter().any(|s| s == stage_name)
+    }
+
+    /// Why `stage_name` does not run for `crate_name` when the workspace
+    /// declaring the crate lists it in its `skip:`, or `None`. A run that
+    /// spans several workspaces applies no overlay, so each workspace's list
+    /// is read per crate here; after an overlay the list is in the run's
+    /// `--skip` set ([`Self::should_skip`]) and this is `None`.
+    pub fn workspace_skip_reason(&self, crate_name: &str, stage_name: &str) -> Option<String> {
+        let ws = self.config.workspace_declaring(crate_name)?;
+        ws.skip.iter().any(|s| s == stage_name).then(|| {
+            format!(
+                "skipped {stage_name} for crate '{crate_name}' — workspace '{}' skips {stage_name}",
+                ws.name
+            )
+        })
     }
 
     /// Whether the named publisher is excluded from this run by operator

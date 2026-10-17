@@ -16,6 +16,10 @@ Anodizer can generate and publish source-based AUR packages that build your proj
 >
 > Without it the entry is skipped with ``no source archive found: enable `source.enabled: true` ``. The PKGBUILD downloads that archive and checks its SHA-256. With the default layout the archive's files sit at its root and the build runs in `$srcdir`; when `source.prefix_template` names a directory (`"{{ ProjectName }}-{{ Version }}/"`), the default `build()` and `package()` bodies `cd` into it first, and a custom body has to do the same.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

@@ -47,7 +47,7 @@ pub(super) fn fire_release_on_error(ctx: &Context, err: &anyhow::Error, log: &St
     if hooks.is_empty() {
         return;
     }
-    let mut vars = ctx.template_vars().clone();
+    let mut vars = crate::commands::helpers::root_hook_vars(ctx, "on_error", log);
     vars.set("Error", &format!("{err:#}"));
     vars.set("RolledBack", "false");
     let env: Vec<(String, String)> = RELEASE_ON_ERROR_ENV_VARS

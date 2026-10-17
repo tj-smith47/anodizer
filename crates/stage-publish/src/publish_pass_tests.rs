@@ -752,3 +752,55 @@ aur_sources:
     let skips = ctx.skip_memento.snapshot();
     assert!(skips.is_empty(), "no entry was attempted: {skips:?}");
 }
+
+/// In a run that spans several workspaces, the pass of a crate whose
+/// workspace lists `publish`, or a publisher, in its `skip:` publishes
+/// nothing, and the next pass runs with the run's own skip list. A single
+/// crate and a lockstep workspace publish in one run for every crate, so
+/// the release command applies an entry only when every workspace lists it
+/// (`a_workspace_skip_is_applied_or_named_in_every_config_mode`).
+#[test]
+fn a_pass_whose_workspace_skips_publish_or_the_publisher_publishes_nothing_in_every_config_mode() {
+    use anodizer_core::config::WorkspaceConfig;
+    for token in ["publish", "uploads"] {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let dist = tempfile::tempdir().expect("dist");
+            let mut ctx = mode_ctx(mode, repo.path(), dist.path());
+            let crates = std::mem::take(&mut ctx.config.crates);
+            ctx.config.workspaces = Some(
+                crates
+                    .into_iter()
+                    .map(|c| WorkspaceConfig {
+                        name: format!("ws-{}", c.name),
+                        skip: if c.name == "core" {
+                            vec![token.to_string()]
+                        } else {
+                            vec![]
+                        },
+                        crates: vec![c],
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let seen: Seen = Arc::default();
+            let publishers: Vec<Box<dyn Publisher>> =
+                vec![Box::new(Recording { seen: seen.clone() })];
+            let log = ctx.logger("publish-test");
+            PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+                .unwrap_or_else(|e| panic!("{mode} {token}: {e:#}"));
+
+            let seen = seen.lock().expect("lock").clone();
+            let selections: Vec<Vec<String>> = seen.into_iter().map(|(s, _)| s).collect();
+            let expected: Vec<Vec<String>> = match mode {
+                "per-crate" => vec![vec!["app".to_string()]],
+                _ => vec![vec![]],
+            };
+            assert_eq!(selections, expected, "{mode} {token}");
+            assert!(
+                ctx.options.skip_stages.is_empty(),
+                "{mode} {token}: skip restored"
+            );
+        }
+    }
+}

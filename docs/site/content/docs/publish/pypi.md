@@ -59,6 +59,10 @@ pypis:
 
 The collision preflight honours the allowlist (a triple filtered out cannot collide), and a listed triple that no selected build produces is a config error naming the offending triple.
 
+## Version form
+
+**Version form:** PEP 440: a tag `v2024.01.15` sends `2024.1.15`, and `v1.3.0-rc.1` sends `1.3.0rc1`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token |

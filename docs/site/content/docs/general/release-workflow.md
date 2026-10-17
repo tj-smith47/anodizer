@@ -32,7 +32,10 @@ For composition with the `--skip=` flag (used to drop individual stages from any
 A release publishes the tag HEAD carries. Each crate's release takes its tag
 family's tag at HEAD, spelled as written (`v2024.01.15` stays `v2024.01.15`),
 chosen among several tags at HEAD by `git.tag_sort` and
-`git.prerelease_suffix` as the latest-tag search orders them. When HEAD
+`git.prerelease_suffix` as the latest-tag search orders them. Under the
+default sort git's version sort decides, so `v1.2.0-rc.1` is chosen over
+`v1.2.0` on one commit unless `git.prerelease_suffix: "-"` is set (see
+[Tag sorting](@/docs/general/git.md#tag-sorting)). When HEAD
 carries none, the family's newest tag is the release tag, and a real run stops
 before any stage:
 
@@ -82,7 +85,7 @@ anodizer release --prepare
 anodizer release --publish-only
 ```
 
-`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so they are skipped with the `publish` stage (as under `--skip=publish`), and the run prints `custom publishers skipped — publish skipped` and `milestone close skipped — publish skipped`. `--publish-only` consumes that tree and runs the upload chain.
+`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so they are skipped with the `publish` stage (as under `--skip=publish` and `--snapshot`), and the run prints `custom publishers skipped — publish skipped` and `milestone close skipped — publish skipped`. `--publish-only` consumes that tree and runs the upload chain.
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
 

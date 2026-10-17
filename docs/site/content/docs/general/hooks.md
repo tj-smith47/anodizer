@@ -307,7 +307,32 @@ release --publish-only   before → [core → post-core.sh] → [cli → post-cl
 ```
 
 A per-crate block renders against that crate's own `{{ Version }}` /
-`{{ Tag }}`; a root block renders against the run's.
+`{{ Tag }}`. A root block renders against the release owner's, the first
+crate with a `release:` block, as the source archive and the other
+repository-level artifacts do. With one tag (a single crate, a lockstep
+workspace) that is the run's tag. With several tag families it is the
+owner's tag, whichever crate the run lists first:
+
+```yaml
+after:
+  hooks: ["echo released {{ Tag }}"]
+
+crates:
+  - name: core                        # no release: block
+    tag_template: "core-v{{ Version }}"
+  - name: cli
+    tag_template: "cli-v{{ Version }}"
+    release: { github: { owner: me, name: mono } }
+```
+
+```
+release at core-v1.0.0 and cli-v2.0.0   after → echo released cli-v2.0.0
+```
+
+GoReleaser runs one project per invocation, so its hooks always see that
+project's tag; anodizer's choice gives a run of several families the same
+answer. When the owner's tag is not a version, the lane renders against the
+run's own variables and warns once.
 
 ## A failing `always` hook
 

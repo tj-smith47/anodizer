@@ -7430,3 +7430,81 @@ fn a_snapshot_or_nightly_release_header_renders_the_previous_tag_in_every_config
         }
     }
 }
+
+/// A crate whose workspace lists `release` (or `github-release`) in its
+/// `skip:` is not released in a run that spans several workspaces, and is
+/// recorded as skipped, while its siblings are released, in every config
+/// mode.
+#[test]
+fn a_crate_whose_workspace_skips_release_is_not_released_in_every_config_mode() {
+    use anodizer_core::config::{ScmRepoConfig, WorkspaceConfig};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for token in ["release", "github-release"] {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |c| {
+                c.release = Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "o".to_string(),
+                        name: "r".to_string(),
+                        token: None,
+                    }),
+                    ..Default::default()
+                });
+            });
+            let crates = std::mem::take(&mut config.crates);
+            config.workspaces = Some(
+                crates
+                    .into_iter()
+                    .map(|c| WorkspaceConfig {
+                        name: format!("ws-{}", c.name),
+                        skip: if c.name == "app" {
+                            vec![token.to_string()]
+                        } else {
+                            vec![]
+                        },
+                        crates: vec![c],
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let options = ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let mut ctx = scope_mode_ctx(repo.path(), config, options);
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            ReleaseStage
+                .run(&mut ctx)
+                .unwrap_or_else(|e| panic!("{mode} {token}: {e:#}"));
+
+            assert_eq!(
+                ctx.stage_outputs.release_skipped_crates,
+                vec!["app".to_string()],
+                "{mode} {token}"
+            );
+            assert!(
+                !ctx.stage_outputs.crate_release_urls.contains_key("app"),
+                "{mode} {token}: app was released"
+            );
+            let reason =
+                format!("skipped {token} for crate 'app' — workspace 'ws-app' skips {token}");
+            assert!(
+                capture.all_messages().iter().any(|(_, m)| *m == reason),
+                "{mode} {token}: no '{reason}' in {:?}",
+                capture.all_messages()
+            );
+            if mode != "single" {
+                assert!(
+                    ctx.stage_outputs.crate_release_urls.contains_key("core"),
+                    "{mode} {token}: core was not released"
+                );
+            }
+        }
+    }
+}

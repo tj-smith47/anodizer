@@ -29,7 +29,11 @@ use super::git_output_in;
 /// - `ignore_tag_prefixes`: tags starting with any prefix are excluded.
 ///   Also template-rendered when `template_vars` is provided.
 /// - `tag_sort` controls ordering:
-///   - `"-version:refname"` (default): Rust-side SemVer sort.
+///   - `"-version:refname"` (default): the highest SemVer picks the commit,
+///     and among the family's tags on that commit git's own
+///     `--sort=-version:refname` picks the tag, as GoReleaser's
+///     `git tag --points-at <commit> --sort` does: with no
+///     `prerelease_suffix`, `v1.2.0-rc.1` sorts above `v1.2.0` on one commit.
 ///   - `"-version:creatordate"`: git-delegated sort by tag creation date.
 ///   - `"semver"`: Rust-side strict SemVer 2.0.0 sort; bypasses git sort even
 ///     when `prerelease_suffix` is set.
@@ -104,7 +108,7 @@ pub fn find_latest_tag_matching_with_prefix_in(
             monorepo_prefix,
             sibling_templates: &[],
         },
-        false,
+        None,
     )
 }
 
@@ -133,7 +137,7 @@ pub fn find_family_tag_at_head_in(
             monorepo_prefix,
             sibling_templates,
         },
-        true,
+        Some("HEAD"),
     )
 }
 
@@ -146,12 +150,12 @@ struct FamilyTagQuery<'a> {
     sibling_templates: &'a [String],
 }
 
-/// The newest tag of a family among every tag, or among HEAD's tags when
-/// `at_head` is set.
+/// The newest tag of a family among every tag, or among the tags of the
+/// commit `points_at` names.
 fn newest_family_tag_in(
     cwd: &Path,
     q: &FamilyTagQuery<'_>,
-    at_head: bool,
+    points_at: Option<&str>,
 ) -> Result<Option<String>> {
     let FamilyTagQuery {
         tag_template,
@@ -183,8 +187,12 @@ fn newest_family_tag_in(
 
     // For semver/smartsemver, prerelease detection is handled Rust-side via
     // SemVer parsing only; prerelease_suffix has no effect on these modes.
-    let use_git_sort =
-        !is_rust_semver_mode && (tag_sort == "-version:creatordate" || prerelease_suffix.is_some());
+    // The tags of one commit are ordered by git under every other sort,
+    // the order GoReleaser's `git tag --points-at` reads.
+    let use_git_sort = !is_rust_semver_mode
+        && (points_at.is_some()
+            || tag_sort == "-version:creatordate"
+            || prerelease_suffix.is_some());
 
     let tags_output = if use_git_sort {
         let suffix_cfg;
@@ -194,13 +202,13 @@ fn newest_family_tag_in(
             args.extend_from_slice(&["-c", &suffix_cfg]);
         }
         args.extend_from_slice(&["tag", "--sort", tag_sort]);
-        if at_head {
-            args.extend_from_slice(&["--points-at", "HEAD"]);
+        if let Some(object) = points_at {
+            args.extend_from_slice(&["--points-at", object]);
         }
         args.push("--list");
         git_output_in(cwd, &args)?
-    } else if at_head {
-        git_output_in(cwd, &["tag", "--points-at", "HEAD", "--list"])?
+    } else if let Some(object) = points_at {
+        git_output_in(cwd, &["tag", "--points-at", object, "--list"])?
     } else {
         git_output_in(cwd, &["tag", "--list"])?
     };
@@ -249,7 +257,19 @@ fn newest_family_tag_in(
     } else {
         // Rust-side SemVer sort (ascending), pick the last (highest).
         matching.sort_by(|a, b| cmp_tag_versions((&a.0, &a.1), (&b.0, &b.1)));
-        Ok(matching.last().map(|(_, tag)| tag.clone()))
+        let Some((_, highest)) = matching.last() else {
+            return Ok(None);
+        };
+        if is_rust_semver_mode {
+            return Ok(Some(highest.clone()));
+        }
+        // Under the default sort the highest version names the commit, and
+        // the family's tags on that commit are ordered by git, so the latest
+        // tag and the tag at HEAD agree when both sit on HEAD. `^{}` peels to
+        // whatever object the tag names: a tag on a blob or a tree lists
+        // itself, where `^{commit}` would fail the whole search.
+        let object = format!("refs/tags/{highest}^{{}}");
+        Ok(newest_family_tag_in(cwd, q, Some(&object))?.or_else(|| Some(highest.clone())))
     }
 }
 

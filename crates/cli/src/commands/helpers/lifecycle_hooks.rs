@@ -18,6 +18,25 @@ use anodizer_core::hooks::HookRunContext;
 use anodizer_core::log::StageLogger;
 use anyhow::Result;
 
+/// The variables a root hook lane renders with: the release owner's scope
+/// ([`anodizer_core::crate_scope::release_owner_vars`]), so a run of several
+/// tag families reports the owner's release in every lane. An owner tag that
+/// is not a version leaves the run's own variables, with one warning, since
+/// a hook lane is no place to fail a release over its scope.
+pub(crate) fn root_hook_vars(
+    ctx: &Context,
+    lane: &str,
+    log: &StageLogger,
+) -> anodizer_core::template::TemplateVars {
+    anodizer_core::crate_scope::release_owner_vars(ctx).unwrap_or_else(|e| {
+        log.warn(&format!(
+            "the {lane} hooks render with the run's own variables, as the release owner's scope \
+             could not be read: {e:#}"
+        ));
+        ctx.template_vars().clone()
+    })
+}
+
 /// Fire the root `before:` hooks — the head of the bracket, ahead of any
 /// stage that produces or mutates anything.
 ///
@@ -35,10 +54,11 @@ pub(crate) fn run_root_before_hooks(
     let Some(hooks) = config.before.as_ref().and_then(|h| h.hooks.as_deref()) else {
         return Ok(());
     };
+    let vars = root_hook_vars(ctx, "before", log);
     anodizer_core::hooks::run_hooks(
         hooks,
         "before",
-        HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
+        HookRunContext::new(dry_run, log, Some(&vars)),
     )
 }
 
@@ -65,10 +85,11 @@ pub(crate) fn run_root_after_hooks(
     let Some(hooks) = config.after.as_ref().and_then(|h| h.hooks.as_deref()) else {
         return Ok(());
     };
+    let vars = root_hook_vars(ctx, "after", log);
     anodizer_core::hooks::run_hooks(
         hooks,
         "after",
-        HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
+        HookRunContext::new(dry_run, log, Some(&vars)),
     )
 }
 
@@ -114,7 +135,7 @@ pub(crate) fn finish_with_always_hooks(
         .map(|err| format!("{err:#}"))
         .unwrap_or_default();
 
-    let mut vars = ctx.template_vars().clone();
+    let mut vars = root_hook_vars(ctx, "always", log);
     // A real `Value::Bool` so `{% if Success %}` branches instead of always
     // taking the truthy arm on the string "false".
     vars.set_bool("Success", success);

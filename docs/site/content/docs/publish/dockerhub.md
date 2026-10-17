@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer can sync short and full descriptions to your Docker Hub repositories. This does not build or push images; it updates the repository metadata that appears on the Docker Hub page.
 
+## Version form
+
+**Version form:** none: this publisher sends no version to the registry.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

@@ -10,6 +10,10 @@ Anodizer generates Arch Linux `PKGBUILD` and `.SRCINFO` files and pushes them to
 - **Binary packages** (`-bin`) install prebuilt binaries from your release archives. Configured via `publish.aur`.
 - **Source packages** build from source using `cargo build`. Configured via `publish.aur_source` (per-crate) or the top-level `aur_sources` array (project-wide).
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Classification
 
 | Package type | Group | Required (default) | Rollback | Token scope |

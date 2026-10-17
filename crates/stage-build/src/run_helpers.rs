@@ -1008,13 +1008,18 @@ mod source_mutation_tests {
     }
 
     /// The manifest version sync writes is the one Cargo accepts: a
-    /// zero-padded tag (`v2024.01.15`) writes `2024.1.15` and a prerelease
-    /// tag keeps its prerelease, in a single crate, a lockstep workspace and a
-    /// per-crate workspace.
+    /// zero-padded tag (`v2024.01.15`) writes `2024.1.15`, and a tag's
+    /// prerelease and build metadata are written as the tag spells them, in a
+    /// single crate, a lockstep workspace and a per-crate workspace.
     #[test]
     fn version_sync_writes_the_normalized_version_in_every_config_mode() {
-        for tag_version in ["2024.01.15", "1.3.0-rc.1"] {
-            let normalized = anodizer_core::git::normalized_version(tag_version);
+        for (tag_version, normalized) in [
+            ("2024.01.15", "2024.1.15"),
+            ("1.3.0-rc.1", "1.3.0-rc.1"),
+            ("1.3.0-rc.1+build.7", "1.3.0-rc.1+build.7"),
+            ("1.3.0+build.01", "1.3.0+build.01"),
+            ("2024.01.15-rc.1+b.01", "2024.1.15-rc.1+b.01"),
+        ] {
             for (mode, names, separate) in [
                 ("single", &["solo"][..], false),
                 ("lockstep", &["core", "cli"][..], false),

@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer can create releases and upload assets to Gitea repositories.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Minimal config
 
 ```yaml

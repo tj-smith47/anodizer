@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer can upload deb, rpm, and apk packages to [Cloudsmith](https://cloudsmith.io/) repositories.
 
+## Version form
+
+**Version form:** the normalized version: a tag `v2024.01.15` sends `2024.1.15`, and `v1.2` sends `1.2.0`.
+
 ## Classification
 
 | Group | Required (default) | Rollback | Token scope |

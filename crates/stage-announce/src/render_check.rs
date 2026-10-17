@@ -51,6 +51,7 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
         crate::run::crates_released_in_this_run(ctx)
             .into_iter()
             .filter(|name| !release_skip_configured(ctx, name))
+            .filter(|name| ctx.workspace_skip_reason(name, "announce").is_none())
             .collect()
     } else {
         vec![]
@@ -605,7 +606,7 @@ mod tests {
         };
         let repo = two_family_repo();
         for mode in SCOPE_MODES {
-            let mut config = scope_mode_config(mode, |_| {});
+            let mut config = scope_mode_config(mode, |c| c.release = Some(Default::default()));
             config.announce = Some(AnnounceConfig {
                 webhook: Some(WebhookConfig {
                     enabled: enabled(),

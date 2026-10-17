@@ -7,6 +7,10 @@ template = "docs.html"
 
 Anodizer supports the `podman` backend as a swap-in alternative to `docker buildx` for both `dockers_v2[]` image builds and `docker_manifests[]` manifest-list publication.
 
+## Version form
+
+**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.
+
 ## Linux-only
 
 The podman backend is **Linux-only**. A config with `use: podman` loads on any host, and `anodizer check config` does not look at the host. On macOS or Windows the docker stage fails the entry before it spawns anything, with an error that names the field to change. This holds for a `dockers_v2[]` build and for a `docker_manifests[]` entry.

@@ -560,3 +560,116 @@ fn a_crate_landed_at_the_normalized_version_is_found_and_linked_in_every_config_
         );
     }
 }
+
+/// The version form each page states, one statement per form, each
+/// example checked against the function that makes the form.
+fn version_form_lines() -> HashMap<&'static str, &'static str> {
+    use anodizer_core::git::normalized_version;
+    let text =
+        "**Version form:** the tag's version as written: a tag `v2024.01.15` sends `2024.01.15`.";
+    assert_eq!(normalized_version("2024.01.15"), "2024.1.15");
+    assert_eq!(normalized_version("1.2"), "1.2.0");
+    let normalized = "**Version form:** the normalized version: a tag `v2024.01.15` sends `2024.1.15`, and `v1.2` sends `1.2.0`.";
+    assert_eq!(
+        crate::pypi::pep::semver_to_pep440("2024.01.15").unwrap(),
+        "2024.1.15"
+    );
+    assert_eq!(
+        crate::pypi::pep::semver_to_pep440("1.3.0-rc.1").unwrap(),
+        "1.3.0rc1"
+    );
+    let pep440 = "**Version form:** PEP 440: a tag `v2024.01.15` sends `2024.1.15`, and `v1.3.0-rc.1` sends `1.3.0rc1`.";
+    let krew =
+        "**Version form:** `v` and the normalized version: a tag `v2024.01.15` sends `v2024.1.15`.";
+    let none = "**Version form:** none: this publisher sends no version to the registry.";
+    let nfpm = "**Version form:** the parsed version nfpm writes: a tag `v2024.01.15` packages as `2024.1.15`.";
+    HashMap::from([
+        ("text", text),
+        ("normalized", normalized),
+        ("pep440", pep440),
+        ("krew", krew),
+        ("none", none),
+        ("nfpm", nfpm),
+        (
+            "binstall",
+            "**Version form (cargo-binstall `pkg-url`):** the `{ version }` token when the tag's version is already normalized, else the literal URL of the release's asset: a tag `v2024.01.15` writes the URL holding `2024.01.15`.",
+        ),
+    ])
+}
+
+/// Each page that writes a version to a registry, with the forms it
+/// states, in page order. `.claude/rules/registry-version-form.md` keeps
+/// the same table with the test that holds each form in code.
+const PAGE_FORMS: &[(&str, &[&str])] = &[
+    ("publish/artifactory.md", &["text"]),
+    ("publish/aur-sources.md", &["text"]),
+    ("publish/aur.md", &["text"]),
+    ("publish/blob-storage.md", &["text"]),
+    ("publish/chocolatey.md", &["normalized"]),
+    ("publish/cloudsmith.md", &["normalized"]),
+    ("publish/crates-io.md", &["normalized", "binstall"]),
+    ("publish/custom-publishers.md", &["text"]),
+    ("publish/dockerhub.md", &["none"]),
+    ("publish/gemfury.md", &["normalized"]),
+    ("publish/github.md", &["text"]),
+    ("publish/homebrew-casks.md", &["text"]),
+    ("publish/homebrew-core.md", &["text"]),
+    ("publish/homebrew.md", &["text"]),
+    ("publish/iru.md", &["none"]),
+    ("publish/krew.md", &["krew"]),
+    ("publish/mcp-registry.md", &["text"]),
+    ("publish/nix.md", &["text"]),
+    ("publish/npm.md", &["normalized"]),
+    ("publish/pypi.md", &["pep440"]),
+    ("publish/schemastore.md", &["text"]),
+    ("publish/scm/gitea.md", &["text"]),
+    ("publish/scm/gitlab.md", &["text"]),
+    ("publish/scoop.md", &["text"]),
+    ("publish/upload.md", &["text"]),
+    ("publish/winget.md", &["text"]),
+    ("packages/docker-manifests.md", &["text"]),
+    ("packages/docker.md", &["text"]),
+    ("packages/nfpm.md", &["nfpm"]),
+    ("packages/podman.md", &["text"]),
+    ("packages/snapcraft.md", &["text"]),
+];
+
+/// The pages under `publish/` that describe no publisher of their own.
+const NOT_A_PUBLISHER_PAGE: &[&str] = &[
+    "publish/_index.md",
+    "publish/before-publish.md",
+    "publish/milestones.md",
+    "publish/nightlies.md",
+    "publish/promote.md",
+    "publish/scm/_index.md",
+    "publish/selecting-publishers.md",
+    "publish/snapshots.md",
+    "publish/validation.md",
+];
+
+#[test]
+fn every_publisher_page_states_the_version_form_it_sends() {
+    use anodizer_core::test_helpers::docs_pages::{docs_pages, read_docs_page};
+    let forms = version_form_lines();
+    for (page, expected) in PAGE_FORMS {
+        let body = read_docs_page(page);
+        let stated: Vec<&str> = body
+            .lines()
+            .filter(|l| l.starts_with("**Version form"))
+            .collect();
+        let want: Vec<&str> = expected.iter().map(|f| forms[f]).collect();
+        assert_eq!(stated, want, "{page}: its version form statements");
+    }
+    let listed: Vec<&str> = PAGE_FORMS.iter().map(|(p, _)| *p).collect();
+    for page in docs_pages() {
+        let page = page.to_string_lossy().into_owned();
+        let body = read_docs_page(&page);
+        let states = body.lines().any(|l| l.starts_with("**Version form"));
+        let publisher_page =
+            page.starts_with("publish/") && !NOT_A_PUBLISHER_PAGE.contains(&page.as_str());
+        assert!(
+            listed.contains(&page.as_str()) || !(states || publisher_page),
+            "{page} is a publisher page or states a version form, and is not in PAGE_FORMS"
+        );
+    }
+}
