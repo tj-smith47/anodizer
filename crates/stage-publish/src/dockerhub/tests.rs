@@ -4,6 +4,7 @@ use anodizer_core::config::{
     StringOrBool,
 };
 use anodizer_core::context::{Context, ContextOptions};
+use anodizer_core::retry::RetryPolicy;
 
 fn dry_run_ctx(config: Config) -> Context {
     Context::new(
@@ -1662,52 +1663,121 @@ mod live_http_tests {
     }
 
     /// A repository deleted since the release answers the rollback PATCH with
-    /// 404: the description the release set is gone with it, so a retried
-    /// rollback converges instead of failing the row again.
+    /// 404. The description the release set is gone with it only when a GET
+    /// of the repository with the same token answers 404 too and the
+    /// namespace is the login user's own: a retried rollback then converges.
+    /// Another namespace, or a GET that does not answer, cannot tell a
+    /// deleted repository from a private one the token cannot see, and a GET
+    /// that finds the repository is an error.
     #[test]
-    fn restore_of_a_deleted_repository_converges() {
-        let (addr, _log) = spawn_scripted_responder(vec![
-            ScriptedRoute {
-                method: "POST",
-                path_pattern: "/v2/users/login/",
-                response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
-                times: None,
-            },
-            ScriptedRoute {
-                method: "PATCH",
-                path_pattern: "/v2/repositories/myorg/myapp/",
-                response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-                times: None,
-            },
-        ]);
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .expect("client");
-        let policy = fast_retry().to_policy();
-        let target = DockerhubTarget {
-            target: "myorg/myapp".into(),
-            repo_url: format!("http://{addr}/v2/repositories/myorg/myapp/"),
-            namespace: "myorg".into(),
-            name: "myapp".into(),
-            username: "ci-bot".into(),
-            secret_env_var: "DOCKER_PASSWORD".into(),
-            snapshot_description: Some("prior".into()),
-            snapshot_full_description: None,
-        };
-        let mut env = MapEnvSource::new();
-        env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
-        env.set("DOCKER_PASSWORD", "pw");
-        let outcome = restore_dockerhub_target_with_env(
-            &client,
-            &policy,
-            None,
-            &target,
-            &env,
-            anodizer_core::test_helpers::test_logger(),
-        )
-        .expect("a deleted repository is no failure");
-        assert_eq!(outcome, RestoreOutcome::RepositoryGone);
+    fn restore_reads_a_404_as_a_deleted_repository_only_with_proof() {
+        const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        let cases: [(&str, &str, &str, Option<RestoreOutcome>); 4] = [
+            (
+                "own namespace, GET 404",
+                "ci-bot",
+                NOT_FOUND,
+                Some(RestoreOutcome::RepositoryGone),
+            ),
+            (
+                "another namespace, GET 404",
+                "myorg",
+                NOT_FOUND,
+                Some(RestoreOutcome::Unproven(
+                    "the namespace 'myorg' is not the login user 'ci-bot', and a token answers \
+                     404 for a private repository it cannot see"
+                        .to_string(),
+                )),
+            ),
+            (
+                "own namespace, GET 200",
+                "ci-bot",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                None,
+            ),
+            (
+                "own namespace, GET 403",
+                "ci-bot",
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+                Some(RestoreOutcome::Unproven(String::new())),
+            ),
+        ];
+        for (case, namespace, get, expected) in cases {
+            let repo: &'static str =
+                Box::leak(format!("/v2/repositories/{namespace}/myapp/").into_boxed_str());
+            let (addr, log) = spawn_scripted_responder(vec![
+                ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/v2/users/login/",
+                    response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "PATCH",
+                    path_pattern: repo,
+                    response: NOT_FOUND,
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: repo,
+                    response: get,
+                    times: None,
+                },
+            ]);
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .expect("client");
+            let policy = fast_retry().to_policy();
+            let target = DockerhubTarget {
+                target: format!("{namespace}/myapp"),
+                repo_url: format!("http://{addr}{repo}"),
+                namespace: namespace.into(),
+                name: "myapp".into(),
+                username: "ci-bot".into(),
+                secret_env_var: "DOCKER_PASSWORD".into(),
+                snapshot_description: Some("prior".into()),
+                snapshot_full_description: None,
+            };
+            let mut env = MapEnvSource::new();
+            env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
+            env.set("DOCKER_PASSWORD", "pw");
+            let result = restore_dockerhub_target_with_env(
+                &client,
+                &policy,
+                None,
+                &target,
+                &env,
+                anodizer_core::test_helpers::test_logger(),
+            );
+            assert_eq!(
+                log.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e.method == "GET")
+                    .count(),
+                1,
+                "{case}: one GET of the repository"
+            );
+            match (result, expected) {
+                (Ok(RestoreOutcome::Unproven(why)), Some(RestoreOutcome::Unproven(want)))
+                    if want.is_empty() =>
+                {
+                    assert!(
+                        why.starts_with("reading the repository with the same token failed"),
+                        "{case}: {why}"
+                    );
+                }
+                (Ok(got), Some(want)) => assert_eq!(got, want, "{case}"),
+                (Err(e), None) => assert!(
+                    format!("{e:#}")
+                        .contains("yet a GET of the repository with the same token finds it"),
+                    "{case}: {e:#}"
+                ),
+                (got, want) => panic!("{case}: {got:?} against {want:?}"),
+            }
+        }
     }
 
     /// Rollback login 403 returns an error naming the rollback-auth
@@ -1961,6 +2031,7 @@ mod live_http_tests {
 
 mod publisher_tests {
     use super::super::*;
+    use anodizer_core::retry::RetryPolicy;
     use anodizer_core::test_helpers::TestContextBuilder;
     use anodizer_core::{PreflightCheck, PublishEvidence, Publisher, PublisherGroup};
 

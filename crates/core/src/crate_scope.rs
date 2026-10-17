@@ -399,6 +399,72 @@ pub fn crates_tagged_separately(ctx: &Context) -> bool {
     universe.len() > 1 && families.len() > 1
 }
 
+/// Whether the repository's crates tag their own versions: more than one
+/// crate in [`crate::config::Config::repository_universe`], under more than
+/// one tag family. [`crates_tagged_separately`] asks the same of the run's
+/// universe, which a workspace overlay narrows.
+fn repository_tagged_separately(ctx: &Context) -> bool {
+    let repository = ctx.config.repository_universe();
+    let mut families: Vec<String> = repository.iter().map(|c| c.tag_family_template()).collect();
+    families.sort();
+    families.dedup();
+    repository.len() > 1 && families.len() > 1
+}
+
+/// The crate a repository-level publisher entry belongs to, from its `ids:`
+/// list: the first id naming a crate of the repository, else the
+/// repository's first crate, else `project_name`. An entry with no crate id
+/// carries the first crate's name and version, which is what the npm, pypi
+/// and homebrew-core entries render under.
+pub fn repository_entry_owner(config: &crate::config::Config, ids: Option<&[String]>) -> String {
+    let repository = config.repository_universe();
+    ids.into_iter()
+        .flatten()
+        .find(|id| repository.iter().any(|c| &c.name == *id))
+        .cloned()
+        .or_else(|| repository.first().map(|c| c.name.clone()))
+        .unwrap_or_else(|| config.project_name.clone())
+}
+
+/// Whether this run, or the publish pass in progress, publishes a
+/// repository-level entry (one MCP server, one Docker Hub description, one
+/// schemastore PR, one npm or PyPI package, one homebrew-core formula)
+/// owned by `owner`. Such an entry is one remote object whatever the crate,
+/// so in a repository whose crates tag separately it is published once, in
+/// its owner's pass, and its row carries the owner, which `tag rollback` of
+/// the owner's tag unwinds and of another tag leaves alone. A run that does
+/// not release the owner publishes none of it. A single crate and a
+/// lockstep workspace publish it as before. An owner naming no crate of the
+/// repository is read as the release owner, so the entry still has one pass.
+pub fn publishes_owned_entry(ctx: &Context, owner: &str) -> bool {
+    if !repository_tagged_separately(ctx) {
+        return true;
+    }
+    let owner = if ctx
+        .config
+        .repository_universe()
+        .iter()
+        .any(|c| c.name == owner)
+    {
+        owner
+    } else {
+        ctx.config.release_owner_crate_name()
+    };
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .iter()
+        .any(|c| c.name == owner)
+}
+
+/// The verbose line naming a repository-level entry another pass publishes.
+pub fn owned_elsewhere_line(what: &str, owners: &[String]) -> String {
+    let noun = if owners.len() == 1 { "crate" } else { "crates" };
+    format!(
+        "skipped {what} — owned by {noun} '{}', published in the owner's pass only",
+        owners.join("', '")
+    )
+}
+
 /// One crate's publish pass: in a run whose crates tag separately and that
 /// releases more than one of them, every publishing stage runs once per crate
 /// ([`for_each_publish_pass`]), so each publisher row records the work of one

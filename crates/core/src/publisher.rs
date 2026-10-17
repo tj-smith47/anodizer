@@ -261,6 +261,17 @@ pub trait Publisher: Send + Sync {
         Vec::new()
     }
 
+    /// The crates owning this publisher's entries when every entry is
+    /// repository-level (one remote object for the whole repository, such
+    /// as the MCP server or the schemastore PR), so dispatch skips it in a
+    /// publish pass that owns none of them
+    /// ([`crate::crate_scope::publishes_owned_entry`]) before its reconcile
+    /// or run reads them. Default `None`: a publisher whose work follows
+    /// the pass's artifacts or crates is never skipped this way.
+    fn repository_level_owners(&self, _ctx: &Context) -> Option<Vec<String>> {
+        None
+    }
+
     /// True when this publisher was registered (a config block exists) but
     /// every configured entry evaluates skip-inactive under the CURRENT
     /// config/env — `skip:`/`skip_upload:` truthy or `if:` falsy on all of
@@ -317,6 +328,13 @@ pub trait Publisher: Send + Sync {
 /// A target that is already gone (a 404 on the delete, a pull request no
 /// longer open) is neither: the rollback's goal holds, so it is not named.
 ///
+/// A target the server answered absent for, where nothing shows that the
+/// credential could have seen it (a 404 that a server also answers to a
+/// credential without access, and no request that tells the two apart), is
+/// named with [`RollbackOutcome::absence_unproven`]. The row is recorded
+/// `RollbackFailed` and keeps the tags; once the operator has checked the
+/// target by hand, `anodizer tag rollback --force` deletes them.
+///
 /// ```
 /// let mut outcome = anodizer_core::RollbackOutcome::new("uploads");
 /// outcome.left_in_place("https://dl.example.com/app.tar.gz");
@@ -329,6 +347,11 @@ pub trait Publisher: Send + Sync {
 /// outcome.left_by_design("demo-1.0.0.tar.gz on pypi");
 /// let err = outcome.into_result().unwrap_err();
 /// assert!(err.downcast_ref::<anodizer_core::LeftInPlaceByDesign>().is_some());
+///
+/// let mut outcome = anodizer_core::RollbackOutcome::new("iru");
+/// outcome.absence_unproven("library item 7");
+/// let err = outcome.into_result().unwrap_err();
+/// assert!(err.downcast_ref::<anodizer_core::AbsenceUnproven>().is_some());
 /// ```
 #[derive(Debug)]
 #[must_use = "a rollback reports what it left in place through into_result"]
@@ -336,6 +359,7 @@ pub struct RollbackOutcome {
     publisher: String,
     left_in_place: Vec<String>,
     left_by_design: Vec<String>,
+    unproven: Vec<String>,
 }
 
 impl RollbackOutcome {
@@ -345,7 +369,15 @@ impl RollbackOutcome {
             publisher: publisher.to_string(),
             left_in_place: Vec::new(),
             left_by_design: Vec::new(),
+            unproven: Vec::new(),
         }
+    }
+
+    /// Record one target the server answered absent for without anything
+    /// showing that the credential could have seen it, named the way the
+    /// rollback's own warning names it.
+    pub fn absence_unproven(&mut self, target: impl Into<String>) {
+        self.unproven.push(target.into());
     }
 
     /// Record one target left in place for a reason a later run can remove,
@@ -361,15 +393,17 @@ impl RollbackOutcome {
         self.left_by_design.push(target.into());
     }
 
-    /// How many targets were left in place so far, by design or not.
+    /// How many targets were left in place so far, by design or not, or
+    /// could not be shown absent.
     pub fn left_count(&self) -> usize {
-        self.left_in_place.len() + self.left_by_design.len()
+        self.left_in_place.len() + self.left_by_design.len() + self.unproven.len()
     }
 
     /// How many targets were left in place so far for a reason a later run
-    /// can remove ([`RollbackOutcome::left_in_place`]).
+    /// can remove ([`RollbackOutcome::left_in_place`]) or could not be shown
+    /// absent ([`RollbackOutcome::absence_unproven`]).
     pub fn failed_count(&self) -> usize {
-        self.left_in_place.len()
+        self.left_in_place.len() + self.unproven.len()
     }
 
     /// How many targets were left in place so far by design
@@ -379,30 +413,48 @@ impl RollbackOutcome {
     }
 
     /// `Ok` when every target was undone, else an error naming each target
-    /// left in place. When every target left is left by design, the error
-    /// is a [`LeftInPlaceByDesign`].
+    /// left in place. When no target was left for a reason a later run can
+    /// remove, the error is an [`AbsenceUnproven`] when a target could not be
+    /// shown absent, else a [`LeftInPlaceByDesign`].
     ///
     /// # Errors
     ///
-    /// At least one target was left in place.
+    /// At least one target was left in place or could not be shown absent.
     pub fn into_result(self) -> anyhow::Result<()> {
+        let by_design = if self.left_by_design.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({} also left in place by design: {})",
+                crate::text::count_noun(self.left_by_design.len(), "target", "targets"),
+                self.left_by_design.join(", ")
+            )
+        };
         if !self.left_in_place.is_empty() {
-            let by_design = if self.left_by_design.is_empty() {
+            let unproven = if self.unproven.is_empty() {
                 String::new()
             } else {
                 format!(
-                    " ({} also left in place by design: {})",
-                    crate::text::count_noun(self.left_by_design.len(), "target", "targets"),
-                    self.left_by_design.join(", ")
+                    " ({} also not shown absent: {})",
+                    crate::text::count_noun(self.unproven.len(), "target", "targets"),
+                    self.unproven.join(", ")
                 )
             };
             anyhow::bail!(
                 "{} rollback left {} in place: {}; remove the cause each warning names and run \
-                 `anodizer tag rollback` again{by_design}",
+                 `anodizer tag rollback` again{unproven}{by_design}",
                 self.publisher,
                 crate::text::count_noun(self.left_in_place.len(), "target", "targets"),
                 self.left_in_place.join(", ")
             )
+        }
+        if !self.unproven.is_empty() {
+            return Err(AbsenceUnproven {
+                publisher: self.publisher,
+                targets: self.unproven,
+                by_design: self.left_by_design,
+            }
+            .into());
         }
         if !self.left_by_design.is_empty() {
             return Err(LeftInPlaceByDesign {
@@ -447,6 +499,58 @@ impl std::fmt::Display for LeftInPlaceByDesign {
 }
 
 impl std::error::Error for LeftInPlaceByDesign {}
+
+/// The error a [`Publisher::rollback`] returns when no target was left for a
+/// reason a later run can remove, and at least one was answered absent
+/// without anything showing that the credential could have seen it
+/// ([`RollbackOutcome::absence_unproven`]).
+///
+/// `anodizer tag rollback` records the row `RollbackFailed` and keeps the
+/// tags; under `--force`, which the operator gives once each target is
+/// checked by hand, it deletes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbsenceUnproven {
+    /// The publisher whose rollback could not show the targets absent.
+    pub publisher: String,
+    /// Each target, named the way the rollback's warning names it.
+    pub targets: Vec<String>,
+    /// The targets the same rollback left in place by design.
+    pub by_design: Vec<String>,
+}
+
+impl std::fmt::Display for AbsenceUnproven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} rollback could not show {} absent: {}; check {} by hand, and once {} gone run \
+             `anodizer tag rollback --force`",
+            self.publisher,
+            crate::text::count_noun(self.targets.len(), "target", "targets"),
+            self.targets.join(", "),
+            if self.targets.len() == 1 {
+                "it"
+            } else {
+                "each"
+            },
+            if self.targets.len() == 1 {
+                "it is"
+            } else {
+                "they are"
+            },
+        )?;
+        if !self.by_design.is_empty() {
+            write!(
+                f,
+                " ({} also left in place by design: {})",
+                crate::text::count_noun(self.by_design.len(), "target", "targets"),
+                self.by_design.join(", ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for AbsenceUnproven {}
 
 /// Whether the env var a rollback-scope label opens with is set to a value
 /// that is not blank.

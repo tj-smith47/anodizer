@@ -5781,26 +5781,49 @@ fn rollback_of_an_already_unpublished_version_converges() {
     );
 }
 
-/// An `E404` the same token cannot back with a read of the package (a
-/// private package, a token for another account or registry) is no proof
-/// the version is gone: the row fails naming that, and the version is
-/// named left in place.
+/// A rollback run again after an earlier pass unpublished the package's
+/// only version gets `E404` from the unpublish and from `npm view demo`:
+/// the registry holds no such package, so the row converges and says so.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn rollback_of_a_package_whose_last_version_is_gone_converges() {
+    let (res, msgs) = npm_rollback_answering("npm error code E404", "", "npm error code E404");
+    res.expect("a package the registry no longer holds converges");
+    assert!(
+        msgs.iter()
+            .any(|m| m == "'demo@1.2.3' already absent: the registry holds no package 'demo'"),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m
+            == "npm rollback complete — 0 packages unpublished, 1 package already absent, 0 packages left in place by design, 0 failures"),
+        "{msgs:?}"
+    );
+}
+
+/// An `E404` the same token cannot back with a read of the package (the
+/// view refuses the token) is no proof the version is gone: the row fails
+/// naming that, and the version is named left in place.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(npm_counter, path_env)]
 fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
-    let (res, msgs) = npm_rollback_answering("npm error code E404", "", "npm error code E404");
-    let err = res.expect_err("an unproven E404 fails the row");
-    assert!(
-        format!("{err:#}").starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
-        "{err:#}"
-    );
-    assert!(
-        msgs.iter().any(|m| m.contains(
-            "cannot tell an absent target from one this credential cannot see"
-        )),
-        "{msgs:?}"
-    );
+    for code in ["E401", "E403"] {
+        let (res, msgs) =
+            npm_rollback_answering("npm error code E404", "", &format!("npm error code {code}"));
+        let err = res.expect_err("an unproven E404 fails the row");
+        assert!(
+            format!("{err:#}").starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
+            "{code}: {err:#}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m
+                    .contains("cannot tell an absent target from one this credential cannot see")),
+            "{code}: {msgs:?}"
+        );
+    }
 }
 
 /// An `E404` on the unpublish while `npm view` still lists the version is

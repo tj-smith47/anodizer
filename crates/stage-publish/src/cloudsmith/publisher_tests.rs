@@ -76,6 +76,7 @@ fn cloudsmith_manual_cleanup_msg_is_actionable() {
         repo: "widget".to_string(),
         filename: "widget_1.0.0_amd64.deb".to_string(),
         slug: None,
+        uploader: None,
     };
     let msg = cloudsmith_manual_cleanup_msg(&target);
     assert!(msg.contains("widget_1.0.0_amd64.deb"), "{msg}");
@@ -97,12 +98,14 @@ fn cloudsmith_target_extra_roundtrips() {
             repo: "widget".to_string(),
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: None,
+            uploader: None,
         },
         CloudsmithTarget {
             org: "acme".to_string(),
             repo: "widget".to_string(),
             filename: "widget-1.0.0-1.x86_64.rpm".to_string(),
             slug: None,
+            uploader: None,
         },
     ];
     let encoded = encode_cloudsmith_targets(&targets);
@@ -121,12 +124,14 @@ fn cloudsmith_target_serde_roundtrip_with_slug() {
             repo: "widget".to_string(),
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: Some("aBcD1234".to_string()),
+            uploader: None,
         },
         CloudsmithTarget {
             org: "acme".to_string(),
             repo: "widget".to_string(),
             filename: "widget-1.0.0-1.x86_64.rpm".to_string(),
             slug: Some("xY9Z".to_string()),
+            uploader: None,
         },
     ];
     let encoded = encode_cloudsmith_targets(&targets);
@@ -221,6 +226,7 @@ fn cloudsmith_target_extra_carries_no_secret_material() {
         repo: "widget".into(),
         filename: "widget_1.0.0_amd64.deb".into(),
         slug: Some("aBcD1234".into()),
+        uploader: None,
     }]);
     let s = serde_json::to_string(&e).expect("serialize");
     assert!(!s.contains("\"token\":"), "{s}");
@@ -255,12 +261,14 @@ fn cloudsmith_rollback_leaves_a_slugless_package_in_place_by_design() {
             repo: "widget".to_string(),
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: None,
+            uploader: None,
         },
         CloudsmithTarget {
             org: "acme".to_string(),
             repo: "widget".to_string(),
             filename: "widget-1.0.0-1.x86_64.rpm".to_string(),
             slug: None,
+            uploader: None,
         },
     ];
     let mut evidence = PublishEvidence::new("cloudsmith");
@@ -419,7 +427,7 @@ fn the_publish_token_satisfies_the_rollback_scope() {
         secret_name: secret_name.map(str::to_string),
         ..Default::default()
     };
-    let key = |ctx: &Context| resolve_rollback_token(ctx, None).unwrap().map(|k| k.key);
+    let key = |ctx: &Context| resolve_rollback_token(ctx, None).unwrap();
     let mut ctx = TestContextBuilder::new().build();
     ctx.config.cloudsmiths = Some(vec![entry(None)]);
 
@@ -449,7 +457,7 @@ fn the_publish_token_satisfies_the_rollback_scope() {
 
 /// The key for a package is read in the publish order: the uploading
 /// entry's own token, then `CLOUDSMITH_API_KEY`, then another entry's token,
-/// and only the first is the credential the upload used.
+/// whichever user each authenticates as.
 #[test]
 fn the_rollback_key_for_a_package_is_read_in_the_publish_order() {
     let entry = |org: &str, secret_name: &str| CloudSmithConfig {
@@ -460,11 +468,7 @@ fn the_rollback_key_for_a_package_is_read_in_the_publish_order() {
     };
     let mut ctx = TestContextBuilder::new().build();
     ctx.config.cloudsmiths = Some(vec![entry("org-b", "B_TOKEN"), entry("org-a", "A_TOKEN")]);
-    let resolve = |ctx: &Context| {
-        resolve_rollback_token(ctx, Some(("org-a", "widget")))
-            .unwrap()
-            .map(|k| (k.key, k.publish_identity))
-    };
+    let resolve = |ctx: &Context| resolve_rollback_token(ctx, Some(("org-a", "widget"))).unwrap();
     let env = |pairs: &[(&str, &str)]| {
         pairs
             .iter()
@@ -478,11 +482,11 @@ fn the_rollback_key_for_a_package_is_read_in_the_publish_order() {
         ("CLOUDSMITH_API_KEY", "api"),
         ("B_TOKEN", "other"),
     ]));
-    assert_eq!(resolve(&ctx), Some(("own".to_string(), true)));
+    assert_eq!(resolve(&ctx).as_deref(), Some("own"));
     ctx.set_env_source(env(&[("CLOUDSMITH_API_KEY", "api"), ("B_TOKEN", "other")]));
-    assert_eq!(resolve(&ctx), Some(("api".to_string(), false)));
+    assert_eq!(resolve(&ctx).as_deref(), Some("api"));
     ctx.set_env_source(env(&[("B_TOKEN", "other")]));
-    assert_eq!(resolve(&ctx), Some(("other".to_string(), false)));
+    assert_eq!(resolve(&ctx).as_deref(), Some("other"));
     ctx.set_env_source(env(&[]));
     assert_eq!(resolve(&ctx), None);
 }
@@ -541,6 +545,7 @@ fn rollback_sends_the_env_key_trimmed() {
             repo: "widget".to_string(),
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: Some("slug-1".to_string()),
+            uploader: None,
         };
         let mut evidence = PublishEvidence::new("cloudsmith");
         evidence.extra = encode_cloudsmith_targets(std::slice::from_ref(&target));
@@ -565,64 +570,142 @@ fn rollback_sends_the_env_key_trimmed() {
 }
 
 /// A rollback run again after an earlier pass deleted the package gets 404
-/// or 410. Answered to the key the upload used, the package is gone; answered
-/// to another key, it is gone only when that key reads the repository; a 401
-/// or 403 on the DELETE, and a 404 the other key cannot back, fail the row.
+/// or 410. The package is absent only when the repository does not list it
+/// and the key authenticates as the user the upload recorded; a package
+/// still listed, or a list that cannot be read, keeps the row failed; a key
+/// of another user, a record with no uploader, or a user that cannot be read
+/// is "cannot tell" (an `AbsenceUnproven`); a 401 or 403 on the DELETE fails
+/// with no further request.
 #[test]
-fn a_cloudsmith_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
+fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_the_package() {
     use anodizer_core::test_helpers::scripted_responder::{
         ScriptedRoute, spawn_scripted_responder,
     };
-    let response = |status: &str| -> &'static str {
-        Box::leak(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").into_boxed_str())
+    let response = |status: &str, body: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
     };
-    // (case, the upload's own token set, DELETE answer, repository read, absent)
-    let answers: [(&str, bool, &str, Option<&str>, bool); 8] = [
-        ("own key, 404", true, "404 Not Found", None, true),
-        ("own key, 410", true, "410 Gone", None, true),
+    const LIST: &str =
+        "/packages/acme/widget/?query=filename%3Awidget_1.0.0_amd64.deb&page_size=100";
+    const LISTED: &str = r#"[{"filename":"widget_1.0.0_amd64.deb","checksum_md5":"ab"}]"#;
+    const ALICE: &str = r#"{"authenticated":true,"slug":"alice"}"#;
+    const BOB: &str = r#"{"authenticated":true,"slug":"bob"}"#;
+    #[derive(Debug, PartialEq)]
+    enum Want {
+        Absent,
+        Failed(&'static str),
+        Unproven(&'static str),
+    }
+    // (status, body) of a mocked GET, or None when the request is never made
+    type Answer = Option<(&'static str, &'static str)>;
+    // (case, recorded uploader, DELETE, package list, /user/self/, outcome)
+    type Case = (
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        Answer,
+        Answer,
+        Want,
+    );
+    let cases: [Case; 9] = [
         (
-            "other key, 404, repository read",
-            false,
+            "404, unlisted, same user",
+            Some("alice"),
             "404 Not Found",
-            Some("200 OK"),
-            true,
+            Some(("200 OK", "[]")),
+            Some(("200 OK", ALICE)),
+            Want::Absent,
         ),
         (
-            "other key, 404, repository 404",
-            false,
+            "410, unlisted, same user",
+            Some("alice"),
+            "410 Gone",
+            Some(("200 OK", "[]")),
+            Some(("200 OK", ALICE)),
+            Want::Absent,
+        ),
+        (
+            "404, still listed",
+            Some("alice"),
             "404 Not Found",
+            Some(("200 OK", LISTED)),
+            Some(("200 OK", ALICE)),
+            Want::Failed("still lists widget_1.0.0_amd64.deb"),
+        ),
+        (
+            "404, list refused",
+            Some("alice"),
+            "404 Not Found",
+            Some(("403 Forbidden", "{}")),
+            Some(("200 OK", ALICE)),
+            Want::Failed("cannot tell an absent target from one this credential cannot see"),
+        ),
+        (
+            "404, unlisted, another user",
+            Some("alice"),
+            "404 Not Found",
+            Some(("200 OK", "[]")),
+            Some(("200 OK", BOB)),
+            Want::Unproven("the key authenticates as 'bob', and the upload was made as 'alice'"),
+        ),
+        (
+            "404, unlisted, old record",
             None,
-            false,
+            "404 Not Found",
+            Some(("200 OK", "[]")),
+            Some(("200 OK", ALICE)),
+            Want::Unproven("the record names no uploading user"),
         ),
         (
-            "other key, 404, repository 403",
-            false,
+            "404, unlisted, user unreadable",
+            Some("alice"),
             "404 Not Found",
-            Some("403 Forbidden"),
-            false,
+            Some(("200 OK", "[]")),
+            Some(("401 Unauthorized", "{}")),
+            Want::Unproven("reading the key's user failed"),
         ),
         (
-            "other key, 404, repository 401",
-            false,
-            "404 Not Found",
-            Some("401 Unauthorized"),
-            false,
+            "401 on the DELETE",
+            Some("alice"),
+            "401 Unauthorized",
+            None,
+            None,
+            Want::Failed("401"),
         ),
-        ("own key, 401", true, "401 Unauthorized", None, false),
-        ("own key, 403", true, "403 Forbidden", None, false),
+        (
+            "403 on the DELETE",
+            Some("alice"),
+            "403 Forbidden",
+            None,
+            None,
+            Want::Failed("403"),
+        ),
     ];
-    for (case, own, delete, repo, absent) in answers {
+    for (case, uploader, delete, list, user, want) in cases {
         let mut routes = vec![ScriptedRoute {
             method: "DELETE",
             path_pattern: "/packages/acme/widget/slug-1/",
-            response: response(delete),
+            response: response(delete, ""),
             times: None,
         }];
-        if let Some(status) = repo {
+        if let Some((status, body)) = list {
             routes.push(ScriptedRoute {
                 method: "GET",
-                path_pattern: "/packages/acme/widget/?page_size=1",
-                response: response(status),
+                path_pattern: LIST,
+                response: response(status, body),
+                times: None,
+            });
+        }
+        if let Some((status, body)) = user {
+            routes.push(ScriptedRoute {
+                method: "GET",
+                path_pattern: "/user/self/",
+                response: response(status, body),
                 times: None,
             });
         }
@@ -633,14 +716,11 @@ fn a_cloudsmith_delete_reads_absent_only_from_an_answer_the_credential_can_see()
             repository: Some("widget".to_string()),
             ..Default::default()
         }]);
-        let env = anodizer_core::MapEnvSource::new()
-            .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
-            .with("CLOUDSMITH_API_KEY", "other");
-        ctx.set_env_source(if own {
-            env.with("CLOUDSMITH_TOKEN", "own")
-        } else {
-            env
-        });
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
+                .with("CLOUDSMITH_TOKEN", "key"),
+        );
         let capture = anodizer_core::log::LogCapture::new();
         ctx.with_log_capture(capture.clone());
         let mut evidence = PublishEvidence::new("cloudsmith");
@@ -649,29 +729,42 @@ fn a_cloudsmith_delete_reads_absent_only_from_an_answer_the_credential_can_see()
             repo: "widget".to_string(),
             filename: "widget_1.0.0_amd64.deb".to_string(),
             slug: Some("slug-1".to_string()),
+            uploader: uploader.map(str::to_string),
         }]);
         let result = CloudsmithPublisher::new().rollback(&mut ctx, &evidence);
-        if absent {
-            result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
-        } else {
-            let err = format!("{:#}", result.expect_err(case));
-            assert!(err.contains("widget_1.0.0_amd64.deb"), "{case}: {err}");
+        let warnings = capture.warn_messages().join("\n");
+        match want {
+            Want::Absent => {
+                result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+            }
+            Want::Failed(why) => {
+                let err = result.expect_err(case);
+                assert!(
+                    err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                        .is_none(),
+                    "{case}: {err:#}"
+                );
+                assert!(
+                    format!("{err:#}").contains("widget_1.0.0_amd64.deb"),
+                    "{case}: {err:#}"
+                );
+                assert!(warnings.contains(why), "{case}: {warnings}");
+            }
+            Want::Unproven(why) => {
+                let err = result.expect_err(case);
+                let unproven = err
+                    .downcast_ref::<anodizer_core::AbsenceUnproven>()
+                    .unwrap_or_else(|| panic!("{case}: {err:#}"));
+                assert_eq!(unproven.targets, ["widget_1.0.0_amd64.deb"], "{case}");
+                assert!(warnings.contains(why), "{case}: {warnings}");
+            }
         }
-        let reads = requests
+        let gets = requests
             .lock()
             .unwrap()
             .iter()
             .filter(|r| r.method == "GET")
             .count();
-        let proves = !own && matches!(delete, "404 Not Found" | "410 Gone");
-        assert_eq!(reads > 0, proves, "{case}: {reads} reads");
-        if proves && !absent {
-            assert!(
-                capture.warn_messages().iter().any(|m| m
-                    .contains("cannot tell an absent target from one this credential cannot see")),
-                "{case}: {:?}",
-                capture.warn_messages()
-            );
-        }
+        assert_eq!(gets > 0, list.is_some(), "{case}: {gets} reads");
     }
 }

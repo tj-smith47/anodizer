@@ -701,6 +701,10 @@ impl anodizer_core::Publisher for UploadsPublisher {
                     already_absent += 1;
                     log.status(&format!("DELETE {shown} {said} (already absent)"));
                 }
+                crate::artifactory::DeleteOutcome::Unproven(why) => {
+                    log.warn(&format!("DELETE {shown} {why} (check it by hand)"));
+                    outcome.absence_unproven(shown);
+                }
                 crate::artifactory::DeleteOutcome::Failed(why) => {
                     log.warn(&format!(
                         "DELETE {shown} {why} (manual cleanup may be required)"
@@ -2337,6 +2341,7 @@ mod live_http_tests {
             url: url.clone(),
             url_carries_secret: true,
             auth_used: None,
+            uploader: None,
         }]);
         let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
@@ -2392,6 +2397,7 @@ mod live_http_tests {
                 url: recorded.clone(),
                 url_carries_secret: true,
                 auth_used: None,
+                uploader: None,
             }]);
             evidence
         };
@@ -2507,12 +2513,14 @@ mod live_http_tests {
                 url: url_a.clone(),
                 url_carries_secret: false,
                 auth_used: None,
+                uploader: None,
             },
             ArtifactoryTarget {
                 entry: "jarvispro".to_string(),
                 url: url_b.clone(),
                 url_carries_secret: false,
                 auth_used: Some(false),
+                uploader: None,
             },
         ]);
 
@@ -2974,6 +2982,11 @@ mod live_http_tests {
             let targets = crate::artifactory::decode_artifactory_targets(&evidence.extra);
             assert_eq!(targets.len(), 1, "{targets:?}");
             assert_eq!(targets[0].auth_used, Some(authenticated), "{targets:?}");
+            assert_eq!(
+                targets[0].uploader.as_deref(),
+                authenticated.then_some("deployer"),
+                "the record names the user the upload authenticated as"
+            );
             assert_eq!(p.missing_rollback_scope(&ctx), None);
             assert_eq!(p.missing_rollback_scope_for(&ctx, &evidence), None);
 

@@ -61,6 +61,8 @@ fn revert_direct_commit(
         let Some(current) = api.get_file(owner, repo, &file.path, &file.branch)? else {
             // GitHub answers 404 as well to a token that cannot see the
             // repository, so the file is gone only when the same token reads it.
+            // On a public tap the contents API is public, so the read passes and
+            // the 404 is genuine; it refuses only a private tap the token cannot see.
             api.repo_info(owner, repo).with_context(|| {
                 format!(
                     "{at} answered HTTP 404; cannot tell an absent target from one this \
@@ -128,13 +130,21 @@ fn decode_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<HomebrewCo
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
 /// diverge. `preflight` keeps its own loop (it needs per-entry repository
 /// resolution alongside the filter as well as a boolean).
-fn active_homebrew_core_configs(ctx: &Context) -> Vec<&anodizer_core::config::HomebrewCoreConfig> {
+pub(crate) fn active_homebrew_core_configs(
+    ctx: &Context,
+) -> Vec<&anodizer_core::config::HomebrewCoreConfig> {
     ctx.config
         .homebrew_cores
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            anodizer_core::crate_scope::publishes_owned_entry(
+                ctx,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    entry.ids.as_deref(),
+                ),
+            ) && !crate::publisher_helpers::entry_inactive(
                 ctx,
                 None,
                 entry.skip.as_ref(),
@@ -174,6 +184,21 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
         active_homebrew_core_configs(ctx).is_empty()
+    }
+
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        let mut owners: Vec<String> = ctx
+            .config
+            .homebrew_cores
+            .iter()
+            .flatten()
+            .map(|e| {
+                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
+            })
+            .collect();
+        owners.sort();
+        owners.dedup();
+        Some(owners)
     }
 
     /// Per active entry: the bump token — any one of a templated

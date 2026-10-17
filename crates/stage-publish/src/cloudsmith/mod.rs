@@ -9,6 +9,7 @@ use anodizer_core::retry::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::collections::HashMap;
 
+mod absence;
 mod format;
 mod prune;
 mod publish;
@@ -16,6 +17,7 @@ mod publisher;
 mod staging;
 mod versions;
 
+pub(crate) use absence::*;
 pub use format::*;
 pub(crate) use prune::*;
 pub(crate) use publish::*;

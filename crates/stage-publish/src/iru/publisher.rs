@@ -288,10 +288,33 @@ impl anodizer_core::Publisher for IruPublisher {
                         log.status(&format!("deleted {item} from Iru {shown}"));
                         undone += 1;
                     }
-                    Ok(false) => {
-                        log.warn(&format!("{item} is already gone from Iru {shown}"));
-                        undone += 1;
-                    }
+                    // A token that cannot read the library item answers 404
+                    // as well, so the 404 counts only when the same token
+                    // lists the library and the item is not in it.
+                    Ok(false) => match api.list() {
+                        Ok(apps) if apps.iter().any(|a| a.id == t.library_item_id) => {
+                            log.warn(&format!(
+                                "could not delete {item} from Iru {shown}: the delete answered \
+                                 404, yet the library still lists it; delete it by hand"
+                            ));
+                            outcome.left_in_place(item.clone());
+                        }
+                        Ok(_) => {
+                            log.status(&format!(
+                                "{item} is already gone from Iru {shown}: the library no longer \
+                                 lists it"
+                            ));
+                            undone += 1;
+                        }
+                        Err(e) => {
+                            log.warn(&format!(
+                                "the delete of {item} from Iru {shown} answered 404, and listing \
+                                 the library failed ({e:#}), so an absent item cannot be told \
+                                 from one this token cannot see; check it by hand"
+                            ));
+                            outcome.absence_unproven(item.clone());
+                        }
+                    },
                     Err(e) => {
                         log.warn(&format!(
                             "could not delete {item} from Iru {shown}: {e:#}; delete it by hand"

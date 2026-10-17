@@ -700,9 +700,10 @@ fn retry_request_redacts_bearer_in_error_body() {
 /// the 2nd+ package-create 4xx.
 ///
 /// Two distributions ⇒ each needs its own (files/create + presigned +
-/// package-create) = 6 served connections. The bug (file stage hoisted
-/// out of the loop) would serve only 4 (1 files/create + 1 presigned +
-/// 2 package-creates). The connection count is the assertion that matters.
+/// package-create) = 6 served connections, plus the one read of the
+/// uploading user after the first package = 7. The bug (file stage hoisted
+/// out of the loop) would serve only 5 (1 files/create + 1 presigned +
+/// 2 package-creates + the user read). The connection count is the assertion that matters.
 #[test]
 fn cloudsmith_multi_distribution_stages_one_file_per_distro() {
     use anodizer_core::MapEnvSource;
@@ -740,6 +741,7 @@ fn cloudsmith_multi_distribution_stages_one_file_per_distro() {
             files_create("id-distro-1"),
             presigned_ok(),
             http_json(r#"{"slug_perm":"slug-1"}"#.to_string()),
+            http_json(r#"{"authenticated":true,"slug":"alice"}"#.to_string()),
             files_create("id-distro-2"),
             presigned_ok(),
             http_json(r#"{"slug_perm":"slug-2"}"#.to_string()),
@@ -797,10 +799,16 @@ fn cloudsmith_multi_distribution_stages_one_file_per_distro() {
     );
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        6,
+        7,
         "two distributions must each stage their own file (3 connections \
-             each: files/create + presigned + package-create); a hoisted file \
-             stage would serve only 4"
+             each: files/create + presigned + package-create, and one user \
+             read); a hoisted file stage would serve only 5"
+    );
+    assert!(
+        uploaded
+            .iter()
+            .all(|t| t.uploader.as_deref() == Some("alice")),
+        "{uploaded:?}"
     );
 }
 
@@ -1041,6 +1049,14 @@ fn live_deb_full_three_step_records_slug_and_routes_deb() {
                 response: Box::leak(http_json(r#"{"slug_perm":"deb-slug"}"#).into_boxed_str()),
                 times: None,
             },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/user/self/",
+                response: Box::leak(
+                    http_json(r#"{"authenticated":true,"slug":"alice"}"#).into_boxed_str(),
+                ),
+                times: None,
+            },
         ]
     });
     let base = format!("http://{addr}");
@@ -1072,6 +1088,12 @@ fn live_deb_full_three_step_records_slug_and_routes_deb() {
     assert_eq!(uploaded.len(), 1);
     assert_eq!(uploaded[0].slug.as_deref(), Some("deb-slug"));
     assert_eq!(uploaded[0].filename, "app_1.0.0_amd64.deb");
+    assert_eq!(
+        uploaded[0].uploader.as_deref(),
+        Some("alice"),
+        "the user the key authenticates as is recorded for the rollback"
+    );
+    assert_eq!(count_calls(&log.lock().unwrap(), "GET", "/user/self/"), 1);
 
     let entries = log.lock().unwrap();
     assert_eq!(
@@ -1692,6 +1714,10 @@ fn live_step3_no_slug_records_target_without_slug() {
     let uploaded = result.expect("upload ok");
     assert_eq!(uploaded.len(), 1);
     assert!(uploaded[0].slug.is_none(), "no slug field ⇒ None");
+    assert!(
+        uploaded[0].uploader.is_none(),
+        "a key whose user cannot be read records no uploader"
+    );
     assert_eq!(uploaded[0].filename, "app_1.0.0_amd64.deb");
 }
 
@@ -2299,7 +2325,16 @@ fn live_upload_sends_the_env_token_trimmed() {
         .filter(|e| e.path != "/s3-presigned/")
         .map(|e| e.header("Authorization"))
         .collect();
-    assert_eq!(api_calls, vec![Some("token padded"), Some("token padded")]);
+    // files/create, packages/upload and the /user/self/ read of the
+    // uploading user.
+    assert_eq!(
+        api_calls,
+        vec![
+            Some("token padded"),
+            Some("token padded"),
+            Some("token padded")
+        ]
+    );
 
     let (result, entries) = upload_with(" \t\n");
     let msg = format!("{:#}", result.expect_err("a blank token is not set"));

@@ -1,5 +1,5 @@
 mod files;
-mod publish;
+pub(crate) mod publish;
 mod publisher;
 mod render;
 

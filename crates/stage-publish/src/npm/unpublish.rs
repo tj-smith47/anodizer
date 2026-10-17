@@ -18,6 +18,10 @@ pub(crate) enum Unpublish {
     /// `E404` and `npm view <package>` with the same token and registry
     /// lists the package without it, so an earlier rollback removed it.
     Absent,
+    /// The registry holds no package of that name: the unpublish and
+    /// `npm view <package>` both answered `E404`, as the registry answers
+    /// once the package's last version is unpublished.
+    PackageAbsent,
     /// The registry refuses to remove it by policy (`E405`: past the 72-hour
     /// window, or the version has dependents), which no later run changes.
     Refused(String),
@@ -68,7 +72,9 @@ pub(crate) fn run_npm_unpublish(
 
 /// Read `npm view <package> versions --json` with the unpublish's own
 /// `.npmrc` and registry after an `E404`: `Absent` when the package is
-/// visible and does not list `version`, an error otherwise.
+/// visible and does not list `version`, `PackageAbsent` when the view
+/// answers `E404` for the whole package, an error when it lists the version
+/// or answers anything else (a refused token among them).
 fn confirm_absent(
     package: &str,
     version: &str,
@@ -84,6 +90,9 @@ fn confirm_absent(
         .with_context(|| format!("npm: invoke `npm view {package} versions`"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("code E404") {
+            return Ok(Unpublish::PackageAbsent);
+        }
         bail!(
             "npm: cannot tell an absent target from one this credential cannot see: \
              `npm unpublish {package}@{version}` answered E404 ({unpublish_stderr}) and \

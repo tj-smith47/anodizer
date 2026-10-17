@@ -95,21 +95,14 @@ pub(crate) const ROLLBACK_TOKEN_ORDER: [&str; 3] = [
     "the publish token of the first other active entry whose variable is set",
 ];
 
-/// An API key for a rollback DELETE, and whether it is the credential the
-/// upload of that package used.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RollbackKey {
-    pub(crate) key: String,
-    pub(crate) publish_identity: bool,
-}
-
 /// The API key the rollback DELETE of a package in `target` (organization,
 /// repository) authenticates with, in the order `ROLLBACK_TOKEN_ORDER` names: the publish
 /// token of the entry that uploaded to `target`, else `CLOUDSMITH_API_KEY`,
 /// else the publish token of another active entry. Cloudsmith authenticates
 /// the upload and the delete with one API key, so the credential the publish
-/// used is tried first, and a 404 answered to any other key is read as
-/// absent only beside a read of the repository with that key.
+/// used is tried first. A 404 on the DELETE is read as absent only when the
+/// key authenticates as the user the upload recorded
+/// ([`package_absence`]).
 ///
 /// With no `target`, the first active entry whose variable is set supplies
 /// the key. A `secret_name` of the matching entry that does not render is an
@@ -117,7 +110,7 @@ pub(crate) struct RollbackKey {
 pub(crate) fn resolve_rollback_token(
     ctx: &Context,
     target: Option<(&str, &str)>,
-) -> anyhow::Result<Option<RollbackKey>> {
+) -> anyhow::Result<Option<String>> {
     let set = |var: &str| {
         ctx.env_var(var)
             .as_deref()
@@ -140,22 +133,17 @@ pub(crate) fn resolve_rollback_token(
                 && rendered(e.repository.as_deref()).as_deref() == Some(repo)
         })
     });
-    let key = |key: String, publish_identity: bool| RollbackKey {
-        key,
-        publish_identity,
-    };
     if let Some(entry) = uploader
         && let Some(own) = set(&secret_var(entry)?)
     {
-        return Ok(Some(key(own, true)));
+        return Ok(Some(own));
     }
     if let Some(api_key) = set("CLOUDSMITH_API_KEY") {
-        return Ok(Some(key(api_key, target.is_none())));
+        return Ok(Some(api_key));
     }
     Ok(entries
         .iter()
-        .find_map(|entry| secret_var(entry).ok().and_then(|var| set(&var)))
-        .map(|other| key(other, target.is_none())))
+        .find_map(|entry| secret_var(entry).ok().and_then(|var| set(&var))))
 }
 
 /// Top-level `cloudsmiths:` entries whose `skip:`/`if:` evaluates active
@@ -314,11 +302,7 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                     continue;
                 }
             };
-            let Some(RollbackKey {
-                key: tok,
-                publish_identity,
-            }) = token
-            else {
+            let Some(tok) = token else {
                 log.warn(&cloudsmith_manual_cleanup_msg(target));
                 outcome.left_in_place(target.filename.clone());
                 continue;
@@ -364,47 +348,43 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                     }
                 }
                 Err(err) if matches!(anodizer_core::retry::http_status(&err), 404 | 410) => {
-                    // A key other than the one the upload used may answer 404
-                    // for a package it cannot see, so its 404 is read as absent
-                    // only when the same key reads the repository.
-                    let proof = if publish_identity {
-                        Ok(())
-                    } else {
-                        let repo_url = format!(
-                            "{}/packages/{}/{}/?page_size=1",
-                            cloudsmith_api_base_from(env.as_ref()),
-                            target.org,
-                            target.repo
-                        );
-                        retry_request_best_effort(
-                            "packages/list",
-                            &target.filename,
-                            &policy,
-                            deadline,
-                            &log,
-                            || {
-                                client
-                                    .get(&repo_url)
-                                    .header("Authorization", format!("token {}", tok))
-                                    .header("Accept", "application/json")
-                                    .send()
-                            },
-                        )
-                        .map(|_| ())
-                    };
-                    match proof {
-                        Ok(()) => {
+                    match package_absence(
+                        &client,
+                        &cloudsmith_api_base_from(env.as_ref()),
+                        target,
+                        tok,
+                        &policy,
+                        deadline,
+                        &log,
+                    ) {
+                        Ok(PackageAbsence::Absent) => {
                             already_absent += 1;
                             log.status(&format!("DELETE {url} already absent"));
+                        }
+                        Ok(PackageAbsence::Listed) => {
+                            outcome.left_in_place(target.filename.clone());
+                            log.warn(&format!(
+                                "DELETE {url} failed ({err:#}), yet {}/{} still lists {}; \
+                                 manual cleanup may be required",
+                                target.org, target.repo, target.filename
+                            ));
+                        }
+                        Ok(PackageAbsence::Unproven(why)) => {
+                            outcome.absence_unproven(target.filename.clone());
+                            log.warn(&format!(
+                                "DELETE {url} failed ({err:#}) and {}/{} does not list {}, but \
+                                 {why}, so an absent package cannot be told from one this key \
+                                 cannot see",
+                                target.org, target.repo, target.filename
+                            ));
                         }
                         Err(why) => {
                             outcome.left_in_place(target.filename.clone());
                             log.warn(&format!(
                                 "DELETE {url} failed ({err:#}); cannot tell an absent target \
-                                 from one this credential cannot see: the key is not the upload's \
-                                 own and reading {}/{} with it failed ({why:#}); manual cleanup \
-                                 may be required",
-                                target.org, target.repo
+                                 from one this credential cannot see: listing {}/{} for {} \
+                                 failed ({why:#}); manual cleanup may be required",
+                                target.org, target.repo, target.filename
                             ));
                         }
                     }

@@ -20,16 +20,24 @@ pub struct ArtifactoryTargetSnapshot {
     /// Whether the upload sent credentials. The rollback's DELETE sends
     /// them, and needs them, only when the upload did. `None` on a record
     /// written before the field existed: the DELETE then sends whatever
-    /// credential resolves, and a 404 to it counts as already absent only
-    /// when a GET of the file's directory with that credential succeeds.
+    /// credential resolves, and a 404 to it cannot tell an absent file from
+    /// one that credential cannot see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_used: Option<bool>,
+    /// The username the upload authenticated as, when it sent credentials.
+    /// A 404 to the rollback's DELETE counts as already absent only when the
+    /// credential it sends names the same user: a server that hides what a
+    /// user may not read answers 404 to another user as well. `None` on an
+    /// anonymous upload and on a record written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
 }
 
 crate::redact::debug_redacted!(ArtifactoryTargetSnapshot {
     entry,
     url_carries_secret,
     auth_used,
+    uploader,
 } redact { url });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
@@ -41,6 +49,7 @@ impl Default for ArtifactoryTargetSnapshot {
             url: Default::default(),
             url_carries_secret: carries_secret_by_default(),
             auth_used: None,
+            uploader: None,
         }
     }
 }

@@ -96,7 +96,10 @@ pub struct RollbackOpts {
     /// crates.io index shows the tag's crate@version live (GLOBAL state:
     /// a prior run may have published it; an unreachable index fails
     /// closed) — or, when no summary exists, when the tag's GitHub
-    /// release is published (non-draft).
+    /// release is published (non-draft). It also deletes the tags when a
+    /// publisher rollback could not show a target absent, and on a run
+    /// recorded before its rows named their crate unwinds only the rows
+    /// that name a rolled-back crate.
     pub force: bool,
     /// `--all-tags`: also roll back every other tag the release run of the
     /// tags at the target cut, and unwind that whole run.

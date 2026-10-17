@@ -81,6 +81,7 @@ fn encode_gemfury_targets(targets: &[GemFuryTarget]) -> anodizer_core::PublishEv
 /// records them for a later `tag rollback`.
 fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<GemFuryTarget> {
     let log = ctx.logger("publish");
+    let mut left: Vec<GemFuryTarget> = Vec::new();
     let client = match anodizer_core::http::blocking_client(Duration::from_secs(30)) {
         Ok(c) => c,
         Err(e) => {
@@ -89,7 +90,8 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
                  manual cleanup required via the GemFury dashboard",
                 e
             ));
-            return targets.to_vec();
+            left.extend_from_slice(targets);
+            return left;
         }
     };
     let policy = ctx.retry_policy();
@@ -109,7 +111,6 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
 
     let mut deleted = 0usize;
     let mut absent = 0usize;
-    let mut left: Vec<GemFuryTarget> = Vec::new();
     for t in targets {
         // Prefer the cfg-supplied api_token when an entry declares one for
         // the same env-var name. This lets a rollback succeed even when the

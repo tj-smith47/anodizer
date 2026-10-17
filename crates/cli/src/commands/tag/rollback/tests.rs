@@ -1137,16 +1137,30 @@ fn release_cleanup_deletes_release_matched_by_tag() {
     );
 }
 
-/// A gh stub whose tag lookup answers `HTTP 404` and whose releases
-/// listing runs `listing`; it records every call to `record`.
+/// A gh stub whose tag lookup answers `HTTP 404`, whose repository lookup
+/// answers that the credential can push, and whose releases listing runs
+/// `listing`; it records every call to `record`.
 #[cfg(unix)]
 fn write_lookup_404_gh_stub(dir: &Path, record: &Path, listing: &str) -> std::path::PathBuf {
+    write_lookup_404_gh_stub_with(dir, record, r#"{"push": true}"#, listing)
+}
+
+/// [`write_lookup_404_gh_stub`] with the repository lookup answering
+/// `permissions`.
+#[cfg(unix)]
+fn write_lookup_404_gh_stub_with(
+    dir: &Path,
+    record: &Path,
+    permissions: &str,
+    listing: &str,
+) -> std::path::PathBuf {
     write_gh_stub(
         dir,
         &format!(
             "echo \"$@\" >> {record}\n\
                  case \"$*\" in *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
-                 *releases\\?per_page*) {listing};; *) exit 0;; esac",
+                 *releases\\?per_page*) {listing};; \
+                 'api /repos/o/r') echo '{{\"permissions\": {permissions}}}';; *) exit 0;; esac",
             record = record.display()
         ),
     )
@@ -1169,8 +1183,10 @@ fn release_cleanup_noop_when_no_release_exists() {
     assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
     assert!(
-        calls.contains("/repos/o/r/releases?per_page=100"),
-        "a 404 is read as absent only beside a listing: {calls}"
+        calls.contains("api /repos/o/r\n")
+            && calls.contains("api --paginate /repos/o/r/releases?per_page=100"),
+        "a 404 is read as absent only beside a listing of every page by a credential that can \
+         push: {calls}"
     );
     assert!(
         !calls.contains("DELETE"),
@@ -1225,6 +1241,27 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
         let calls = std::fs::read_to_string(&record).unwrap();
         assert!(!calls.contains("DELETE"), "{calls}");
     }
+
+    // A credential that cannot push is shown no draft, so an empty listing
+    // proves nothing and the listing is not read.
+    let tmp = tempfile::tempdir().unwrap();
+    init_github_origin_repo(tmp.path());
+    let record = tmp.path().join("gh-calls.log");
+    let gh = write_lookup_404_gh_stub_with(tmp.path(), &record, r#"{"push": false}"#, "echo '[]'");
+    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
+    assert!(matches!(outcome, ReleaseCleanup::Retained));
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        lines.iter().any(|m| m.contains(
+            "cannot tell an absent target from one this credential cannot see: listing the \
+             releases of o/r answered: the credential gh holds cannot push to o/r (GET /repos/o/r \
+             answered permissions.push = false), so its listing would leave out draft releases"
+        )),
+        "{lines:#?}"
+    );
+    let calls = std::fs::read_to_string(&record).unwrap();
+    assert!(!calls.contains("releases?per_page"), "{calls}");
 }
 
 #[test]
@@ -3174,6 +3211,81 @@ fn the_left_in_place_refusal_quoted_in_the_resilience_docs_is_what_rollback_prin
         "the page must quote the closing line above the refusal: {closing}"
     );
     assert_eq!(quoted.len(), 7, "the errors the page quotes");
+}
+
+/// A DELETE answered 404 on a record that names no credential identity is
+/// no proof the target is gone: the server answers the same to a credential
+/// that cannot see it. The tags stay until the operator, having checked by
+/// hand, passes `--force`, which deletes them with a warning.
+#[test]
+#[serial(cwd)]
+#[cfg(unix)]
+fn an_absence_the_rollback_cannot_prove_keeps_the_tags_until_forced() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+
+    let (addr, _requests) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "DELETE",
+        path_pattern: "/files/app.tar.gz",
+        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        times: None,
+    }]);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        format!(
+            "crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{{{ Version }}}}\"\nuploads:\n  - name: mirror\n    username: ci\n    password: pw\n    target: \"http://{addr}/files/{{{{ .ArtifactName }}}}\"\n"
+        ),
+    )
+    .unwrap();
+    init_github_origin_repo(dir);
+    write_uploads_report(
+        dir,
+        "run-v1.0.0",
+        &format!("http://{addr}/files/app.tar.gz"),
+    );
+    let stub_dir = tempfile::tempdir().unwrap();
+    let gh = write_gh_stub(stub_dir.path(), r#"echo '{"id": 1, "draft": true}'"#);
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+
+    let (log, _capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+    let err = run_with_logger(opts_for(dir, None), &gh, log)
+        .expect_err("an absence the rollback cannot prove refuses the tag delete");
+    assert_eq!(
+        format!("{err:#}"),
+        "refusing to delete the tags — the publisher unwind could not show every target \
+         absent: 'uploads' (absence unproven) for v1.0.0. The server answered that each one \
+         does not exist, which it also answers to a credential that cannot see it. Check \
+         each target the warnings above name by hand; once it is gone, run `anodizer tag \
+         rollback --force`."
+    );
+    assert!(
+        git::get_tags_at_head_in(dir)
+            .unwrap()
+            .contains(&"v1.0.0".to_string()),
+        "the tag is kept while the absence is unproven"
+    );
+
+    let mut forced = opts_for(dir, None);
+    forced.force = true;
+    let (log, capture) = StageLogger::with_capture("tag", Verbosity::Normal);
+    run_with_logger(forced, &gh, log).expect("--force deletes the tags");
+    assert!(
+        !git::get_tags_at_head_in(dir)
+            .unwrap()
+            .contains(&"v1.0.0".to_string()),
+        "--force deletes the tag"
+    );
+    assert!(
+        capture.warn_messages().iter().any(|w| w
+            == "the publisher unwind could not show every target absent: 'uploads' (absence \
+                unproven) for v1.0.0; deleting the tags anyway, taking each as checked by hand \
+                — --force"),
+        "--force names what it took as checked: {:?}",
+        capture.warn_messages()
+    );
 }
 
 #[test]

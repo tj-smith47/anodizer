@@ -405,11 +405,10 @@ npm answers `E404` both for a version it does not hold and for a package
 the token cannot see (a private package, a token for another account or
 registry). So an `E404` counts as already unpublished only when `npm view
 <name> versions --json`, run with the same token and registry, lists the
-package without that version. When that read fails too, the row fails with
-`cannot tell an absent target from one this credential cannot see` and the
-tags are kept; a package whose every version was unpublished reads the same
-way: once the registry confirms the version is gone, set
-`retain_on_rollback: true` on the entry and run the rollback again.
+package without that version, or answers `E404` for the whole package, which
+is what the registry answers once a package's last version is unpublished.
+When that read fails another way, the row fails with `cannot tell an absent
+target from one this credential cannot see` and the tags are kept.
 See [Release resilience — Recovering a poisoned
 tag](../advanced/release-resilience.md#poisoned-tag-recovery-with-tag-rollback).
 

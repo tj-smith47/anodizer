@@ -178,18 +178,19 @@ pub(crate) struct UploadEntryRequest<'a> {
     pub written: &'a std::sync::Mutex<Vec<crate::artifactory::ArtifactoryTarget>>,
 }
 
-/// A rollback target for one URL the run wrote, `auth_used` when the upload
-/// sent credentials.
+/// A rollback target for one URL the run wrote, naming the user the upload
+/// authenticated as (`uploader`), or `None` for an anonymous upload.
 pub(crate) fn written_target(
     entry: &str,
     url: &RenderedUrl,
-    auth_used: bool,
+    uploader: Option<&str>,
 ) -> crate::artifactory::ArtifactoryTarget {
     crate::artifactory::ArtifactoryTarget {
         entry: entry.to_string(),
         url: url.recorded(),
         url_carries_secret: url.carries_secret(),
-        auth_used: Some(auth_used),
+        auth_used: Some(uploader.is_some()),
+        uploader: uploader.map(str::to_string),
     }
 }
 
@@ -283,7 +284,7 @@ pub(crate) fn upload_artifact_set(
                 crate::util::lock_recover(req.written, log, req.publisher).push(written_target(
                     req.entry,
                     url,
-                    !req.username.is_empty() && !req.password.is_empty(),
+                    (!req.username.is_empty() && !req.password.is_empty()).then_some(req.username),
                 ));
             }
             Ok(outcome)

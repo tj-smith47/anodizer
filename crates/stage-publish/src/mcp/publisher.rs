@@ -7,8 +7,9 @@
 //! `{registry}/v0/publish`); rollback PATCHes the published server-version
 //! status to `"deleted"` via `PATCH {registry}/v0/servers/{name}/versions/{version}/status`.
 //!
-//! A 404 (server/version not found) is already absent, so a retried rollback
-//! converges. A 501 (status mutation not supported) leaves the version in
+//! A 404 (server/version not found) is read against the registry's public
+//! read of the version: absent or marked deleted there, the rollback
+//! converges; any other answer cannot tell, and the row says so. A 501 (status mutation not supported) leaves the version in
 //! place by design: no run of this registry can undo it. A 403 (insufficient
 //! permissions) and every other error leave the version in place as a
 //! failure, which a retry with a credential that may mark it deleted undoes.
@@ -50,8 +51,12 @@ simple_publisher!(
 enum RollbackOutcome {
     /// PATCH returned 2xx; the registry has marked the version deleted.
     Restored,
-    /// Registry returned 404: the version is already gone.
+    /// Registry returned 404, and a read of the version shows it gone or
+    /// marked deleted.
     AlreadyAbsent,
+    /// Registry returned 404, and the read of the version could not show
+    /// it gone; the reason.
+    Unproven(String),
     /// Registry returned 501: it cannot mark a version deleted.
     Unsupported,
 }
@@ -71,10 +76,10 @@ fn decode_mcp_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<McpTar
 /// `ctx.config.mcp.auth.token` — so token rotation between publish and
 /// rollback shows up as a per-target warn.
 ///
-/// Returns `Ok(RollbackOutcome::AlreadyAbsent)` when the server/version no
-/// longer exists (404) and `Ok(RollbackOutcome::Unsupported)` when the
-/// registry cannot mutate a status (501). Every other error, a 403 included,
-/// propagates as `Err`.
+/// Returns `Ok(RollbackOutcome::AlreadyAbsent)` when the PATCH answers 404
+/// and [`version_absence`] shows the version gone,
+/// `Ok(RollbackOutcome::Unsupported)` when the registry cannot mutate a
+/// status (501). Every other error, a 403 included, propagates as `Err`.
 fn rollback_one_target(
     ctx: &Context,
     target: &McpTarget,
@@ -153,13 +158,7 @@ fn rollback_one_target(
             Ok(RollbackOutcome::Restored)
         }
         Err(err) => match http_status(&err) {
-            404 => {
-                log.status(&format!(
-                    "mcp '{}@{}' already absent on {} (HTTP 404)",
-                    target.server_name, target.version, shown
-                ));
-                Ok(RollbackOutcome::AlreadyAbsent)
-            }
+            404 => version_absence(&client, &registry, target, &policy, deadline, log),
             501 => Ok(RollbackOutcome::Unsupported),
             403 => Err(err.context(format!(
                 "insufficient permissions to mark '{}@{}' as deleted on {} (HTTP 403)",
@@ -167,6 +166,76 @@ fn rollback_one_target(
             ))),
             _ => Err(err),
         },
+    }
+}
+
+/// Read a status PATCH's 404 against the registry's public read of the
+/// version (`GET /v0/servers/{name}/versions/{version}`), which answers the
+/// same to any caller: a 404 there, or the version marked `deleted`, shows
+/// it gone. A version the read still serves under another status is an
+/// error, and a read that answers anything else cannot tell.
+fn version_absence(
+    client: &reqwest::blocking::Client,
+    registry: &RenderedUrl,
+    target: &McpTarget,
+    policy: &anodizer_core::retry::RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> anyhow::Result<RollbackOutcome> {
+    let shown = registry.display();
+    let version_url = registry.with_path(&format!(
+        "/v0/servers/{}/versions/{}",
+        percent_encode_unreserved(&target.server_name),
+        percent_encode_unreserved(&target.version)
+    ));
+    let read = anodizer_core::retry::retry_http_blocking_deadline(
+        RetryLog::new("mcp: GET version", log),
+        policy,
+        deadline,
+        SuccessClass::Strict,
+        |_| client.get(version_url.as_str()).send(),
+        |status, body| {
+            format!(
+                "mcp: GET {} returned HTTP {}: {}",
+                version_url.display(),
+                status,
+                anodizer_core::redact::redact_bearer_tokens(body)
+            )
+        },
+    );
+    let status = match read {
+        Ok((_, body)) => serde_json::from_str::<super::ServerResponse>(&body)
+            .ok()
+            .and_then(|r| r.meta.official.map(|o| o.status)),
+        Err(e) if http_status(&e) == 404 => {
+            log.status(&format!(
+                "mcp '{}@{}' already absent on {shown} (the registry does not list it)",
+                target.server_name, target.version
+            ));
+            return Ok(RollbackOutcome::AlreadyAbsent);
+        }
+        Err(e) => {
+            return Ok(RollbackOutcome::Unproven(format!(
+                "reading the version from the registry failed ({e:#})"
+            )));
+        }
+    };
+    match status.as_deref() {
+        Some("deleted") => {
+            log.status(&format!(
+                "mcp '{}@{}' already absent on {shown} (the registry lists it as deleted)",
+                target.server_name, target.version
+            ));
+            Ok(RollbackOutcome::AlreadyAbsent)
+        }
+        Some(other) => anyhow::bail!(
+            "the status PATCH answered 404, yet {shown} still serves '{}@{}' as {other}",
+            target.server_name,
+            target.version
+        ),
+        None => Ok(RollbackOutcome::Unproven(
+            "the registry's read of the version names no status".to_string(),
+        )),
     }
 }
 
@@ -202,6 +271,10 @@ impl anodizer_core::Publisher for McpPublisher {
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
         mcp_config_inactive(ctx)
+    }
+
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        Some(vec![super::mcp_scope_crate(ctx)])
     }
 
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
@@ -294,6 +367,16 @@ impl anodizer_core::Publisher for McpPublisher {
             match rollback_one_target(ctx, t, &log) {
                 Ok(RollbackOutcome::Restored) => deleted += 1,
                 Ok(RollbackOutcome::AlreadyAbsent) => absent += 1,
+                Ok(RollbackOutcome::Unproven(why)) => {
+                    outcome.absence_unproven(format!("{}@{}", t.server_name, t.version));
+                    log.warn(&format!(
+                        "the status PATCH of mcp '{}@{}' on {} answered 404, but {why}; \
+                         check it by hand",
+                        t.server_name,
+                        t.version,
+                        t.shown_registry()
+                    ));
+                }
                 Ok(RollbackOutcome::Unsupported) => {
                     outcome.left_by_design(format!("{}@{}", t.server_name, t.version));
                     log.warn(&format!(
@@ -865,7 +948,8 @@ mod publisher_tests {
     #[test]
     fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
         let (addr, _calls) = spawn_oneshot_http_responder(vec![
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            2
         ]);
         let registry = format!("http://{addr}/reg-S3CRETpath42");
         let mut ctx = rollback_ctx("io.github.user/weather", &registry);
@@ -900,19 +984,87 @@ mod publisher_tests {
         );
     }
 
+    /// A PATCH 404 converges only when the public read of the version shows
+    /// it gone or marked deleted; a version still served is a failure, and a
+    /// read that answers nothing useful cannot tell.
     #[test]
-    fn mcp_rollback_of_an_already_deleted_version_converges() {
-        // 404 fast-fails after one attempt.
-        let (addr, calls) = spawn_oneshot_http_responder(vec![
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-        ]);
-        let registry = format!("http://{addr}");
-        let mut ctx = rollback_ctx("io.github.user/weather", &registry);
-        let evidence = evidence_for("io.github.user/weather", "1.0.0", &registry);
-
-        let p = McpPublisher::new();
-        assert!(p.rollback(&mut ctx, &evidence).is_ok());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    fn mcp_rollback_reads_a_404_as_absent_only_when_the_version_read_shows_it_gone() {
+        enum Read {
+            Absent,
+            LeftInPlace,
+            Unproven,
+        }
+        const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        fn served(status: &str) -> String {
+            let body = format!(
+                r#"{{"_meta":{{"io.modelcontextprotocol.registry/official":{{"status":"{status}"}}}}}}"#
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        let cases: Vec<(&str, String, Read)> = vec![
+            ("the read answers 404", NOT_FOUND.to_string(), Read::Absent),
+            ("the read lists it deleted", served("deleted"), Read::Absent),
+            (
+                "the read serves it active",
+                served("active"),
+                Read::LeftInPlace,
+            ),
+            (
+                "the read names no status",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_string(),
+                Read::Unproven,
+            ),
+            (
+                "the read is refused",
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_string(),
+                Read::Unproven,
+            ),
+        ];
+        for (name, read, want) in cases {
+            let read: &'static str = Box::leak(read.into_boxed_str());
+            let (addr, calls) = spawn_oneshot_http_responder(vec![NOT_FOUND, read]);
+            let registry = format!("http://{addr}");
+            let mut ctx = rollback_ctx("io.github.user/weather", &registry);
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let evidence = evidence_for("io.github.user/weather", "1.0.0", &registry);
+            let result = McpPublisher::new().rollback(&mut ctx, &evidence);
+            let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "{name}: the PATCH and the read of the version"
+            );
+            match want {
+                Read::Absent => assert!(result.is_ok(), "{name}: {result:?}"),
+                Read::LeftInPlace => {
+                    let err = result.expect_err(name);
+                    assert!(
+                        err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                            .is_none()
+                            && err
+                                .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
+                                .is_none(),
+                        "{name}: {err:#}"
+                    );
+                    assert!(
+                        lines.iter().any(|m| m.contains("still serves")
+                            && m.contains("'io.github.user/weather@1.0.0' as active")),
+                        "{name}: {lines:?}"
+                    );
+                }
+                Read::Unproven => {
+                    let err = result.expect_err(name);
+                    let unproven = err
+                        .downcast_ref::<anodizer_core::AbsenceUnproven>()
+                        .unwrap_or_else(|| panic!("{name}: {err:#}"));
+                    assert_eq!(unproven.targets, ["io.github.user/weather@1.0.0"], "{name}");
+                }
+            }
+        }
     }
 
     #[test]

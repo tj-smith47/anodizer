@@ -129,12 +129,14 @@ fn artifactory_rollback_target_extra_roundtrips() {
             url: "https://art.example.com/repo/foo.tar.gz".to_string(),
             url_carries_secret: false,
             auth_used: None,
+            uploader: None,
         },
         ArtifactoryTarget {
             entry: "staging".to_string(),
             url: "https://art.example.com/staging/bar.zip".to_string(),
             url_carries_secret: false,
             auth_used: None,
+            uploader: None,
         },
     ];
     let encoded = encode_artifactory_targets(&targets);
@@ -153,6 +155,7 @@ fn artifactory_target_extra_carries_no_secret_material() {
         url: "https://art.example.com/repo/foo.tar.gz".into(),
         url_carries_secret: false,
         auth_used: None,
+        uploader: None,
     }]);
     let s = serde_json::to_string(&e).expect("serialize");
     assert!(!s.contains("\"token\":"), "{s}");
@@ -212,9 +215,14 @@ fn parallel_delete_2xx_counts_as_deleted() {
         ),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
-        publish_identity: true,
+        unproven_404: None,
     }];
-    let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let DeleteTally {
+        deleted,
+        already_absent: absent,
+        failed,
+        ..
+    } = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (1, 0, 0));
 
     let entries = log_recorder.lock().unwrap();
@@ -241,9 +249,14 @@ fn parallel_delete_404_counts_as_already_absent() {
         ),
         basic_auth: None,
         bearer: Some("tok".to_string()),
-        publish_identity: true,
+        unproven_404: None,
     }];
-    let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let DeleteTally {
+        deleted,
+        already_absent: absent,
+        failed,
+        ..
+    } = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 1, 0));
 }
 
@@ -265,9 +278,14 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
         url: anodizer_core::http::RenderedUrl::new(url.clone(), false),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
-        publish_identity: true,
+        unproven_404: None,
     }];
-    let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let DeleteTally {
+        deleted,
+        already_absent: absent,
+        failed,
+        ..
+    } = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
@@ -294,9 +312,14 @@ fn parallel_delete_transport_error_counts_as_failed() {
         ),
         basic_auth: None,
         bearer: Some("tok".to_string()),
-        publish_identity: true,
+        unproven_404: None,
     }];
-    let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let DeleteTally {
+        deleted,
+        already_absent: absent,
+        failed,
+        ..
+    } = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
@@ -343,12 +366,17 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
         url: anodizer_core::http::RenderedUrl::new(format!("http://{addr}{p}"), false),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
-        publish_identity: true,
+        unproven_404: None,
     };
     // Five jobs > ROLLBACK_PARALLELISM (4) so the chunking loop runs
     // more than once. `/ok1` repeated produces two deletes.
     let jobs = vec![mk("/ok1"), mk("/ok2"), mk("/gone"), mk("/bad"), mk("/ok1")];
-    let (deleted, absent, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let DeleteTally {
+        deleted,
+        already_absent: absent,
+        failed,
+        ..
+    } = parallel_delete(&delete_client(), &jobs, &log);
     assert_eq!(deleted, 3, "ok1 + ok2 + ok1");
     assert_eq!(absent, 1, "410 Gone");
     assert_eq!(failed.len(), 1, "403 Forbidden");
@@ -386,6 +414,7 @@ fn rollback_issues_delete_for_recorded_url() {
         url: url.clone(),
         url_carries_secret: false,
         auth_used: None,
+        uploader: None,
     }]);
 
     let p = ArtifactoryPublisher::new();
@@ -452,6 +481,7 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         url: url.clone(),
         url_carries_secret: true,
         auth_used: None,
+        uploader: None,
     }];
     let capture = anodizer_core::log::LogCapture::new();
     let log =
@@ -462,7 +492,7 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
             url: recorded_url(&targets, &url, &vars).expect("a recorded URL"),
             basic_auth: None,
             bearer: None,
-            publish_identity: true,
+            unproven_404: None,
         },
         RollbackJob {
             url: recorded_url(
@@ -473,10 +503,10 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
             .expect("a URL no target names"),
             basic_auth: None,
             bearer: None,
-            publish_identity: true,
+            unproven_404: None,
         },
     ];
-    let (_, _, failed) = parallel_delete(&delete_client(), &jobs, &log);
+    let failed = parallel_delete(&delete_client(), &jobs, &log).failed;
     assert_eq!(failed.len(), 2);
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
@@ -516,20 +546,12 @@ fn an_untracked_template_url_with_an_unset_variable_is_refused() {
 fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
     use anodizer_core::config::{ArtifactoryConfig, Config};
     use anodizer_core::context::ContextOptions;
-    let (addr, log_recorder) = spawn_scripted_responder(vec![
-        ScriptedRoute {
-            method: "DELETE",
-            path_pattern: "/repo/S3CRETpath42/foo.tar.gz",
-            response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-            times: None,
-        },
-        ScriptedRoute {
-            method: "GET",
-            path_pattern: "/repo/S3CRETpath42/",
-            response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
-            times: None,
-        },
-    ]);
+    let (addr, log_recorder) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "DELETE",
+        path_pattern: "/repo/S3CRETpath42/foo.tar.gz",
+        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        times: None,
+    }]);
     let url = format!("http://{addr}/repo/S3CRETpath42/foo.tar.gz");
     let mut config = Config::default();
     config.artifactories = Some(vec![ArtifactoryConfig {
@@ -550,14 +572,16 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
     let mut evidence = PublishEvidence::new("artifactory");
     evidence.artifact_paths = vec![std::path::PathBuf::from(&url)];
     evidence.extra = encode_artifactory_targets(&[target]);
-    ArtifactoryPublisher::new()
+    let err = ArtifactoryPublisher::new()
         .rollback(&mut ctx, &evidence)
-        .expect("rollback ok");
-    assert_eq!(
-        log_recorder.lock().unwrap().len(),
-        2,
-        "the DELETE was sent, and its 404 backed by a read of the directory"
+        .expect_err("an old record's 404 cannot show the file absent");
+    assert!(
+        err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+            .is_some(),
+        "{err:#}"
     );
+    assert!(!format!("{err:#}").contains("S3CRETpath42"), "{err:#}");
+    assert_eq!(log_recorder.lock().unwrap().len(), 1, "the DELETE alone");
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
         lines.iter().all(|m| !m.contains("S3CRETpath42")),
@@ -571,15 +595,27 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
     );
 }
 
+/// What a rollback makes of one DELETE answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    Absent,
+    LeftInPlace,
+    Unproven,
+}
+
 /// One answer a rollback DELETE can get, as the uploads and artifactory
 /// rollbacks read it.
 struct DeleteAnswer {
     case: &'static str,
     auth_used: Option<bool>,
+    /// The user the record says the upload authenticated as.
+    uploader: Option<&'static str>,
+    /// `<PREFIX>_PROD_USERNAME=deployer` and its secret are set.
     credential: bool,
     delete: &'static str,
-    parent_get: Option<&'static str>,
-    absent: bool,
+    /// A GET of the file's directory answers 200, which proves nothing.
+    directory_answers: bool,
+    read: Read,
     /// `ARTIFACTORY_TOKEN` is set, another identity than the entry's.
     bearer: bool,
 }
@@ -588,78 +624,102 @@ const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
 
 /// Every answer a rollback DELETE can get, for uploads and for artifactory
-/// alike: a 404 is already absent only when the request carried the
-/// credential the record says the upload sent (or none for an anonymous
-/// upload), or, for a record that does not say, when a GET of the file's
-/// directory with the same credential answers 2xx. Any other 404, a 401
-/// and a 403 leave the target in place, and an authenticated upload whose
-/// credential no longer resolves is not sent at all.
+/// alike: a 404 is already absent only when the request carried the user
+/// the record says the upload authenticated as (or no credential for an
+/// anonymous upload). A 404 to another user, to a record that names no
+/// user, or to a record that does not say whether the upload authenticated
+/// cannot tell an absent file from one the credential cannot see, whatever
+/// any other path answers; a 401 and a 403 leave the target in place, and
+/// an authenticated upload whose credential no longer resolves is not sent
+/// at all.
 #[test]
 fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
+    let answer = |case, auth_used, uploader, credential, delete, read| DeleteAnswer {
+        case,
+        auth_used,
+        uploader,
+        credential,
+        delete,
+        directory_answers: false,
+        read,
+        bearer: false,
+    };
     let answers = [
+        answer(
+            "404 to the uploading user",
+            Some(true),
+            Some("deployer"),
+            true,
+            NOT_FOUND,
+            Read::Absent,
+        ),
+        answer(
+            "404 to an anonymous upload's anonymous DELETE",
+            Some(false),
+            None,
+            false,
+            NOT_FOUND,
+            Read::Absent,
+        ),
+        answer(
+            "404 to another user",
+            Some(true),
+            Some("releaser"),
+            true,
+            NOT_FOUND,
+            Read::Unproven,
+        ),
+        answer(
+            "404, the record names no user",
+            Some(true),
+            None,
+            true,
+            NOT_FOUND,
+            Read::Unproven,
+        ),
+        answer(
+            "old record, credential, 404",
+            None,
+            None,
+            true,
+            NOT_FOUND,
+            Read::Unproven,
+        ),
         DeleteAnswer {
-            case: "404 to the upload's own credential",
-            auth_used: Some(true),
-            credential: true,
-            delete: NOT_FOUND,
-            parent_get: None,
-            absent: true,
-            bearer: false,
+            directory_answers: true,
+            ..answer(
+                "old record, 404, the directory answers 200",
+                None,
+                None,
+                true,
+                NOT_FOUND,
+                Read::Unproven,
+            )
         },
-        DeleteAnswer {
-            case: "404 to an anonymous upload's anonymous DELETE",
-            auth_used: Some(false),
-            credential: false,
-            delete: NOT_FOUND,
-            parent_get: None,
-            absent: true,
-            bearer: false,
-        },
-        DeleteAnswer {
-            case: "old record, 404 backed by a read of the directory",
-            auth_used: None,
-            credential: true,
-            delete: NOT_FOUND,
-            parent_get: Some(OK),
-            absent: true,
-            bearer: false,
-        },
-        DeleteAnswer {
-            case: "old record, 404 the directory read does not back",
-            auth_used: None,
-            credential: true,
-            delete: NOT_FOUND,
-            parent_get: Some(NOT_FOUND),
-            absent: false,
-            bearer: false,
-        },
-        DeleteAnswer {
-            case: "old record, no credential, 404",
-            auth_used: None,
-            credential: false,
-            delete: NOT_FOUND,
-            parent_get: None,
-            absent: false,
-            bearer: false,
-        },
-        DeleteAnswer {
-            case: "401",
-            auth_used: Some(true),
-            credential: true,
-            delete: "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
-            parent_get: None,
-            absent: false,
-            bearer: false,
-        },
-        DeleteAnswer {
-            case: "403",
-            auth_used: Some(true),
-            credential: true,
-            delete: "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
-            parent_get: None,
-            absent: false,
-            bearer: false,
-        },
+        answer(
+            "old record, no credential, 404",
+            None,
+            None,
+            false,
+            NOT_FOUND,
+            Read::Unproven,
+        ),
+        answer(
+            "401",
+            Some(true),
+            Some("deployer"),
+            true,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+            Read::LeftInPlace,
+        ),
+        answer(
+            "403",
+            Some(true),
+            Some("deployer"),
+            true,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+            Read::LeftInPlace,
+        ),
     ];
     for publisher in ["uploads", "artifactory"] {
         for answer in &answers {
@@ -669,38 +729,42 @@ fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
                 response: answer.delete,
                 times: None,
             }];
-            if let Some(parent) = answer.parent_get {
+            if answer.directory_answers {
                 routes.push(ScriptedRoute {
                     method: "GET",
                     path_pattern: "/repo/1.0.0/",
-                    response: parent,
+                    response: OK,
                     times: None,
                 });
             }
             let (addr, req_log) = spawn_scripted_responder(routes);
             let (res, unsent) = roll_back_one(publisher, addr, answer);
             let calls = req_log.lock().unwrap().len();
-            let expected_calls = 1 + usize::from(answer.parent_get.is_some());
-            assert_eq!(calls, expected_calls, "{publisher}: {}", answer.case);
+            assert_eq!(calls, 1, "{publisher}: {}: the DELETE alone", answer.case);
             assert!(!unsent, "{publisher}: {}", answer.case);
-            match (&res, answer.absent) {
-                (Ok(()), true) => {}
-                (Err(e), false) => {
+            let read = match &res {
+                Ok(()) => Read::Absent,
+                Err(e) if e.downcast_ref::<anodizer_core::AbsenceUnproven>().is_some() => {
+                    assert!(
+                        format!("{e:#}").starts_with(&format!(
+                            "{publisher} rollback could not show 1 target absent"
+                        )),
+                        "{publisher}: {}: {e:#}",
+                        answer.case
+                    );
+                    Read::Unproven
+                }
+                Err(e) => {
                     let text = format!("{e:#}");
                     assert!(
                         text.starts_with(&format!("{publisher} rollback left 1 target in place")),
                         "{publisher}: {}: {text}",
                         answer.case
                     );
-                    assert!(
-                        e.downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
-                            .is_none(),
-                        "{publisher}: {}: {text}",
-                        answer.case
-                    );
+                    Read::LeftInPlace
                 }
-                _ => panic!("{publisher}: {}: {res:?}", answer.case),
-            }
+            };
+            assert_eq!(read, answer.read, "{publisher}: {}: {res:?}", answer.case);
         }
 
         // An upload that authenticated is never deleted with another
@@ -715,13 +779,15 @@ fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
             publisher,
             addr,
             &DeleteAnswer {
-                case: "credential unset",
-                auth_used: Some(true),
-                credential: false,
-                delete: NOT_FOUND,
-                parent_get: None,
-                absent: false,
                 bearer: true,
+                ..answer(
+                    "credential unset",
+                    Some(true),
+                    Some("deployer"),
+                    false,
+                    NOT_FOUND,
+                    Read::LeftInPlace,
+                )
             },
         );
         assert!(res.is_err(), "{publisher}");
@@ -775,6 +841,7 @@ fn roll_back_one(
         url,
         url_carries_secret: false,
         auth_used: answer.auth_used,
+        uploader: answer.uploader.map(str::to_string),
     }]);
     let p: Box<dyn Publisher> = if publisher == "uploads" {
         Box::new(crate::uploads::UploadsPublisher::new())

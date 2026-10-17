@@ -89,8 +89,8 @@ pub fn run(ctx: &mut Context, run_id: &str) -> Result<RollbackPass> {
 /// whose crates tag separately records each row's crate
 /// ([`PublisherResult::crate_name`](anodizer_core::PublisherResult::crate_name)),
 /// and a withdrawal of some of its tags unwinds only those crates' work. A
-/// row that names no crate is not touched; the caller refuses such a run
-/// before it gets here.
+/// row that names no crate is not touched: the caller refuses such a run,
+/// or under `--force` leaves those rows in place.
 ///
 /// # Errors
 ///
@@ -112,6 +112,12 @@ pub struct RollbackPass {
     /// row with no recorded evidence. Empty when every row was withdrawn or
     /// retained by `retain_on_rollback`.
     pub left_in_place: Vec<String>,
+    /// Each row whose rollback left nothing it could remove but answered a
+    /// target absent without showing that the credential could have seen
+    /// it, as `'<publisher>' (absence unproven)`. Its outcome is
+    /// `RollbackFailed`; `anodizer tag rollback --force` accepts it once the
+    /// operator has checked the target by hand.
+    pub unproven: Vec<String>,
 }
 
 /// Test-injectable variant of [`run`] returning only the written state.
@@ -204,6 +210,7 @@ pub(crate) fn pass_for_crates(
     let mut by_design = 0usize;
     let mut not_found = 0usize;
     let mut left_in_place: Vec<String> = Vec::new();
+    let mut unproven: Vec<String> = Vec::new();
 
     for i in target_indices {
         let (row, evidence) = {
@@ -257,6 +264,10 @@ pub(crate) fn pass_for_crates(
         match disposition {
             RollbackDisposition::RolledBack => rolled_back += 1,
             RollbackDisposition::Failed => failed += 1,
+            RollbackDisposition::Unproven => {
+                failed += 1;
+                unproven.push(format!("'{label}' (absence unproven)"));
+            }
             RollbackDisposition::LeftByDesign => by_design += 1,
             RollbackDisposition::NotFound => not_found += 1,
             RollbackDisposition::Retained => {}
@@ -294,6 +305,7 @@ pub(crate) fn pass_for_crates(
     Ok(RollbackPass {
         report,
         left_in_place,
+        unproven,
     })
 }
 
@@ -314,6 +326,7 @@ fn left_in_place_reason(disposition: &RollbackDisposition) -> Option<&'static st
     match disposition {
         RollbackDisposition::RolledBack
         | RollbackDisposition::LeftByDesign
+        | RollbackDisposition::Unproven
         | RollbackDisposition::Retained => None,
         RollbackDisposition::Failed => Some("rollback failed"),
         RollbackDisposition::NotFound => Some("publisher not in current registry"),
@@ -572,6 +585,9 @@ pub(crate) enum RollbackDisposition {
     Failed,
     /// Every target left is one no rollback can remove.
     LeftByDesign,
+    /// Nothing was left that a later run can remove, and a target was
+    /// answered absent without proof that the credential could see it.
+    Unproven,
     NotFound,
     Retained,
 }
@@ -758,6 +774,28 @@ pub(crate) fn execute_rollback_step(
             (
                 PublisherOutcome::LeftInPlaceByDesign(msg),
                 RollbackDisposition::LeftByDesign,
+            )
+        }
+        Err(err)
+            if err
+                .downcast_ref::<anodizer_core::AbsenceUnproven>()
+                .is_some() =>
+        {
+            let msg = format!("{:#}", err);
+            log.warn(&format!("rollback for '{name}': {msg}"));
+            crate::failure_hooks::fire_on_rollback(
+                ctx,
+                name,
+                row.group,
+                row.required,
+                crate::failure_hooks::RollbackStatus::Failed,
+                &msg,
+                reason,
+                &log,
+            );
+            (
+                PublisherOutcome::RollbackFailed(msg),
+                RollbackDisposition::Unproven,
             )
         }
         Err(err) => {
@@ -1936,6 +1974,55 @@ mod tests {
             1,
             "the next pass does not run the rollback again"
         );
+    }
+
+    /// A rollback that cannot show a target absent is `RollbackFailed`, fires
+    /// `on_rollback` as a failure, and is named in `unproven` (not in
+    /// `left_in_place`), which the tag rollback refuses on unless `--force`.
+    /// The next pass tries it again.
+    #[test]
+    fn a_target_whose_absence_is_unproven_is_failed_and_named_apart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("rb.txt");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(&dist).expect("create dist dir");
+        let mut ctx = ctx_with_on_rollback_probe(&out, dist);
+        let publishers = vec![fake_with_rollback(
+            "uploads",
+            PublisherGroup::Manager,
+            true,
+            FakeOutcome::Succeed,
+            FakeRollback::Unproven("http://h/app.tar.gz".into()),
+        )];
+        let mut report = PublishReport::default();
+        report
+            .results
+            .push(succeeded("uploads", PublisherGroup::Manager, true));
+        write_fixture_report(&ctx, "fixt", &report);
+
+        let pass = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert_eq!(
+            pass.report.results[0].outcome,
+            PublisherOutcome::RollbackFailed(
+                "uploads rollback could not show 1 target absent: http://h/app.tar.gz; check \
+                 it by hand, and once it is gone run `anodizer tag rollback --force`"
+                    .into()
+            )
+        );
+        assert_eq!(
+            pass.unproven,
+            vec!["'uploads' (absence unproven)".to_string()]
+        );
+        assert!(pass.left_in_place.is_empty(), "{:?}", pass.left_in_place);
+        let body = std::fs::read_to_string(&out).expect("on_rollback hook must have run");
+        assert_eq!(body.trim(), "uploads rf=true");
+
+        let again = pass_with_publishers(&mut ctx, "fixt", &publishers).expect("rollback");
+        assert_eq!(
+            again.unproven, pass.unproven,
+            "the next pass tries it again"
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 2);
     }
 
     /// A snapcraft row, recorded by its own stage outside the publisher

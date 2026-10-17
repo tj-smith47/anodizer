@@ -47,12 +47,17 @@ fn row(name: &str, crate_name: Option<&str>) -> PublisherResult {
 /// The run dir `release --workspace` writes for a run that cut both tags:
 /// one row per crate, each naming its crate when `with_crates`.
 fn write_run(dist: &Path, with_crates: bool) {
-    let run_dir = dist.join("run-core-v1.0.0");
-    std::fs::create_dir_all(&run_dir).expect("run dir");
     let rows: Vec<PublisherResult> = ["app", "core"]
         .into_iter()
         .map(|c| row(&format!("orphan-{c}"), with_crates.then_some(c)))
         .collect();
+    write_run_rows(dist, rows);
+}
+
+/// The run dir of a run that cut both tags, holding `rows` as recorded.
+fn write_run_rows(dist: &Path, rows: Vec<PublisherResult>) {
+    let run_dir = dist.join("run-core-v1.0.0");
+    std::fs::create_dir_all(&run_dir).expect("run dir");
     let report = PublishReport {
         results: rows.clone(),
         ..Default::default()
@@ -98,9 +103,12 @@ fn config(dist: &Path) -> Config {
     config
 }
 
-/// The rows the unwind wrote to `rollback.json`, as `(name, touched)`.
+/// The rows the unwind wrote to `rollback.json` (else the recorded
+/// `report.json`, when the unwind wrote nothing), as `(name, touched)`.
 fn touched_rows(dist: &Path) -> Vec<(String, bool)> {
-    let text = std::fs::read_to_string(dist.join("run-core-v1.0.0").join("rollback.json"))
+    let run_dir = dist.join("run-core-v1.0.0");
+    let text = std::fs::read_to_string(run_dir.join("rollback.json"))
+        .or_else(|_| std::fs::read_to_string(run_dir.join("report.json")))
         .expect("rollback.json");
     let report: PublishReport = serde_json::from_str(&text).expect("parse");
     report
@@ -202,9 +210,11 @@ fn a_record_whose_rows_name_no_crate_is_refused_unless_forced() {
                 "refusing to roll back — the release run under {} also cut {kept}, which this \
                  rollback keeps, and its record names no crate for orphan-app, orphan-core, so \
                  one crate's published work cannot be told from another's. Roll back every tag \
-                 of that run with `anodizer tag rollback --all-tags`, or unwind the whole run \
-                 and keep {kept} with `anodizer tag rollback --force`.",
-                dist.join("run-core-v1.0.0").display()
+                 of that run with `anodizer tag rollback --all-tags`, or keep {kept} and leave \
+                 orphan-app, orphan-core in place with `anodizer tag rollback --force`, which \
+                 unwinds only the rows that name {own}.",
+                dist.join("run-core-v1.0.0").display(),
+                own = tag.split("-v").next().expect("crate")
             )
         );
         assert!(
@@ -236,20 +246,68 @@ fn a_record_whose_rows_name_no_crate_is_refused_unless_forced() {
         &opts(true),
         &log,
     )
-    .expect_err("the unregistered rows are left in place");
+    .expect("--force unwinds only the rows it can attribute, and none of these names a crate");
     assert_eq!(
         touched_rows(&dist),
         vec![
-            ("orphan-app".to_string(), true),
-            ("orphan-core".to_string(), true)
+            ("orphan-app".to_string(), false),
+            ("orphan-core".to_string(), false)
         ],
-        "--force unwinds the whole run"
+        "--force leaves every crate-less row in place"
+    );
+    assert_eq!(
+        capture.warn_messages().first(),
+        Some(&format!(
+            "the release run under {} records orphan-app, orphan-core without the crate each \
+             published for, so --force unwinds only the rows that name core and leaves \
+             orphan-app, orphan-core in place, whatever crate they published for; check them by \
+             hand. `anodizer tag rollback --all-tags` withdraws them and deletes app-v2.0.0 with \
+             them: an npm unpublish and a cargo yank cannot be undone, so app-v2.0.0 can then \
+             never be released again at that number — --force",
+            dist.join("run-core-v1.0.0").display()
+        ))
+    );
+}
+
+/// `--force` on a record where some rows name their crate and some do not
+/// unwinds the rolled-back crate's rows alone: the kept tag's rows, its
+/// Submitter row included, and every crate-less row stay.
+#[test]
+fn force_unwinds_only_the_rows_it_can_attribute_to_a_rolled_back_crate() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dist = tmp.path().join("dist");
+    let mut app_submitter = row("orphan-app", Some("app"));
+    app_submitter.group = PublisherGroup::Submitter;
+    write_run_rows(
+        &dist,
+        vec![
+            app_submitter,
+            row("orphan-core", Some("core")),
+            row("orphan-shared", None),
+        ],
+    );
+    let (log, capture) = StageLogger::with_capture("test", Verbosity::Normal);
+    super::unwind::unwind_published_state(
+        tmp.path(),
+        &config(&dist),
+        &["core-v1.0.0".to_string()],
+        &opts(true),
+        &log,
+    )
+    .expect_err("core's unregistered row is left in place");
+    assert_eq!(
+        touched_rows(&dist),
+        vec![
+            ("orphan-app".to_string(), false),
+            ("orphan-core".to_string(), true),
+            ("orphan-shared".to_string(), false)
+        ]
     );
     assert!(
-        capture
-            .warn_messages()
-            .iter()
-            .any(|w| w.contains("the work of app-v2.0.0 included, whose tags are kept")),
+        capture.warn_messages().iter().any(|w| w.contains(
+            "records orphan-shared without the crate each published for, so --force unwinds \
+             only the rows that name core and leaves orphan-shared in place"
+        )),
         "{:?}",
         capture.warn_messages()
     );

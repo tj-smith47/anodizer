@@ -3,15 +3,16 @@ use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::redact::redact_bearer_tokens;
 use anodizer_core::retry::{
-    RetryLog, RetryPolicy, SuccessClass, retry_http_blocking_best_effort_deadline,
-    retry_http_blocking_deadline,
+    RetryLog, SuccessClass, retry_http_blocking_best_effort_deadline, retry_http_blocking_deadline,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 
 mod description;
+mod restore;
 
 use description::effective_description;
 pub use description::resolve_full_description;
+use restore::{RestoreOutcome, restore_dockerhub_target_with_env};
 
 /// Serialized shape of a recorded DockerHub PATCH. One entry per
 /// `(entry, image)` cell that was actually mutated this run.
@@ -141,6 +142,14 @@ fn publish_to_dockerhub_into(
         std::collections::HashMap::new();
 
     for entry in entries {
+        let owner = dockerhub_entry_owner(&ctx.config, entry);
+        if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+            log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+                "dockerhub entry",
+                std::slice::from_ref(&owner),
+            ));
+            continue;
+        }
         // Check skip flag.
         if let Some(ref d) = entry.skip {
             let off = d
@@ -482,125 +491,6 @@ fn publish_to_dockerhub_into(
     Ok(())
 }
 
-/// Re-authenticate to DockerHub and PATCH a single target back to its
-/// snapshotted `description` / `full_description`. Used exclusively by
-/// `DockerhubPublisher`'s [`Publisher::rollback`](anodizer_core::Publisher::rollback).
-///
-/// Credentials are re-resolved at rollback time from the injected env
-/// source — production wires up [`anodizer_core::ProcessEnvSource`];
-/// tests inject a [`anodizer_core::MapEnvSource`] so the missing-env
-/// branch can be exercised without mutating the process env. The
-/// password value never crosses
-/// [`PublishEvidence::extra`](anodizer_core::PublishEvidence::extra). A target
-/// whose snapshot was entirely `None` (rare — neither field was
-/// readable at publish time) sends nothing and is
-/// [`RestoreOutcome::Unrecorded`]: no run can tell what to restore. A repository
-/// that answers the PATCH with 404 no longer exists, so the description the
-/// release set is gone with it ([`RestoreOutcome::RepositoryGone`]).
-fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
-    client: &reqwest::blocking::Client,
-    policy: &RetryPolicy,
-    deadline: Option<std::time::Instant>,
-    target: &DockerhubTarget,
-    env: &E,
-    log: &StageLogger,
-) -> Result<RestoreOutcome> {
-    let mut patch_body = serde_json::Map::new();
-    if let Some(ref d) = target.snapshot_description {
-        patch_body.insert(
-            "description".to_string(),
-            serde_json::Value::String(d.clone()),
-        );
-    }
-    if let Some(ref fd) = target.snapshot_full_description {
-        patch_body.insert(
-            "full_description".to_string(),
-            serde_json::Value::String(fd.clone()),
-        );
-    }
-    if patch_body.is_empty() {
-        return Ok(RestoreOutcome::Unrecorded);
-    }
-
-    let password = env
-        .var(&target.secret_env_var)
-        .as_deref()
-        .and_then(anodizer_core::git::non_blank_token)
-        .ok_or_else(|| {
-            anyhow!(
-                "dockerhub: env var '{}' is unset or blank; cannot re-authenticate to restore '{}'",
-                // not-a-credential: the name of the environment variable the secret is read from
-                target.secret_env_var,
-                target.target
-            )
-        })?;
-
-    let login_body = serde_json::json!({
-        "username": &target.username,
-        "password": password,
-    });
-    let login_url = format!("{}/v2/users/login/", dockerhub_api_base(env));
-    let (_, login_body_text) = retry_http_blocking_deadline(
-        RetryLog::new("dockerhub: rollback authenticate", log),
-        policy,
-        deadline,
-        SuccessClass::Strict,
-        |_| client.post(&login_url).json(&login_body).send(),
-        |status, body| {
-            format!(
-                "dockerhub: rollback authentication failed (HTTP {status}): {}",
-                redact_bearer_tokens(body)
-            )
-        },
-    )?;
-    let login_json: serde_json::Value = serde_json::from_str(&login_body_text)
-        .context("dockerhub: failed to parse rollback login response")?;
-    let token = login_json["token"]
-        .as_str()
-        .ok_or_else(|| anyhow!("dockerhub: no token in rollback login response"))?;
-
-    let label = format!("dockerhub: rollback PATCH {}", target.target);
-    let patched = retry_http_blocking_best_effort_deadline(
-        RetryLog::new(&label, log),
-        policy,
-        deadline,
-        SuccessClass::Strict,
-        |_| {
-            client
-                .patch(&target.repo_url)
-                .bearer_auth(token)
-                .json(&patch_body)
-                .send()
-        },
-        |status, body| {
-            format!(
-                "dockerhub: rollback PATCH {} failed (HTTP {}): {}",
-                target.target,
-                status,
-                redact_bearer_tokens(body)
-            )
-        },
-    );
-    match patched {
-        Ok(_) => Ok(RestoreOutcome::Restored),
-        Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
-            Ok(RestoreOutcome::RepositoryGone)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// What restoring one Docker Hub target did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestoreOutcome {
-    /// The recorded descriptions were written back.
-    Restored,
-    /// The repository no longer exists, and the release's description with it.
-    RepositoryGone,
-    /// The record holds no earlier description to write back.
-    Unrecorded,
-}
-
 // Wraps [`publish_to_dockerhub`] in the [`anodizer_core::Publisher`] trait so
 // the dispatch path (see [`crate::registry::configured_publishers`]) can
 // drive Docker Hub description sync alongside every other publisher.
@@ -629,13 +519,18 @@ simple_publisher!(
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
 /// diverge. `preflight` keeps its own loop (it needs per-entry repository
 /// resolution alongside the filter, beyond a boolean).
-fn active_dockerhub_configs(ctx: &Context) -> Vec<&anodizer_core::config::DockerHubConfig> {
+pub(crate) fn active_dockerhub_configs(
+    ctx: &Context,
+) -> Vec<&anodizer_core::config::DockerHubConfig> {
     ctx.config
         .dockerhub
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            anodizer_core::crate_scope::publishes_owned_entry(
+                ctx,
+                &dockerhub_entry_owner(&ctx.config, entry),
+            ) && !crate::publisher_helpers::entry_inactive(
                 ctx,
                 None,
                 entry.skip.as_ref(),
@@ -644,6 +539,37 @@ fn active_dockerhub_configs(ctx: &Context) -> Vec<&anodizer_core::config::Docker
             )
         })
         .collect()
+}
+
+/// The crate a `dockerhub:` entry's description belongs to: the crate whose
+/// `dockers_v2` images push to one of the entry's repositories, else the
+/// release owner. Matched on the repository part of each unrendered image
+/// (`ghcr.io/o/app:{{ .Version }}` is `ghcr.io/o/app`), as the MCP publisher
+/// matches its OCI package.
+pub(crate) fn dockerhub_entry_owner(
+    config: &anodizer_core::config::Config,
+    entry: &anodizer_core::config::DockerHubConfig,
+) -> String {
+    let repos: Vec<&str> = entry
+        .images
+        .iter()
+        .flatten()
+        .map(|i| crate::mcp::image_repo(i))
+        .collect();
+    config
+        .repository_universe()
+        .into_iter()
+        .find(|c| {
+            c.dockers_v2
+                .iter()
+                .flatten()
+                .flat_map(|d| d.images.iter())
+                .any(|img| repos.contains(&crate::mcp::image_repo(img)))
+        })
+        .map_or_else(
+            || config.release_owner_crate_name().to_string(),
+            |c| c.name.clone(),
+        )
 }
 
 /// The evidence for the repositories `targets` names. `artifact_paths`
@@ -689,6 +615,19 @@ impl anodizer_core::Publisher for DockerhubPublisher {
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
         active_dockerhub_configs(ctx).is_empty()
+    }
+
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        let mut owners: Vec<String> = ctx
+            .config
+            .dockerhub
+            .iter()
+            .flatten()
+            .map(|e| dockerhub_entry_owner(&ctx.config, e))
+            .collect();
+        owners.sort();
+        owners.dedup();
+        Some(owners)
     }
 
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
@@ -792,6 +731,15 @@ impl anodizer_core::Publisher for DockerhubPublisher {
                     absent += 1;
                     log.status(&format!(
                         "dockerhub repository '{}' is gone, and the release's description with it",
+                        t.target
+                    ));
+                }
+                Ok(RestoreOutcome::Unproven(why)) => {
+                    outcome.absence_unproven(t.target.clone());
+                    log.warn(&format!(
+                        "the rollback PATCH of dockerhub repository '{}' answered 404, but {why}, \
+                         so a deleted repository cannot be told from one this token cannot see; \
+                         check it by hand",
                         t.target
                     ));
                 }

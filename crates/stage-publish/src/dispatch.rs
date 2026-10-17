@@ -317,6 +317,33 @@ pub fn dispatch(
                 continue;
             }
 
+            // A repository-level publisher is one remote object for the
+            // whole repository; publishing it in every crate's pass would
+            // send it once per crate and record it under each.
+            if let Some(owners) = p.repository_level_owners(ctx)
+                && !owners.is_empty()
+                && !owners
+                    .iter()
+                    .any(|o| anodizer_core::crate_scope::publishes_owned_entry(ctx, o))
+            {
+                ctx.logger("publish")
+                    .verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+                        p.name(),
+                        &owners,
+                    ));
+                report.results.push(PublisherResult {
+                    name: p.name().into(),
+                    group,
+                    required: p.required(),
+                    outcome: PublisherOutcome::Skipped(SkipReason::NotApplicable),
+                    evidence: None,
+                    entry_skips: Vec::new(),
+                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
+                });
+                snapshot(ctx, &report);
+                continue;
+            }
+
             // Config-inactive chokepoint: the publisher was registered (a
             // config block exists) but every entry evaluates skip-inactive
             // right now. Caught HERE, before `run()`, so a publisher whose

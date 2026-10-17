@@ -75,13 +75,19 @@ fn decode_npm_targets(extra: &anodizer_core::PublishEvidenceExtra) -> Vec<NpmTar
 /// [`anodizer_core::Publisher::config_fully_inactive`], `requirements()`,
 /// and `preflight()` so the active-entry definition can't diverge between
 /// them.
-fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::NpmConfig> {
+pub(crate) fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::NpmConfig> {
     ctx.config
         .npms
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            anodizer_core::crate_scope::publishes_owned_entry(
+                ctx,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    entry.ids.as_deref(),
+                ),
+            ) && !crate::publisher_helpers::entry_inactive(
                 ctx,
                 None,
                 entry.skip.as_ref(),
@@ -129,6 +135,21 @@ impl anodizer_core::Publisher for NpmPublisher {
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
         active_npm_configs(ctx).is_empty()
+    }
+
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        let mut owners: Vec<String> = ctx
+            .config
+            .npms
+            .iter()
+            .flatten()
+            .map(|e| {
+                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
+            })
+            .collect();
+        owners.sort();
+        owners.dedup();
+        Some(owners)
     }
 
     fn skips_on_nightly(&self) -> bool {
@@ -381,6 +402,15 @@ impl anodizer_core::Publisher for NpmPublisher {
                 .filter(|n| !n.is_empty())
                 .or_else(|| cfg.id.clone().filter(|i| !i.is_empty()))
                 .unwrap_or_else(|| crate_name.clone());
+            let owner =
+                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, cfg.ids.as_deref());
+            if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+                log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+                    &format!("npm package '{label}'"),
+                    std::slice::from_ref(&owner),
+                ));
+                continue;
+            }
             log.status(&format!("processing npm package '{}'", label));
             let entry_crates = crate::npm::manifest::entry_crates(ctx, cfg);
             let published = anodizer_core::crate_scope::with_artifacts_crate_scope(
@@ -543,6 +573,13 @@ impl anodizer_core::Publisher for NpmPublisher {
                     log.status(&format!(
                         "'{}@{}' already absent from the registry",
                         t.package, t.version
+                    ));
+                    absent += 1;
+                }
+                Ok(super::publish::Unpublish::PackageAbsent) => {
+                    log.status(&format!(
+                        "'{}@{}' already absent: the registry holds no package '{}'",
+                        t.package, t.version, t.package
                     ));
                     absent += 1;
                 }

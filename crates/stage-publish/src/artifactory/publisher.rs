@@ -17,10 +17,10 @@ use crate::publisher_helpers::count_noun;
 // fallback when no entry name was threaded through evidence). DELETEs
 // fan out under a fixed concurrency cap (4) so a v0.2.0-sized 143-artifact
 // rollback finishes in minutes, not over an hour. A 404 / 410 counts as
-// `AlreadyAbsent` only when the answer came to the credential the upload
-// used (see `rollback::delete_one`): a server that hides what a credential
-// may not read answers 404 to a wrong one as well. A target left in place
-// fails the rollback, which keeps the tags for a retry.
+// `AlreadyAbsent` only when the answer came to the user the upload
+// authenticated as (see `rollback::delete_one`): a server that hides what a
+// user may not read answers 404 to another user as well. A target left in
+// place fails the rollback, which keeps the tags for a retry.
 simple_publisher!(
     ArtifactoryPublisher,
     "artifactory",
@@ -187,7 +187,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
         // A target recorded with `auth_used` is deleted with exactly the
         // credential its upload sent; a record that does not say which is
         // deleted with whatever resolves, the bearer ladder last, and a 404
-        // to it must be backed by a read of its directory.
+        // to it cannot show the file absent.
         let mut outcome = anodizer_core::RollbackOutcome::new("artifactory");
         let mut jobs: Vec<RollbackJob> = Vec::new();
         for p in &evidence.artifact_paths {
@@ -228,14 +228,17 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             }
         }
 
-        let (deleted, already_absent, failed) = parallel_delete(&client, &jobs, &log);
-        for shown in failed {
+        let tally = parallel_delete(&client, &jobs, &log);
+        for shown in tally.failed {
             outcome.left_in_place(shown);
+        }
+        for shown in tally.unproven {
+            outcome.absence_unproven(shown);
         }
         log.status(&format!(
             "artifactory rollback deleted {}, {} already absent, {}",
-            count_noun(deleted, "artifact", "artifacts"),
-            count_noun(already_absent, "artifact", "artifacts"),
+            count_noun(tally.deleted, "artifact", "artifacts"),
+            count_noun(tally.already_absent, "artifact", "artifacts"),
             count_noun(outcome.failed_count(), "failure", "failures")
         ));
         outcome.into_result()

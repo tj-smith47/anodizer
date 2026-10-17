@@ -54,7 +54,7 @@ pub enum TagSub {
         no_push: bool,
         #[arg(
             long,
-            help = "Override the published-state guard: roll back even when the tag's run summary shows a one-way-door publisher (crates.io, chocolatey, winget, snapcraft, ...) accepted the version, when the crates.io index shows the tag's crate@version live (GLOBAL state: a version published by any run counts; an unreachable index also refuses), or — when no summary exists — when a published (non-draft) GitHub release exists for the tag. Without it, rollback refuses because those registries never accept the same version twice: the version is burned and the only clean recovery is fixing forward"
+            help = "Override the published-state guard: roll back even when the tag's run summary shows a one-way-door publisher (crates.io, chocolatey, winget, snapcraft, ...) accepted the version, when the crates.io index shows the tag's crate@version live (GLOBAL state: a version published by any run counts; an unreachable index also refuses), or — when no summary exists — when a published (non-draft) GitHub release exists for the tag. Without it, rollback refuses because those registries never accept the same version twice: the version is burned and the only clean recovery is fixing forward. It also deletes the tags when a publisher rollback could not show a target absent (check each one by hand first), and, on a run recorded before its rows named their crate, unwinds only the rows that name a rolled-back crate and leaves the others in place"
         )]
         force: bool,
         #[arg(

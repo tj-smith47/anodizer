@@ -11,7 +11,7 @@ Anodizer can upload deb, rpm, and apk packages to [Cloudsmith](https://cloudsmit
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent when answered to the uploading entry's token, or when another key also reads the repository); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`; see [Authentication](#authentication)) |
+| Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` per uploaded package (404/410 count as already absent when the repository's package list, read with the same key, does not list the file and the key authenticates as the user the upload recorded); with no API key the row is `rollback-failed` with a manual-cleanup checklist and the tags are kept, and a target recorded with no package slug is `left-in-place-by-design` | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`; see [Authentication](#authentication)) |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 
@@ -96,12 +96,15 @@ The rollback reads the API key for a package in this order:
 2. `CLOUDSMITH_API_KEY`.
 3. the publish token of the first other active entry whose variable is set.
 
-Cloudsmith answers 404 as well to a key that cannot see the package. A 404
-or 410 answered to the uploading entry's own token counts as already absent;
-one answered to any other key counts as absent only when the same key reads
-the repository (`GET /packages/<org>/<repo>/`). Otherwise the row is
-`rollback-failed` (`cannot tell an absent target from one this credential
-cannot see`) and the tags are kept.
+Cloudsmith answers 404 as well to a key that cannot see the package. After
+a 404 or 410 the rollback reads the repository's package list with the same
+key (`GET /packages/<org>/<repo>/?query=filename:<file>`) and the key's own
+user (`GET /user/self/`). The package counts as already absent only when the
+list does not hold the file and the key authenticates as the user the upload
+recorded. A listed package fails the row. A different user, a record written
+before anodizer recorded the uploader, or a read that fails leaves the row
+`rollback-failed` (absence unproven): the tags are kept until the package is
+checked by hand and `anodizer tag rollback --force` is run.
 
 ## Time limits
 

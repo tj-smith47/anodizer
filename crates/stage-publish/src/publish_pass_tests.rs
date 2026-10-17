@@ -406,3 +406,349 @@ fn each_rollback_row_renders_under_its_crates_version_in_every_config_mode() {
         assert_eq!(ctx.version(), root_version, "{mode}: the root is restored");
     }
 }
+
+/// Records the pass every run happened in, and owns its entries through
+/// `owners`, the way a repository-level publisher does.
+struct OwnedBy {
+    owners: Vec<String>,
+    runs: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Publisher for OwnedBy {
+    fn name(&self) -> &str {
+        "mcp"
+    }
+    fn group(&self) -> PublisherGroup {
+        PublisherGroup::Manager
+    }
+    fn required(&self) -> bool {
+        false
+    }
+    fn skips_on_nightly(&self) -> bool {
+        false
+    }
+    fn repository_level_owners(&self, _ctx: &Context) -> Option<Vec<String>> {
+        Some(self.owners.clone())
+    }
+    fn run(&self, ctx: &mut Context) -> anyhow::Result<PublishEvidence> {
+        self.runs
+            .lock()
+            .expect("lock")
+            .push(anodizer_core::crate_scope::publish_pass_crate(ctx));
+        Ok(PublishEvidence::new("mcp"))
+    }
+    fn rollback(&self, _ctx: &mut Context, _evidence: &PublishEvidence) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_repository_level_publisher_runs_once_under_its_owner_and_only_the_owners_rollback_unwinds_it()
+{
+    for mode in SCOPE_MODES {
+        for owner in ["core", "app"] {
+            let repo = two_family_repo();
+            let dist = tempfile::tempdir().expect("dist");
+            let mut ctx = mode_ctx(mode, repo.path(), dist.path());
+            let runs: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+            let publishers: Vec<Box<dyn Publisher>> = vec![Box::new(OwnedBy {
+                owners: vec![owner.to_string()],
+                runs: runs.clone(),
+            })];
+            let log = ctx.logger("publish-test");
+            PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+            let runs = runs.lock().expect("lock").clone();
+            let rows: Vec<(Option<String>, PublisherOutcome)> = ctx
+                .publish_report()
+                .expect("report")
+                .results
+                .iter()
+                .map(|r| (r.crate_name.clone(), r.outcome.clone()))
+                .collect();
+            if mode != "per-crate" {
+                assert_eq!(
+                    runs,
+                    vec![None],
+                    "{mode}/{owner}: published once, as before"
+                );
+                assert_eq!(
+                    rows,
+                    vec![(None, PublisherOutcome::Succeeded)],
+                    "{mode}/{owner}"
+                );
+                continue;
+            }
+            let other = if owner == "core" { "app" } else { "core" };
+            assert_eq!(
+                runs,
+                vec![Some(owner.to_string())],
+                "{mode}: published once, in {owner}'s pass"
+            );
+            let row_of = |rows: &[(Option<String>, PublisherOutcome)], krate: &str| {
+                rows.iter()
+                    .find(|(c, _)| c.as_deref() == Some(krate))
+                    .map(|(_, o)| o.clone())
+                    .unwrap_or_else(|| panic!("{mode}: no row for {krate}: {rows:?}"))
+            };
+            assert_eq!(row_of(&rows, owner), PublisherOutcome::Succeeded);
+            assert_eq!(
+                row_of(&rows, other),
+                PublisherOutcome::Skipped(anodizer_core::SkipReason::NotApplicable),
+                "{mode}: {other}'s pass leaves it to {owner}"
+            );
+
+            let run_id = crate::derive_run_id(&ctx);
+            let only_other = vec![other.to_string()];
+            let pass =
+                crate::rollback::pass_for_crates(&mut ctx, &run_id, &publishers, Some(&only_other))
+                    .expect("rollback of the other tag");
+            assert!(
+                pass.report
+                    .results
+                    .iter()
+                    .all(|r| r.outcome != PublisherOutcome::RolledBack),
+                "{mode}: rolling back {other} leaves {owner}'s entry: {:?}",
+                pass.report.results
+            );
+            let only_owner = vec![owner.to_string()];
+            let pass =
+                crate::rollback::pass_for_crates(&mut ctx, &run_id, &publishers, Some(&only_owner))
+                    .expect("rollback of the owner's tag");
+            let unwound: Vec<Option<String>> = pass
+                .report
+                .results
+                .iter()
+                .filter(|r| r.outcome == PublisherOutcome::RolledBack)
+                .map(|r| r.crate_name.clone())
+                .collect();
+            assert_eq!(
+                unwound,
+                vec![Some(owner.to_string())],
+                "{mode}: rolling back {owner} unwinds it: {:?}",
+                pass.report.results
+            );
+        }
+    }
+}
+
+/// The top-level blocks of every repository-level publisher, each owned by
+/// one crate: the MCP server and the schemastore PR by the release owner
+/// (`core`, the first crate, as no crate has a `release:` block), the Docker
+/// Hub description by the crate pushing its image, and the npm, PyPI and
+/// homebrew-core entries by their first crate id, else the first crate.
+const REPOSITORY_LEVEL_BLOCKS: &str = r#"
+mcp:
+  name: io.github.o/demo
+schemastore:
+  schemas:
+    - name: Demo
+      file_match: [demo.yaml]
+      url: https://example.com/demo.json
+dockerhub:
+  - username: u
+    images: ["o/app"]
+npms:
+  - name: demo-app
+    ids: [app]
+pypis:
+  - name: demo-core
+homebrew_cores:
+  - name: demo
+    ids: [app]
+"#;
+
+#[test]
+fn every_repository_level_publisher_is_published_only_in_its_owners_pass_in_every_config_mode() {
+    let blocks: anodizer_core::config::Config =
+        serde_yaml_ng::from_str(REPOSITORY_LEVEL_BLOCKS).expect("blocks");
+    let expected = [
+        ("mcp", "core"),
+        ("schemastore", "core"),
+        ("dockerhub", "app"),
+        ("npm", "app"),
+        ("pypi", "core"),
+        ("homebrew-core", "app"),
+    ];
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |c| {
+            c.dockers_v2 = Some(vec![anodizer_core::config::DockerV2Config {
+                images: vec![format!("o/{}:{{{{ .Version }}}}", c.name)],
+                ..Default::default()
+            }]);
+        });
+        config.mcp = blocks.mcp.clone();
+        config.schemastore = blocks.schemastore.clone();
+        config.dockerhub = blocks.dockerhub.clone();
+        config.npms = blocks.npms.clone();
+        config.pypis = blocks.pypis.clone();
+        config.homebrew_cores = blocks.homebrew_cores.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let publishers = crate::registry::configured_publishers(&ctx);
+        let mut passes: Vec<(Option<String>, Vec<String>)> = Vec::new();
+        anodizer_core::crate_scope::for_each_publish_pass(&mut ctx, |ctx| {
+            let published: Vec<String> = publishers
+                .iter()
+                .filter(|p| {
+                    let owners = p.repository_level_owners(ctx).unwrap_or_default();
+                    owners
+                        .iter()
+                        .any(|o| anodizer_core::crate_scope::publishes_owned_entry(ctx, o))
+                        && !p.config_fully_inactive(ctx)
+                })
+                .map(|p| p.name().to_string())
+                .collect();
+            passes.push((
+                anodizer_core::crate_scope::publish_pass_crate(ctx),
+                published,
+            ));
+            Ok(())
+        })
+        .expect("passes");
+        let mut names: Vec<&str> = expected.iter().map(|(n, _)| *n).collect();
+        names.sort_unstable();
+        if mode != "per-crate" {
+            assert_eq!(passes.len(), 1, "{mode}");
+            let mut published = passes[0].1.clone();
+            published.sort();
+            assert_eq!(published, names, "{mode}: every publisher runs, as before");
+            continue;
+        }
+        for (pass, published) in &passes {
+            let pass = pass.as_deref().expect("a pass names its crate");
+            let mut want: Vec<&str> = expected
+                .iter()
+                .filter(|(_, owner)| *owner == pass)
+                .map(|(n, _)| *n)
+                .collect();
+            want.sort_unstable();
+            let mut published = published.clone();
+            published.sort();
+            assert_eq!(
+                published, want,
+                "{mode}: the publishers {pass}'s pass publishes"
+            );
+        }
+        assert_eq!(passes.len(), 2, "{mode}");
+    }
+}
+
+#[test]
+fn each_repository_level_entry_is_active_only_in_its_owners_pass_while_its_siblings_follow_theirs()
+{
+    let blocks: anodizer_core::config::Config = serde_yaml_ng::from_str(
+        r#"
+dockerhub:
+  - username: u
+    description: core
+    images: ["o/core"]
+  - username: u
+    description: app
+    images: ["o/app"]
+npms:
+  - name: core
+    ids: [core]
+  - name: app
+    ids: [app]
+pypis:
+  - name: core
+    ids: [core]
+  - name: app
+    ids: [app]
+homebrew_cores:
+  - name: core
+  - name: app
+    ids: [app]
+"#,
+    )
+    .expect("blocks");
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |c| {
+            c.dockers_v2 = Some(vec![anodizer_core::config::DockerV2Config {
+                images: vec![format!("o/{}", c.name)],
+                ..Default::default()
+            }]);
+        });
+        config.dockerhub = blocks.dockerhub.clone();
+        config.npms = blocks.npms.clone();
+        config.pypis = blocks.pypis.clone();
+        config.homebrew_cores = blocks.homebrew_cores.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let mut seen: Vec<(Option<String>, [Vec<String>; 4])> = Vec::new();
+        anodizer_core::crate_scope::for_each_publish_pass(&mut ctx, |ctx| {
+            seen.push((
+                anodizer_core::crate_scope::publish_pass_crate(ctx),
+                [
+                    crate::dockerhub::active_dockerhub_configs(ctx)
+                        .iter()
+                        .filter_map(|e| e.description.clone())
+                        .collect(),
+                    crate::npm::publisher::active_npm_configs(ctx)
+                        .iter()
+                        .filter_map(|e| e.name.clone())
+                        .collect(),
+                    crate::pypi::publisher::active_pypi_configs(ctx)
+                        .iter()
+                        .filter_map(|e| e.name.clone())
+                        .collect(),
+                    crate::homebrew_core::publisher::active_homebrew_core_configs(ctx)
+                        .iter()
+                        .filter_map(|e| e.name.clone())
+                        .collect(),
+                ],
+            ));
+            Ok(())
+        })
+        .expect("passes");
+        let both = || vec!["core".to_string(), "app".to_string()];
+        let only = |k: &str| vec![k.to_string()];
+        if mode == "per-crate" {
+            assert_eq!(
+                seen,
+                vec![
+                    (
+                        Some("app".into()),
+                        [only("app"), only("app"), only("app"), only("app")]
+                    ),
+                    (
+                        Some("core".into()),
+                        [only("core"), only("core"), only("core"), only("core")]
+                    ),
+                ],
+                "{mode}"
+            );
+        } else {
+            assert_eq!(
+                seen,
+                vec![(None, [both(), both(), both(), both()])],
+                "{mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_top_level_aur_sources_are_left_to_the_release_owners_pass() {
+    let blocks: anodizer_core::config::Config = serde_yaml_ng::from_str(
+        r#"
+aur_sources:
+  - name: demo
+    url_template: "https://example.com/demo-{{ .Version }}.tar.gz"
+"#,
+    )
+    .expect("blocks");
+    let repo = two_family_repo();
+    let mut config = scope_mode_config("per-crate", |_| {});
+    config.aur_sources = blocks.aur_sources;
+    let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    ctx.options.selected_crates = vec!["app".to_string()];
+    let log = ctx.logger("publish-test");
+    let mut pushed = Vec::new();
+    crate::aur_source::publish::publish_top_level_aur_sources_into(&mut ctx, &log, &mut pushed)
+        .expect("app's run leaves the entry to core");
+    assert!(pushed.is_empty(), "{pushed:?}");
+    let skips = ctx.skip_memento.snapshot();
+    assert!(skips.is_empty(), "no entry was attempted: {skips:?}");
+}

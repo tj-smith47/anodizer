@@ -33,6 +33,9 @@ pub enum FakeRollback {
     /// Leaves the named target in place by design
     /// ([`anodizer_core::RollbackOutcome::left_by_design`]).
     LeftByDesign(String),
+    /// Cannot show the named target absent
+    /// ([`anodizer_core::RollbackOutcome::absence_unproven`]).
+    Unproven(String),
 }
 
 /// Minimal [`Publisher`] implementation that records its identity and
@@ -87,6 +90,11 @@ impl Publisher for FakePublisher {
             FakeRollback::LeftByDesign(target) => {
                 let mut outcome = anodizer_core::RollbackOutcome::new(&self.name);
                 outcome.left_by_design(target.clone());
+                outcome.into_result()
+            }
+            FakeRollback::Unproven(target) => {
+                let mut outcome = anodizer_core::RollbackOutcome::new(&self.name);
+                outcome.absence_unproven(target.clone());
                 outcome.into_result()
             }
         }

@@ -305,6 +305,15 @@ pub(crate) fn publish_to_pypi(
 
     for (idx, cfg) in entries.iter().enumerate() {
         let label = cfg.id.clone().unwrap_or_else(|| format!("pypis[{}]", idx));
+        let owner =
+            anodizer_core::crate_scope::repository_entry_owner(&ctx.config, cfg.ids.as_deref());
+        if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+            log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+                &format!("pypi project '{label}'"),
+                std::slice::from_ref(&owner),
+            ));
+            continue;
+        }
         log.status(&format!("processing pypi project '{}'", label));
         let entry_crate = entry_crate_name(ctx, cfg);
         let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &entry_crate)?;
@@ -539,13 +548,19 @@ pub(crate) fn publish_to_pypi(
 /// [`anodizer_core::Publisher::config_fully_inactive`] so the two cannot
 /// diverge. `preflight` keeps its own loop (it needs per-entry index-URL
 /// resolution alongside the filter as well as the boolean).
-fn active_pypi_configs(ctx: &Context) -> Vec<&anodizer_core::config::PypiConfig> {
+pub(crate) fn active_pypi_configs(ctx: &Context) -> Vec<&anodizer_core::config::PypiConfig> {
     ctx.config
         .pypis
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            anodizer_core::crate_scope::publishes_owned_entry(
+                ctx,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    entry.ids.as_deref(),
+                ),
+            ) && !crate::publisher_helpers::entry_inactive(
                 ctx,
                 None,
                 entry.skip.as_ref(),
@@ -587,6 +602,21 @@ impl anodizer_core::Publisher for PypiPublisher {
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
         active_pypi_configs(ctx).is_empty()
+    }
+
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        let mut owners: Vec<String> = ctx
+            .config
+            .pypis
+            .iter()
+            .flatten()
+            .map(|e| {
+                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
+            })
+            .collect();
+        owners.sort();
+        owners.dedup();
+        Some(owners)
     }
 
     /// Per active entry: the upload token (a templated `cfg.token`'s env

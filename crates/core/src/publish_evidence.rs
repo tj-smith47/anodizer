@@ -287,6 +287,12 @@ pub struct CloudsmithTargetSnapshot {
     pub filename: String,
     #[serde(default)]
     pub slug: Option<String>,
+    /// The slug of the Cloudsmith user the upload's API key authenticated
+    /// as (`GET /user/self/`). A rollback reads a 404 on the package's
+    /// DELETE as absent only when its own key is that user's. `None` when
+    /// the run could not read it, or the record predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -67,6 +67,11 @@ impl anodizer_core::Publisher for SchemastorePublisher {
         !schemastore_active(ctx)
     }
 
+    /// One PR carries every schema, so the release owner's pass opens it.
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        Some(vec![ctx.config.release_owner_crate_name().to_string()])
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         if !schemastore_active(ctx) {
             return Vec::new();

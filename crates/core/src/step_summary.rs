@@ -590,6 +590,7 @@ mod tests {
                     url: s("https://artifactory.example/repo/app.tar.gz"),
                     url_carries_secret: false,
                     auth_used: None,
+                    uploader: None,
                 }],
             })),
             evidence(E::Cloudsmith(CloudsmithExtra {
@@ -598,6 +599,7 @@ mod tests {
                     repo: s("stable"),
                     filename: s("app.deb"),
                     slug: None,
+                    uploader: None,
                 }],
             })),
             evidence(blob(1)),

@@ -211,7 +211,7 @@ On rollback:
 
 | What the run did | Rollback |
 |---|---|
-| created a Custom App | deletes it; one already gone is a warning |
+| created a Custom App | deletes it; a delete answered 404 counts as done when the same token lists the library without it, fails the row when the library still lists it, and leaves the row absence unproven when the listing fails |
 | updated a Custom App | sends the `file_key` it held before the run (and its earlier name, when the run changed it) |
 | found the file already there | nothing |
 

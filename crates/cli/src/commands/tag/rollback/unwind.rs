@@ -50,6 +50,10 @@ struct UnwindTarget {
 /// so the next `tag rollback` finds the tags and retries exactly those rows
 /// from `rollback.json`.
 ///
+/// A row whose rollback answered a target absent without showing that the
+/// credential could have seen it is a refusal too, except under `--force`,
+/// which the operator gives once each such target is checked by hand.
+///
 /// `--dry-run` prints the publishers each run would withdraw and touches
 /// nothing.
 pub(super) fn unwind_published_state(
@@ -106,6 +110,7 @@ pub(super) fn unwind_published_state(
     }
 
     let mut left_in_place: Vec<String> = Vec::new();
+    let mut unproven: Vec<String> = Vec::new();
     for (target, mut ctx, crates) in plans {
         let whose = match &crates {
             Some(crates) => format!(
@@ -159,11 +164,18 @@ pub(super) fn unwind_published_state(
             None => anodizer_stage_publish::rollback::run(&mut ctx, &target.tag),
         };
         match pass {
-            Ok(pass) => left_in_place.extend(
-                pass.left_in_place
-                    .into_iter()
-                    .map(|row| format!("{row} for {}", target.tag)),
-            ),
+            Ok(pass) => {
+                left_in_place.extend(
+                    pass.left_in_place
+                        .into_iter()
+                        .map(|row| format!("{row} for {}", target.tag)),
+                );
+                unproven.extend(
+                    pass.unproven
+                        .into_iter()
+                        .map(|row| format!("{row} for {}", target.tag)),
+                );
+            }
             Err(e) if opts.force => log.warn(&format!(
                 "could not unwind publishers for {} ({e:#}); proceeding — --force",
                 target.tag
@@ -190,8 +202,29 @@ pub(super) fn unwind_published_state(
              answering again), `anodizer tag rollback` retries only these rows. To leave a \
              publisher's work where it is and roll back the rest, set `retain_on_rollback: \
              true` on that publisher.",
-            left_in_place.join(", ")
+            left_in_place
+                .iter()
+                .chain(unproven.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
         );
+    }
+    if !unproven.is_empty() {
+        let rows = unproven.join(", ");
+        if opts.force {
+            log.warn(&format!(
+                "the publisher unwind could not show every target absent: {rows}; deleting the \
+                 tags anyway, taking each as checked by hand — --force"
+            ));
+        } else {
+            anyhow::bail!(
+                "refusing to delete the tags — the publisher unwind could not show every target \
+                 absent: {rows}. The server answered that each one does not exist, which it also \
+                 answers to a credential that cannot see it. Check each target the warnings \
+                 above name by hand; once it is gone, run `anodizer tag rollback --force`."
+            );
+        }
     }
     Ok(())
 }
@@ -257,7 +290,9 @@ fn discover_unwind_targets(dist_root: &Path, tags: &[String]) -> Vec<UnwindTarge
 /// the rows of the crates whose tags it deletes are unwound, so a kept tag
 /// keeps its published work. A record whose rows do not name their crate
 /// (written before they did) cannot be split: the rollback refuses, naming
-/// the run and the two ways on, and under `--force` unwinds the whole run.
+/// the run and the two ways on. Under `--force` it unwinds only the rows
+/// that name a rolled-back crate and leaves the crate-less ones, which are
+/// unwound only once every tag of the run is rolled back.
 fn unwind_scope(
     ctx: &Context,
     repo_config: &Config,
@@ -308,24 +343,28 @@ fn unwind_scope(
         return Ok(Some(crates));
     }
     let kept = kept.join(", ");
+    let unnamed = unnamed.join(", ");
     if opts.force {
         log.warn(&format!(
-            "the release run under {} records {} without the crate each published for, so \
-             the whole run is unwound, the work of {kept} included, whose tags are kept — \
-             --force",
+            "the release run under {} records {unnamed} without the crate each published for, \
+             so --force unwinds only the rows that name {} and leaves {unnamed} in place, \
+             whatever crate they published for; check them by hand. `anodizer tag rollback \
+             --all-tags` withdraws them and deletes {kept} with them: an npm unpublish and a \
+             cargo yank cannot be undone, so {kept} can then never be released again at that \
+             number — --force",
             run_dir.display(),
-            unnamed.join(", ")
+            crates.join(", ")
         ));
-        return Ok(None);
+        return Ok(Some(crates));
     }
     anyhow::bail!(
         "refusing to roll back — the release run under {} also cut {kept}, which this \
-         rollback keeps, and its record names no crate for {}, so one crate's published \
+         rollback keeps, and its record names no crate for {unnamed}, so one crate's published \
          work cannot be told from another's. Roll back every tag of that run with \
-         `anodizer tag rollback --all-tags`, or unwind the whole run and keep {kept} with \
-         `anodizer tag rollback --force`.",
+         `anodizer tag rollback --all-tags`, or keep {kept} and leave {unnamed} in place with \
+         `anodizer tag rollback --force`, which unwinds only the rows that name {}.",
         run_dir.display(),
-        unnamed.join(", ")
+        crates.join(", ")
     )
 }
 

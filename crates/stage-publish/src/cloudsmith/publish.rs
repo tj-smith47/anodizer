@@ -259,6 +259,9 @@ pub(crate) fn publish_to_cloudsmith_into(
         // idempotent skip.
         let mut uploaded_count = 0usize;
         let mut skipped_count = 0usize;
+        // Read once per entry, on the first package uploaded, so a rollback
+        // can tell whether its own key is the one that uploaded.
+        let mut uploader: Option<Option<String>> = None;
 
         for artifact in &artifacts {
             let path = &artifact.path;
@@ -601,11 +604,24 @@ pub(crate) fn publish_to_cloudsmith_into(
                     log.verbose(&format!("uploaded {} (HTTP {})", art_name, pkg_status));
                 }
                 uploaded_count += 1;
+                let uploader = uploader
+                    .get_or_insert_with(|| {
+                        key_user(&client, &api_base, &token, &policy, deadline, log)
+                            .map_err(|e| {
+                                log.verbose(&format!(
+                                    "could not read the API key's Cloudsmith user ({e:#}); the \
+                                     rollback will not read a 404 for these packages as absent"
+                                ));
+                            })
+                            .ok()
+                    })
+                    .clone();
                 uploaded.push(CloudsmithTarget {
                     org: organization.clone(),
                     repo: repository.clone(),
                     filename: art_name.to_string(),
                     slug,
+                    uploader,
                 });
             }
         }

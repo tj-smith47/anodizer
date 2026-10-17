@@ -88,6 +88,17 @@ pub(crate) fn publish_to_mcp(ctx: &mut Context, log: &StageLogger) -> Result<Opt
     // fire on EVERY crate's pass — including crates that don't own the OCI
     // image the manifest references, whose image may not even be built yet.
     // Run mcp only on the pass for the crate that owns the referenced image.
+    let owner = mcp_scope_crate(ctx);
+    if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+        log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+            "mcp",
+            std::slice::from_ref(&owner),
+        ));
+        ctx.record_publisher_outcome(anodizer_core::PublisherOutcome::Skipped(
+            anodizer_core::SkipReason::NotApplicable,
+        ));
+        return Ok(None);
+    }
     if !mcp_image_owned_by_selected(ctx) {
         // verbose (not status): this fires on N-1 of N crate passes in a
         // workspace, so promoting it to status would flood normal output.
@@ -100,7 +111,6 @@ pub(crate) fn publish_to_mcp(ctx: &mut Context, log: &StageLogger) -> Result<Opt
         ));
         return Ok(None);
     }
-    let owner = mcp_scope_crate(ctx);
     let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &owner)?;
     let ctx: &mut Context = &mut scope;
     let registry = ctx
@@ -167,7 +177,7 @@ fn mcp_image_owned_by_selected(ctx: &Context) -> bool {
 /// port such as `registry:5000/owner/app` is preserved while
 /// `ghcr.io/owner/app:v1.2.3` becomes `ghcr.io/owner/app`. A `@sha256:`
 /// digest reference is likewise trimmed to the repo.
-fn image_repo(image: &str) -> &str {
+pub(crate) fn image_repo(image: &str) -> &str {
     let image = image.split_once('@').map_or(image, |(repo, _)| repo);
     let last_segment_start = image.rfind('/').map_or(0, |i| i + 1);
     match image[last_segment_start..].find(':') {
@@ -439,7 +449,7 @@ fn mcp_owning_crate_name(ctx: &Context) -> Option<&str> {
         return None;
     }
     ctx.config
-        .crate_universe()
+        .repository_universe()
         .into_iter()
         .find(|c| {
             c.dockers_v2

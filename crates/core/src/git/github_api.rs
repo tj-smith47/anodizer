@@ -115,29 +115,49 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
     }
 }
 
-/// The releases of `owner/repo` the credential gh holds can read (the first
-/// page), as `(id, tag)` pairs. A listing that answers proves the
-/// credential sees the repository's releases, drafts included when it has
-/// push access, so a 404 on one of them is read as absent only beside it.
+/// Every release of `owner/repo`, as `(id, tag)` pairs, read to the last
+/// page. GitHub answers 404 for a release the credential cannot see as well
+/// as for one that does not exist, and lists draft releases only to a
+/// credential that can push, so the listing is made only after the
+/// repository answers that the credential gh holds can push: a 404 is then
+/// read as absent only when the release is on no page.
+///
+/// # Errors
+///
+/// The repository lookup or a page fails, or the credential cannot push to
+/// the repository (its listing would hide the drafts).
 pub fn gh_list_releases_with_binary(
     gh_binary: &Path,
     owner: &str,
     repo: &str,
 ) -> Result<Vec<(u64, String)>> {
-    let endpoint = format!("/repos/{owner}/{repo}/releases?per_page=100");
-    let listed = gh_api_get_with_binary(gh_binary, &endpoint, None)?;
-    let Some(items) = listed.as_array() else {
-        bail!("gh api GET {endpoint} did not answer a list");
-    };
-    Ok(items
+    let repository = format!("/repos/{owner}/{repo}");
+    let info = gh_api_get_with_binary(gh_binary, &repository, None)?;
+    let can_push = info
+        .get("permissions")
+        .and_then(|p| p.get("push"))
+        .and_then(serde_json::Value::as_bool);
+    if can_push != Some(true) {
+        bail!(
+            "the credential gh holds cannot push to {owner}/{repo} (GET {repository} answered \
+             permissions.push = {}), so its listing would leave out draft releases",
+            can_push.map_or_else(|| "absent".to_string(), |b| b.to_string())
+        );
+    }
+    let endpoint = format!("{repository}/releases?per_page=100");
+    let items = gh_api_get_paginated_with_binary(gh_binary, &endpoint, None)?;
+    items
         .iter()
-        .filter_map(|r| {
-            Some((
-                r.get("id")?.as_u64()?,
-                r.get("tag_name")?.as_str()?.to_string(),
-            ))
+        .map(|r| {
+            (|| {
+                Some((
+                    r.get("id")?.as_u64()?,
+                    r.get("tag_name")?.as_str()?.to_string(),
+                ))
+            })()
+            .with_context(|| format!("gh api GET {endpoint} listed a release with no id or tag"))
         })
-        .collect())
+        .collect()
 }
 
 /// DELETE a GitHub API endpoint via `gh_binary`.
@@ -415,60 +435,18 @@ pub fn gh_api_get_paginated_with_binary(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-
-    // Try parsing the entire response first before falling back to splitting.
-    // This avoids the split_inclusive(']') approach corrupting non-array responses.
-    if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&stdout) {
-        return Ok(arr);
-    }
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) {
-        // Single object response (e.g. non-list endpoint) — wrap in a vec.
-        return Ok(vec![val]);
-    }
-
-    // Whole-parse failed — gh --paginate may return multiple JSON arrays
-    // concatenated (e.g. `[...][...]`). Split on `]` boundaries and parse each chunk.
+    // `--paginate` prints one JSON document per page back to back
+    // (`[…][…]`); a page that does not parse fails the whole read, since a
+    // caller proving a release absent must never read a short list.
     let mut all_items = Vec::new();
-    for chunk in stdout.split_inclusive(']') {
-        let trimmed = chunk.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(serde_json::Value::Array(arr)) =
-            serde_json::from_str::<serde_json::Value>(trimmed)
+    for page in serde_json::Deserializer::from_str(&stdout).into_iter::<serde_json::Value>() {
+        match page
+            .with_context(|| format!("gh api GET {endpoint} printed a page that is not JSON"))?
         {
-            all_items.extend(arr);
-        } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            all_items.push(val);
-        } else {
-            // Log unparseable chunks so corrupt data doesn't go unnoticed.
-            // The chunk may carry secret-shaped request/response data, and the
-            // tracing subscriber performs NO redaction of its own — so redact
-            // here (process-env secret values + inline URL credentials) before
-            // emitting. Cap the logged chunk at 200 bytes — an HTTP body in an
-            // error context should convey "what server said" without dumping a
-            // multi-MB stack trace to the user's terminal.
-            let snippet = &trimmed[..trimmed.len().min(200)];
-            let redacted = crate::redact::redact_process_env(snippet);
-            tracing::warn!(
-                "gh_api_get_paginated: failed to parse JSON chunk ({} bytes): {:?}",
-                trimmed.len(),
-                redacted,
-            );
+            serde_json::Value::Array(items) => all_items.extend(items),
+            other => all_items.push(other),
         }
     }
-
-    // A non-empty body that yielded zero items means the whole-parse failed AND
-    // every chunk failed to parse — garbled stdout from a zero-exit `gh`. Returning
-    // an empty vec here would be indistinguishable from a genuine "no results",
-    // letting a caller wrongly conclude a release/asset is absent. Fail loud instead.
-    if all_items.is_empty() && !stdout.trim().is_empty() {
-        let raw = format!(
-            "gh api GET {endpoint} exited 0 but returned a body that could not be parsed as JSON"
-        );
-        bail!("{}", redact_gh_stderr(&raw, token));
-    }
-
     Ok(all_items)
 }
 
@@ -1029,22 +1007,100 @@ mod tests {
         assert_eq!(gh_stderr_status("gh: x (HTTP 4040)"), None);
     }
 
-    #[test]
-    fn the_release_listing_reads_each_release_id_and_tag() {
-        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+    /// gh's `--paginate` output for `count` releases, 100 to a page, each
+    /// page one JSON array printed after the last; every body holds a `]`.
+    #[cfg(unix)]
+    fn paginated_releases(count: u64) -> String {
+        let all: Vec<serde_json::Value> = (1..=count)
+            .map(|id| serde_json::json!({"id": id, "tag_name": format!("v0.{id}.0"), "body": "see [notes]"}))
+            .collect();
+        all.chunks(100)
+            .map(|page| serde_json::to_string(page).expect("page"))
+            .collect()
+    }
+
+    /// A gh that answers the repository lookup with `push` and lists
+    /// `pages` to `--paginate` (the first page alone otherwise).
+    #[cfg(unix)]
+    fn release_listing_gh(
+        dir: &crate::test_helpers::fake_tool::FakeToolDir,
+        push: &str,
+        pages: &str,
+    ) {
+        let pages_file = dir.bin_dir().join("pages.json");
+        std::fs::write(&pages_file, pages).expect("pages");
+        let first_file = dir.bin_dir().join("first.json");
+        let first = serde_json::Deserializer::from_str(pages)
+            .into_iter::<serde_json::Value>()
+            .next()
+            .map_or_else(|| "[]".to_string(), |p| p.expect("page").to_string());
+        std::fs::write(&first_file, first).expect("first page");
         dir.tool("gh")
-            .stdout(r#"[{"id":7,"tag_name":"v1.0.0"},{"id":8,"tag_name":"v1.1.0"}]"#)
+            .script(format!(
+                r#"case "$*" in
+  *--paginate*) cat '{pages}';;
+  *releases*) cat '{first}';;
+  *) printf '%s' '{{"permissions":{push}}}';;
+esac"#,
+                pages = pages_file.display(),
+                first = first_file.display(),
+            ))
             .install();
-        let listed = gh_list_releases_with_binary(&dir.tool_path("gh"), "acme", "widget").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_release_listing_reads_every_page_and_only_for_a_credential_that_can_push() {
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        let gh = dir.tool_path("gh");
+        release_listing_gh(&dir, r#"{"push":true}"#, &paginated_releases(150));
+        let listed = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap();
+        assert_eq!(listed.len(), 150, "both pages: {listed:?}");
         assert_eq!(
-            listed,
-            vec![(7, "v1.0.0".to_string()), (8, "v1.1.0".to_string())]
+            listed[149],
+            (150, "v0.150.0".to_string()),
+            "the second page's last"
         );
+        let calls = dir.calls("gh");
+        assert_eq!(
+            calls,
+            vec![
+                vec!["api".to_string(), "/repos/acme/widget".to_string()],
+                vec![
+                    "api".to_string(),
+                    "--paginate".to_string(),
+                    "/repos/acme/widget/releases?per_page=100".to_string()
+                ],
+            ]
+        );
+
+        for push in [r#"{"push":false}"#, r#"{"pull":true}"#] {
+            release_listing_gh(&dir, push, &paginated_releases(3));
+            let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+            assert!(
+                format!("{err:#}").contains(
+                    "the credential gh holds cannot push to acme/widget (GET /repos/acme/widget answered permissions.push = "
+                ),
+                "{push}: {err:#}"
+            );
+        }
+
+        release_listing_gh(
+            &dir,
+            r#"{"push":true}"#,
+            "[{\"id\":1,\"tag_name\":\"v1\"}][{\"id\":",
+        );
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("printed a page that is not JSON"),
+            "a broken page fails the read: {err:#}"
+        );
+
         dir.tool("gh")
             .stderr("gh: Not Found (HTTP 404)\n")
             .exit(1)
             .install();
-        let err = gh_list_releases_with_binary(&dir.tool_path("gh"), "acme", "widget").unwrap_err();
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
         assert_eq!(github_http_status(&err), Some(404));
     }
 }

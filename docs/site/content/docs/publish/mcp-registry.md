@@ -11,7 +11,7 @@ Anodizer publishes a [Model Context Protocol](https://modelcontextprotocol.io/) 
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Manager | false | mark each published version `deleted` through the registry's status endpoint; a version already gone (404) counts as removed, a registry that answers `501` leaves it `left-in-place-by-design` | `MCP_GITHUB_TOKEN` or OIDC id-token (`id-token: write`) |
+| Manager | false | mark each published version `deleted` through the registry's status endpoint; a 404 counts as removed when the registry's public read of the version answers 404 or lists it as `deleted` (a read that fails is absence unproven, and one that still serves the version fails the row), a registry that answers `501` leaves it `left-in-place-by-design` | `MCP_GITHUB_TOKEN` or OIDC id-token (`id-token: write`) |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Manager rollback semantics.
 

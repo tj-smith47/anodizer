@@ -1332,22 +1332,35 @@ fn an_old_record_without_the_flag_is_rolled_back_naming_only_the_origin() {
     );
 }
 
+/// A delete that answers 404 counts as already gone only when the same
+/// token lists the library and the item is not in it: a listing that still
+/// holds it leaves it in place, and a listing the token cannot read cannot
+/// tell an absent item from one the token cannot see.
 #[test]
-fn rollback_deletes_each_created_item_and_warns_on_one_already_gone() {
+fn rollback_reads_a_404_as_gone_only_when_the_library_listing_leaves_it_out() {
     let evidence = evidence_of(vec![
         snapshot("", "i1", IruMode::Created),
         snapshot("", "i2", IruMode::Created),
     ]);
-    let (log, capture, base) = rollback(
-        base_cfg("http://iru.invalid"),
-        &evidence,
-        |_| {
-            vec![route(
+    let deleted = |listing: &'static str| {
+        vec![
+            route(
                 "DELETE",
                 "/api/v1/library/custom-apps/i1",
                 "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
                 None,
-            )]
+            ),
+            route("GET", APPS, listing, None),
+        ]
+    };
+    let (log, capture, base) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| {
+            deleted(reply(
+                "200 OK",
+                r#"{"results":[{"id":"i9","name":"other"}],"next":null}"#,
+            ))
         },
         None,
     );
@@ -1359,19 +1372,79 @@ fn rollback_deletes_each_created_item_and_warns_on_one_already_gone() {
         calls(&log, "DELETE", "/api/v1/library/custom-apps/i2").len(),
         1
     );
+    assert_eq!(
+        calls(&log, "GET", APPS).len(),
+        1,
+        "the 404 is checked against the listing"
+    );
     assert!(has_message(
         &capture,
         &format!("deleted Custom App demo (i1) from Iru {base}")
     ));
-    let warned = capture.all_messages().into_iter().any(|(level, m)| {
-        level == LogLevel::Warn
-            && m == format!("Custom App demo (i2) is already gone from Iru {base}")
-    });
-    assert!(warned, "{:?}", messages(&capture));
+    assert!(
+        has_message(
+            &capture,
+            &format!(
+                "Custom App demo (i2) is already gone from Iru {base}: the library no longer lists it"
+            )
+        ),
+        "{:?}",
+        messages(&capture)
+    );
     assert!(has_message(
         &capture,
         "iru rollback complete: 2 Custom Apps undone, 0 Custom Apps left in place by design, 0 failures"
     ));
+
+    let (_, capture, _) = rollback(
+        base_cfg("http://iru.invalid"),
+        &evidence,
+        |_| {
+            deleted(reply(
+                "200 OK",
+                r#"{"results":[{"id":"i2","name":"demo"}],"next":null}"#,
+            ))
+        },
+        Some("Custom App demo (i2)"),
+    );
+    assert!(
+        messages(&capture)
+            .iter()
+            .any(|m| m.contains("the delete answered 404, yet the library still lists it")),
+        "{:?}",
+        messages(&capture)
+    );
+
+    let (addr, _) = spawn_scripted_responder_with(|_| {
+        deleted("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    });
+    let mut evidence = evidence.clone();
+    if let PublishEvidenceExtra::Iru(x) = &mut evidence.extra {
+        for t in &mut x.iru_targets {
+            t.url = format!("http://{addr}");
+        }
+    }
+    let (mut ctx, capture) = ctx_with(base_cfg("http://iru.invalid"), Vec::new());
+    let err = IruPublisher::new()
+        .rollback(&mut ctx, &evidence)
+        .expect_err("an unproven 404 fails the row");
+    assert!(
+        err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+            .is_some(),
+        "{err:#}"
+    );
+    assert!(
+        format!("{err:#}")
+            .starts_with("iru rollback could not show 1 target absent: Custom App demo (i2)"),
+        "{err:#}"
+    );
+    assert!(
+        messages(&capture)
+            .iter()
+            .any(|m| m.contains("cannot be told from one this token cannot see")),
+        "{:?}",
+        messages(&capture)
+    );
 }
 
 #[test]
