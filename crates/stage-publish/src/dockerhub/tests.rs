@@ -1666,28 +1666,19 @@ mod live_http_tests {
     /// 404. The description the release set is gone with it only when a GET
     /// of the repository with the same token answers 404 too and the
     /// namespace is the login user's own: a retried rollback then converges.
-    /// Another namespace, or a GET that does not answer, cannot tell a
-    /// deleted repository from a private one the token cannot see, and a GET
-    /// that finds the repository is an error.
+    /// A GET that does not answer cannot tell a deleted repository from a
+    /// private one the token cannot see, and a GET that finds the repository
+    /// is an error. An organization namespace is read by
+    /// `an_org_namespace_is_proven_only_by_a_role_that_sees_every_repository`.
     #[test]
     fn restore_reads_a_404_as_a_deleted_repository_only_with_proof() {
         const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-        let cases: [(&str, &str, &str, Option<RestoreOutcome>); 4] = [
+        let cases: [(&str, &str, &str, Option<RestoreOutcome>); 3] = [
             (
                 "own namespace, GET 404",
                 "ci-bot",
                 NOT_FOUND,
                 Some(RestoreOutcome::RepositoryGone),
-            ),
-            (
-                "another namespace, GET 404",
-                "myorg",
-                NOT_FOUND,
-                Some(RestoreOutcome::Unproven(
-                    "the namespace 'myorg' is not the login user 'ci-bot', and a token answers \
-                     404 for a private repository it cannot see"
-                        .to_string(),
-                )),
             ),
             (
                 "own namespace, GET 200",
@@ -1776,6 +1767,186 @@ mod live_http_tests {
                     "{case}: {e:#}"
                 ),
                 (got, want) => panic!("{case}: {got:?} against {want:?}"),
+            }
+        }
+    }
+
+    /// A 404 in an organization's namespace counts as a deleted repository
+    /// only when `GET /v2/orgs/{org}/members` with the same token, read to its
+    /// last page, lists the login user as an `Owner` or `Editor`, the roles
+    /// that see every repository of the organization. A `Member`, a user the
+    /// listing leaves out, a listing that fails and a next page on another
+    /// host are absence unproven, each naming why.
+    #[test]
+    fn an_org_namespace_is_proven_only_by_a_role_that_sees_every_repository() {
+        use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with;
+        fn page(results: &str, next: Option<&str>) -> &'static str {
+            let next = next.map_or("null".to_string(), |n| format!("\"{n}\""));
+            let body =
+                format!(r#"{{"count":2,"previous":null,"next":{next},"results":[{results}]}}"#);
+            Box::leak(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_boxed_str(),
+            )
+        }
+        const FIRST: &str = "/v2/orgs/myorg/members?search=ci-bot&page_size=100";
+        const SECOND: &str = "/v2/orgs/myorg/members?search=ci-bot&page_size=100&page=2";
+        const OTHER: &str = r#"{"username":"ci-bot-two","role":"Owner"}"#;
+        type Pages = fn(std::net::SocketAddr) -> Vec<(&'static str, &'static str)>;
+        let cases: [(&str, Pages, Result<(), &str>); 6] = [
+            (
+                "an editor on the first page",
+                |_| {
+                    vec![(
+                        FIRST,
+                        page(r#"{"username":"CI-Bot","role":"Editor"}"#, None),
+                    )]
+                },
+                Ok(()),
+            ),
+            (
+                "an owner on the second page",
+                |addr| {
+                    vec![
+                        (FIRST, page(OTHER, Some(&format!("http://{addr}{SECOND}")))),
+                        (
+                            SECOND,
+                            page(r#"{"username":"ci-bot","role":"Owner"}"#, None),
+                        ),
+                    ]
+                },
+                Ok(()),
+            ),
+            (
+                "a member",
+                |_| {
+                    vec![(
+                        FIRST,
+                        page(r#"{"username":"ci-bot","role":"Member"}"#, None),
+                    )]
+                },
+                Err(
+                    "and the organization lists the user as Member, which sees only the \
+                     repositories its teams grant",
+                ),
+            ),
+            (
+                "a user the listing leaves out",
+                |_| vec![(FIRST, page(OTHER, None))],
+                Err("and GET /v2/orgs/myorg/members with the same token does not list the user"),
+            ),
+            (
+                "a next page on another host",
+                |_| {
+                    vec![(
+                        FIRST,
+                        page(
+                            OTHER,
+                            Some("https://elsewhere.example/v2/orgs/myorg/members?page=2"),
+                        ),
+                    )]
+                },
+                Err("and GET /v2/orgs/myorg/members named a next page on another host"),
+            ),
+            (
+                "a listing that fails",
+                |_| vec![(FIRST, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")],
+                Err("and reading the organization's members with the same token failed"),
+            ),
+        ];
+        for (case, pages, expected) in cases {
+            let (addr, log) = spawn_scripted_responder_with(|addr| {
+                let mut routes = vec![
+                    ScriptedRoute {
+                        method: "POST",
+                        path_pattern: "/v2/users/login/",
+                        response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
+                        times: None,
+                    },
+                    ScriptedRoute {
+                        method: "PATCH",
+                        path_pattern: "/v2/repositories/myorg/myapp/",
+                        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                        times: None,
+                    },
+                    ScriptedRoute {
+                        method: "GET",
+                        path_pattern: "/v2/repositories/myorg/myapp/",
+                        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                        times: None,
+                    },
+                ];
+                routes.extend(
+                    pages(addr)
+                        .into_iter()
+                        .map(|(path, response)| ScriptedRoute {
+                            method: "GET",
+                            path_pattern: path,
+                            response,
+                            times: None,
+                        }),
+                );
+                routes
+            });
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .expect("client");
+            let policy = fast_retry().to_policy();
+            let target = DockerhubTarget {
+                target: "myorg/myapp".into(),
+                repo_url: format!("http://{addr}/v2/repositories/myorg/myapp/"),
+                namespace: "myorg".into(),
+                name: "myapp".into(),
+                username: "ci-bot".into(),
+                secret_env_var: "DOCKER_PASSWORD".into(),
+                snapshot_description: Some("prior".into()),
+                snapshot_full_description: None,
+            };
+            let mut env = MapEnvSource::new();
+            env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
+            env.set("DOCKER_PASSWORD", "pw");
+            let result = restore_dockerhub_target_with_env(
+                &client,
+                &policy,
+                None,
+                &target,
+                &env,
+                anodizer_core::test_helpers::test_logger(),
+            )
+            .expect(case);
+            let members: Vec<_> = log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.path.starts_with("/v2/orgs/"))
+                .map(|e| {
+                    (
+                        e.header("authorization").map(str::to_string),
+                        e.path.clone(),
+                    )
+                })
+                .collect();
+            assert!(
+                members
+                    .iter()
+                    .all(|(auth, _)| auth.as_deref() == Some("Bearer jwt-back")),
+                "{case}: every members read sends the rollback token: {members:?}"
+            );
+            match expected {
+                Ok(()) => assert_eq!(result, RestoreOutcome::RepositoryGone, "{case}"),
+                Err(why) => match result {
+                    RestoreOutcome::Unproven(got) => assert!(
+                        got.starts_with(&format!(
+                            "the namespace 'myorg' is not the login user 'ci-bot', {why}"
+                        )),
+                        "{case}: {got}"
+                    ),
+                    other => panic!("{case}: {other:?}"),
+                },
             }
         }
     }
@@ -2402,5 +2573,67 @@ fn a_failed_full_description_fetch_masks_the_query_of_its_url() {
             "dockerhub: GET http://{addr}/raw/README.md?private_token=<redacted> returned HTTP 404"
         )),
         "{chain}"
+    );
+}
+
+#[test]
+fn a_dockerhub_entry_is_owned_by_the_crate_pushing_its_repository_in_any_spelling() {
+    use anodizer_core::config::{CrateConfig, DockerHubConfig, DockerV2Config};
+    let pairs = [
+        ("acme/app:{{ .Version }}", "acme/app"),
+        ("docker.io/acme/app:v1", "acme/app"),
+        ("index.docker.io/acme/app@sha256:ab", "docker.io/acme/app"),
+        ("registry-1.docker.io/acme/app", "acme/app:latest"),
+        ("alpine:3", "library/alpine"),
+    ];
+    for (built, described) in pairs {
+        let mut config = Config::default();
+        config.crates = vec![
+            CrateConfig {
+                name: "core".to_string(),
+                ..Default::default()
+            },
+            CrateConfig {
+                name: "app".to_string(),
+                dockers_v2: Some(vec![DockerV2Config {
+                    images: vec![built.to_string()],
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+        ];
+        let entry = DockerHubConfig {
+            images: Some(vec![described.to_string()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            dockerhub_entry_owner(&config, &entry),
+            "app",
+            "{built} vs {described}"
+        );
+    }
+    let mut config = Config::default();
+    config.crates = vec![
+        CrateConfig {
+            name: "core".to_string(),
+            ..Default::default()
+        },
+        CrateConfig {
+            name: "app".to_string(),
+            dockers_v2: Some(vec![DockerV2Config {
+                images: vec!["ghcr.io/acme/app".to_string()],
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    ];
+    let entry = DockerHubConfig {
+        images: Some(vec!["acme/app".to_string()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        dockerhub_entry_owner(&config, &entry),
+        "core",
+        "a GHCR image is no Docker Hub repository, so the release owner keeps it"
     );
 }

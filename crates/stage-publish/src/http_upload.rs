@@ -172,25 +172,41 @@ pub(crate) struct UploadEntryRequest<'a> {
     pub overwrite: bool,
     /// The config entry's `name:`, recorded beside each URL written.
     pub entry: &'a str,
+    /// Whether the entry's client presents a certificate
+    /// (`client_x509_cert` and `client_x509_key`).
+    pub client_cert: bool,
     /// Every URL a PUT/POST of this run wrote, appended the moment the
     /// request succeeded. Survives an error on a later artifact, so the
     /// `Failed` row and the rollback name exactly what this run wrote.
     pub written: &'a std::sync::Mutex<Vec<crate::artifactory::ArtifactoryTarget>>,
 }
 
-/// A rollback target for one URL the run wrote, naming the user the upload
-/// authenticated as (`uploader`), or `None` for an anonymous upload.
+/// The credential one upload sent: the user it authenticated as with a
+/// username and password, the names of the custom headers it sent, and
+/// whether its client presented a certificate.
+pub(crate) struct SentCredential<'a> {
+    pub uploader: Option<&'a str>,
+    pub headers: &'a [(String, String)],
+    pub client_cert: bool,
+}
+
+/// A rollback target for one URL the run wrote, naming every credential the
+/// upload sent, so the rollback can send the same ones.
 pub(crate) fn written_target(
     entry: &str,
     url: &RenderedUrl,
-    uploader: Option<&str>,
+    sent: &SentCredential<'_>,
 ) -> crate::artifactory::ArtifactoryTarget {
+    let mut headers: Vec<String> = sent.headers.iter().map(|(k, _)| k.clone()).collect();
+    headers.sort();
     crate::artifactory::ArtifactoryTarget {
         entry: entry.to_string(),
         url: url.recorded(),
         url_carries_secret: url.carries_secret(),
-        auth_used: Some(uploader.is_some()),
-        uploader: uploader.map(str::to_string),
+        auth_used: Some(sent.uploader.is_some() || !headers.is_empty() || sent.client_cert),
+        uploader: sent.uploader.map(str::to_string),
+        headers,
+        client_cert: sent.client_cert,
     }
 }
 
@@ -284,7 +300,12 @@ pub(crate) fn upload_artifact_set(
                 crate::util::lock_recover(req.written, log, req.publisher).push(written_target(
                     req.entry,
                     url,
-                    (!req.username.is_empty() && !req.password.is_empty()).then_some(req.username),
+                    &SentCredential {
+                        uploader: (!req.username.is_empty() && !req.password.is_empty())
+                            .then_some(req.username),
+                        headers: rendered_headers,
+                        client_cert: req.client_cert,
+                    },
                 ));
             }
             Ok(outcome)

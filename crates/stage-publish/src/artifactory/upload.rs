@@ -162,27 +162,36 @@ pub(crate) fn render_custom_headers(
     custom_headers: &HashMap<String, String>,
     artifact: &Artifact,
 ) -> Result<Vec<(String, String)>> {
-    let mut rendered_headers: Vec<(String, String)> = Vec::with_capacity(custom_headers.len());
-    let scoped = anodizer_core::crate_scope::crate_scoped_vars(ctx, &artifact.crate_name)?;
-    for (k, v) in custom_headers {
-        let mut vars = scoped.clone();
-        vars.set("ArtifactName", artifact.name());
-        vars.set("ArtifactExt", &artifact.ext());
-        anodizer_core::archive_name::seed_artifact_target_vars(
-            &mut vars,
-            artifact.target.as_deref(),
-            artifact.metadata.get("amd64_variant").map(String::as_str),
-        );
-        let rendered_v =
-            anodizer_core::git::render_secret(&format!("custom_headers[{k}]"), v, &|s| {
-                anodizer_core::template::render(s, &vars)
-            })
-            .with_context(|| {
-                format!("rendering custom header '{}' for '{}'", k, artifact.name())
-            })?;
-        rendered_headers.push((k.clone(), rendered_v));
-    }
-    Ok(rendered_headers)
+    let mut vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &artifact.crate_name)?;
+    vars.set("ArtifactName", artifact.name());
+    vars.set("ArtifactExt", &artifact.ext());
+    anodizer_core::archive_name::seed_artifact_target_vars(
+        &mut vars,
+        artifact.target.as_deref(),
+        artifact.metadata.get("amd64_variant").map(String::as_str),
+    );
+    custom_headers
+        .iter()
+        .map(|(k, v)| {
+            render_header_value(k, v, &vars)
+                .with_context(|| {
+                    format!("rendering custom header '{}' for '{}'", k, artifact.name())
+                })
+                .map(|rendered| (k.clone(), rendered))
+        })
+        .collect()
+}
+
+/// Render one custom header's value against `vars`, as a credential: a
+/// template that does not render is an error naming the header.
+pub(crate) fn render_header_value(
+    name: &str,
+    value: &str,
+    vars: &anodizer_core::template::TemplateVars,
+) -> Result<String> {
+    anodizer_core::git::render_secret(&format!("custom_headers[{name}]"), value, &|s| {
+        anodizer_core::template::render(s, vars)
+    })
 }
 
 /// Upload a single artifact whose custom headers were already rendered (so this
@@ -763,6 +772,7 @@ pub(crate) fn publish_to_artifactory_recording(
                 custom_artifact_name,
                 overwrite,
                 entry: name,
+                client_cert: entry.client_x509_cert.is_some(),
                 written,
             },
             &policy,

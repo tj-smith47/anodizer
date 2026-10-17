@@ -144,10 +144,12 @@ fn publish_to_dockerhub_into(
     for entry in entries {
         let owner = dockerhub_entry_owner(&ctx.config, entry);
         if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-            log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+            anodizer_core::crate_scope::report_owned_elsewhere(
+                ctx,
+                log,
                 "dockerhub entry",
                 std::slice::from_ref(&owner),
-            ));
+            );
             continue;
         }
         // Check skip flag.
@@ -543,14 +545,15 @@ pub(crate) fn active_dockerhub_configs(
 
 /// The crate a `dockerhub:` entry's description belongs to: the crate whose
 /// `dockers_v2` images push to one of the entry's repositories, else the
-/// release owner. Matched on the repository part of each unrendered image
-/// (`ghcr.io/o/app:{{ .Version }}` is `ghcr.io/o/app`), as the MCP publisher
-/// matches its OCI package.
+/// release owner. Matched on the repository each unrendered image names,
+/// read by the one reference parser (`acme/app`, `docker.io/acme/app:v1` and
+/// `index.docker.io/acme/app@sha256:…` are one repository), as the MCP
+/// publisher matches its OCI package.
 pub(crate) fn dockerhub_entry_owner(
     config: &anodizer_core::config::Config,
     entry: &anodizer_core::config::DockerHubConfig,
 ) -> String {
-    let repos: Vec<&str> = entry
+    let repos: Vec<String> = entry
         .images
         .iter()
         .flatten()

@@ -477,6 +477,10 @@ pub(crate) fn render_top_level_homebrew_casks(
     };
     let mut out: Vec<String> = Vec::new();
     for (index, cask_cfg) in entries.iter().enumerate() {
+        let owner = super::cask_scope::top_level_cask_owner(ctx, cask_cfg.ids.as_deref());
+        if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+            continue;
+        }
         let render_log =
             ctx.claim_render_log(&super::cask_scope::top_level_cask_render_key(index), log);
         let Some(rendered) = render_top_level_cask_entry(ctx, index, cask_cfg, &render_log)? else {
@@ -515,6 +519,17 @@ pub fn publish_top_level_homebrew_casks(
         let display_name = top_cask_display_name(ctx, cask_cfg, log)?;
         let cask_name = super::cask::cask_name_for(&display_name);
         let version = ctx.version();
+
+        let owner = super::cask_scope::top_level_cask_owner(ctx, cask_cfg.ids.as_deref());
+        if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
+            anodizer_core::crate_scope::report_owned_elsewhere(
+                ctx,
+                log,
+                &format!("cask '{cask_name}'"),
+                std::slice::from_ref(&owner),
+            );
+            continue;
+        }
 
         if top_cask_skip_gates_trip(ctx, index, cask_cfg, &cask_name, log, true)? {
             continue;

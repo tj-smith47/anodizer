@@ -90,10 +90,12 @@ pub(crate) fn publish_to_mcp(ctx: &mut Context, log: &StageLogger) -> Result<Opt
     // Run mcp only on the pass for the crate that owns the referenced image.
     let owner = mcp_scope_crate(ctx);
     if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-        log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+        anodizer_core::crate_scope::report_owned_elsewhere(
+            ctx,
+            log,
             "mcp",
             std::slice::from_ref(&owner),
-        ));
+        );
         ctx.record_publisher_outcome(anodizer_core::PublisherOutcome::Skipped(
             anodizer_core::SkipReason::NotApplicable,
         ));
@@ -149,7 +151,7 @@ fn mcp_image_owned_by_selected(ctx: &Context) -> bool {
         return true;
     }
 
-    let mcp_repos: Vec<&str> = ctx
+    let mcp_repos: Vec<String> = ctx
         .config
         .mcp
         .packages
@@ -171,19 +173,12 @@ fn mcp_image_owned_by_selected(ctx: &Context) -> bool {
         .any(|img| mcp_repos.contains(&image_repo(img)))
 }
 
-/// Return the repository portion of a container image reference — the ref
-/// minus any `:tag` suffix. A trailing tag is only stripped when the last
-/// path segment (after the final `/`) contains a `:`, so a registry host
-/// port such as `registry:5000/owner/app` is preserved while
-/// `ghcr.io/owner/app:v1.2.3` becomes `ghcr.io/owner/app`. A `@sha256:`
-/// digest reference is likewise trimmed to the repo.
-pub(crate) fn image_repo(image: &str) -> &str {
-    let image = image.split_once('@').map_or(image, |(repo, _)| repo);
-    let last_segment_start = image.rfind('/').map_or(0, |i| i + 1);
-    match image[last_segment_start..].find(':') {
-        Some(rel) => &image[..last_segment_start + rel],
-        None => image,
-    }
+/// The repository a container image reference names, the same text for
+/// every spelling of it (`acme/app:v1` and `docker.io/acme/app@sha256:…`),
+/// through [`anodizer_core::image_ref::canonical_repository`]. A tag, a
+/// digest or an unrendered `{{ .Version }}` never affects the match.
+pub(crate) fn image_repo(image: &str) -> String {
+    anodizer_core::image_ref::canonical_repository(image)
 }
 
 /// Resolve the effective registry URL with the standard fallback chain:
@@ -437,7 +432,7 @@ fn fill_from_project_metadata(ctx: &Context, mcp: &mut McpConfig) {
 /// OCI package (so names no owner) — callers then fall back to the project
 /// primary crate.
 fn mcp_owning_crate_name(ctx: &Context) -> Option<&str> {
-    let mcp_repos: Vec<&str> = ctx
+    let mcp_repos: Vec<String> = ctx
         .config
         .mcp
         .packages

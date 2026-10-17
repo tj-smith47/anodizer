@@ -102,9 +102,10 @@ The rollback reads the API key for a package in this order:
 
 Cloudsmith answers 404 as well to a key that cannot see the package. After
 a 404 or 410 the rollback reads the repository's package list with the same
-key (`GET /packages/<org>/<repo>/?query=filename:<file>`) and the key's own
-user (`GET /user/self/`). The package counts as already absent only when the
-list does not hold the file and the key authenticates as the user the upload
+key (`GET /packages/<org>/<repo>/?query=filename:<file>`, 100 entries a page,
+read page by page until a short page) and the key's own user
+(`GET /user/self/`). The package counts as already absent only when no page
+of the list holds the file and the key authenticates as the user the upload
 recorded. A listed package fails the row. A different user, a record written
 before anodizer recorded the uploader, or a read that fails leaves the row
 `rollback-failed` (absence unproven): the tags are kept until the package is

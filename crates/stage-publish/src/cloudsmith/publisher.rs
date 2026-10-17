@@ -379,12 +379,16 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                             ));
                         }
                         Err(why) => {
-                            outcome.left_in_place(target.filename.clone());
+                            outcome.absence_unproven(target.filename.clone());
                             log.warn(&format!(
-                                "DELETE {url} failed ({err:#}); cannot tell an absent target \
-                                 from one this credential cannot see: listing {}/{} for {} \
-                                 failed ({why:#}); manual cleanup may be required",
-                                target.org, target.repo, target.filename
+                                "{}; manual cleanup may be required",
+                                anodizer_core::CannotShowAbsent::new(
+                                    format!("DELETE {url} failed ({err:#})"),
+                                    format!(
+                                        "listing {}/{} for {} failed ({why:#})",
+                                        target.org, target.repo, target.filename
+                                    ),
+                                )
                             ));
                         }
                     }

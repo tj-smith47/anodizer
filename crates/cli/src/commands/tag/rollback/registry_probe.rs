@@ -315,7 +315,7 @@ pub(super) fn check_not_burned_on_npm_pypi(
                 .map(|(c, v)| (c.name.as_str(), v))
                 .collect();
         for cfg in npm_entries {
-            let crate_name = anodizer_stage_publish::npm::static_entry_crate_name(config);
+            let crate_name = anodizer_stage_publish::npm::static_entry_crate_name(config, cfg);
             let Some(version) = versioned.get(crate_name.as_str()) else {
                 continue;
             };

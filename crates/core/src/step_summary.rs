@@ -591,6 +591,8 @@ mod tests {
                     url_carries_secret: false,
                     auth_used: None,
                     uploader: None,
+                    headers: Vec::new(),
+                    client_cert: false,
                 }],
             })),
             evidence(E::Cloudsmith(CloudsmithExtra {

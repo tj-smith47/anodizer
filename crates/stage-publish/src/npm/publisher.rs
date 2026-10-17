@@ -81,22 +81,15 @@ pub(crate) fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::N
         .iter()
         .flatten()
         .filter(|entry| {
-            anodizer_core::crate_scope::publishes_owned_entry(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-            ) && !crate::publisher_helpers::owned_entry_inactive(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-                entry.skip.as_ref(),
-                None,
-                entry.if_condition.as_deref(),
-            )
+            let owner = crate::npm::manifest::entry_owner(ctx, entry);
+            anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner)
+                && !crate::publisher_helpers::owned_entry_inactive(
+                    ctx,
+                    &owner,
+                    entry.skip.as_ref(),
+                    None,
+                    entry.if_condition.as_deref(),
+                )
         })
         .collect()
 }
@@ -146,9 +139,7 @@ impl anodizer_core::Publisher for NpmPublisher {
             .npms
             .iter()
             .flatten()
-            .map(|e| {
-                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
-            })
+            .map(|e| crate::npm::manifest::entry_owner(ctx, e))
             .collect();
         owners.sort();
         owners.dedup();
@@ -388,14 +379,9 @@ impl anodizer_core::Publisher for NpmPublisher {
         let mut pushed: Vec<super::publish::NpmTarget> = Vec::new();
         let mut publish_err: Option<anyhow::Error> = None;
         for cfg in entries.iter() {
-            // Per-crate associations are out of scope for the top-level
-            // `npms:` block — the first crate name (or the project name) is
-            // the package-name fallback for an unnamed entry.
-            let crate_name = ctx
-                .config
-                .primary_crate_name()
-                .map(str::to_string)
-                .unwrap_or_else(|| ctx.config.project_name.clone());
+            // The package is named and versioned after the crate whose
+            // archives it packs.
+            let crate_name = crate::npm::manifest::entry_owner(ctx, cfg);
             // Name the entry by what the operator recognises — the npm
             // package name, its `id`, or the resolved crate name — never the
             // raw config index, which is meaningless outside the YAML file.
@@ -405,13 +391,13 @@ impl anodizer_core::Publisher for NpmPublisher {
                 .filter(|n| !n.is_empty())
                 .or_else(|| cfg.id.clone().filter(|i| !i.is_empty()))
                 .unwrap_or_else(|| crate_name.clone());
-            let owner =
-                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, cfg.ids.as_deref());
-            if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-                log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+            if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &crate_name) {
+                anodizer_core::crate_scope::report_owned_elsewhere(
+                    ctx,
+                    &log,
                     &format!("npm package '{label}'"),
-                    std::slice::from_ref(&owner),
-                ));
+                    std::slice::from_ref(&crate_name),
+                );
                 continue;
             }
             log.status(&format!("processing npm package '{}'", label));
@@ -585,6 +571,13 @@ impl anodizer_core::Publisher for NpmPublisher {
                         t.package, t.version, t.package
                     ));
                     absent += 1;
+                }
+                Ok(super::publish::Unpublish::Unproven(why)) => {
+                    log.warn(&format!(
+                        "could not show '{}@{}' unpublished: {why}; check it by hand",
+                        t.package, t.version
+                    ));
+                    outcome.absence_unproven(format!("{}@{}", t.package, t.version));
                 }
                 Err(e) => {
                     log.warn(&format!(

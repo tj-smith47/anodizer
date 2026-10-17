@@ -15,7 +15,6 @@
 //! can find and close the open PR.
 
 use anodizer_core::context::Context;
-use anyhow::Context as _;
 
 use super::api::GithubApi;
 use super::formula::formula_is_current;
@@ -63,10 +62,10 @@ fn revert_direct_commit(
             // repository, so the file is gone only when the same token reads it.
             // On a public tap the contents API is public, so the read passes and
             // the 404 is genuine; it refuses only a private tap the token cannot see.
-            api.repo_info(owner, repo).with_context(|| {
-                format!(
-                    "{at} answered HTTP 404; cannot tell an absent target from one this \
-                     credential cannot see: reading {owner}/{repo} failed"
+            api.repo_info(owner, repo).map_err(|e| {
+                anodizer_core::CannotShowAbsent::new(
+                    format!("{at} answered HTTP 404"),
+                    format!("reading {owner}/{repo} failed: {e:#}"),
                 )
             })?;
             return Ok(Some(false));
@@ -107,6 +106,17 @@ fn revert_direct_commit(
             ));
             outcome.left_by_design(t.formula.clone());
         }
+        Err(e)
+            if e.downcast_ref::<anodizer_core::CannotShowAbsent>()
+                .is_some() =>
+        {
+            log.warn(&format!(
+                "could not show the direct commit bumping '{}' to {} undone: {e:#}; check {at} \
+                 by hand",
+                t.formula, t.version
+            ));
+            outcome.absence_unproven(t.formula.clone());
+        }
         Err(e) => {
             log.warn(&format!(
                 "failed to revert the direct commit bumping '{}' to {} ({at}): {e:#}",
@@ -138,22 +148,15 @@ pub(crate) fn active_homebrew_core_configs(
         .iter()
         .flatten()
         .filter(|entry| {
-            anodizer_core::crate_scope::publishes_owned_entry(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-            ) && !crate::publisher_helpers::owned_entry_inactive(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-                entry.skip.as_ref(),
-                None,
-                entry.if_condition.as_deref(),
-            )
+            let owner = super::resolve::entry_crate_name(ctx, entry);
+            anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner)
+                && !crate::publisher_helpers::owned_entry_inactive(
+                    ctx,
+                    &owner,
+                    entry.skip.as_ref(),
+                    None,
+                    entry.if_condition.as_deref(),
+                )
         })
         .collect()
 }
@@ -195,9 +198,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
             .homebrew_cores
             .iter()
             .flatten()
-            .map(|e| {
-                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
-            })
+            .map(|e| super::resolve::entry_crate_name(ctx, e))
             .collect();
         owners.sort();
         owners.dedup();
@@ -518,10 +519,7 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
         for cfg in ctx.config.homebrew_cores.iter().flatten() {
             if crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    cfg.ids.as_deref(),
-                ),
+                &super::resolve::entry_crate_name(ctx, cfg),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

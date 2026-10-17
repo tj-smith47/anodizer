@@ -45,6 +45,7 @@ pub mod harness_signing;
 pub mod hashing;
 pub mod hooks;
 pub mod http;
+pub mod image_ref;
 pub mod installer;
 pub mod libc_check;
 pub mod license;
@@ -108,8 +109,8 @@ pub use publish_report::{
     PublishReport, PublisherGroup, PublisherOutcome, PublisherResult, SkipReason,
 };
 pub use publisher::{
-    AbsenceUnproven, LeftInPlaceByDesign, PreflightCheck, Publisher, ReconcileState,
-    RollbackOutcome, rollback_empty_warning_msg, rollback_scope_label_available,
+    AbsenceUnproven, CannotShowAbsent, LeftInPlaceByDesign, PreflightCheck, Publisher,
+    ReconcileState, RollbackOutcome, rollback_empty_warning_msg, rollback_scope_label_available,
 };
 pub use publisher_kind::PublisherKind;
 pub use verify_release_summary::VerifyReleaseSummary;

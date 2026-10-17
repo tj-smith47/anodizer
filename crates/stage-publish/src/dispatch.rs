@@ -326,11 +326,12 @@ pub fn dispatch(
                     .iter()
                     .any(|o| anodizer_core::crate_scope::publishes_owned_entry(ctx, o))
             {
-                ctx.logger("publish")
-                    .verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
-                        p.name(),
-                        &owners,
-                    ));
+                anodizer_core::crate_scope::report_owned_elsewhere(
+                    ctx,
+                    &ctx.logger("publish"),
+                    p.name(),
+                    &owners,
+                );
                 report.results.push(PublisherResult {
                     name: p.name().into(),
                     group,

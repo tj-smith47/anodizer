@@ -305,13 +305,14 @@ pub(crate) fn publish_to_pypi(
 
     for (idx, cfg) in entries.iter().enumerate() {
         let label = cfg.id.clone().unwrap_or_else(|| format!("pypis[{}]", idx));
-        let owner =
-            anodizer_core::crate_scope::repository_entry_owner(&ctx.config, cfg.ids.as_deref());
+        let owner = entry_crate_name(ctx, cfg);
         if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-            log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+            anodizer_core::crate_scope::report_owned_elsewhere(
+                ctx,
+                log,
                 &format!("pypi project '{label}'"),
                 std::slice::from_ref(&owner),
-            ));
+            );
             continue;
         }
         log.status(&format!("processing pypi project '{}'", label));
@@ -554,22 +555,15 @@ pub(crate) fn active_pypi_configs(ctx: &Context) -> Vec<&anodizer_core::config::
         .iter()
         .flatten()
         .filter(|entry| {
-            anodizer_core::crate_scope::publishes_owned_entry(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-            ) && !crate::publisher_helpers::owned_entry_inactive(
-                ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    entry.ids.as_deref(),
-                ),
-                entry.skip.as_ref(),
-                None,
-                entry.if_condition.as_deref(),
-            )
+            let owner = entry_crate_name(ctx, entry);
+            anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner)
+                && !crate::publisher_helpers::owned_entry_inactive(
+                    ctx,
+                    &owner,
+                    entry.skip.as_ref(),
+                    None,
+                    entry.if_condition.as_deref(),
+                )
         })
         .collect()
 }
@@ -613,9 +607,7 @@ impl anodizer_core::Publisher for PypiPublisher {
             .pypis
             .iter()
             .flatten()
-            .map(|e| {
-                anodizer_core::crate_scope::repository_entry_owner(&ctx.config, e.ids.as_deref())
-            })
+            .map(|e| entry_crate_name(ctx, e))
             .collect();
         owners.sort();
         owners.dedup();
@@ -857,10 +849,7 @@ impl anodizer_core::Publisher for PypiPublisher {
         for cfg in ctx.config.pypis.iter().flatten() {
             if crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                &anodizer_core::crate_scope::repository_entry_owner(
-                    &ctx.config,
-                    cfg.ids.as_deref(),
-                ),
+                &entry_crate_name(ctx, cfg),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

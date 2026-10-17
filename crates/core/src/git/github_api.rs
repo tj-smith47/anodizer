@@ -122,10 +122,16 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
 /// repository answers that the credential gh holds can push: a 404 is then
 /// read as absent only when the release is on no page.
 ///
+/// GitHub's repository schema marks `permissions` optional. When it is
+/// absent the credential's own login is read (`GET /user`) and its access
+/// asked of `GET /repos/{owner}/{repo}/collaborators/{login}/permission`;
+/// an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`) has no
+/// login there, so its listing is never taken as proof.
+///
 /// # Errors
 ///
-/// The repository lookup or a page fails, or the credential cannot push to
-/// the repository (its listing would hide the drafts).
+/// The repository lookup or a page fails, or the credential cannot be shown
+/// to push to the repository (its listing would hide the drafts).
 pub fn gh_list_releases_with_binary(
     gh_binary: &Path,
     owner: &str,
@@ -133,16 +139,19 @@ pub fn gh_list_releases_with_binary(
 ) -> Result<Vec<(u64, String)>> {
     let repository = format!("/repos/{owner}/{repo}");
     let info = gh_api_get_with_binary(gh_binary, &repository, None)?;
-    let can_push = info
-        .get("permissions")
-        .and_then(|p| p.get("push"))
-        .and_then(serde_json::Value::as_bool);
-    if can_push != Some(true) {
-        bail!(
-            "the credential gh holds cannot push to {owner}/{repo} (GET {repository} answered \
-             permissions.push = {}), so its listing would leave out draft releases",
-            can_push.map_or_else(|| "absent".to_string(), |b| b.to_string())
-        );
+    match info.get("permissions").filter(|p| !p.is_null()) {
+        Some(permissions) => {
+            let can_push = permissions.get("push").and_then(serde_json::Value::as_bool);
+            if can_push != Some(true) {
+                bail!(
+                    "the credential gh holds cannot push to {owner}/{repo} (GET {repository} \
+                     answered permissions.push = {}), so its listing would leave out draft \
+                     releases",
+                    can_push.map_or_else(|| "absent".to_string(), |b| b.to_string())
+                );
+            }
+        }
+        None => collaborator_can_push(gh_binary, owner, repo)?,
     }
     let endpoint = format!("{repository}/releases?per_page=100");
     let items = gh_api_get_paginated_with_binary(gh_binary, &endpoint, None)?;
@@ -158,6 +167,46 @@ pub fn gh_list_releases_with_binary(
             .with_context(|| format!("gh api GET {endpoint} listed a release with no id or tag"))
         })
         .collect()
+}
+
+/// Proof, for a repository answer with no `permissions`, that the
+/// credential gh holds can push: its login's collaborator permission on the
+/// repository is `admin`, `maintain` or `write`.
+fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str) -> Result<()> {
+    let cannot_tell = |why: String| {
+        anyhow::anyhow!(
+            "GET /repos/{owner}/{repo} answered no permissions, and {why}, so the listing \
+             cannot be shown to hold draft releases"
+        )
+    };
+    let login = match gh_api_get_with_binary(gh_binary, "/user", None) {
+        Ok(user) => user
+            .get("login")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| cannot_tell("GET /user answered no login".to_string()))?,
+        Err(e) => {
+            return Err(cannot_tell(format!(
+                "the credential has no user login (an installation token has none): {e:#}"
+            )));
+        }
+    };
+    let endpoint = format!("/repos/{owner}/{repo}/collaborators/{login}/permission");
+    let answer = gh_api_get_with_binary(gh_binary, &endpoint, None)
+        .map_err(|e| cannot_tell(format!("GET {endpoint} failed: {e:#}")))?;
+    let role = answer
+        .get("role_name")
+        .or_else(|| answer.get("permission"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("absent");
+    if matches!(role, "admin" | "maintain" | "write") {
+        Ok(())
+    } else {
+        bail!(
+            "the credential gh holds cannot push to {owner}/{repo} (GET {endpoint} answered \
+             {role}), so its listing would leave out draft releases"
+        )
+    }
 }
 
 /// DELETE a GitHub API endpoint via `gh_binary`.
@@ -1027,6 +1076,20 @@ mod tests {
         push: &str,
         pages: &str,
     ) {
+        release_listing_gh_with(dir, push, pages, "printf '%s' '{\"login\":\"octo\"}'", "{}");
+    }
+
+    /// [`release_listing_gh`] whose repository answer may carry no
+    /// `permissions` (`push` = `absent`), with the `GET /user` answer given as
+    /// shell and the collaborator permission answer as JSON.
+    #[cfg(unix)]
+    fn release_listing_gh_with(
+        dir: &crate::test_helpers::fake_tool::FakeToolDir,
+        push: &str,
+        pages: &str,
+        user: &str,
+        collaborator: &str,
+    ) {
         let pages_file = dir.bin_dir().join("pages.json");
         std::fs::write(&pages_file, pages).expect("pages");
         let first_file = dir.bin_dir().join("first.json");
@@ -1040,8 +1103,17 @@ mod tests {
                 r#"case "$*" in
   *--paginate*) cat '{pages}';;
   *releases*) cat '{first}';;
-  *) printf '%s' '{{"permissions":{push}}}';;
+  *collaborators*) printf '%s' '{collaborator}';;
+  */user) {user};;
+  *) printf '%s' '{repository}';;
 esac"#,
+                collaborator = collaborator,
+                user = user,
+                repository = if push == "absent" {
+                    "{\"name\":\"widget\"}".to_string()
+                } else {
+                    format!("{{\"permissions\":{push}}}")
+                },
                 pages = pages_file.display(),
                 first = first_file.display(),
             ))
@@ -1102,5 +1174,65 @@ esac"#,
             .install();
         let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
         assert_eq!(github_http_status(&err), Some(404));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_answer_without_permissions_is_proven_by_the_collaborator_permission() {
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        let gh = dir.tool_path("gh");
+        let user = "printf '%s' '{\"login\":\"octo\"}'";
+        for role in ["admin", "maintain", "write"] {
+            release_listing_gh_with(
+                &dir,
+                "absent",
+                &paginated_releases(2),
+                user,
+                &format!("{{\"permission\":\"write\",\"role_name\":\"{role}\"}}"),
+            );
+            let listed = gh_list_releases_with_binary(&gh, "acme", "widget")
+                .unwrap_or_else(|e| panic!("{role}: {e:#}"));
+            assert_eq!(listed.len(), 2, "{role}");
+        }
+        release_listing_gh_with(
+            &dir,
+            "absent",
+            &paginated_releases(2),
+            user,
+            r#"{"permission":"read","role_name":"triage"}"#,
+        );
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "the credential gh holds cannot push to acme/widget (GET \
+             /repos/acme/widget/collaborators/octo/permission answered triage), so its listing \
+             would leave out draft releases"
+        );
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        let gh = dir.tool_path("gh");
+        release_listing_gh_with(
+            &dir,
+            "absent",
+            &paginated_releases(2),
+            "printf '%s\\n' 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1",
+            "{}",
+        );
+        let err = format!(
+            "{:#}",
+            gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err()
+        );
+        assert!(
+            err.starts_with(
+                "GET /repos/acme/widget answered no permissions, and the credential has no user \
+                 login (an installation token has none): "
+            ) && err.ends_with(", so the listing cannot be shown to hold draft releases"),
+            "{err}"
+        );
+        assert!(
+            !dir.calls("gh")
+                .iter()
+                .any(|c| c.iter().any(|a| a.contains("releases"))),
+            "no listing is read for an unproven credential"
+        );
     }
 }

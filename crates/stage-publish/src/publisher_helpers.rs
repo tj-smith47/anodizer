@@ -1936,10 +1936,13 @@ mod tests {
     /// name in the same crate, then in the workspace; when several carry the
     /// name, into those whose path holds a segment the call is qualified
     /// with (`super::rollback::parallel_delete(` reaches
-    /// `artifactory/rollback.rs`). A method called on a name the body binds
-    /// to a trait object (`y: &dyn Yank`, `Box<dyn Yank>`, `Arc<dyn Yank>`)
-    /// cannot be placed by its receiver, so `y.yank(` reaches every function
-    /// named `yank` in the workspace. Calls are followed at any depth.
+    /// `artifactory/rollback.rs`). A method called on a name whose type the
+    /// body writes with `dyn`, with `impl` or with a generic parameter of its
+    /// own signature that carries a bound (`y: &dyn Yank`,
+    /// `Option<Box<dyn Yank>>`, `y: &T` under `T: Yank` or `where T: Yank`,
+    /// `y: &impl Yank`) cannot be placed by its receiver, so `y.yank(`
+    /// reaches every function named `yank` in the workspace. Calls are
+    /// followed at any depth.
     fn rollback_path<'a>(
         sources: &'a [(&'a str, &'a [String])],
         index: &std::collections::HashMap<&'a str, Vec<(usize, usize)>>,
@@ -1947,9 +1950,9 @@ mod tests {
     ) -> Vec<(usize, &'a str)> {
         use anodizer_core::test_helpers::test_sources::cached_regex;
         let call = cached_regex(r"(?:^|[^\w.]|self\.)((?:\w+::)*)(\w+)\s*\(");
-        let dyn_binding = cached_regex(
-            r"\b([a-z_]\w*)\s*:\s*(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|(?:Box|Arc|Rc)<\s*)dyn\b",
-        );
+        let typed_binding = cached_regex(r"\b([a-z_]\w*)\s*:\s*([^=;{,)]+?)\s*(?:[=;{,)]|$)");
+        let generic_bound = cached_regex(r"(?:[<,]|\bwhere)\s*([A-Z]\w*)\s*:\s*\??[A-Za-z]");
+        let word = cached_regex(r"\b\w+\b");
         let method_call = cached_regex(r"\b([a-z_]\w*)\s*\.\s*(\w+)\s*\(");
         let mut seen = std::collections::HashSet::from([root]);
         let mut queue = vec![root];
@@ -2002,8 +2005,18 @@ mod tests {
                     }
                 }
             }
-            let trait_objects: std::collections::HashSet<&str> = dyn_binding
+            let signature = body.split_once('{').map_or(body, |(sig, _)| sig);
+            let generics: std::collections::HashSet<&str> = generic_bound
+                .captures_iter(signature)
+                .filter_map(|c| c.get(1).map(|m| m.as_str()))
+                .collect();
+            let trait_objects: std::collections::HashSet<&str> = typed_binding
                 .captures_iter(body)
+                .filter(|c| {
+                    word.find_iter(&c[2]).any(|w| {
+                        matches!(w.as_str(), "dyn" | "impl") || generics.contains(w.as_str())
+                    })
+                })
                 .filter_map(|c| c.get(1).map(|m| m.as_str()))
                 .collect();
             for c in method_call.captures_iter(inner) {
@@ -2055,15 +2068,15 @@ mod tests {
         let counter =
             cached_regex(r"\b\w*fail\w*\s*\+=|let\s+mut\s+\w*fail\w*\s*(?::\s*usize\s*)?=\s*0\b");
         let count_to_error = cached_regex(r"if\s+\w*fail\w*\s*>\s*0\s*\{\s*(?:anyhow::)?bail!");
-        let err_arm = cached_regex(r"Err\([^)]*\)\s*=>\s*\{");
+        let err_arm = cached_regex(r"Err\([^)]*\)\)*\s*=>\s*\{");
         let failure_branch = cached_regex(
-            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\)|\bUnproven\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+Err\([^)]*\)\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{|\belse\s*\{",
+            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\)|\bUnproven\([^)]*\))\)*\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+(?:\w+\()*Err\([^)]*\)\)*\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{|\belse\s*\{",
         );
         let error_branch = cached_regex(
-            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\)|\bUnproven\([^)]*\))\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+Err\([^)]*\)\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{",
+            r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\)|\bUnproven\([^)]*\))\)*\s*=>\s*\{|if\s+!\s*[\w.()]*\.(?:is_)?success\(\)\s*\{|if\s+let\s+(?:\w+\()*Err\([^)]*\)\)*\s*=[^{;]*\{|\bif\s+[^{;]*\.is_err\(\)\s*\{",
         );
         let bare_warn_arm =
-            cached_regex(r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\s*=>\s*log\.warn\(");
+            cached_regex(r"(?:\bErr\([^)]*\)|\bFailed\([^)]*\))\)*\s*=>\s*log\.warn\(");
         let records = cached_regex(
             r"\bleft_in_place\(|\babsence_unproven\(|\bleft(?:_\w+)?(?:\s*\.push)?\(|\bleft\w*\s*\.extend(?:_from_slice)?\(|\w*fail\w*\s*\+=|\w*(?:fail|unresolved|unrecorded|unproven)\w*\s*\.push\(|\.\d+\s*\.push\(|\.\d+\s*\+=|return\s+Err\(|bail!|\bErr\(|\bFailed\(|(?m)^\s*true\s*$",
         );
@@ -2194,9 +2207,24 @@ mod tests {
                         ));
                     }
                     for m in bare_warn_arm.find_iter(text) {
+                        let mut depth = 0usize;
+                        let close = text[m.end() - 1..]
+                            .char_indices()
+                            .find(|&(_, c)| {
+                                match c {
+                                    '(' => depth += 1,
+                                    ')' => depth -= 1,
+                                    _ => {}
+                                }
+                                depth == 0
+                            })
+                            .map_or(text.len(), |(i, _)| m.end() + i);
                         findings.push(format!(
                             "{here}: a failure arm only warns: {}",
-                            m.as_str().trim()
+                            text[m.start()..close]
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         ));
                     }
                 }
@@ -2214,15 +2242,34 @@ mod tests {
                 }
             }
         }
+        // Two sites of one shape in one body print the same text; each is
+        // numbered so an exemption names one of them.
+        let mut sites: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for f in &findings {
+            *sites.entry(f.clone()).or_default() += 1;
+        }
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut findings: Vec<String> = findings
+            .into_iter()
+            .map(|f| match sites[&f] {
+                1 => f,
+                n => {
+                    let k = seen.entry(f.clone()).or_default();
+                    *k += 1;
+                    format!("{f} (site {k} of {n})")
+                }
+            })
+            .collect();
         findings.sort();
-        findings.dedup();
         findings
     }
 
-    /// The shape a rollback finding reports for function `name` of `file`,
-    /// past the place it names (`…<file>: `<name>`` and any `(reached from
-    /// …)`), with a failure branch's opener taken off, so it starts with
-    /// the kind: `moves on without recording the target: …`.
+    /// The site a rollback finding reports for function `name` of `file`:
+    /// the text past the place it names (`…<file>: `<name>`` and any
+    /// `(reached from …)`), the shape with the call or line it found,
+    /// `a failure arm only warns: Err(_) => log.warn(&format!("…"))`, and a
+    /// `(site N of M)` when the body holds the same text more than once. One
+    /// site reached from several rollbacks reads the same.
     fn finding_shape<'f>(finding: &'f str, file: &str, name: &str) -> Option<&'f str> {
         let place = format!("{file}: `{name}`");
         let rest = &finding[finding.find(&place)? + place.len()..];
@@ -2230,11 +2277,7 @@ mod tests {
             Some(reached) => &reached[reached.find(')')? + 1..],
             None => rest,
         };
-        let shape = rest.strip_prefix(": ")?;
-        Some(match shape.strip_prefix("a failure branch (`") {
-            Some(branch) => branch.split_once("`) ")?.1,
-            None => shape,
-        })
+        rest.strip_prefix(": ")
     }
 
     #[test]
@@ -2259,41 +2302,43 @@ mod tests {
         // branches are about something else. Each entry exempts one kind of
         // finding in one function, and must still be reported by the scan,
         // so an entry that no longer matches fails.
+        // Each entry names one site: the function, the finding's text past
+        // the place, and the reason that site holds no target.
         const NOT_A_ROLLBACK_STEP: &[(&str, &str, &str, &str)] = &[
             (
                 "crates/core/src/env_expand.rs",
                 "expand_with",
-                "moves on without recording the target",
+                "a failure branch (`else {`) moves on without recording the target: continue;",
                 "expands `${VAR}` in a recorded template; its `continue` steps past a character",
             ),
             (
                 "crates/core/src/git/tags/family.rs",
                 "excluded_sibling_prefixes",
-                "moves on without recording the target",
+                "a failure branch (`else {`) moves on without recording the target: continue;",
                 "lists the tag prefixes of sibling families; its `continue` skips a template with no prefix",
             ),
             (
                 "crates/core/src/parallel.rs",
                 "lock_recover",
-                "moves on without recording the target",
+                "a failure branch (`Err(poisoned) => {`) moves on without recording the target: log.warn(&format!(",
                 "recovers a mutex a panicked worker poisoned and returns its state, the targets recorded so far included",
             ),
             (
                 "crates/core/src/run/exec.rs",
                 "capture_inner",
-                "a failure arm only warns",
-                "runs a command; its warning is about ending the child, and the command's own result goes back to the caller",
+                "a failure arm only warns: Err(_) => log.warn(&format!(\"{label}: timeout watchdog thread panicked\"))",
+                "the timeout watchdog thread panicked; the command's own result goes back to the caller",
             ),
             (
                 "crates/stage-publish/src/aur/publisher.rs",
                 "resolve_aur_credentials_from_config",
-                "moves on without recording the target",
+                "a failure branch (`else {`) moves on without recording the target: continue;",
                 "looks for the AUR key among the crates; its `continue` skips a crate with no aur block",
             ),
             (
                 "crates/stage-publish/src/cargo/oidc.rs",
                 "revoke_trusted_publishing_token",
-                "a failure arm only warns",
+                "a failure arm only warns: Err(e) => log.warn(&format!( \"cargo: best-effort revoke of the Trusted Publishing token failed ({}); it \\ self-expires in ~30 minutes\", redact_bearer_tokens(&format!(\"{e:#}\")) ))",
                 "revokes the short-lived crates.io token, which expires on its own; no published version is involved",
             ),
         ];
@@ -2301,9 +2346,9 @@ mod tests {
         let findings: Vec<String> = rollback_paths_that_lose_a_target(&sources)
             .into_iter()
             .filter(|f| {
-                let listed = NOT_A_ROLLBACK_STEP.iter().find(|(file, name, kind, _)| {
-                    finding_shape(f, file, name).is_some_and(|shape| shape.starts_with(kind))
-                });
+                let listed = NOT_A_ROLLBACK_STEP
+                    .iter()
+                    .find(|(file, name, site, _)| finding_shape(f, file, name) == Some(*site));
                 if let Some(entry) = listed {
                     unused.retain(|u| (u.0, u.1, u.2) != (entry.0, entry.1, entry.2));
                 }
@@ -2312,7 +2357,9 @@ mod tests {
             .collect();
         assert!(
             unused.is_empty(),
-            "NOT_A_ROLLBACK_STEP entries the scan no longer reports: {unused:?}"
+            "NOT_A_ROLLBACK_STEP entries the scan no longer reports: {unused:?}\n\
+             the sites it reports:\n{}",
+            findings.join("\n")
         );
         assert!(
             rollbacks >= 20,
@@ -2361,6 +2408,10 @@ mod tests {
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        for t in ts {\n            log.warn(&format!(\"cannot undo {}; remove it by hand\", t.name));\n        }\n        Ok(())\n    }\n",
             // A helper that builds the outcome and drops it.
             "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        crate::util::revert_all(ctx)\n    }\n    fn sweep(ts: &[T]) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        outcome.left_in_place(\"a\");\n        let _ = outcome;\n        Ok(())\n    }\n",
+            // A failure arm whose `Err` sits inside another pattern, in each arm form.
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for h in hs {\n            match h.join() {\n                Ok(Ok(())) => {}\n                Ok(Err(e)) => log.warn(&format!(\"delete failed: {e:#}\")),\n                Err(_) => outcome.left_in_place(\"a\"),\n            }\n        }\n        outcome.into_result()\n    }\n",
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for t in ts {\n            match next(t) {\n                Some(Err(e)) => {\n                    log.warn(&format!(\"delete failed: {e:#}\"));\n                }\n                _ => {}\n            }\n        }\n        outcome.into_result()\n    }\n",
+            "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        for h in hs {\n            if let Ok(Err(e)) = h.join() {\n                log.warn(&format!(\"delete failed: {e:#}\"));\n            }\n        }\n        outcome.into_result()\n    }\n",
         ];
         for src in reported {
             assert_eq!(scan(src).len(), 1, "{src}");
@@ -2436,6 +2487,24 @@ mod tests {
                 "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            let y: &dyn Yank = &QuietYank;\n            y.yank(&mut command, &log);\n        }\n        outcome.into_result()\n    }\n}\ntrait Yank {\n    fn yank(&self, command: &mut Command, log: &StageLogger);\n}\nimpl Yank for QuietYank {\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n        }\n    }\n".to_string(),
                 "crates/p/src/f.rs: `yank` (reached from `rollback` in crates/p/src/f.rs): a failure branch (`if let Err(e) = command.recorded_output() {`) moves on without recording the target",
             ));
+            // The same call through a generic bound, a `where` clause, an
+            // `impl Trait` parameter and a wrapped trait object.
+            shapes.push((
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            quiet_yank(&QuietYank, &mut command, &log);\n        }\n        outcome.into_result()\n    }\n    fn quiet_yank<T: Yank>(y: &T, command: &mut Command, log: &StageLogger) {\n        y.yank(command, log);\n    }\n}\ntrait Yank {\n    fn yank(&self, command: &mut Command, log: &StageLogger);\n}\nimpl Yank for QuietYank {\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n        }\n    }\n".to_string(),
+                "crates/p/src/f.rs: `yank` (reached from `rollback` in crates/p/src/f.rs): a failure branch (`if let Err(e) = command.recorded_output() {`) moves on without recording the target",
+            ));
+            shapes.push((
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            quiet_yank(&QuietYank, &mut command, &log);\n        }\n        outcome.into_result()\n    }\n    fn quiet_yank<T>(y: &T, command: &mut Command, log: &StageLogger)\n    where\n        T: Yank,\n    {\n        y.yank(command, log);\n    }\n}\ntrait Yank {\n    fn yank(&self, command: &mut Command, log: &StageLogger);\n}\nimpl Yank for QuietYank {\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n        }\n    }\n".to_string(),
+                "crates/p/src/f.rs: `yank` (reached from `rollback` in crates/p/src/f.rs): a failure branch (`if let Err(e) = command.recorded_output() {`) moves on without recording the target",
+            ));
+            shapes.push((
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            quiet_yank(&QuietYank, &mut command, &log);\n        }\n        outcome.into_result()\n    }\n    fn quiet_yank(y: &impl Yank, command: &mut Command, log: &StageLogger) {\n        y.yank(command, log);\n    }\n}\ntrait Yank {\n    fn yank(&self, command: &mut Command, log: &StageLogger);\n}\nimpl Yank for QuietYank {\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n        }\n    }\n".to_string(),
+                "crates/p/src/f.rs: `yank` (reached from `rollback` in crates/p/src/f.rs): a failure branch (`if let Err(e) = command.recorded_output() {`) moves on without recording the target",
+            ));
+            shapes.push((
+                "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        for t in ts {\n            let y: Option<Box<dyn Yank>> = Some(Box::new(QuietYank));\n            if let Some(y) = &y {\n                y.yank(&mut command, &log);\n            }\n        }\n        outcome.into_result()\n    }\n}\ntrait Yank {\n    fn yank(&self, command: &mut Command, log: &StageLogger);\n}\nimpl Yank for QuietYank {\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(&format!(\"cargo yank could not run: {e:#}\"));\n        }\n    }\n".to_string(),
+                "crates/p/src/f.rs: `yank` (reached from `rollback` in crates/p/src/f.rs): a failure branch (`if let Err(e) = command.recorded_output() {`) moves on without recording the target",
+            ));
             shapes
         };
         for (src, shape) in &shapes {
@@ -2504,11 +2573,11 @@ mod tests {
         assert!(
             scan("    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"cargo\");\n        q.yank(&mut command, &log);\n        outcome.into_result()\n    }\n    fn yank(&self, command: &mut Command, log: &StageLogger) {\n        if let Err(e) = command.recorded_output() {\n            log.warn(\"x\");\n        }\n    }\n").is_empty()
         );
-        // An exemption names the function and the kind of finding it covers.
-        let finding = "/w/crates/core/src/run/exec.rs: `capture_inner` (reached from `rollback` in /w/crates/p/src/aur/publisher.rs): a failure arm only warns: Err(_) => log.warn(";
+        // An exemption names one site: the function and the finding's text.
+        let finding = "/w/crates/core/src/run/exec.rs: `capture_inner` (reached from `rollback` in /w/crates/p/src/aur/publisher.rs): a failure arm only warns: Err(_) => log.warn(\"x\")";
         assert_eq!(
             finding_shape(finding, "crates/core/src/run/exec.rs", "capture_inner"),
-            Some("a failure arm only warns: Err(_) => log.warn(")
+            Some("a failure arm only warns: Err(_) => log.warn(\"x\")")
         );
         assert_eq!(
             finding_shape(
@@ -2516,11 +2585,182 @@ mod tests {
                 "crates/p/src/f.rs",
                 "rollback"
             ),
-            Some("returns `Ok(())`")
+            Some("a failure branch (`if let Err(e) = x {`) returns `Ok(())`")
+        );
+        // A second warn-only arm in one function is a site of its own, and
+        // two arms of the same text are numbered.
+        let two = "    fn rollback(&self, ctx: &Context) -> Result<()> {\n        let mut outcome = RollbackOutcome::new(\"x\");\n        match a() {\n            Ok(()) => {}\n            Err(e) => log.warn(&format!(\"a: {e:#}\")),\n        }\n        match b() {\n            Ok(()) => {}\n            Err(e) => log.warn(&format!(\"b: {e:#}\")),\n        }\n        outcome.into_result()\n    }\n";
+        let sites: Vec<String> = scan(two)
+            .iter()
+            .filter_map(|f| finding_shape(f, "crates/p/src/f.rs", "rollback").map(str::to_string))
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                "a failure arm only warns: Err(e) => log.warn(&format!(\"a: {e:#}\"))",
+                "a failure arm only warns: Err(e) => log.warn(&format!(\"b: {e:#}\"))",
+            ]
+        );
+        let same = two.replace("\"b: ", "\"a: ");
+        let sites: Vec<String> = scan(&same)
+            .iter()
+            .filter_map(|f| finding_shape(f, "crates/p/src/f.rs", "rollback").map(str::to_string))
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                "a failure arm only warns: Err(e) => log.warn(&format!(\"a: {e:#}\")) (site 1 of 2)",
+                "a failure arm only warns: Err(e) => log.warn(&format!(\"a: {e:#}\")) (site 2 of 2)",
+            ]
         );
         assert_eq!(
             finding_shape(finding, "crates/core/src/run/exec.rs", "capture"),
             None
+        );
+    }
+
+    /// Every rollback answer that cannot tell an absent target from one the
+    /// credential cannot see is built by `CannotShowAbsent::new`, and each
+    /// body that builds one hands it to a body that records the target as
+    /// absence unproven (or, for the tag's own release, keeps the tag until
+    /// `--force`).
+    #[test]
+    fn every_cannot_tell_answer_is_recorded_as_absence_unproven() {
+        use anodizer_core::test_helpers::test_sources::{
+            cached_regex, production_corpus, without_comments,
+        };
+        const PHRASE: &str = "cannot tell an absent target from one this credential cannot see";
+        // (source, constructing fn, source, fn that records the status, what it calls)
+        const SITES: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "crates/stage-release/src/publisher.rs",
+                "confirm_release_absent",
+                "crates/stage-release/src/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/cloudsmith/publisher.rs",
+                "rollback",
+                "crates/stage-publish/src/cloudsmith/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/gemfury/publish.rs",
+                "delete_version",
+                "crates/stage-publish/src/gemfury/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/artifactory/rollback.rs",
+                "delete_one",
+                "crates/stage-publish/src/artifactory/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/artifactory/rollback.rs",
+                "delete_one",
+                "crates/stage-publish/src/uploads.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/npm/unpublish.rs",
+                "confirm_absent",
+                "crates/stage-publish/src/npm/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/homebrew_core/publisher.rs",
+                "revert_direct_commit",
+                "crates/stage-publish/src/homebrew_core/publisher.rs",
+                "revert_direct_commit",
+                "absence_unproven(",
+            ),
+            (
+                "crates/cli/src/commands/tag/rollback/deletion.rs",
+                "delete_release_at_tag",
+                "crates/cli/src/commands/tag/rollback/deletion.rs",
+                "delete_tags",
+                "ReleaseCleanup::Unproven if opts.force",
+            ),
+        ];
+        // Bodies that read a `CannotShowAbsent` and pass the answer on to the
+        // body that records it, each with that body.
+        const RELAYS: &[(&str, &str, &str)] = &[(
+            "crates/stage-publish/src/gemfury/publisher.rs",
+            "delete_recorded_targets",
+            "returns the unproven flag per target to `rollback`",
+        )];
+        let fn_name = cached_regex(r"\bfn\s+(\w+)");
+        let name_of = |body: &str| {
+            fn_name
+                .captures(body)
+                .map_or_else(String::new, |c| c[1].to_string())
+        };
+        let mut built = std::collections::BTreeSet::new();
+        let mut recorded = Vec::new();
+        let mut unrecorded_reads = Vec::new();
+        let mut phrase_outside = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            let Some(at) = path.find("crates/") else {
+                continue;
+            };
+            let path = &path[at..];
+            if path != "crates/core/src/publisher.rs"
+                && without_comments(&source.text).contains(PHRASE)
+            {
+                phrase_outside.push(path.to_string());
+            }
+            for body in &source.bodies {
+                let code = without_comments(body);
+                let name = name_of(body);
+                if code.contains("CannotShowAbsent::new(") && path != "crates/core/src/publisher.rs"
+                {
+                    built.insert((path.to_string(), name.clone()));
+                }
+                for (_, _, rec_path, rec_fn, call) in SITES {
+                    if path == *rec_path && name == *rec_fn && code.contains(call) {
+                        recorded.push((path.to_string(), name.clone()));
+                    }
+                }
+                if code.contains("downcast_ref::<anodizer_core::CannotShowAbsent>")
+                    && !code.contains("absence_unproven(")
+                    && !RELAYS.iter().any(|(p, f, _)| *p == path && *f == name)
+                {
+                    unrecorded_reads.push(format!("{path}: {name}"));
+                }
+            }
+        }
+        assert!(
+            phrase_outside.is_empty(),
+            "these spell the cannot-tell phrase themselves; build it with \
+             anodizer_core::CannotShowAbsent::new so its row is absence unproven: {phrase_outside:?}"
+        );
+        let listed: std::collections::BTreeSet<(String, String)> = SITES
+            .iter()
+            .map(|(p, f, ..)| ((*p).to_string(), (*f).to_string()))
+            .collect();
+        assert_eq!(
+            built, listed,
+            "every body that builds a CannotShowAbsent is listed in SITES with the body that \
+             records it as absence unproven"
+        );
+        for (_, _, rec_path, rec_fn, call) in SITES {
+            assert!(
+                recorded.iter().any(|(p, f)| p == rec_path && f == rec_fn),
+                "{rec_path}: {rec_fn} no longer calls `{call}`, so a cannot-tell answer is not \
+                 recorded as absence unproven"
+            );
+        }
+        assert!(
+            unrecorded_reads.is_empty(),
+            "these read a CannotShowAbsent without recording absence_unproven: {unrecorded_reads:?}"
         );
     }
 }

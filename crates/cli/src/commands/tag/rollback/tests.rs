@@ -1227,7 +1227,11 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
 
         let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
 
-        assert!(matches!(outcome, ReleaseCleanup::Retained), "{listing}");
+        if why.contains("cannot tell") {
+            assert!(matches!(outcome, ReleaseCleanup::Unproven), "{listing}");
+        } else {
+            assert!(matches!(outcome, ReleaseCleanup::Retained), "{listing}");
+        }
         let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
         assert!(
             lines.iter().any(|m| m.contains(why)),
@@ -1250,7 +1254,7 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
     let gh = write_lookup_404_gh_stub_with(tmp.path(), &record, r#"{"push": false}"#, "echo '[]'");
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
     let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
-    assert!(matches!(outcome, ReleaseCleanup::Retained));
+    assert!(matches!(outcome, ReleaseCleanup::Unproven));
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
         lines.iter().any(|m| m.contains(
@@ -3630,5 +3634,87 @@ fn a_registry_with_credentials_is_printed_masked_in_every_refusal() {
                 && msg.contains("on https://<redacted>@pypi.example.com/legacy/?t=<redacted>"),
             "{what}: each registry is named by its display form: {msg}"
         );
+    }
+}
+
+/// A release the same credential could not show absent keeps its tag, and
+/// `--force` deletes the tag with a warning, remote and local alike.
+#[test]
+#[cfg(unix)]
+fn an_unproven_release_keeps_its_tag_until_forced() {
+    for force in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let bare = tmp.path().join("origin.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_github_origin_repo(&repo);
+        run_git(
+            tmp.path(),
+            &["init", "--bare", "-b", "master", "origin.git"],
+        );
+        // The slug still reads github.com/o/r; only the push goes to the bare repository.
+        run_git(
+            &repo,
+            &[
+                "config",
+                &format!("url.{}.pushInsteadOf", bare.display()),
+                "https://github.com/o/r.git",
+            ],
+        );
+        run_git(&repo, &["tag", "-f", "v1.0.0"]);
+        run_git(&repo, &["push", "origin", "v1.0.0"]);
+        let record = tmp.path().join("gh-calls.log");
+        let gh = write_lookup_404_gh_stub(
+            tmp.path(),
+            &record,
+            "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
+        );
+        let mut opts = opts_for(&repo, None);
+        opts.no_push = false;
+        opts.force = force;
+        let attributed: std::collections::HashSet<String> = ["v1.0.0".to_string()].into();
+        let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+
+        delete_tags(
+            &repo,
+            &gh,
+            &["v1.0.0".to_string()],
+            &attributed,
+            &opts,
+            &log,
+        );
+
+        let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        let tag_listed = |dir: &Path| {
+            let out = anodizer_core::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = Command::new("git");
+                    cmd.args(["tag", "--list", "v1.0.0"]).current_dir(dir);
+                    cmd
+                },
+                "git",
+            );
+            !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        };
+        if force {
+            assert!(
+                lines.iter().any(|m| m
+                    == "the GitHub release at v1.0.0 could not be shown absent; deleting the tag \
+                        anyway, taking the release as checked by hand — --force"),
+                "{lines:#?}"
+            );
+            assert!(!tag_listed(&repo), "--force deletes the local tag");
+            assert!(!tag_listed(&bare), "--force deletes the remote tag");
+        } else {
+            assert!(
+                lines.iter().any(|m| m
+                    == "keeping tag v1.0.0 — its GitHub release could not be shown absent. Check \
+                        the release by hand; once it is gone, run `anodizer tag rollback \
+                        --force`."),
+                "{lines:#?}"
+            );
+            assert!(tag_listed(&repo), "the local tag is kept");
+            assert!(tag_listed(&bare), "the remote tag is kept");
+        }
     }
 }

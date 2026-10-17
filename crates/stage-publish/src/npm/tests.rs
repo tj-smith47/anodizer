@@ -1934,8 +1934,8 @@ fn platform_name_template_rejected_in_postinstall_mode() {
 fn postinstall_inert_optional_deps_only_values_do_not_error() {
     // The mode gate evaluates VALUES: `skip_metapackage: false`
     // and a whitespace-only `platform_name_template` are inert in postinstall
-    // mode. With no archive artifacts the publish warns and returns Ok — any
-    // Err here means the gate fired on mere presence.
+    // mode. With no archive artifacts the publish refuses for that reason
+    // alone; an error naming the mode gate means it fired on mere presence.
     let ctx = TestContextBuilder::new()
         .project_name("demo")
         .crates(vec![demo_crate()])
@@ -1946,8 +1946,12 @@ fn postinstall_inert_optional_deps_only_values_do_not_error() {
         ..npm_cfg()
     };
     let mut targets = Vec::new();
-    publish_to_npm(&ctx, &cfg, "demo", &ctx.logger("publish"), &mut targets)
-        .expect("inert values must not trip the postinstall mode gate");
+    let err = publish_to_npm(&ctx, &cfg, "demo", &ctx.logger("publish"), &mut targets)
+        .expect_err("no archive to download");
+    assert!(
+        err.to_string().contains("has no archive artifacts"),
+        "{err:#}"
+    );
     assert!(targets.is_empty());
 }
 
@@ -1963,8 +1967,12 @@ fn postinstall_falsey_skip_metapackage_template_is_inert() {
         ..npm_cfg()
     };
     let mut targets = Vec::new();
-    publish_to_npm(&ctx, &cfg, "demo", &ctx.logger("publish"), &mut targets)
-        .expect("falsey skip_metapackage template must not trip the mode gate");
+    let err = publish_to_npm(&ctx, &cfg, "demo", &ctx.logger("publish"), &mut targets)
+        .expect_err("no archive to download");
+    assert!(
+        err.to_string().contains("has no archive artifacts"),
+        "{err:#}"
+    );
 }
 
 #[test]
@@ -2974,7 +2982,7 @@ fn the_shared_npm_command_pins_the_config_registry_and_strips_ambient_credential
     );
     assert!(
         argv.windows(2)
-            .any(|w| w[0] == "--registry" && w[1] == "https://registry.example.com"),
+            .any(|w| w[0] == "--registry" && w[1] == "https://registry.example.com/"),
         "{argv:?}"
     );
     let removed: Vec<String> = cmd
@@ -3178,7 +3186,9 @@ fn publish_if_condition_falsy_returns_empty() {
 }
 
 #[test]
-fn publish_postinstall_no_matching_binaries_warns_and_returns_empty() {
+fn publish_postinstall_with_no_matching_archive_is_an_error_and_publishes_nothing() {
+    // A postinstall package downloads a per-target archive, so an entry that
+    // owns no archive is refused instead of passing with nothing published.
     let ctx = TestContextBuilder::new()
         .project_name("demo")
         .crates(vec![demo_crate()])
@@ -3186,7 +3196,11 @@ fn publish_postinstall_no_matching_binaries_warns_and_returns_empty() {
     let cfg = npm_cfg();
     let log = ctx.logger("publish");
     let mut targets = Vec::new();
-    publish_to_npm(&ctx, &cfg, "demo", &log, &mut targets).expect("publish");
+    let err = publish_to_npm(&ctx, &cfg, "demo", &log, &mut targets).expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "npm: package 'anodizer-demo' has no archive artifacts matching any node platform/cpu pair; nothing to publish (postinstall mode downloads a per-target archive)"
+    );
     assert!(targets.is_empty());
 }
 
@@ -5710,12 +5724,15 @@ fn rollback_unpublishes_recorded_target_with_valid_token() {
 /// The fake `npm` a rollback answer test runs: `unpublish` exits with
 /// `unpublish_stderr` (or 0 when empty), and `view` prints `view_stdout` and
 /// exits 0, or prints `view_stderr` and exits 1 when `view_stdout` is empty.
+/// `whoami` and `access` run the shell given for them.
 #[cfg(unix)]
-fn npm_answering(
+fn npm_answering_with(
     bin_dir: &std::path::Path,
     unpublish_stderr: &str,
     view_stdout: &str,
     view_stderr: &str,
+    whoami: &str,
+    access: &str,
 ) {
     let unpublish = if unpublish_stderr.is_empty() {
         "exit 0".to_string()
@@ -5730,7 +5747,7 @@ fn npm_answering(
     anodizer_core::test_helpers::fake_tool::write_executable_script(
         &bin_dir.join("npm"),
         &format!(
-            "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    unpublish) {unpublish} ;;\n    view) {view} ;;\n  esac\ndone\nexit 2\n"
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/calls.log\"\nfor a in \"$@\"; do\n  case \"$a\" in\n    unpublish) {unpublish} ;;\n    view) {view} ;;\n    whoami) {whoami} ;;\n    access) {access} ;;\n  esac\ndone\nexit 2\n"
         ),
     );
 }
@@ -5743,10 +5760,40 @@ fn npm_rollback_answering(
     view_stdout: &str,
     view_stderr: &str,
 ) -> (anyhow::Result<()>, Vec<String>) {
+    let (res, msgs, _) = npm_rollback_of(
+        "demo",
+        unpublish_stderr,
+        view_stdout,
+        view_stderr,
+        "exit 0",
+        "exit 0",
+    );
+    (res, msgs)
+}
+
+/// [`npm_rollback_answering`] for a target named `package`, with the fake's
+/// `whoami` and `access` answers given; also returns every argv the fake
+/// was called with.
+#[cfg(unix)]
+fn npm_rollback_of(
+    package: &str,
+    unpublish_stderr: &str,
+    view_stdout: &str,
+    view_stderr: &str,
+    whoami: &str,
+    access: &str,
+) -> (anyhow::Result<()>, Vec<String>, String) {
     let tmp = tempfile::TempDir::new().expect("tmp");
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("bin dir");
-    npm_answering(&bin_dir, unpublish_stderr, view_stdout, view_stderr);
+    npm_answering_with(
+        &bin_dir,
+        unpublish_stderr,
+        view_stdout,
+        view_stderr,
+        whoami,
+        access,
+    );
     let mut ctx = TestContextBuilder::new()
         .project_name("demo")
         .tag("v1.2.3")
@@ -5760,9 +5807,12 @@ fn npm_rollback_answering(
         .unwrap_or_else(|e| e.into_inner());
     let orig_path = std::env::var("PATH").unwrap_or_default();
     let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
-    let res = NpmPublisher::new().rollback(&mut ctx, &npm_evidence(vec![npm_target("NPM_TOKEN")]));
+    let mut target = npm_target("NPM_TOKEN");
+    target.package = package.to_string();
+    let res = NpmPublisher::new().rollback(&mut ctx, &npm_evidence(vec![target]));
     let msgs = capture.all_messages().into_iter().map(|(_, m)| m).collect();
-    (res, msgs)
+    let calls = std::fs::read_to_string(bin_dir.join("calls.log")).unwrap_or_default();
+    (res, msgs, calls)
 }
 
 /// A rollback run again after an earlier pass unpublished the version gets
@@ -5804,7 +5854,7 @@ fn rollback_of_a_package_whose_last_version_is_gone_converges() {
 
 /// An `E404` the same token cannot back with a read of the package (the
 /// view refuses the token) is no proof the version is gone: the row fails
-/// naming that, and the version is named left in place.
+/// as absence unproven, which `tag rollback --force` passes.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(npm_counter, path_env)]
@@ -5814,7 +5864,13 @@ fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
             npm_rollback_answering("npm error code E404", "", &format!("npm error code {code}"));
         let err = res.expect_err("an unproven E404 fails the row");
         assert!(
-            format!("{err:#}").starts_with("npm rollback left 1 target in place: demo@1.2.3; "),
+            err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                .is_some(),
+            "{code}: {err:#}"
+        );
+        assert!(
+            format!("{err:#}")
+                .starts_with("npm rollback could not show 1 target absent: demo@1.2.3; "),
             "{code}: {err:#}"
         );
         assert!(
@@ -5822,6 +5878,76 @@ fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
                 .any(|m| m
                     .contains("cannot tell an absent target from one this credential cannot see")),
             "{code}: {msgs:?}"
+        );
+    }
+}
+
+/// A whole-package `E404` is an absence only when the token is a logged-in
+/// user's and, for a scoped package, reads the scope: npm answers `E404` to
+/// an anonymous or outside reader of a private scoped package as well.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn a_package_e404_is_absent_only_for_a_token_that_could_see_the_package() {
+    let refuse = "printf '%s\\n' 'npm error code E401' >&2; exit 1";
+    for (package, whoami, access, absent, reason) in [
+        ("demo", "exit 0", refuse, true, ""),
+        ("@acme/demo", "exit 0", "exit 0", true, ""),
+        (
+            "demo",
+            refuse,
+            "exit 0",
+            false,
+            "`npm whoami` with the same token on https://registry.npmjs.org answered: npm error code E401",
+        ),
+        (
+            "@acme/demo",
+            refuse,
+            "exit 0",
+            false,
+            "`npm whoami` with the same token",
+        ),
+        (
+            "@acme/demo",
+            "exit 0",
+            refuse,
+            false,
+            "`npm access list packages @acme --json` with the same token on https://registry.npmjs.org answered: npm error code E401",
+        ),
+    ] {
+        let (res, msgs, calls) = npm_rollback_of(
+            package,
+            "npm error code E404",
+            "",
+            "npm error code E404",
+            whoami,
+            access,
+        );
+        if absent {
+            res.unwrap_or_else(|e| panic!("{package}/{whoami}/{access}: {e:#}"));
+            assert!(
+                msgs.iter().any(|m| m
+                    == &format!("'{package}@1.2.3' already absent: the registry holds no package '{package}'")),
+                "{msgs:?}"
+            );
+        } else {
+            let err = res.expect_err("an unproven package E404 fails the row");
+            assert!(
+                err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                    .is_some(),
+                "{package}: {err:#}"
+            );
+            assert!(
+                msgs.iter().any(|m| m.starts_with(&format!("could not show '{package}@1.2.3' unpublished: npm: `npm unpublish {package}@1.2.3` answered E404 (npm error code E404) and so did `npm view {package}`; cannot tell an absent target from one this credential cannot see: "))
+                    && m.contains(reason)),
+                "{package}: {msgs:#?}"
+            );
+        }
+        assert!(calls.contains("whoami"), "{calls}");
+        assert_eq!(
+            calls.contains("access list packages @acme --json"),
+            package.starts_with('@') && whoami == "exit 0",
+            "{calls}"
         );
     }
 }
@@ -6417,7 +6543,7 @@ fn a_registry_carrying_a_rendered_secret_is_never_printed_with_it() {
     .unwrap_err();
     let text = format!("{err:#}");
     assert!(
-        text.contains("PUT $NPM_REGISTRY_URL_SECRET/app"),
+        text.contains("PUT $NPM_REGISTRY_URL_SECRET/"),
         "npm's diagnostic is kept with the registry masked: {text}"
     );
     assert!(
@@ -6492,5 +6618,40 @@ fn an_npm_entry_renders_under_the_crate_whose_archives_it_packs_in_every_config_
             assert_eq!(version, expected, "{mode}: {entry_crates:?}");
         }
         assert_eq!(ctx.version(), "1.0.0", "{mode}");
+    }
+}
+
+/// npm reads the `_authToken` of a registry keyed by its URL up to the last
+/// `/`, so the `--registry` flag and the `.npmrc` key must agree on the path:
+/// `--registry http://host/npm` reads the token of `//host/` and npm answers
+/// `ENEEDAUTH` for a token written under `//host/npm/`.
+#[test]
+fn the_registry_flag_reads_the_token_the_npmrc_keys_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for registry in [
+        "http://127.0.0.1:1/npm",
+        "http://127.0.0.1:1/npm/",
+        "https://example.com/artifactory/api/npm/npm-local",
+        "https://registry.npmjs.org",
+        "https://registry.npmjs.org/",
+    ] {
+        let npmrc = super::publish::write_npmrc(
+            dir.path(),
+            registry,
+            &super::auth::NpmAuth::Token("tok".into()),
+            None,
+        )
+        .unwrap();
+        let body = std::fs::read_to_string(&npmrc).unwrap();
+        let flags = super::publish::npm_config_flags(&npmrc, registry);
+        let flag = flags[3]
+            .trim_start_matches("https:")
+            .trim_start_matches("http:");
+        let key = &flag[..=flag.rfind('/').unwrap()];
+        assert!(
+            body.contains(&format!("\n{key}:_authToken=tok\n")),
+            "{registry}: the flag {} reads the token of {key}, the .npmrc holds:\n{body}",
+            flags[3]
+        );
     }
 }

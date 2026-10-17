@@ -1336,3 +1336,43 @@ fn the_mcp_server_renders_under_its_owning_crates_version_in_every_config_mode()
         }
     }
 }
+
+#[test]
+fn the_oci_owner_is_found_whatever_spelling_names_the_docker_hub_image() {
+    use anodizer_core::config::{CrateConfig, DockerV2Config};
+    let pairs = [
+        ("acme/app:{{ .Version }}", "docker.io/acme/app"),
+        ("docker.io/acme/app:v1", "acme/app"),
+        ("index.docker.io/acme/app@sha256:ab", "acme/app:1.0.0"),
+        ("alpine", "docker.io/library/alpine:3.20"),
+        (
+            "ghcr.io/acme/app:{{ .Version }}",
+            "ghcr.io/acme/app@sha256:cd",
+        ),
+    ];
+    for (built, packaged) in pairs {
+        let mut config = Config::default();
+        config.crates = vec![
+            CrateConfig {
+                name: "core".to_string(),
+                ..Default::default()
+            },
+            CrateConfig {
+                name: "app".to_string(),
+                dockers_v2: Some(vec![DockerV2Config {
+                    images: vec![built.to_string()],
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+        ];
+        config.mcp.packages = vec![McpPackage {
+            registry_type: McpRegistryType::Oci,
+            identifier: packaged.to_string(),
+            transport: McpTransport::default(),
+        }];
+        let ctx = Context::new(config, ContextOptions::default());
+        assert_eq!(super::mcp_scope_crate(&ctx), "app", "{built} vs {packaged}");
+    }
+    assert_ne!(image_repo("ghcr.io/acme/app"), image_repo("acme/app"));
+}

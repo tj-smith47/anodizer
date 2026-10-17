@@ -1732,6 +1732,8 @@ enum Expect {
     Left(&'static str),
     /// The named target left in place by design.
     ByDesign(&'static str),
+    /// The named target answered absent without proof the token could see it.
+    Unproven(&'static str),
 }
 
 /// Drive `rollback` against `routes` with a log capture attached. `token` is
@@ -1777,6 +1779,13 @@ fn run_hbc_rollback(
                 .downcast_ref::<anodizer_core::LeftInPlaceByDesign>()
                 .unwrap_or_else(|| panic!("left in place by design: {err:#}"));
             assert_eq!(by_design.targets, [label]);
+        }
+        Expect::Unproven(label) => {
+            let err = result.expect_err("a target not shown absent fails the row");
+            let unproven = err
+                .downcast_ref::<anodizer_core::AbsenceUnproven>()
+                .unwrap_or_else(|| panic!("absence unproven: {err:#}"));
+            assert_eq!(unproven.targets, [label]);
         }
     }
     (capture, logged(&req_log))
@@ -1952,11 +1961,11 @@ fn rollback_of_an_already_reverted_direct_commit_converges() {
 }
 
 /// A 404 on the formula is read as undone only when the same token reads the
-/// repository; a 404, 401 or 403 on the repository read leaves the commit in
-/// place as a failure, and a 401 or 403 on the formula read is a failure
-/// without any repository read.
+/// repository; a 404, 401 or 403 on the repository read is absence unproven,
+/// and a 401 or 403 on the formula read is a failure without any repository
+/// read.
 #[test]
-fn a_direct_commit_404_the_token_cannot_back_with_a_repository_read_stays_failed() {
+fn a_direct_commit_404_the_token_cannot_back_with_a_repository_read_is_absence_unproven() {
     for (contents, repo, reads_repo) in [
         ("404 Not Found", Some("404 Not Found"), true),
         ("404 Not Found", Some("401 Unauthorized"), true),
@@ -1970,7 +1979,11 @@ fn a_direct_commit_404_the_token_cannot_back_with_a_repository_read_stays_failed
             routes,
             vec![direct_target()],
             Some(("HOMEBREW_CORE_GITHUB_TOKEN", "ghp_x")),
-            Expect::Left("my-tool"),
+            if reads_repo {
+                Expect::Unproven("my-tool")
+            } else {
+                Expect::Left("my-tool")
+            },
         );
         let case = format!("contents {contents}, repository {repo:?}");
         assert!(!reqs.iter().any(|r| r.method == "PUT"), "{case}: {reqs:?}");

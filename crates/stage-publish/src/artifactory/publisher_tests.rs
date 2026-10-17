@@ -130,6 +130,8 @@ fn artifactory_rollback_target_extra_roundtrips() {
             url_carries_secret: false,
             auth_used: None,
             uploader: None,
+            headers: Vec::new(),
+            client_cert: false,
         },
         ArtifactoryTarget {
             entry: "staging".to_string(),
@@ -137,6 +139,8 @@ fn artifactory_rollback_target_extra_roundtrips() {
             url_carries_secret: false,
             auth_used: None,
             uploader: None,
+            headers: Vec::new(),
+            client_cert: false,
         },
     ];
     let encoded = encode_artifactory_targets(&targets);
@@ -156,6 +160,8 @@ fn artifactory_target_extra_carries_no_secret_material() {
         url_carries_secret: false,
         auth_used: None,
         uploader: None,
+        headers: Vec::new(),
+        client_cert: false,
     }]);
     let s = serde_json::to_string(&e).expect("serialize");
     assert!(!s.contains("\"token\":"), "{s}");
@@ -213,6 +219,8 @@ fn parallel_delete_2xx_counts_as_deleted() {
             format!("http://{addr}/repo/gone.tar.gz"),
             false,
         ),
+        client: delete_client(),
+        headers: Vec::new(),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
         unproven_404: None,
@@ -222,7 +230,7 @@ fn parallel_delete_2xx_counts_as_deleted() {
         already_absent: absent,
         failed,
         ..
-    } = parallel_delete(&delete_client(), &jobs, &log);
+    } = parallel_delete(&jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (1, 0, 0));
 
     let entries = log_recorder.lock().unwrap();
@@ -247,6 +255,8 @@ fn parallel_delete_404_counts_as_already_absent() {
             format!("http://{addr}/repo/missing.tar.gz"),
             false,
         ),
+        client: delete_client(),
+        headers: Vec::new(),
         basic_auth: None,
         bearer: Some("tok".to_string()),
         unproven_404: None,
@@ -256,7 +266,7 @@ fn parallel_delete_404_counts_as_already_absent() {
         already_absent: absent,
         failed,
         ..
-    } = parallel_delete(&delete_client(), &jobs, &log);
+    } = parallel_delete(&jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 1, 0));
 }
 
@@ -276,6 +286,8 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
     let url = format!("http://{addr}/repo/boom.tar.gz");
     let jobs = vec![RollbackJob {
         url: anodizer_core::http::RenderedUrl::new(url.clone(), false),
+        client: delete_client(),
+        headers: Vec::new(),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
         unproven_404: None,
@@ -285,7 +297,7 @@ fn parallel_delete_5xx_counts_as_failed_and_warns() {
         already_absent: absent,
         failed,
         ..
-    } = parallel_delete(&delete_client(), &jobs, &log);
+    } = parallel_delete(&jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
@@ -310,6 +322,8 @@ fn parallel_delete_transport_error_counts_as_failed() {
             "http://127.0.0.1:1/repo/unreachable.tar.gz".to_string(),
             false,
         ),
+        client: delete_client(),
+        headers: Vec::new(),
         basic_auth: None,
         bearer: Some("tok".to_string()),
         unproven_404: None,
@@ -319,7 +333,7 @@ fn parallel_delete_transport_error_counts_as_failed() {
         already_absent: absent,
         failed,
         ..
-    } = parallel_delete(&delete_client(), &jobs, &log);
+    } = parallel_delete(&jobs, &log);
     assert_eq!((deleted, absent, failed.len()), (0, 0, 1));
     assert!(
         capture
@@ -364,6 +378,8 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
     let log = StageLogger::new("artifactory", Verbosity::Quiet);
     let mk = |p: &str| RollbackJob {
         url: anodizer_core::http::RenderedUrl::new(format!("http://{addr}{p}"), false),
+        client: delete_client(),
+        headers: Vec::new(),
         basic_auth: Some(("u".to_string(), "p".to_string())),
         bearer: None,
         unproven_404: None,
@@ -376,7 +392,7 @@ fn parallel_delete_mixed_batch_aggregates_all_buckets() {
         already_absent: absent,
         failed,
         ..
-    } = parallel_delete(&delete_client(), &jobs, &log);
+    } = parallel_delete(&jobs, &log);
     assert_eq!(deleted, 3, "ok1 + ok2 + ok1");
     assert_eq!(absent, 1, "410 Gone");
     assert_eq!(failed.len(), 1, "403 Forbidden");
@@ -415,6 +431,8 @@ fn rollback_issues_delete_for_recorded_url() {
         url_carries_secret: false,
         auth_used: None,
         uploader: None,
+        headers: Vec::new(),
+        client_cert: false,
     }]);
 
     let p = ArtifactoryPublisher::new();
@@ -482,6 +500,8 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
         url_carries_secret: true,
         auth_used: None,
         uploader: None,
+        headers: Vec::new(),
+        client_cert: false,
     }];
     let capture = anodizer_core::log::LogCapture::new();
     let log =
@@ -490,6 +510,8 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
     let jobs = vec![
         RollbackJob {
             url: recorded_url(&targets, &url, &vars).expect("a recorded URL"),
+            client: delete_client(),
+            headers: Vec::new(),
             basic_auth: None,
             bearer: None,
             unproven_404: None,
@@ -501,12 +523,14 @@ fn a_rollback_delete_names_a_secret_url_by_its_origin() {
                 &vars,
             )
             .expect("a URL no target names"),
+            client: delete_client(),
+            headers: Vec::new(),
             basic_auth: None,
             bearer: None,
             unproven_404: None,
         },
     ];
-    let failed = parallel_delete(&delete_client(), &jobs, &log).failed;
+    let failed = parallel_delete(&jobs, &log).failed;
     assert_eq!(failed.len(), 2);
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
@@ -618,6 +642,12 @@ struct DeleteAnswer {
     read: Read,
     /// `ARTIFACTORY_TOKEN` is set, another identity than the entry's.
     bearer: bool,
+    /// The custom headers the record says the upload sent.
+    recorded_headers: &'static [&'static str],
+    /// The custom header the entry configures now, as `(name, value)`.
+    header: Option<(&'static str, &'static str)>,
+    /// The record says the upload presented a client certificate.
+    recorded_cert: bool,
 }
 
 const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
@@ -629,7 +659,11 @@ const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
 /// anonymous upload). A 404 to another user, to a record that names no
 /// user, or to a record that does not say whether the upload authenticated
 /// cannot tell an absent file from one the credential cannot see, whatever
-/// any other path answers; a 401 and a 403 leave the target in place, and
+/// any other path answers. An upload that authenticated with a custom header
+/// or a client certificate alone names no user either: its DELETE carries
+/// the same header, and its 404 is unproven, as is one whose header or
+/// certificate the entry no longer configures. A 401 and a 403 leave the
+/// target in place, and
 /// an authenticated upload whose credential no longer resolves is not sent
 /// at all.
 #[test]
@@ -643,6 +677,9 @@ fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
         directory_answers: false,
         read,
         bearer: false,
+        recorded_headers: &[],
+        header: None,
+        recorded_cert: false,
     };
     let answers = [
         answer(
@@ -704,6 +741,76 @@ fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
             NOT_FOUND,
             Read::Unproven,
         ),
+        DeleteAnswer {
+            recorded_headers: &["X-Api-Key"],
+            header: Some(("X-Api-Key", "k3y-value")),
+            ..answer(
+                "404 to a custom-header upload's DELETE with the same header",
+                Some(true),
+                None,
+                false,
+                NOT_FOUND,
+                Read::Unproven,
+            )
+        },
+        DeleteAnswer {
+            recorded_headers: &["Authorization"],
+            header: Some(("Authorization", "Bearer b3arer-token")),
+            ..answer(
+                "404 to a bearer-header upload's DELETE with the same header",
+                Some(true),
+                None,
+                false,
+                NOT_FOUND,
+                Read::Unproven,
+            )
+        },
+        DeleteAnswer {
+            recorded_headers: &["X-Api-Key"],
+            header: Some(("X-Api-Key", "k3y-value")),
+            ..answer(
+                "404 to the uploading user, who also sent a header the entry still renders",
+                Some(true),
+                Some("deployer"),
+                true,
+                NOT_FOUND,
+                Read::Absent,
+            )
+        },
+        DeleteAnswer {
+            recorded_headers: &["Authorization"],
+            ..answer(
+                "404, the upload sent a bearer header the entry no longer configures",
+                Some(true),
+                None,
+                false,
+                NOT_FOUND,
+                Read::Unproven,
+            )
+        },
+        DeleteAnswer {
+            recorded_cert: true,
+            ..answer(
+                "404, the upload presented a client certificate the entry no longer configures",
+                Some(true),
+                None,
+                false,
+                NOT_FOUND,
+                Read::Unproven,
+            )
+        },
+        DeleteAnswer {
+            recorded_headers: &["X-Api-Key"],
+            recorded_cert: true,
+            ..answer(
+                "404 to the uploading user, who also sent a header and a certificate now gone",
+                Some(true),
+                Some("deployer"),
+                true,
+                NOT_FOUND,
+                Read::Unproven,
+            )
+        },
         answer(
             "401",
             Some(true),
@@ -765,6 +872,25 @@ fn a_rollback_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
                 }
             };
             assert_eq!(read, answer.read, "{publisher}: {}: {res:?}", answer.case);
+            let sent = &req_log.lock().unwrap()[0];
+            if let Some((name, value)) = answer.header {
+                assert_eq!(
+                    sent.header(name),
+                    Some(value),
+                    "{publisher}: {}: the DELETE carries the header the upload sent",
+                    answer.case
+                );
+            }
+            if answer.uploader.is_none()
+                && (!answer.recorded_headers.is_empty() || answer.recorded_cert)
+            {
+                assert_eq!(
+                    sent.header("Authorization").is_some(),
+                    answer.header.is_some_and(|(n, _)| n == "Authorization"),
+                    "{publisher}: {}: no basic credential on a header-only upload",
+                    answer.case
+                );
+            }
         }
 
         // An upload that authenticated is never deleted with another
@@ -821,14 +947,19 @@ fn roll_back_one(
             .with("UPLOAD_PROD_SECRET", "tok");
     }
     let mut config = Config::default();
+    let custom_headers = answer.header.map(|(name, value)| {
+        std::collections::HashMap::from([(name.to_string(), value.to_string())])
+    });
     config.artifactories = Some(vec![ArtifactoryConfig {
         name: Some("prod".to_string()),
         target: Some(format!("http://{addr}/repo/")),
+        custom_headers: custom_headers.clone(),
         ..Default::default()
     }]);
     config.uploads = Some(vec![UploadConfig {
         name: Some("prod".to_string()),
         target: format!("http://{addr}/repo/"),
+        custom_headers,
         ..Default::default()
     }]);
     let mut ctx = TestContextBuilder::new().build();
@@ -842,6 +973,12 @@ fn roll_back_one(
         url_carries_secret: false,
         auth_used: answer.auth_used,
         uploader: answer.uploader.map(str::to_string),
+        headers: answer
+            .recorded_headers
+            .iter()
+            .map(|h| h.to_string())
+            .collect(),
+        client_cert: answer.recorded_cert,
     }]);
     let p: Box<dyn Publisher> = if publisher == "uploads" {
         Box::new(crate::uploads::UploadsPublisher::new())

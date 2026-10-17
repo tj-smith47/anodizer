@@ -1670,14 +1670,32 @@ fn a_gemfury_delete_reads_absent_only_from_an_answer_the_credential_can_see() {
             if answer.absent {
                 result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
             } else {
-                let err = format!("{:#}", result.expect_err(&case));
+                let err = result.expect_err(&case);
+                let result_is_unproven = err
+                    .downcast_ref::<anodizer_core::AbsenceUnproven>()
+                    .is_some();
+                let err = format!("{err:#}");
                 for (package, version) in record {
                     assert!(
                         err.contains(&format!("acme/{package}@{version}")),
                         "{case}: {err}"
                     );
                 }
-                if answer.delete == NOT_FOUND {
+                if answer.case == "404, versions still list it" {
+                    assert!(
+                        !result_is_unproven,
+                        "{case}: a version the listing still holds is left in place"
+                    );
+                    let warns = capture.warn_messages();
+                    assert!(
+                        warns.iter().any(|m| m.contains("still lists 1.2.3")),
+                        "{case}: {warns:?}"
+                    );
+                } else if answer.delete == NOT_FOUND {
+                    assert!(
+                        result_is_unproven,
+                        "{case}: a 404 not shown to be an absence is absence unproven"
+                    );
                     let warns = capture.warn_messages();
                     assert!(
                         warns.iter().any(|m| m.contains(

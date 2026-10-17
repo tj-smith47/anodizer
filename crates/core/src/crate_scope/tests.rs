@@ -434,6 +434,36 @@ fn an_entry_over_several_separately_tagged_crates_warns_and_keeps_the_root() {
     );
 }
 
+/// The line a pass prints for a repository-level entry another pass of
+/// the run publishes is the one release-resilience.md quotes.
+#[test]
+fn the_owner_skip_line_quoted_in_the_resilience_docs_is_what_a_pass_prints() {
+    let repo = two_family_repo();
+    let ctx = anchored_ctx(repo.path(), "per-crate", ContextOptions::default());
+    let (log, capture) =
+        crate::log::StageLogger::with_capture("publish", crate::log::Verbosity::Verbose);
+    report_owned_elsewhere(&ctx, &log, "mcp", &["core".to_string()]);
+    let printed: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .map(|(level, m)| format!("{level:?} {m}"))
+        .collect();
+    assert_eq!(
+        printed,
+        vec![
+            "Verbose skipped mcp — owned by crate 'core', published in the owner's pass only"
+                .to_string()
+        ]
+    );
+    let page = crate::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = printed[0].trim_start_matches("Verbose ");
+    assert!(
+        page.contains(&format!("(`{line}` under `-v`)")),
+        "the resilience page quotes the owner-skip line: {line}"
+    );
+}
+
 /// The helpers this module defines that put a crate's own variables in
 /// scope.
 const SCOPE_HELPERS: &[&str] = &[
@@ -787,10 +817,10 @@ const ENV_REQUIREMENTS: &str =
 const VERSION_READING_FLOOR: usize = 100;
 
 /// The unit a source belongs to: core, a stage crate, a module of the
-/// publish stage, or the release command. `crate_scope.rs`, which builds
-/// the scopes, `context/render.rs`, whose render methods take their
-/// caller's template and render it in their caller's scope, and the test
-/// helpers are no unit.
+/// publish stage, or the release command. `crate_scope.rs` and its
+/// submodules, which build the scopes, `context/render.rs`, whose render
+/// methods take their caller's template and render it in their caller's
+/// scope, and the test helpers are no unit.
 fn scope_unit(path: &std::path::Path) -> Option<String> {
     let path = path.to_string_lossy().replace('\\', "/");
     let rel = &path[path.rfind("/crates/")? + "/crates/".len()..];
@@ -798,6 +828,7 @@ fn scope_unit(path: &std::path::Path) -> Option<String> {
     let krate = parts.next()?;
     if krate == "core" {
         let own = rel == "core/src/crate_scope.rs"
+            || rel.starts_with("core/src/crate_scope/")
             || rel == "core/src/context/render.rs"
             || rel.starts_with("core/src/test_helpers/");
         return (!own).then(|| "core".to_string());
@@ -2454,6 +2485,7 @@ fn a_publish_pass_is_not_split_again_and_needs_two_tagged_crates() {
     ctx.publish_pass = Some(PublishPass {
         crate_name: "core".to_string(),
         run_selection: vec![],
+        run_artifacts: Vec::new(),
     });
     assert!(publish_pass_crates(&ctx).is_empty(), "inside a pass");
 }

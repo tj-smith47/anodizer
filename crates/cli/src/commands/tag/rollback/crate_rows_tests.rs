@@ -484,3 +484,188 @@ fn the_run_directory_is_named_without_a_current_directory_component() {
         );
     }
 }
+
+/// The partial-rollback transcript on release-resilience.md is what the
+/// unwind prints: core's blob, artifactory and uploads rows are rolled back
+/// against a loopback store and server, app's rows stay, and every `•` line
+/// of the quoted block is a status line the run printed, in order.
+#[test]
+#[serial_test::serial(aws_env)]
+fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_unwind_prints() {
+    use anodizer_core::PublishEvidenceExtra;
+    use anodizer_core::log::LogLevel;
+    use anodizer_core::publish_evidence::{
+        ArtifactoryExtra, ArtifactoryTargetSnapshot, BlobExtra, BlobTargetSnapshot,
+    };
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder_with,
+    };
+
+    let _skip_signature =
+        anodizer_core::test_helpers::env::EnvGuard::set("AWS_SKIP_SIGNATURE", "true");
+    let _endpoint = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT");
+    let _endpoint_url = anodizer_core::test_helpers::env::EnvGuard::remove("AWS_ENDPOINT_URL");
+    const KEYS: [&str; 3] = [
+        "releases/core-v1.0.0/core.tar.gz",
+        "releases/core-v1.0.0/core.zip",
+        "releases/core-v1.0.0/checksums.txt",
+    ];
+    const DELETED: &str = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+    let delete_result: &'static str = Box::leak(
+        {
+            let body = format!(
+                "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{}</DeleteResult>",
+                KEYS.iter()
+                    .map(|k| format!("<Deleted><Key>{k}</Key></Deleted>"))
+                    .collect::<String>()
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        .into_boxed_str(),
+    );
+    let (addr, _requests) = spawn_scripted_responder_with(move |_| {
+        let mut routes = vec![ScriptedRoute {
+            method: "POST",
+            path_pattern: "/my-release-bucket?delete",
+            response: delete_result,
+            times: None,
+        }];
+        for path in [
+            "/artifactory/core-1.0.0.tar.gz",
+            "/artifactory/core-1.0.0.zip",
+            "/uploads/core-1.0.0.tar.gz",
+            "/uploads/core-1.0.0.zip",
+        ] {
+            routes.push(ScriptedRoute {
+                method: "DELETE",
+                path_pattern: path,
+                response: DELETED,
+                times: None,
+            });
+        }
+        routes
+    });
+
+    let blob = |crate_name: &str| {
+        let mut evidence = PublishEvidence::new("blob");
+        evidence.extra = PublishEvidenceExtra::Blob(BlobExtra {
+            blob_targets: KEYS
+                .iter()
+                .map(|key| BlobTargetSnapshot {
+                    provider: "s3".to_string(),
+                    bucket: "my-release-bucket".to_string(),
+                    key: key.replace("core", crate_name),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    endpoint_carries_secret: false,
+                    overwrote: false,
+                })
+                .collect(),
+        });
+        evidence
+    };
+    let http = |publisher: &str, crate_name: &str| {
+        let urls: Vec<String> = ["tar.gz", "zip"]
+            .iter()
+            .map(|ext| format!("http://{addr}/{publisher}/{crate_name}-1.0.0.{ext}"))
+            .collect();
+        let mut evidence = PublishEvidence::new(publisher);
+        evidence.artifact_paths = urls.iter().map(std::path::PathBuf::from).collect();
+        evidence.extra = PublishEvidenceExtra::Artifactory(ArtifactoryExtra {
+            artifactory_targets: urls
+                .iter()
+                .map(|url| ArtifactoryTargetSnapshot {
+                    entry: "production".to_string(),
+                    url: url.clone(),
+                    url_carries_secret: false,
+                    auth_used: Some(false),
+                    ..Default::default()
+                })
+                .collect(),
+        });
+        evidence
+    };
+    let rows: Vec<PublisherResult> = ["app", "core"]
+        .into_iter()
+        .flat_map(|c| {
+            [blob(c), http("artifactory", c), http("uploads", c)]
+                .into_iter()
+                .map(move |evidence| PublisherResult {
+                    name: evidence.publisher.clone(),
+                    group: PublisherGroup::Assets,
+                    required: false,
+                    outcome: PublisherOutcome::Succeeded,
+                    evidence: Some(evidence),
+                    entry_skips: Vec::new(),
+                    crate_name: Some(c.to_string()),
+                })
+        })
+        .collect();
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dist = tmp.path().join("dist");
+    write_run_rows(&dist, rows);
+    // The unwind finds a row's publisher by the blocks the config holds, so
+    // the page's config names a blob store, an artifactory and an upload.
+    let mut config = config(&dist);
+    for crate_cfg in &mut config.crates {
+        crate_cfg.blobs = Some(vec![anodizer_core::config::BlobConfig {
+            provider: "s3".to_string(),
+            bucket: "my-release-bucket".to_string(),
+            ..Default::default()
+        }]);
+    }
+    config.artifactories = Some(vec![anodizer_core::config::ArtifactoryConfig {
+        name: Some("production".to_string()),
+        ..Default::default()
+    }]);
+    config.uploads = Some(vec![anodizer_core::config::UploadConfig {
+        name: Some("production".to_string()),
+        ..Default::default()
+    }]);
+    let (log, capture) = StageLogger::with_capture("test", Verbosity::Normal);
+    super::unwind::unwind_published_state(
+        tmp.path(),
+        &config,
+        &["core-v1.0.0".to_string()],
+        &opts(false),
+        &log,
+    )
+    .expect("core's rows are rolled back");
+
+    let run_dir = dist.join("run-core-v1.0.0").display().to_string();
+    let printed: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .filter(|(level, _)| *level == LogLevel::Status)
+        .map(|(_, m)| m.replace(&run_dir, "/src/proj/dist/run-core-v1.0.0"))
+        .collect();
+    let page =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    let (_, after) = page
+        .split_once("$ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD\n")
+        .expect("the page quotes the partial rollback");
+    let quoted: Vec<String> = after
+        .lines()
+        .take_while(|l| !l.starts_with("```"))
+        .filter_map(|l| l.trim_start().strip_prefix("• "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(quoted.len(), 14, "{quoted:#?}");
+    assert_eq!(printed, quoted);
+    assert_eq!(
+        touched_rows(&dist),
+        vec![
+            ("blob".to_string(), false),
+            ("artifactory".to_string(), false),
+            ("uploads".to_string(), false),
+            ("blob".to_string(), true),
+            ("artifactory".to_string(), true),
+            ("uploads".to_string(), true),
+        ],
+        "app's rows stay"
+    );
+}

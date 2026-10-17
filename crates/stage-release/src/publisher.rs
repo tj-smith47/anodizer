@@ -93,14 +93,16 @@ fn decode_github_release_targets(
     }
 }
 
-/// Three-bucket outcome for a single release DELETE call.
+/// Outcome for a single release DELETE call.
 /// `AlreadyAbsent` is a success bucket — re-running rollback
-/// after a partial success must NOT report 404s as failures.
+/// after a partial success must NOT report 404s as failures. `Unproven` is
+/// a 404 the same credential could not show to be an absence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReleaseDeleteOutcome {
     Deleted,
     AlreadyAbsent,
     Failed(String),
+    Unproven(String),
 }
 
 /// Whether a failed request answered that its target does not exist, read
@@ -136,11 +138,16 @@ fn confirm_release_absent(
             ))
         }
         Ok(_) => ReleaseDeleteOutcome::AlreadyAbsent,
-        Err(e) => ReleaseDeleteOutcome::Failed(format!(
-            "{said}; cannot tell an absent target from one this credential cannot see: \
-             listing the releases of {}/{} answered: {e:#}",
-            target.owner, target.repo
-        )),
+        Err(e) => ReleaseDeleteOutcome::Unproven(
+            anodizer_core::CannotShowAbsent::new(
+                said,
+                format!(
+                    "listing the releases of {}/{} answered: {e:#}",
+                    target.owner, target.repo
+                ),
+            )
+            .to_string(),
+        ),
     }
 }
 
@@ -565,7 +572,9 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                                 target.repo,
                             ));
                         }
-                        if let ReleaseDeleteOutcome::Failed(err) = &release_outcome {
+                        if let ReleaseDeleteOutcome::Failed(err)
+                        | ReleaseDeleteOutcome::Unproven(err) = &release_outcome
+                        {
                             log.warn(&rollback_failure_msg(
                                 "release",
                                 &target.tag,
@@ -597,6 +606,10 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                         ReleaseDeleteOutcome::Deleted => release_deleted += 1,
                         ReleaseDeleteOutcome::AlreadyAbsent => release_already_absent += 1,
                         ReleaseDeleteOutcome::Failed(_) => outcome.left_in_place(format!(
+                            "release {} on {}/{}",
+                            target.tag, target.owner, target.repo
+                        )),
+                        ReleaseDeleteOutcome::Unproven(_) => outcome.absence_unproven(format!(
                             "release {} on {}/{}",
                             target.tag, target.owner, target.repo
                         )),
@@ -1334,7 +1347,15 @@ mod publisher_tests {
                 if answer.absent {
                     result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
                 } else {
-                    let err = format!("{:#}", result.expect_err(&case));
+                    let err = result.expect_err(&case);
+                    assert_eq!(
+                        err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                            .is_some(),
+                        answer.lists && answer.listing.is_err(),
+                        "{case}: a 404 the listing could not prove is unproven, any other \
+                         failure leaves the release in place: {err:#}"
+                    );
+                    let err = format!("{err:#}");
                     for target in &targets {
                         assert!(
                             err.contains(&format!("release {} on acme/widget", target.tag)),
@@ -1361,7 +1382,7 @@ mod publisher_tests {
                 Some(42),
                 "the release delete answered: gh: Not Found (HTTP 404)"
             ),
-            ReleaseDeleteOutcome::Failed(
+            ReleaseDeleteOutcome::Unproven(
                 "the release delete answered: gh: Not Found (HTTP 404); cannot tell an absent \
                  target from one this credential cannot see: listing the releases of \
                  acme/widget answered: gh: Not Found (HTTP 404)"

@@ -54,6 +54,20 @@ pub(super) fn delete_tags(
                     ));
                     continue;
                 }
+                ReleaseCleanup::Unproven if opts.force => {
+                    log.warn(&format!(
+                        "the GitHub release at {tag} could not be shown absent; deleting the \
+                         tag anyway, taking the release as checked by hand — --force"
+                    ));
+                }
+                ReleaseCleanup::Unproven => {
+                    log.warn(&format!(
+                        "keeping tag {tag} — its GitHub release could not be shown absent. \
+                         Check the release by hand; once it is gone, run `anodizer tag \
+                         rollback --force`."
+                    ));
+                    continue;
+                }
             }
             match git::delete_remote_tag_in(cwd, tag) {
                 Ok(()) => log.status(&format!("deleted remote tag {tag}")),
@@ -83,6 +97,10 @@ pub(super) enum ReleaseCleanup {
     /// inconclusive). Keep the tag so the rollback stays retryable rather than
     /// orphaning the release under a deleted tag.
     Retained,
+    /// The release lookup answered 404, and listing the repository's releases
+    /// with the same credential failed, so an absent release cannot be told
+    /// from one the credential cannot see. The tag is kept unless `--force`.
+    Unproven,
 }
 
 /// Clean up the GitHub release at `tag` for a rollback.
@@ -119,6 +137,7 @@ pub(super) fn delete_release_at_tag(
         Ok(v) => v.get("id").and_then(serde_json::Value::as_u64),
         Err(e) => {
             let mut msg = format!("{e:#}");
+            let mut unproven = false;
             // GitHub answers 404 as well to a credential that cannot see the
             // repository or its drafts, so the release is absent only when the
             // same credential lists the releases and the tag is not among them.
@@ -134,11 +153,12 @@ pub(super) fn delete_release_at_tag(
                         msg = format!("{msg}, yet the releases of {owner}/{repo} still list {tag}");
                     }
                     Err(listing) => {
-                        msg = format!(
-                            "{msg}; cannot tell an absent target from one this credential \
-                             cannot see: listing the releases of {owner}/{repo} answered: \
-                             {listing:#}"
-                        );
+                        unproven = true;
+                        msg = anodizer_core::CannotShowAbsent::new(
+                            &msg,
+                            format!("listing the releases of {owner}/{repo} answered: {listing:#}"),
+                        )
+                        .to_string();
                     }
                 }
             }
@@ -149,10 +169,10 @@ pub(super) fn delete_release_at_tag(
             log.warn(&format!(
                 "could not look up the GitHub release at {tag} for cleanup: {msg} (continuing)"
             ));
-            return if attributed {
-                ReleaseCleanup::Retained
-            } else {
-                ReleaseCleanup::Cleared
+            return match (attributed, unproven) {
+                (false, _) => ReleaseCleanup::Cleared,
+                (true, true) => ReleaseCleanup::Unproven,
+                (true, false) => ReleaseCleanup::Retained,
             };
         }
     };

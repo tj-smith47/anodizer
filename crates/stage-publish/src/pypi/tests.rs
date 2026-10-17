@@ -2262,33 +2262,41 @@ fn static_repository_defaults_and_rejects_template() {
 }
 
 #[test]
-fn static_entry_crate_name_prefers_ids_then_primary() {
+fn static_entry_crate_name_is_the_crate_the_entry_packs() {
     use super::publisher::static_entry_crate_name;
     let mut config = Config {
         project_name: "proj".into(),
         ..Default::default()
     };
-    config.crates = vec![CrateConfig {
-        name: "primary".into(),
+    config.crates = vec![
+        CrateConfig {
+            name: "primary".into(),
+            ..Default::default()
+        },
+        CrateConfig {
+            name: "chosen".into(),
+            ..Default::default()
+        },
+    ];
+    let with_ids = |ids: &[&str]| PypiConfig {
+        ids: Some(ids.iter().map(|s| s.to_string()).collect()),
         ..Default::default()
-    }];
-    // `ids` first non-empty wins.
+    };
+    // `ids` naming a crate of the repository wins.
     assert_eq!(
-        static_entry_crate_name(
-            &config,
-            &PypiConfig {
-                ids: Some(vec!["chosen".into()]),
-                ..Default::default()
-            }
-        ),
+        static_entry_crate_name(&config, &with_ids(&["chosen"])),
         "chosen"
     );
-    // Else the primary crate.
+    // `ids` naming no crate fall back to the first crate that builds.
+    assert_eq!(
+        static_entry_crate_name(&config, &with_ids(&["other"])),
+        "primary"
+    );
     assert_eq!(
         static_entry_crate_name(&config, &PypiConfig::default()),
         "primary"
     );
-    // Else the project name (no crates).
+    // Else the release owner, the project name when there are no crates.
     config.crates.clear();
     assert_eq!(
         static_entry_crate_name(&config, &PypiConfig::default()),

@@ -111,9 +111,15 @@ pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?S
     );
     match patched {
         Ok(_) => Ok(RestoreOutcome::Restored),
-        Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
-            repository_absence(client, policy, deadline, target, token, log)
-        }
+        Err(e) if anodizer_core::retry::http_status(&e) == 404 => repository_absence(
+            client,
+            policy,
+            deadline,
+            target,
+            token,
+            &dockerhub_api_base(env),
+            log,
+        ),
         Err(e) => Err(e),
     }
 }
@@ -121,14 +127,17 @@ pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?S
 /// Read a PATCH's 404 against a GET of the repository with the same token.
 /// Docker Hub answers 404 for a private repository the token cannot see as
 /// well, so the repository counts as gone only when the GET answers 404 too
-/// and the repository's namespace is the login user's own, whose token sees
-/// every repository in it. A GET that finds the repository is an error.
+/// and the token sees every repository of the namespace: the namespace is
+/// the login user's own, or an organization the same token lists the user
+/// in as an `Owner` or `Editor` ([`org_role_sees_every_repository`]). A GET
+/// that finds the repository is an error.
 fn repository_absence(
     client: &reqwest::blocking::Client,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
     target: &DockerhubTarget,
     token: &str,
+    api_base: &str,
     log: &StageLogger,
 ) -> Result<RestoreOutcome> {
     let label = format!("dockerhub: rollback GET {}", target.target);
@@ -155,19 +164,111 @@ fn repository_absence(
         )),
         Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
             if target.namespace.eq_ignore_ascii_case(&target.username) {
-                Ok(RestoreOutcome::RepositoryGone)
-            } else {
-                Ok(RestoreOutcome::Unproven(format!(
-                    "the namespace '{}' is not the login user '{}', and a token answers 404 for \
-                     a private repository it cannot see",
+                return Ok(RestoreOutcome::RepositoryGone);
+            }
+            match org_role_sees_every_repository(
+                client, policy, deadline, target, token, api_base, log,
+            ) {
+                Ok(()) => Ok(RestoreOutcome::RepositoryGone),
+                Err(why) => Ok(RestoreOutcome::Unproven(format!(
+                    "the namespace '{}' is not the login user '{}', and {why}",
                     target.namespace, target.username
-                )))
+                ))),
             }
         }
         Err(e) => Ok(RestoreOutcome::Unproven(format!(
             "reading the repository with the same token failed ({e:#})"
         ))),
     }
+}
+
+/// The organization roles that see every repository of the organization:
+/// an `Owner` manages the organization, an `Editor` manages its
+/// repositories. A `Member` sees only the repositories its teams grant.
+const ORG_ROLES_SEEING_EVERY_REPOSITORY: &[&str] = &["Owner", "Editor"];
+
+/// The most pages of an organization's members read before giving up.
+const MAX_MEMBER_PAGES: usize = 100;
+
+/// Proof that the login user sees every repository of the organization
+/// `target.namespace`: `GET /v2/orgs/{org}/members` read with the same token
+/// to its last page lists the user with a role in
+/// [`ORG_ROLES_SEEING_EVERY_REPOSITORY`]. The error says why it could not.
+fn org_role_sees_every_repository(
+    client: &reqwest::blocking::Client,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    target: &DockerhubTarget,
+    token: &str,
+    api_base: &str,
+    log: &StageLogger,
+) -> std::result::Result<(), String> {
+    let base = api_base.trim_end_matches('/');
+    let mut url = format!(
+        "{base}/v2/orgs/{}/members?search={}&page_size=100",
+        target.namespace, target.username
+    );
+    for _ in 0..MAX_MEMBER_PAGES {
+        let label = format!("dockerhub: rollback list members of {}", target.namespace);
+        let (_, body) = retry_http_blocking_deadline(
+            RetryLog::new(&label, log),
+            policy,
+            deadline,
+            SuccessClass::Strict,
+            |_| client.get(&url).bearer_auth(token).send(),
+            |status, body| {
+                format!(
+                    "GET /v2/orgs/{}/members answered HTTP {status}: {}",
+                    target.namespace,
+                    redact_bearer_tokens(body)
+                )
+            },
+        )
+        .map_err(|e| {
+            format!("reading the organization's members with the same token failed ({e:#})")
+        })?;
+        let page: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+            format!(
+                "GET /v2/orgs/{}/members did not answer JSON ({e})",
+                target.namespace
+            )
+        })?;
+        let listed = page["results"].as_array().into_iter().flatten().find(|m| {
+            m["username"]
+                .as_str()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&target.username))
+        });
+        if let Some(member) = listed {
+            let role = member["role"].as_str().unwrap_or("no role");
+            return if ORG_ROLES_SEEING_EVERY_REPOSITORY.contains(&role) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the organization lists the user as {role}, which sees only the repositories \
+                     its teams grant"
+                ))
+            };
+        }
+        match page["next"].as_str() {
+            Some(next) if next.starts_with(&format!("{base}/")) => url = next.to_string(),
+            Some(_) => {
+                return Err(format!(
+                    "GET /v2/orgs/{}/members named a next page on another host",
+                    target.namespace
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "GET /v2/orgs/{}/members with the same token does not list the user",
+                    target.namespace
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "GET /v2/orgs/{}/members still had pages after {MAX_MEMBER_PAGES}",
+        target.namespace
+    ))
 }
 
 /// What restoring one Docker Hub target did.

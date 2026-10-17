@@ -75,22 +75,18 @@ pub(crate) fn package_absence(
 ) -> Result<PackageAbsence> {
     let list_url = format!("{api_base}/packages/{}/{}/", target.org, target.repo);
     let query = format!("filename:{}", target.filename);
-    let (_status, body) = retry_request(
+    let entries = list_packages_paged(
+        client,
+        &list_url,
+        &query,
+        key,
         "packages/list",
         &target.filename,
         policy,
         deadline,
         log,
-        || {
-            client
-                .get(&list_url)
-                .query(&[("query", query.as_str()), ("page_size", "100")])
-                .header("Authorization", format!("token {key}"))
-                .header("Accept", "application/json")
-                .send()
-        },
     )?;
-    if classify_cloudsmith_package_response(&body, &target.filename, "")?
+    if classify_cloudsmith_packages(&entries, &target.filename, "")
         != CloudsmithPackageState::NotFound
     {
         return Ok(PackageAbsence::Listed);

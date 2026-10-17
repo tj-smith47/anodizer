@@ -17,8 +17,10 @@ pub struct ArtifactoryTargetSnapshot {
     /// origin alone.
     #[serde(default = "carries_secret_by_default")]
     pub url_carries_secret: bool,
-    /// Whether the upload sent credentials. The rollback's DELETE sends
-    /// them, and needs them, only when the upload did. `None` on a record
+    /// Whether the upload sent any credential: a username and password, a
+    /// custom header (an `Authorization` header or any other), or a client
+    /// certificate. The rollback's DELETE sends them, and needs them, only
+    /// when the upload did. `None` on a record
     /// written before the field existed: the DELETE then sends whatever
     /// credential resolves, and a 404 to it cannot tell an absent file from
     /// one that credential cannot see.
@@ -31,6 +33,17 @@ pub struct ArtifactoryTargetSnapshot {
     /// anonymous upload and on a record written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
+    /// The names of the custom headers the upload sent. Their values are not
+    /// recorded: the rollback renders the entry's `custom_headers` again and
+    /// sends the same headers on its DELETE, and a header it cannot render
+    /// makes a 404 to that DELETE unproven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+    /// Whether the upload presented a client certificate. The rollback's
+    /// client presents the entry's certificate again; with none configured a
+    /// 404 to its DELETE is unproven.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_cert: bool,
 }
 
 crate::redact::debug_redacted!(ArtifactoryTargetSnapshot {
@@ -38,6 +51,8 @@ crate::redact::debug_redacted!(ArtifactoryTargetSnapshot {
     url_carries_secret,
     auth_used,
     uploader,
+    headers,
+    client_cert,
 } redact { url });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
@@ -50,6 +65,8 @@ impl Default for ArtifactoryTargetSnapshot {
             url_carries_secret: carries_secret_by_default(),
             auth_used: None,
             uploader: None,
+            headers: Vec::new(),
+            client_cert: false,
         }
     }
 }

@@ -859,22 +859,26 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
         Ok(_) => Ok(true),
         Err(e) if matches!(anodizer_core::retry::http_status(&e), 404 | 410) => {
             if !package_named {
-                bail!(
-                    "{e:#}; cannot tell an absent target from one this credential cannot see: \
-                     the package name '{package}' was derived from the file name, and Fury \
-                     answers 404 as well for a name it never used"
-                );
-            }
-            confirm_version_absent(
-                client, account, package, version, api_token, policy, deadline, log, env,
-            )
-            .map_err(|why| {
-                anyhow::anyhow!(
-                    "{e:#}; cannot tell an absent target from one this credential cannot see: \
-                     {why:#}"
+                return Err(anodizer_core::CannotShowAbsent::new(
+                    format!("{e:#}"),
+                    format!(
+                        "the package name '{package}' was derived from the file name, and Fury \
+                         answers 404 as well for a name it never used"
+                    ),
                 )
-            })?;
-            Ok(false)
+                .into());
+            }
+            match confirm_version_absent(
+                client, account, package, version, api_token, policy, deadline, log, env,
+            ) {
+                Ok(None) => Ok(false),
+                Ok(Some(listed)) => bail!("{e:#}; {listed}"),
+                Err(why) => Err(anodizer_core::CannotShowAbsent::new(
+                    format!("{e:#}"),
+                    format!("{why:#}"),
+                )
+                .into()),
+            }
         }
         Err(e) => Err(e),
     }
@@ -883,7 +887,8 @@ pub fn delete_version<E: anodizer_core::EnvSource + ?Sized>(
 /// Proof that `package@version` is gone, read with the delete's own token:
 /// the package's versions answer without `version`, or, once the last
 /// version took the package with it, the account's packages answer without
-/// `package`. An error names the answer that did not prove it.
+/// `package`. `Some` names the listing that still holds the version; an
+/// error names the answer that did not prove it either way.
 #[allow(clippy::too_many_arguments)]
 fn confirm_version_absent<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
@@ -895,7 +900,7 @@ fn confirm_version_absent<E: anodizer_core::EnvSource + ?Sized>(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
     env: &E,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let read = |url: &str, field: &str| -> Result<Option<Vec<String>>> {
         let sent = anodizer_core::retry::retry_http_blocking_deadline(
             RetryLog::new(&format!("gemfury read {url}"), log),
@@ -932,13 +937,13 @@ fn confirm_version_absent<E: anodizer_core::EnvSource + ?Sized>(
     let versions_url = format!("{base}/{account}/packages/{package}/versions");
     match read(&versions_url, "version")? {
         Some(listed) if listed.iter().any(|v| v == version) => {
-            bail!("GET {versions_url} still lists {version}")
+            Ok(Some(format!("GET {versions_url} still lists {version}")))
         }
-        Some(_) => Ok(()),
+        Some(_) => Ok(None),
         None => {
             let packages_url = format!("{base}/{account}/packages");
             match read(&packages_url, "name")? {
-                Some(listed) if !listed.iter().any(|name| name == package) => Ok(()),
+                Some(listed) if !listed.iter().any(|name| name == package) => Ok(None),
                 Some(_) => bail!(
                     "GET {versions_url} answered HTTP 404 while GET {packages_url} lists {package}"
                 ),

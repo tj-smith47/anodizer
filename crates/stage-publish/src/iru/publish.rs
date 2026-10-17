@@ -23,7 +23,7 @@ pub(crate) const TOKEN_ENV: &str = "IRU_API_TOKEN";
 pub(crate) const TOKEN_FIELD: &str = "iru.api_token";
 
 /// The artifact kinds a Custom App can carry.
-const KINDS: [ArtifactKind; 5] = [
+pub(crate) const KINDS: [ArtifactKind; 5] = [
     ArtifactKind::Archive,
     ArtifactKind::UploadableBinary,
     ArtifactKind::UniversalBinary,
@@ -177,6 +177,14 @@ pub(crate) fn resolve(ctx: &Context, cfg: &IruConfig) -> Result<Resolved> {
 
 /// The artifacts the block selects: Custom App kinds, filtered by `ids`,
 /// built for macOS. `Err` carries the skip when none is left.
+/// The crate the `iru:` block belongs to: the crate whose macOS downloads it
+/// uploads ([`anodizer_core::crate_scope::packing_entry_owner`]).
+pub(crate) fn entry_owner(ctx: &Context, cfg: &IruConfig) -> String {
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
+        KINDS.contains(&a.kind) && a.goos().as_deref() == Some("darwin")
+    })
+}
+
 pub(crate) fn select(ctx: &Context, cfg: &IruConfig) -> std::result::Result<Vec<Artifact>, Skip> {
     let matched: Vec<&Artifact> = ctx
         .artifacts

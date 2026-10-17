@@ -500,6 +500,42 @@ impl std::fmt::Display for LeftInPlaceByDesign {
 
 impl std::error::Error for LeftInPlaceByDesign {}
 
+/// The error a rollback step returns for a target the server answered
+/// absent when nothing shows that the credential could have seen it. Its
+/// text is the answer followed by why it proves nothing; the rollback that
+/// reads it records the target with [`RollbackOutcome::absence_unproven`].
+///
+/// ```
+/// let err: anyhow::Error =
+///     anodizer_core::CannotShowAbsent::new("GET /v1/x answered 404", "the token is another user's").into();
+/// assert_eq!(
+///     err.to_string(),
+///     "GET /v1/x answered 404; cannot tell an absent target from one this credential cannot \
+///      see: the token is another user's"
+/// );
+/// assert!(err.downcast_ref::<anodizer_core::CannotShowAbsent>().is_some());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CannotShowAbsent(String);
+
+impl CannotShowAbsent {
+    /// `said` is what the server answered, `why` what keeps it from proving
+    /// the target absent.
+    pub fn new(said: impl std::fmt::Display, why: impl std::fmt::Display) -> Self {
+        Self(format!(
+            "{said}; cannot tell an absent target from one this credential cannot see: {why}"
+        ))
+    }
+}
+
+impl std::fmt::Display for CannotShowAbsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CannotShowAbsent {}
+
 /// The error a [`Publisher::rollback`] returns when no target was left for a
 /// reason a later run can remove, and at least one was answered absent
 /// without anything showing that the credential could have seen it

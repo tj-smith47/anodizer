@@ -267,6 +267,16 @@ pub(crate) fn token_env_var(_cfg: &NpmConfig) -> &'static str {
 /// Scans `ctx.artifacts` for `Archive` entries (filtered by `ids:` when set),
 /// derives npm os/cpu via [`npm_triple`], and resolves the download URL (via
 /// `url_template` or the artifact's `url` metadata).
+/// The crate an `npms:` entry belongs to: the crate whose archives it packs
+/// ([`anodizer_core::crate_scope::packing_entry_owner`]). The package is
+/// named after it when the entry sets no `name:`, versioned by it, and
+/// published in its pass.
+pub(crate) fn entry_owner(ctx: &Context, cfg: &NpmConfig) -> String {
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
+        matches!(a.kind, ArtifactKind::Archive)
+    })
+}
+
 /// The crates whose archives an `npms:` entry packs (its `ids`, else every
 /// archive's crate), so the entry renders under their own version.
 pub(crate) fn entry_crates(ctx: &Context, cfg: &NpmConfig) -> Vec<String> {

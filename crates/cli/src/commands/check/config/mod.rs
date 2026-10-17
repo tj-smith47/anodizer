@@ -121,6 +121,7 @@ pub fn run_checks(
     check_docker_sign_signature_templates(config, &mut warnings);
     check_checksum_algorithms(config, &mut warnings);
     check_shared_repository_latest(config, &mut warnings);
+    check_entry_owners(config, &mut errors);
     check_source_format(config, &mut errors);
     check_sbom_configs(config, &mut errors);
     check_blob_configs(config, &mut errors);

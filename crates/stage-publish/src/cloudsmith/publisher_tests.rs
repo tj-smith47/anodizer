@@ -591,7 +591,7 @@ fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_
         )
     };
     const LIST: &str =
-        "/packages/acme/widget/?query=filename%3Awidget_1.0.0_amd64.deb&page_size=100";
+        "/packages/acme/widget/?query=filename%3Awidget_1.0.0_amd64.deb&page=1&page_size=100";
     const LISTED: &str = r#"[{"filename":"widget_1.0.0_amd64.deb","checksum_md5":"ab"}]"#;
     const ALICE: &str = r#"{"authenticated":true,"slug":"alice"}"#;
     const BOB: &str = r#"{"authenticated":true,"slug":"bob"}"#;
@@ -643,7 +643,7 @@ fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_
             "404 Not Found",
             Some(("403 Forbidden", "{}")),
             Some(("200 OK", ALICE)),
-            Want::Failed("cannot tell an absent target from one this credential cannot see"),
+            Want::Unproven("cannot tell an absent target from one this credential cannot see"),
         ),
         (
             "404, unlisted, another user",
@@ -766,5 +766,115 @@ fn a_cloudsmith_delete_reads_absent_only_when_the_uploaders_key_no_longer_lists_
             .filter(|r| r.method == "GET")
             .count();
         assert_eq!(gets > 0, list.is_some(), "{case}: {gets} reads");
+    }
+}
+
+/// The absence proof reads the package list to its last page: a package
+/// listed on page 2 behind a full page 1 keeps the rollback failed, and one
+/// on no page is absent after both pages were read.
+#[test]
+fn a_cloudsmith_absence_proof_reads_the_package_list_past_its_first_page() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+    let response = |status: &str, body: &str| -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
+    };
+    const PAGE_1: &str =
+        "/packages/acme/widget/?query=filename%3Awidget_1.0.0_amd64.deb&page=1&page_size=100";
+    const PAGE_2: &str =
+        "/packages/acme/widget/?query=filename%3Awidget_1.0.0_amd64.deb&page=2&page_size=100";
+    let full_page: String = format!(
+        "[{}]",
+        (0..PACKAGES_PAGE_SIZE)
+            .map(|i| format!(r#"{{"filename":"other_{i}.deb","checksum_md5":"00"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for (case, page_2, listed) in [
+        (
+            "listed on page 2",
+            r#"[{"filename":"widget_1.0.0_amd64.deb","checksum_md5":"ab"}]"#,
+            true,
+        ),
+        ("on no page", "[]", false),
+    ] {
+        let (addr, requests) = spawn_scripted_responder(vec![
+            ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/packages/acme/widget/slug-1/",
+                response: response("404 Not Found", ""),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: PAGE_1,
+                response: response("200 OK", &full_page),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: PAGE_2,
+                response: response("200 OK", page_2),
+                times: None,
+            },
+            ScriptedRoute {
+                method: "GET",
+                path_pattern: "/user/self/",
+                response: response("200 OK", r#"{"authenticated":true,"slug":"alice"}"#),
+                times: None,
+            },
+        ]);
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.config.cloudsmiths = Some(vec![CloudSmithConfig {
+            organization: Some("acme".to_string()),
+            repository: Some("widget".to_string()),
+            ..Default::default()
+        }]);
+        ctx.set_env_source(
+            anodizer_core::MapEnvSource::new()
+                .with("ANODIZE_CLOUDSMITH_API_BASE", format!("http://{addr}"))
+                .with("CLOUDSMITH_TOKEN", "key"),
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let mut evidence = PublishEvidence::new("cloudsmith");
+        evidence.extra = encode_cloudsmith_targets(&[CloudsmithTarget {
+            org: "acme".to_string(),
+            repo: "widget".to_string(),
+            filename: "widget_1.0.0_amd64.deb".to_string(),
+            slug: Some("slug-1".to_string()),
+            uploader: Some("alice".to_string()),
+        }]);
+        let result = CloudsmithPublisher::new().rollback(&mut ctx, &evidence);
+        if listed {
+            let err = result.expect_err(case);
+            let warnings = capture.warn_messages().join("\n");
+            assert!(
+                warnings.contains("still lists widget_1.0.0_amd64.deb"),
+                "{case}: {warnings}"
+            );
+            assert!(
+                format!("{err:#}").contains("widget_1.0.0_amd64.deb"),
+                "{case}"
+            );
+        } else {
+            result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+        }
+        let read = |path: &str| {
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "GET" && r.path == path)
+                .count()
+        };
+        assert_eq!((read(PAGE_1), read(PAGE_2)), (1, 1), "{case}");
     }
 }

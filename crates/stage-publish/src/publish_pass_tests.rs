@@ -536,7 +536,8 @@ fn a_repository_level_publisher_runs_once_under_its_owner_and_only_the_owners_ro
 /// one crate: the MCP server and the schemastore PR by the release owner
 /// (`core`, the first crate, as no crate has a `release:` block), the Docker
 /// Hub description by the crate pushing its image, and the npm, PyPI and
-/// homebrew-core entries by their first crate id, else the first crate.
+/// homebrew-core entries and the Iru Custom App by the crate their `ids`
+/// name.
 const REPOSITORY_LEVEL_BLOCKS: &str = r#"
 mcp:
   name: io.github.o/demo
@@ -556,6 +557,10 @@ pypis:
 homebrew_cores:
   - name: demo
     ids: [app]
+iru:
+  url: https://iru.example.com/api
+  library_item_id: item-1
+  ids: [app]
 "#;
 
 #[test]
@@ -569,6 +574,7 @@ fn every_repository_level_publisher_is_published_only_in_its_owners_pass_in_ever
         ("npm", "app"),
         ("pypi", "core"),
         ("homebrew-core", "app"),
+        ("iru", "app"),
     ];
     for mode in SCOPE_MODES {
         let repo = two_family_repo();
@@ -584,6 +590,7 @@ fn every_repository_level_publisher_is_published_only_in_its_owners_pass_in_ever
         config.npms = blocks.npms.clone();
         config.pypis = blocks.pypis.clone();
         config.homebrew_cores = blocks.homebrew_cores.clone();
+        config.iru = blocks.iru.clone();
         let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
         let publishers = crate::registry::configured_publishers(&ctx);
         let mut passes: Vec<(Option<String>, Vec<String>)> = Vec::new();
@@ -801,6 +808,312 @@ fn a_pass_whose_workspace_skips_publish_or_the_publisher_publishes_nothing_in_ev
                 ctx.options.skip_stages.is_empty(),
                 "{mode} {token}: skip restored"
             );
+        }
+    }
+}
+
+/// Every top-level field of `Config`, sorted by what a run that tags its
+/// crates separately does with it. A field added to `Config` fails
+/// [`every_top_level_config_field_is_classified_by_its_publish_pass`] until
+/// it is put in one of these lists.
+///
+/// Repository-level: one remote object for the whole repository, published
+/// once, in the pass of the crate that owns it.
+const REPOSITORY_LEVEL_FIELDS: &[(&str, &str)] = &[
+    (
+        "mcp",
+        "one server version; owned by the crate whose image it names",
+    ),
+    (
+        "schemastore",
+        "one catalog pull request; owned by the release owner",
+    ),
+    (
+        "dockerhub",
+        "one description per entry; owned by the crate pushing its image",
+    ),
+    (
+        "npms",
+        "one package per entry; owned by the crate whose archives it packs",
+    ),
+    (
+        "pypis",
+        "one project per entry; owned by the crate whose binaries it packs",
+    ),
+    (
+        "homebrew_cores",
+        "one formula bump per entry; owned by the crate whose binaries it packs",
+    ),
+    (
+        "aur_sources",
+        "one source package per entry; owned by the release owner",
+    ),
+    (
+        "homebrew_casks",
+        "one cask per entry; owned by the crate whose macOS downloads it packs",
+    ),
+    (
+        "iru",
+        "one Custom App when library_item_id names it; owned by the crate whose macOS downloads it uploads",
+    ),
+];
+
+/// Per pass: each pass publishes the artifacts of its own crate, so every
+/// pass runs the entry.
+const PER_PASS_FIELDS: &[(&str, &str)] = &[
+    ("artifactories", "uploads the pass's artifacts"),
+    ("cloudsmiths", "uploads the pass's packages"),
+    ("uploads", "uploads the pass's artifacts"),
+    ("gemfury", "pushes the pass's packages"),
+    (
+        "publishers",
+        "a custom publisher runs over the pass's artifacts",
+    ),
+    ("release", "the release of the pass's crate tag"),
+    (
+        "crates",
+        "each crate's own publisher blocks run in its own pass",
+    ),
+    (
+        "workspaces",
+        "each workspace's crates run in their own passes",
+    ),
+];
+
+/// Not a publisher entry: read by the build, the config loader or another
+/// stage, never published in a pass.
+const NOT_A_PUBLISHER_FIELDS: &[(&str, &str)] = &[
+    ("version", "the config schema version"),
+    ("project_name", "the project's name"),
+    ("dist", "the output directory"),
+    ("includes", "config files merged at load"),
+    ("env_files", "token files read at load"),
+    ("defaults", "values folded into each crate at load"),
+    ("before", "hooks run before the pipeline"),
+    ("after", "hooks run after the pipeline"),
+    ("on_error", "hooks run on a failure"),
+    ("always", "hooks run at the end of every run"),
+    ("before_publish", "hooks run before the publish stage"),
+    ("changelog", "the changelog stage"),
+    ("signs", "the sign stage"),
+    ("binary_signs", "the sign stage"),
+    ("docker_signs", "the docker sign stage"),
+    ("upx", "the upx stage"),
+    ("snapshot", "snapshot naming"),
+    ("nightly", "nightly naming"),
+    ("announce", "the announce stage, after every pass"),
+    ("report_sizes", "the size report"),
+    ("env", "environment for templates and hooks"),
+    ("variables", "template variables"),
+    ("version_files", "files rewritten by the tag command"),
+    ("tag", "the tag command"),
+    ("git", "tag discovery"),
+    ("partial", "split builds"),
+    (
+        "source",
+        "the source archive stage (repository-level artifact)",
+    ),
+    ("sboms", "the sbom stage"),
+    ("attestations", "the attestation stage"),
+    ("github_urls", "the forge's addresses"),
+    ("gitlab_urls", "the forge's addresses"),
+    ("gitea_urls", "the forge's addresses"),
+    ("force_token", "which forge token a run uses"),
+    ("notarize", "the notarize stage"),
+    ("metadata", "project metadata for templates"),
+    (
+        "template_files",
+        "the templated files stage (repository-level artifact)",
+    ),
+    ("monorepo", "tag prefix and directory of a monorepo"),
+    ("makeselfs", "the makeself stage"),
+    (
+        "install_scripts",
+        "the install script stage (repository-level artifact)",
+    ),
+    ("appimages", "the appimage stage"),
+    ("verify_release", "the landing checks after publish"),
+    ("preflight", "the preflight engine"),
+    ("srpms", "the source RPM stage (repository-level artifact)"),
+    ("milestones", "the milestone close after the release"),
+    ("retry", "the retry policy"),
+    ("derived_metadata", "filled at load from Cargo metadata"),
+    ("derived_tag_template", "filled at load"),
+    ("filled_from_defaults", "filled at load"),
+    ("repository_crates", "filled by the workspace overlay"),
+];
+
+#[test]
+fn every_top_level_config_field_is_classified_by_its_publish_pass() {
+    let source = anodizer_core::test_helpers::test_sources::production_corpus()
+        .iter()
+        .find(|s| s.path.ends_with("crates/core/src/config/mod.rs"))
+        .expect("the config module is in the corpus");
+    let start = source
+        .text
+        .find("pub struct Config {")
+        .expect("struct Config");
+    let body = &source.text[start..];
+    let body = &body[..body.find("\n}").expect("end of struct Config")];
+    let fields: Vec<&str> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("    pub "))
+        .filter_map(|l| l.split(':').next())
+        .collect();
+    assert!(fields.len() > 60, "read {} fields", fields.len());
+    let lists = [
+        REPOSITORY_LEVEL_FIELDS,
+        PER_PASS_FIELDS,
+        NOT_A_PUBLISHER_FIELDS,
+    ];
+    let classified: Vec<&str> = lists
+        .iter()
+        .flat_map(|l| l.iter().map(|(f, _)| *f))
+        .collect();
+    let unclassified: Vec<&&str> = fields.iter().filter(|f| !classified.contains(f)).collect();
+    assert!(
+        unclassified.is_empty(),
+        "classify these Config fields as repository-level, per pass or not a publisher: {unclassified:?}"
+    );
+    let stale: Vec<&&str> = classified.iter().filter(|f| !fields.contains(f)).collect();
+    assert!(
+        stale.is_empty(),
+        "no Config field has these names: {stale:?}"
+    );
+    let mut sorted = classified.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), classified.len(), "a field is in two lists");
+}
+
+/// A top-level cask is one remote file, published in the pass of the crate
+/// whose macOS downloads it packs: the crate its `ids` name, else the crate
+/// that built a darwin download. The entry here has no `repository`, so the
+/// pass that owns it records a skip for it and every other pass leaves it
+/// alone without one.
+#[test]
+fn a_top_level_cask_is_published_only_in_the_pass_of_the_crate_whose_downloads_it_packs() {
+    for (ids, owner) in [(None, "app"), (Some(vec!["core".to_string()]), "core")] {
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.homebrew_casks = Some(vec![anodizer_core::config::HomebrewCaskConfig {
+                name: Some("demo".to_string()),
+                ids: ids.clone(),
+                ..Default::default()
+            }]);
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let core = if mode == "single" { "app" } else { "core" };
+            let mut linux = artifact(core, "core-linux.tar.gz");
+            linux.target = Some("x86_64-unknown-linux-gnu".to_string());
+            let mut darwin = artifact("app", "app-darwin.tar.gz");
+            darwin.target = Some("aarch64-apple-darwin".to_string());
+            ctx.artifacts.add(linux);
+            ctx.artifacts.add(darwin);
+            let mut attempts: Vec<(Option<String>, usize)> = Vec::new();
+            anodizer_core::crate_scope::for_each_publish_pass(&mut ctx, |ctx| {
+                let before = ctx.skip_memento.snapshot().len();
+                let log = ctx.logger("publish-test");
+                crate::homebrew::publish_top_level_homebrew_casks(ctx, &log).expect("the cask run");
+                attempts.push((
+                    anodizer_core::crate_scope::publish_pass_crate(ctx),
+                    ctx.skip_memento.snapshot().len() - before,
+                ));
+                Ok(())
+            })
+            .expect("passes");
+            if mode == "per-crate" {
+                for (pass, attempted) in &attempts {
+                    let pass = pass.as_deref().expect("a pass names its crate");
+                    assert_eq!(
+                        *attempted,
+                        usize::from(pass == owner),
+                        "{mode}, ids {ids:?}: {pass}'s pass and the owner {owner}"
+                    );
+                }
+                assert_eq!(attempts.len(), 2, "{mode}");
+            } else {
+                assert_eq!(attempts, vec![(None, 1)], "{mode}, ids {ids:?}");
+            }
+        }
+    }
+}
+
+/// An npm, PyPI or homebrew-core entry with no `ids` belongs to the crate
+/// whose artifacts it packs. Here `core` is a library whose build is skipped
+/// and `app` builds the binary, so `app`'s pass publishes every entry,
+/// `core`'s pass none, and a single crate or a lockstep workspace publishes
+/// them in its one pass, as before.
+#[test]
+fn an_entry_without_ids_is_owned_by_the_crate_whose_artifacts_it_packs_in_every_config_mode() {
+    let blocks: anodizer_core::config::Config = serde_yaml_ng::from_str(
+        "npms:\n  - name: demo-cli\npypis:\n  - name: demo\nhomebrew_cores:\n  - name: demo\n",
+    )
+    .expect("blocks");
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |c| {
+            if c.name == "core" {
+                c.builds = Some(vec![anodizer_core::config::BuildConfig {
+                    skip: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                    ..Default::default()
+                }]);
+            }
+        });
+        config.npms = blocks.npms.clone();
+        config.pypis = blocks.pypis.clone();
+        config.homebrew_cores = blocks.homebrew_cores.clone();
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        for (kind, file) in [
+            (ArtifactKind::Archive, "app-linux.tar.gz"),
+            (ArtifactKind::Binary, "app"),
+        ] {
+            let mut a = artifact("app", file);
+            a.kind = kind;
+            a.target = Some("x86_64-unknown-linux-gnu".to_string());
+            ctx.artifacts.add(a);
+        }
+        let publishers = crate::registry::configured_publishers(&ctx);
+        let mut seen: Vec<(Option<String>, Vec<String>)> = Vec::new();
+        anodizer_core::crate_scope::for_each_publish_pass(&mut ctx, |ctx| {
+            let mut active: Vec<String> = Vec::new();
+            if !crate::npm::publisher::active_npm_configs(ctx).is_empty() {
+                active.push("npm".to_string());
+            }
+            if !crate::pypi::publisher::active_pypi_configs(ctx).is_empty() {
+                active.push("pypi".to_string());
+            }
+            if !crate::homebrew_core::publisher::active_homebrew_core_configs(ctx).is_empty() {
+                active.push("homebrew-core".to_string());
+            }
+            for p in &publishers {
+                if let Some(owners) = p.repository_level_owners(ctx) {
+                    assert!(
+                        owners.iter().all(|o| o == "app"),
+                        "{mode}: {} is owned by {owners:?}",
+                        p.name()
+                    );
+                }
+            }
+            seen.push((anodizer_core::crate_scope::publish_pass_crate(ctx), active));
+            Ok(())
+        })
+        .expect("passes");
+        let all = || {
+            vec![
+                "npm".to_string(),
+                "pypi".to_string(),
+                "homebrew-core".to_string(),
+            ]
+        };
+        if mode == "per-crate" {
+            assert_eq!(
+                seen,
+                vec![(Some("app".into()), all()), (Some("core".into()), vec![])],
+                "{mode}"
+            );
+        } else {
+            assert_eq!(seen, vec![(None, all())], "{mode}");
         }
     }
 }

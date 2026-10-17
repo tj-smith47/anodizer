@@ -400,6 +400,7 @@ pub(crate) fn publish_uploads_recording(
                 custom_artifact_name,
                 overwrite,
                 entry: name,
+                client_cert: entry.client_x509_cert.is_some(),
                 written,
             },
             &policy,
@@ -638,16 +639,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             return Ok(());
         }
         let structured = crate::artifactory::decode_artifactory_targets(&evidence.extra);
-        let client = match anodizer_core::http::blocking_client(std::time::Duration::from_secs(30))
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return Err(e.context(format!(
-                    "uploads rollback could not build its HTTP client, so none of {} was deleted",
-                    count_noun(evidence.artifact_paths.len(), "artifact", "artifacts")
-                )));
-            }
-        };
+        let mut clients = crate::artifactory::RollbackClients::default();
 
         let mut deleted = 0usize;
         let mut already_absent = 0usize;
@@ -670,14 +662,37 @@ impl anodizer_core::Publisher for UploadsPublisher {
                     continue;
                 }
             };
-            let job = match crate::artifactory::plan_delete(
+            let entry_cfg = recorded.and_then(|t| upload_entry_config(ctx, &t.entry));
+            let view = entry_cfg.map(|e| crate::artifactory::UploadEntryView {
+                client_x509_cert: e.client_x509_cert.as_deref(),
+                client_x509_key: e.client_x509_key.as_deref(),
+                trusted_certificates: e.trusted_certificates.as_deref(),
+                custom_headers: e.custom_headers.as_ref(),
+            });
+            let basic = recorded.and_then(|t| resolve_rollback_credentials(ctx, &t.entry));
+            let job = match crate::artifactory::plan_entry_delete(
+                ctx,
                 rendered,
                 recorded,
-                |entry| resolve_rollback_credentials(ctx, entry),
+                view,
+                basic,
                 None,
+                &mut clients,
             ) {
-                crate::artifactory::PlannedDelete::Send(job) => job,
-                crate::artifactory::PlannedDelete::NoCredential => {
+                Err(why) => {
+                    let shown = recorded.map_or_else(
+                        || anodizer_core::http::RenderedUrl::display_recorded(&url, true),
+                        anodizer_core::publish_evidence::ArtifactoryTargetSnapshot::shown_url,
+                    );
+                    log.warn(&format!(
+                        "uploads rollback could not delete {shown}: build the entry's HTTP \
+                         client: {why} (manual cleanup may be required)"
+                    ));
+                    outcome.left_in_place(shown);
+                    continue;
+                }
+                Ok(crate::artifactory::PlannedDelete::Send(job)) => job,
+                Ok(crate::artifactory::PlannedDelete::NoCredential) => {
                     let shown = recorded.map_or_else(
                         || anodizer_core::http::RenderedUrl::display_recorded(&url, true),
                         anodizer_core::publish_evidence::ArtifactoryTargetSnapshot::shown_url,
@@ -694,7 +709,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             };
             let shown = job.url.display();
             log.verbose(&format!("DELETE {}", shown));
-            let (result, said) = crate::artifactory::delete_one(&client, &job);
+            let (result, said) = crate::artifactory::delete_one(&job);
             match result {
                 crate::artifactory::DeleteOutcome::Deleted => deleted += 1,
                 crate::artifactory::DeleteOutcome::AlreadyAbsent => {
@@ -864,6 +879,18 @@ impl anodizer_core::Publisher for UploadsPublisher {
     }
 }
 
+/// The `uploads:` entry named `entry_name`, when the config still holds it.
+fn upload_entry_config<'a>(
+    ctx: &'a Context,
+    entry_name: &str,
+) -> Option<&'a anodizer_core::config::UploadConfig> {
+    ctx.config
+        .uploads
+        .as_ref()?
+        .iter()
+        .find(|e| e.name.as_deref() == Some(entry_name))
+}
+
 /// Resolve `(username, password)` for a generic upload entry at rollback time,
 /// mirroring the exact credential cascade `publish_uploads_recording` uses (config →
 /// `UPLOAD_<NAME>_USERNAME` / `UPLOAD_<NAME>_SECRET` env). Returns `None` when
@@ -871,10 +898,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
 /// publish and rollback) so the caller falls back to an unauthenticated
 /// DELETE (which records a 401 in the failure bucket and does not bail).
 fn resolve_rollback_credentials(ctx: &Context, entry_name: &str) -> Option<(String, String)> {
-    let entries = ctx.config.uploads.as_ref()?;
-    let entry = entries
-        .iter()
-        .find(|e| e.name.as_deref() == Some(entry_name))?;
+    let entry = upload_entry_config(ctx, entry_name)?;
     crate::http_upload::resolve_http_credentials(
         ctx,
         &crate::http_upload::CredentialResolveSpec {
@@ -2342,6 +2366,8 @@ mod live_http_tests {
             url_carries_secret: true,
             auth_used: None,
             uploader: None,
+            headers: Vec::new(),
+            client_cert: false,
         }]);
         let err = UploadsPublisher::new()
             .rollback(&mut ctx, &evidence)
@@ -2398,6 +2424,8 @@ mod live_http_tests {
                 url_carries_secret: true,
                 auth_used: None,
                 uploader: None,
+                headers: Vec::new(),
+                client_cert: false,
             }]);
             evidence
         };
@@ -2514,6 +2542,8 @@ mod live_http_tests {
                 url_carries_secret: false,
                 auth_used: None,
                 uploader: None,
+                headers: Vec::new(),
+                client_cert: false,
             },
             ArtifactoryTarget {
                 entry: "jarvispro".to_string(),
@@ -2521,6 +2551,8 @@ mod live_http_tests {
                 url_carries_secret: false,
                 auth_used: Some(false),
                 uploader: None,
+                headers: Vec::new(),
+                client_cert: false,
             },
         ]);
 
@@ -3026,6 +3058,134 @@ mod live_http_tests {
                 authenticated,
                 "{:?}",
                 del.headers
+            );
+        }
+    }
+
+    /// An upload that authenticated with a custom header or a client
+    /// certificate, and no username, is recorded as authenticated, with the
+    /// header's name (never its value) and the certificate, and its rollback
+    /// sends the same header through a client presenting the same
+    /// certificate. A 404 to that DELETE names no user the record can check,
+    /// so the absence is unproven, and an entry that no longer configures the
+    /// header or the certificate is unproven too.
+    #[test]
+    fn a_header_or_certificate_upload_is_recorded_as_authenticated_and_its_404_is_unproven() {
+        use anodizer_core::Publisher;
+        let pem_dir = tempfile::tempdir().unwrap();
+        let (cert, key) = anodizer_core::test_helpers::https_responder::self_signed_pem();
+        let cert_path = pem_dir.path().join("client.pem");
+        let key_path = pem_dir.path().join("client.key");
+        std::fs::write(&cert_path, cert).unwrap();
+        std::fs::write(&key_path, key).unwrap();
+        let cert_path = cert_path.display().to_string();
+        let key_path = key_path.display().to_string();
+        const TOKEN: &str = "Bearer b3arerUPLOADtoken";
+        for kind in ["bearer", "certificate"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (_addr, req_log) = spawn_scripted_responder_on(listener, |_| {
+                let mut routes = published_entry_routes();
+                routes.push(ScriptedRoute {
+                    method: "DELETE",
+                    path_pattern: "/repo/app-1.0.0.tar.gz",
+                    response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                });
+                routes
+            });
+            let (_dir, mut ctx, _checksum, _name) = live_ctx(addr, MapEnvSource::new(), |entry| {
+                if kind == "bearer" {
+                    entry.custom_headers = Some(std::collections::HashMap::from([(
+                        "Authorization".to_string(),
+                        TOKEN.to_string(),
+                    )]));
+                } else {
+                    entry.client_x509_cert = Some(cert_path.clone());
+                    entry.client_x509_key = Some(key_path.clone());
+                }
+            });
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let p = UploadsPublisher::new();
+            let evidence = p.run(&mut ctx).expect("the upload lands");
+            let targets = crate::artifactory::decode_artifactory_targets(&evidence.extra);
+            assert_eq!(targets.len(), 1, "{kind}: {targets:?}");
+            let t = &targets[0];
+            assert_eq!(t.auth_used, Some(true), "{kind}: {t:?}");
+            assert_eq!(t.uploader, None, "{kind}: {t:?}");
+            assert_eq!(t.client_cert, kind == "certificate", "{kind}: {t:?}");
+            let expected_headers: Vec<String> = if kind == "bearer" {
+                vec!["Authorization".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(t.headers, expected_headers, "{kind}: {t:?}");
+            assert!(
+                !serde_json::to_string(&evidence).unwrap().contains("b3arer"),
+                "{kind}: the record holds no header value"
+            );
+            assert_eq!(
+                p.missing_rollback_scope_for(&ctx, &evidence),
+                None,
+                "{kind}"
+            );
+
+            let err = p
+                .rollback(&mut ctx, &evidence)
+                .expect_err("a 404 to a header- or certificate-only upload is unproven");
+            assert!(
+                err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                    .is_some(),
+                "{kind}: {err:#}"
+            );
+            let sent = if kind == "bearer" {
+                "the custom header 'Authorization'"
+            } else {
+                "a client certificate"
+            };
+            let warned = |needle: &str| {
+                capture
+                    .all_messages()
+                    .iter()
+                    .any(|(_, m)| m.contains(needle))
+            };
+            assert!(
+                warned(&format!("the upload authenticated with {sent}")),
+                "{kind}: {:#?}",
+                capture.all_messages()
+            );
+            {
+                let entries = req_log.lock().unwrap();
+                let del = entries
+                    .iter()
+                    .find(|e| e.method == "DELETE")
+                    .expect("one DELETE");
+                assert_eq!(
+                    del.header("Authorization"),
+                    (kind == "bearer").then_some(TOKEN),
+                    "{kind}: the DELETE carries the header the upload sent"
+                );
+            }
+
+            let entry = &mut ctx.config.uploads.as_mut().unwrap()[0];
+            entry.custom_headers = None;
+            entry.client_x509_cert = None;
+            entry.client_x509_key = None;
+            let err = p
+                .rollback(&mut ctx, &evidence)
+                .expect_err("the credential the upload sent is gone");
+            let gone = if kind == "bearer" {
+                "the upload sent the custom header 'Authorization', and entry 'jarvispro' does not render it now"
+            } else {
+                "the upload presented a client certificate, and entry 'jarvispro' configures none now"
+            };
+            assert!(
+                err.downcast_ref::<anodizer_core::AbsenceUnproven>()
+                    .is_some()
+                    && warned(gone),
+                "{kind}: {err:#}: {:#?}",
+                capture.all_messages()
             );
         }
     }

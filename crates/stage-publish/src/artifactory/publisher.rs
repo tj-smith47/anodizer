@@ -172,17 +172,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                     .as_deref()
                     .and_then(anodizer_core::git::non_blank_token)
             });
-        let client = match anodizer_core::http::blocking_client(std::time::Duration::from_secs(30))
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return Err(e.context(format!(
-                    "artifactory rollback could not build its HTTP client, so none of {} was \
-                     deleted",
-                    count_noun(evidence.artifact_paths.len(), "artifact", "artifacts")
-                )));
-            }
-        };
+        let mut clients = super::RollbackClients::default();
 
         // A target recorded with `auth_used` is deleted with exactly the
         // credential its upload sent; a record that does not say which is
@@ -204,14 +194,36 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
                 }
             };
             let recorded = structured.iter().find(|t| t.url == url);
-            match super::plan_delete(
+            let entry_cfg = recorded.and_then(|t| entry_config(ctx, &t.entry));
+            let view = entry_cfg.map(|e| super::UploadEntryView {
+                client_x509_cert: e.client_x509_cert.as_deref(),
+                client_x509_key: e.client_x509_key.as_deref(),
+                trusted_certificates: e.trusted_certificates.as_deref(),
+                custom_headers: e.custom_headers.as_ref(),
+            });
+            let basic = recorded.and_then(|t| resolve_rollback_credentials(ctx, &t.entry));
+            match super::plan_entry_delete(
+                ctx,
                 rendered,
                 recorded,
-                |entry| resolve_rollback_credentials(ctx, entry),
+                view,
+                basic,
                 token_env.clone(),
+                &mut clients,
             ) {
-                super::PlannedDelete::Send(job) => jobs.push(job),
-                super::PlannedDelete::NoCredential => {
+                Err(why) => {
+                    let shown = recorded.map_or_else(
+                        || RenderedUrl::display_recorded(&url, true),
+                        |t| t.shown_url(),
+                    );
+                    log.warn(&format!(
+                        "artifactory rollback could not delete {shown}: build the entry's HTTP \
+                         client: {why} (manual cleanup may be required)"
+                    ));
+                    outcome.left_in_place(shown);
+                }
+                Ok(super::PlannedDelete::Send(job)) => jobs.push(job),
+                Ok(super::PlannedDelete::NoCredential) => {
                     let shown = recorded.map_or_else(
                         || RenderedUrl::display_recorded(&url, true),
                         |t| t.shown_url(),
@@ -228,7 +240,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             }
         }
 
-        let tally = parallel_delete(&client, &jobs, &log);
+        let tally = parallel_delete(&jobs, &log);
         for shown in tally.failed {
             outcome.left_in_place(shown);
         }

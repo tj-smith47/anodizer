@@ -25,6 +25,9 @@ use crate::config::CrateConfig;
 use crate::context::Context;
 use crate::log::StageLogger;
 
+mod ownership;
+pub use ownership::*;
+
 /// The name variables a crate's scope sets to the crate's name, so a default
 /// template naming `{{ ProjectName }}` or `{{ CrateName }}` is distinct per
 /// crate.
@@ -411,128 +414,20 @@ fn repository_tagged_separately(ctx: &Context) -> bool {
     repository.len() > 1 && families.len() > 1
 }
 
-/// The crate a repository-level publisher entry belongs to, from its `ids:`
-/// list: the first id naming a crate of the repository, else the
-/// repository's first crate, else `project_name`. An entry with no crate id
-/// carries the first crate's name and version, which is what the npm, pypi
-/// and homebrew-core entries render under.
-pub fn repository_entry_owner(config: &crate::config::Config, ids: Option<&[String]>) -> String {
-    let repository = config.repository_universe();
-    ids.into_iter()
-        .flatten()
-        .find(|id| repository.iter().any(|c| &c.name == *id))
-        .cloned()
-        .or_else(|| repository.first().map(|c| c.name.clone()))
-        .unwrap_or_else(|| config.project_name.clone())
-}
-
-/// Whether this run, or the publish pass in progress, publishes a
-/// repository-level entry (one MCP server, one Docker Hub description, one
-/// schemastore PR, one npm or PyPI package, one homebrew-core formula)
-/// owned by `owner`. Such an entry is one remote object whatever the crate,
-/// so in a repository whose crates tag separately it is published once, in
-/// its owner's pass, and its row carries the owner, which `tag rollback` of
-/// the owner's tag unwinds and of another tag leaves alone. A run that does
-/// not release the owner publishes none of it. A single crate and a
-/// lockstep workspace publish it as before. An owner naming no crate of the
-/// repository is read as the release owner, so the entry still has one pass.
-pub fn publishes_owned_entry(ctx: &Context, owner: &str) -> bool {
-    if !repository_tagged_separately(ctx) {
-        return true;
-    }
-    let owner = owned_entry_crate(ctx, owner);
-    ctx.config
-        .selected_crates(&ctx.options.selected_crates)
-        .iter()
-        .any(|c| c.name == owner)
-}
-
-/// The crate a repository-level entry owned by `owner`
-/// ([`repository_entry_owner`]) is published and gated under: `owner` when
-/// it names a crate of the repository, else the release owner, as
-/// [`publishes_owned_entry`] reads it.
-pub fn owned_entry_crate<'a>(ctx: &'a Context, owner: &'a str) -> &'a str {
-    if ctx
-        .config
-        .repository_universe()
-        .iter()
-        .any(|c| c.name == owner)
-    {
-        owner
-    } else {
-        ctx.config.release_owner_crate_name()
-    }
-}
-
-/// The crates whose scopes a top-level entry's `skip:` and `if:` gates are
-/// read under outside a publish pass, when the crates tag separately: the
-/// selected crates its `ids:` name, else the selected crates owning an
-/// artifact its `ids:` match ([`crate::artifact::matches_id_filter`]), else
-/// every selected crate. Empty when the gates read the run's own scope: the
-/// crates share one version, or a publish pass already scopes the run.
-pub fn top_level_entry_crates(ctx: &Context, ids: Option<&[String]>) -> Vec<String> {
-    if ctx.publish_pass.is_some() || !crates_tagged_separately(ctx) {
-        return Vec::new();
-    }
-    let selected: Vec<String> = ctx
-        .config
-        .selected_crates(&ctx.options.selected_crates)
-        .into_iter()
-        .map(|c| c.name.clone())
-        .collect();
-    let ids = ids.filter(|ids| !ids.is_empty());
-    let mut named: Vec<String> = selected
-        .iter()
-        .filter(|c| ids.is_some_and(|ids| ids.contains(c)))
-        .cloned()
-        .collect();
-    if named.is_empty() && ids.is_some() {
-        named = selected
-            .iter()
-            .filter(|c| {
-                ctx.artifacts
-                    .all()
-                    .iter()
-                    .any(|a| &a.crate_name == *c && crate::artifact::matches_id_filter(a, ids))
-            })
-            .cloned()
-            .collect();
-    }
-    if named.is_empty() { selected } else { named }
-}
-
-/// Whether `crate_name` is a separately tagged crate with no release tag
-/// this run can read, in a run that is not a snapshot or nightly. Its
-/// scope would fall back to the run's own variables, which carry a
-/// sibling's version.
-pub fn crate_tag_unresolved(ctx: &Context, crate_name: &str) -> bool {
-    if !crates_tagged_separately(ctx) || ctx.is_snapshot() || ctx.is_nightly() {
-        return false;
-    }
-    ctx.config
-        .find_crate(crate_name)
-        .is_some_and(|c| resolve_crate_tag(ctx, c).is_none())
-}
-
-/// The verbose line naming a repository-level entry another pass publishes.
-pub fn owned_elsewhere_line(what: &str, owners: &[String]) -> String {
-    let noun = if owners.len() == 1 { "crate" } else { "crates" };
-    format!(
-        "skipped {what} — owned by {noun} '{}', published in the owner's pass only",
-        owners.join("', '")
-    )
-}
-
 /// One crate's publish pass: in a run whose crates tag separately and that
 /// releases more than one of them, every publishing stage runs once per crate
 /// ([`for_each_publish_pass`]), so each publisher row records the work of one
 /// crate and `tag rollback` of that crate's tag can unwind it alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PublishPass {
     /// The crate this pass publishes.
     pub crate_name: String,
     /// The run's crate selection, which the pass narrows to `crate_name`.
     pub run_selection: Vec<String>,
+    /// Every artifact the run registered, the ones the pass sets aside
+    /// included, so a repository-level entry finds the crate whose
+    /// artifacts it packs ([`packing_entry_owner`]) in every pass.
+    pub run_artifacts: Vec<crate::artifact::Artifact>,
 }
 
 /// The crates a publishing stage runs a pass for, in dependency order:
@@ -593,6 +488,7 @@ pub fn for_each_publish_pass(
         return body(ctx);
     }
     let run_selection = ctx.options.selected_crates.clone();
+    let run_artifacts = ctx.artifacts.all().to_vec();
     for (index, crate_name) in crates.iter().enumerate() {
         let aside = ctx.artifacts.set_aside(|a| {
             a.crate_name != *crate_name && (index > 0 || crates.contains(&a.crate_name))
@@ -601,6 +497,7 @@ pub fn for_each_publish_pass(
         ctx.publish_pass = Some(PublishPass {
             crate_name: crate_name.clone(),
             run_selection: run_selection.clone(),
+            run_artifacts: run_artifacts.clone(),
         });
         // The workspace declaring the crate skips its stages and publishers
         // for this pass alone, as `--workspace` would for the whole run.

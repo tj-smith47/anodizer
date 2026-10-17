@@ -812,6 +812,20 @@ fn cloudsmith_multi_distribution_stages_one_file_per_distro() {
     );
 }
 
+/// One packages-list body classified the way a single page of the paged
+/// read is.
+fn classify_cloudsmith_package_response(
+    body: &str,
+    art_name: &str,
+    local_md5: &str,
+) -> Result<CloudsmithPackageState> {
+    Ok(
+        parse_packages_page(body)?.map_or(CloudsmithPackageState::NotFound, |entries| {
+            classify_cloudsmith_packages(&entries, art_name, local_md5)
+        }),
+    )
+}
+
 // classify_cloudsmith_package_response
 //
 // Pure-function tests for the packages-list response classifier. The
@@ -1381,7 +1395,7 @@ where
 /// dots/underscores are unreserved). Routing the GET here lets the
 /// republish=false pre-check be driven without a real Cloudsmith.
 const PRECHECK_PATH: &str =
-    "/packages/myorg/myrepo/?query=filename%3Aapp_1.0.0_amd64.deb&page_size=100";
+    "/packages/myorg/myrepo/?query=filename%3Aapp_1.0.0_amd64.deb&page=1&page_size=100";
 
 fn precheck_route(body: &'static str) -> ScriptedRoute {
     ScriptedRoute {
@@ -1410,6 +1424,48 @@ fn live_precheck_skip_idempotent_when_md5_matches() {
         "idempotent skip must not stage a file"
     );
     assert_eq!(count_calls(&log, "GET", PRECHECK_PATH), 1);
+}
+
+/// A full first page of other packages: the matching one is on page 2.
+fn a_full_page_of_other_packages() -> String {
+    let entries: Vec<String> = (0..PACKAGES_PAGE_SIZE)
+        .map(|i| format!(r#"{{"filename":"other_{i}.deb","checksum_md5":"00"}}"#))
+        .collect();
+    format!("[{}]", entries.join(","))
+}
+
+/// The pre-check reads every page: a package listed on page 2 behind a
+/// full page 1 is still found, so its matching md5 skips the upload.
+#[test]
+fn live_precheck_finds_a_package_on_the_second_page() {
+    const PAGE_2: &str =
+        "/packages/myorg/myrepo/?query=filename%3Aapp_1.0.0_amd64.deb&page=2&page_size=100";
+    let md5 = md5_hex_of(b"deb-bytes");
+    let page_1: &'static str = Box::leak(a_full_page_of_other_packages().into_boxed_str());
+    let page_2: &'static str = Box::leak(
+        format!(r#"[{{"filename":"app_1.0.0_amd64.deb","checksum_md5":"{md5}"}}]"#)
+            .into_boxed_str(),
+    );
+    let (result, log) = run_deb_with_routes(
+        move |_base| {
+            vec![
+                precheck_route(page_1),
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: PAGE_2,
+                    response: Box::leak(http_json(page_2).into_boxed_str()),
+                    times: None,
+                },
+            ]
+        },
+        |_| {},
+        None,
+    );
+    let uploaded = result.expect("idempotent skip is success");
+    assert!(uploaded.is_empty(), "skip records no target: {uploaded:?}");
+    assert_eq!(count_calls(&log, "POST", "/files/myorg/myrepo/"), 0);
+    assert_eq!(count_calls(&log, "GET", PRECHECK_PATH), 1);
+    assert_eq!(count_calls(&log, "GET", PAGE_2), 1);
 }
 
 /// republish=false + a pre-check reporting a DIFFERENT md5 ⇒ bail with a

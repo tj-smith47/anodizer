@@ -1437,9 +1437,10 @@ end
         );
     }
 
-    /// A top-level `homebrew_casks:` entry is validated once per publish
-    /// pass, in the pass crate's scope, as the publisher renders it: the
-    /// `app` pass of a per-crate run renders it under `app`'s version.
+    /// A top-level `homebrew_casks:` entry is validated in the pass of the
+    /// crate that owns it, in that crate's scope, as the publisher renders
+    /// it: an entry whose `ids` name `app` renders under `app`'s version in
+    /// the `app` pass of a per-crate run.
     #[test]
     fn a_top_level_cask_is_validated_in_each_publish_pass_scope_in_every_config_mode() {
         use anodizer_core::test_helpers::tag_families::{
@@ -1449,6 +1450,7 @@ end
             let repo = two_family_repo();
             let mut config = scope_mode_config(mode, |_| {});
             config.homebrew_casks = Some(vec![HomebrewCaskConfig {
+                ids: Some(vec!["app".to_string()]),
                 if_condition: Some(
                     "{% if CrateName | default(value=\"\") == \"app\" and Version == \"2.0.0\" %}{{ throw(message=\"rendered in the app pass\") }}{% endif %}true"
                         .to_string(),

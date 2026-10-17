@@ -36,55 +36,35 @@ const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, \
      application/vnd.docker.distribution.manifest.list.v2+json, \
      application/vnd.docker.distribution.manifest.v2+json";
 
-/// The registry a reference with no host component belongs to.
-const DEFAULT_REGISTRY: &str = "docker.io";
+pub(crate) use anodizer_core::image_ref::{DEFAULT_REGISTRY, ImageRef, parse_image_ref};
 
 /// Docker Hub's distribution API endpoint. `docker.io` is the name references
 /// spell; it is not the host that answers `/v2/`.
 const DOCKER_HUB_ENDPOINT: &str = "registry-1.docker.io";
 
-/// The namespace a bare Docker Hub name (`alpine`) lives in.
-const DOCKER_HUB_DEFAULT_NAMESPACE: &str = "library";
-
-/// The tag a reference with neither tag nor digest means.
-const DEFAULT_TAG: &str = "latest";
-
 /// Probe timeout per request — a manifest is a small JSON document, and the
 /// token exchange in front of it is smaller still.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A docker image reference split into the parts the distribution API needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImageRef {
-    /// The registry as the reference spells it (`ghcr.io`, `docker.io`).
-    pub(crate) registry: String,
-    /// The repository path (`owner/app`, `library/alpine`).
-    pub(crate) repository: String,
-    /// The tag or digest the manifest is asked for by.
-    pub(crate) reference: String,
-}
-
-impl ImageRef {
-    /// The `/v2/` manifest URL for this reference.
-    fn manifest_url(&self) -> String {
-        let endpoint = if self.registry == DEFAULT_REGISTRY {
-            DOCKER_HUB_ENDPOINT
-        } else {
-            &self.registry
-        };
-        // A loopback registry is served over plain HTTP — the same exemption
-        // docker's own client makes, and what keeps this module's tests
-        // offline.
-        let scheme = if is_loopback(&self.registry) {
-            "http"
-        } else {
-            "https"
-        };
-        format!(
-            "{scheme}://{endpoint}/v2/{}/manifests/{}",
-            self.repository, self.reference
-        )
-    }
+/// The `/v2/` manifest URL for `image`.
+fn manifest_url(image: &ImageRef) -> String {
+    let endpoint = if image.registry == DEFAULT_REGISTRY {
+        DOCKER_HUB_ENDPOINT
+    } else {
+        &image.registry
+    };
+    // A loopback registry is served over plain HTTP — the same exemption
+    // docker's own client makes, and what keeps this module's tests
+    // offline.
+    let scheme = if is_loopback(&image.registry) {
+        "http"
+    } else {
+        "https"
+    };
+    format!(
+        "{scheme}://{endpoint}/v2/{}/manifests/{}",
+        image.repository, image.reference
+    )
 }
 
 /// Whether `host` (with an optional port) names the local machine.
@@ -113,50 +93,6 @@ fn is_loopback(host: &str) -> bool {
         || name
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
-}
-
-/// Split a docker image reference into registry, repository and tag/digest.
-///
-/// The grammar is the one docker itself applies: the first path component is
-/// the registry only when it looks like a host (carries a dot, carries a port,
-/// or is `localhost`); otherwise the reference belongs to Docker Hub, where a
-/// name with no namespace lives under `library/`.
-pub(crate) fn parse_image_ref(image: &str) -> Result<ImageRef> {
-    let image = image.trim();
-    anyhow::ensure!(!image.is_empty(), "empty image reference");
-    let (registry, path) = match image.split_once('/') {
-        Some((first, rest))
-            if first.contains('.') || first.contains(':') || first == "localhost" =>
-        {
-            (first.to_string(), rest.to_string())
-        }
-        Some(_) => (DEFAULT_REGISTRY.to_string(), image.to_string()),
-        None => (
-            DEFAULT_REGISTRY.to_string(),
-            format!("{DOCKER_HUB_DEFAULT_NAMESPACE}/{image}"),
-        ),
-    };
-    let (repository, reference) = if let Some((repo, digest)) = path.split_once('@') {
-        (repo.to_string(), digest.to_string())
-    } else {
-        match path.rfind(':') {
-            // A colon before the last `/` is a registry port that belongs to
-            // the repository path, not a tag separator.
-            Some(idx) if !path[idx..].contains('/') => {
-                (path[..idx].to_string(), path[idx + 1..].to_string())
-            }
-            _ => (path.clone(), DEFAULT_TAG.to_string()),
-        }
-    };
-    anyhow::ensure!(
-        !repository.is_empty() && !reference.is_empty(),
-        "unparseable image reference '{image}'"
-    );
-    Ok(ImageRef {
-        registry,
-        repository,
-        reference,
-    })
 }
 
 /// The registry an image reference names, for status wording.
@@ -194,7 +130,7 @@ fn manifest_digest_with(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<Option<String>> {
-    let url = parsed.manifest_url();
+    let url = manifest_url(parsed);
     let label = format!(
         "verify-release: query {} for '{}:{}'",
         parsed.registry, parsed.repository, parsed.reference

@@ -67,16 +67,18 @@ pub fn version_visible_on_registry(
     )
 }
 
-/// Context-free entry crate name for the top-level `npms:` block: the primary
-/// crate name, falling back to the project name — the same fallback the
-/// publisher applies (`npms:` entries carry no per-crate association). Used by
-/// `tag rollback`'s burn probe to map a tag's version onto the npm package
-/// outside a release run.
-pub fn static_entry_crate_name(config: &anodizer_core::config::Config) -> String {
-    config
-        .primary_crate_name()
-        .map(str::to_string)
-        .unwrap_or_else(|| config.project_name.clone())
+/// Context-free entry crate name for one `npms:` entry: the crate whose
+/// archives it packs, read from the config alone
+/// ([`anodizer_core::crate_scope::config_packing_owner`]: its `ids`, else
+/// the first crate with a build, else the release owner), the crate the
+/// publisher names and versions the package after. Used by `tag rollback`'s
+/// burn probe to map a tag's version onto the npm package outside a release
+/// run.
+pub fn static_entry_crate_name(
+    config: &anodizer_core::config::Config,
+    cfg: &anodizer_core::config::NpmConfig,
+) -> String {
+    anodizer_core::crate_scope::config_packing_owner(config, cfg.ids.as_deref())
 }
 
 /// Static (context-free) published package name for the rollback burn probe:
@@ -252,19 +254,43 @@ mod version_visible_tests {
     }
 
     #[test]
-    fn static_entry_crate_name_prefers_primary_then_project() {
-        use anodizer_core::config::{Config, CrateConfig};
+    fn static_entry_crate_name_is_the_crate_whose_build_the_entry_packs() {
+        use anodizer_core::config::{BuildConfig, Config, CrateConfig, NpmConfig, StringOrBool};
         let mut config = Config {
             project_name: "proj".into(),
             ..Default::default()
         };
-        config.crates = vec![CrateConfig {
-            name: "primary".into(),
+        config.crates = vec![
+            CrateConfig {
+                name: "core".into(),
+                builds: Some(vec![BuildConfig {
+                    skip: Some(StringOrBool::Bool(true)),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            CrateConfig {
+                name: "app".into(),
+                builds: Some(vec![BuildConfig {
+                    binary: Some("app".into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+        ];
+        let entry = NpmConfig::default();
+        assert_eq!(
+            super::static_entry_crate_name(&config, &entry),
+            "app",
+            "a library listed first does not own the binary crate's package"
+        );
+        let named = NpmConfig {
+            ids: Some(vec!["core".into()]),
             ..Default::default()
-        }];
-        assert_eq!(super::static_entry_crate_name(&config), "primary");
+        };
+        assert_eq!(super::static_entry_crate_name(&config, &named), "core");
         config.crates.clear();
-        assert_eq!(super::static_entry_crate_name(&config), "proj");
+        assert_eq!(super::static_entry_crate_name(&config, &entry), "proj");
     }
 
     #[test]

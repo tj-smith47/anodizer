@@ -612,3 +612,73 @@ pub(super) fn check_shared_repository_latest(config: &Config, warnings: &mut Vec
         ));
     }
 }
+
+/// Refuse a top-level entry that packs crates of more than one tag family.
+///
+/// An `npms`, `pypis` or `homebrew_cores` entry, a top-level `homebrew_casks`
+/// entry, and an `iru:` block that updates one library item are each one
+/// remote object, published in the pass of the crate whose artifacts they
+/// pack. In a repository whose crates tag separately, an entry that packs
+/// several crates has no single release to follow, so it must name its crate
+/// in `ids:`.
+pub(super) fn check_entry_owners(config: &Config, errors: &mut Vec<String>) {
+    if !config.crates_tag_separately() {
+        return;
+    }
+    let darwin = |t: &str| t.contains("apple-darwin");
+    let any = |_: &str| true;
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    let mut add = |label: String, ids: Option<&[String]>, packs: &dyn Fn(&str) -> bool| {
+        let owners = anodizer_core::crate_scope::config_packing_owners(config, ids, |t| packs(t));
+        entries.push((label, owners));
+    };
+    let named = |kind: &str, i: usize, name: Option<&str>| match name {
+        Some(n) if !n.is_empty() => format!("{kind}[{i}] ({n})"),
+        _ => format!("{kind}[{i}]"),
+    };
+    for (i, e) in config.npms.iter().flatten().enumerate() {
+        add(named("npms", i, e.name.as_deref()), e.ids.as_deref(), &any);
+    }
+    for (i, e) in config.pypis.iter().flatten().enumerate() {
+        add(named("pypis", i, e.name.as_deref()), e.ids.as_deref(), &any);
+    }
+    for (i, e) in config.homebrew_cores.iter().flatten().enumerate() {
+        add(
+            named("homebrew_cores", i, e.name.as_deref()),
+            e.ids.as_deref(),
+            &any,
+        );
+    }
+    for (i, e) in config.homebrew_casks.iter().flatten().enumerate() {
+        add(
+            named("homebrew_casks", i, e.name.as_deref()),
+            e.ids.as_deref(),
+            &darwin,
+        );
+    }
+    if !config.iru.creates() && !config.iru.url.as_deref().unwrap_or("").trim().is_empty() {
+        add("iru".to_string(), config.iru.ids.as_deref(), &darwin);
+    }
+    let universe = config.repository_universe();
+    let family = |name: &str| {
+        universe
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.tag_family_template())
+    };
+    for (label, owners) in entries {
+        let mut families: Vec<String> = owners.iter().filter_map(|o| family(o)).collect();
+        families.sort();
+        families.dedup();
+        if families.len() > 1 {
+            let crates = owners
+                .iter()
+                .map(|o| format!("'{o}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            errors.push(format!(
+                "{label} packs crates that are tagged separately ({crates}); set its ids: to the one crate it publishes"
+            ));
+        }
+    }
+}

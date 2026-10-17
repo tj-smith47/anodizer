@@ -1014,13 +1014,22 @@ workspace publish these entries as before.
 | `mcp` | the server version | the crate whose `dockers_v2` image is the manifest's OCI package, else the release owner |
 | `schemastore` | the catalog PR, which carries every schema | the release owner |
 | `dockerhub` (per entry) | the repository description | the crate whose `dockers_v2` images push to one of the entry's `images`, else the release owner |
-| `npms` (per entry) | the package | the first crate named in `ids`, else the first crate |
-| `pypis` (per entry) | the project | the first crate named in `ids`, else the first crate |
-| `homebrew_cores` (per entry) | the formula bump | the first crate named in `ids`, else the first crate |
+| `npms` (per entry) | the package | the crate whose artifacts it packs: the crate named in `ids`, else the crate that built the binaries or archives the entry selects |
+| `pypis` (per entry) | the project | the crate whose artifacts it packs, as for `npms` |
+| `homebrew_cores` (per entry) | the formula bump | the crate whose artifacts it packs, as for `npms` |
+| `homebrew_casks` (top level, per entry) | the cask | the crate whose macOS downloads it packs, as for `npms` |
+| `iru` with `library_item_id` | the library item | the crate whose macOS installer it uploads, as for `npms` |
 | `aur_sources` (top level) | the source package | the release owner |
 
 The release owner is the first crate with a `release:` block, else the
-first crate. Every other publisher follows the pass's artifacts or the
+first crate. An entry that selects no artifact (a build that has not run, a
+filter that matches nothing) is owned by the release owner. An entry without
+`ids` whose artifacts come from more than one separately tagged crate has no
+one owner, and `anodizer check config` refuses it:
+
+```text
+npms[0] (demo-cli) packs crates that are tagged separately ('core', 'app'); set its ids: to the one crate it publishes
+``` Every other publisher follows the pass's artifacts or the
 crate's own block, so each crate's row holds that crate's work only.
 
 A rollback of some of the tags the run cut unwinds only the rows of those
@@ -1032,14 +1041,19 @@ published work stay:
 ```text
 $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • unwinding publishers recorded for crate core in the release run core-v1.0.0
+   • loading prior report (first pass) from /src/proj/dist/run-core-v1.0.0/report.json
    • dispatching rollback for 3 targets
    • invoking rollback for 'blob'
+   • deleted s3://my-release-bucket/releases/core-v1.0.0/core.tar.gz
+   • deleted s3://my-release-bucket/releases/core-v1.0.0/core.zip
+   • deleted s3://my-release-bucket/releases/core-v1.0.0/checksums.txt
    • blob rollback complete — 3 objects deleted, 0 objects already absent, 0 objects overwritten (left in place by design), 0 failures
    • invoking rollback for 'artifactory'
    • artifactory rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
    • invoking rollback for 'uploads'
    • uploads rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
    • rollback complete — 3 rolled back, 0 failed, 0 left in place by design, 0 not found
+   • wrote /src/proj/dist/run-core-v1.0.0/rollback.json
 ```
 
 | Tags rolled back | What is unwound |

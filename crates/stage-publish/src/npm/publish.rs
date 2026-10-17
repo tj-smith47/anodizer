@@ -480,12 +480,11 @@ fn publish_postinstall(
     let binaries =
         super::manifest::collect_platform_binaries(ctx, cfg, &pkg_name, &download_version, log)?;
     if binaries.is_empty() {
-        log.warn(&format!(
-            "npm package '{}' has no archive artifacts matching any node platform/cpu pair; \
-             nothing to publish",
+        bail!(
+            "npm: package '{}' has no archive artifacts matching any node platform/cpu pair; \
+             nothing to publish (postinstall mode downloads a per-target archive)",
             pkg_name
-        ));
-        return Ok(());
+        );
     }
 
     let provenance_override = effective_provenance_override(ctx, cfg, &pkg_name, log);
@@ -726,12 +725,18 @@ where
 /// carry one flag and not the other. They precede the subcommand, which npm's
 /// parser accepts (verified against npm 11.19.0 for `publish --dry-run`,
 /// `unpublish`, `view` and `dist-tag ls`).
+///
+/// The registry is passed with a trailing `/`. npm finds the `_authToken` for
+/// a registry by its URL up to the last `/`, so `http://host/npm` reads the
+/// token of `//host/` and a registry with a path (Artifactory, Nexus,
+/// Verdaccio under a prefix) answers `ENEEDAUTH` to the token
+/// [`write_npmrc`] keyed `//host/npm/`.
 pub(crate) fn npm_config_flags(npmrc: &Path, registry: &str) -> [String; 4] {
     [
         "--userconfig".to_string(),
         npmrc.display().to_string(),
         "--registry".to_string(),
-        registry.to_string(),
+        format!("{}/", registry.trim_end_matches('/')),
     ]
 }
 

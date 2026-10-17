@@ -1835,6 +1835,7 @@ mod tests {
                 ctx.publish_pass = Some(crate::crate_scope::PublishPass {
                     crate_name: "app".to_string(),
                     run_selection: Vec::new(),
+                    run_artifacts: Vec::new(),
                 });
                 assert_eq!(
                     entry_inactive(&ctx, None, None, None, Some(&gate)),

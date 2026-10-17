@@ -145,10 +145,8 @@ pub(crate) fn retained_version_summary(
 /// Page through the CloudSmith packages-list endpoint (filtered to one
 /// package name) and project each entry into a [`CloudsmithVersionEntry`].
 ///
-/// CloudSmith paginates at 100 results/page; a single package's
-/// versions × formats × arches can exceed one page in a long-lived repo, so
-/// this reads pages until a short (< page_size) page is returned. 4xx
-/// fast-fails; 5xx/429/transport retry via the shared helper.
+/// A single package's versions × formats × arches can exceed one page in a
+/// long-lived repo, so the list is read through [`list_packages_paged`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn list_cloudsmith_package_versions(
     client: &reqwest::blocking::Client,
@@ -160,71 +158,46 @@ pub(crate) fn list_cloudsmith_package_versions(
     deadline: Option<std::time::Instant>,
     log: &StageLogger,
 ) -> Result<Vec<CloudsmithVersionEntry>> {
-    const PAGE_SIZE: usize = 100;
+    let entries = list_packages_paged(
+        client,
+        list_url,
+        query,
+        token,
+        "packages/list (prune)",
+        package_name,
+        policy,
+        deadline,
+        log,
+    )?;
     let mut out: Vec<CloudsmithVersionEntry> = Vec::new();
-    let mut page = 1u32;
-    loop {
-        let page_str = page.to_string();
-        let page_size_str = PAGE_SIZE.to_string();
-        let (_status, body) = retry_request(
-            "packages/list (prune)",
-            package_name,
-            policy,
-            deadline,
-            log,
-            || {
-                client
-                    .get(list_url)
-                    .query(&[
-                        ("query", query),
-                        ("page", page_str.as_str()),
-                        ("page_size", page_size_str.as_str()),
-                    ])
-                    .header("Authorization", format!("token {}", token))
-                    .header("Accept", "application/json")
-                    .send()
-            },
-        )?;
-        let parsed: serde_json::Value = serde_json::from_str(&body)
-            .with_context(|| format!("cloudsmith: parse packages-list page {}", page))?;
-        let array = match parsed.as_array() {
-            Some(a) => a,
-            None => break,
-        };
-        let page_len = array.len();
-        for v in array {
-            // Defensively re-filter by exact package name: the `query` is a
-            // search term, not an exact match, so a substring sibling could
-            // slip in. Only entries whose `name` equals the package are
-            // candidates for pruning.
-            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if name != package_name {
-                continue;
-            }
-            let slug = v
-                .get("slug_perm")
-                .or_else(|| v.get("slug"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            if slug.is_empty() {
-                continue;
-            }
-            let version = v.get("version").and_then(|s| s.as_str()).unwrap_or("");
-            let uploaded_at = v
-                .get("uploaded_at")
-                .or_else(|| v.get("created_at"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("");
-            out.push(CloudsmithVersionEntry {
-                slug: slug.to_string(),
-                version: version.to_string(),
-                uploaded_at: uploaded_at.to_string(),
-            });
+    for v in &entries {
+        // Defensively re-filter by exact package name: the `query` is a
+        // search term, not an exact match, so a substring sibling could
+        // slip in. Only entries whose `name` equals the package are
+        // candidates for pruning.
+        let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        if name != package_name {
+            continue;
         }
-        if page_len < PAGE_SIZE {
-            break;
+        let slug = v
+            .get("slug_perm")
+            .or_else(|| v.get("slug"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        if slug.is_empty() {
+            continue;
         }
-        page += 1;
+        let version = v.get("version").and_then(|s| s.as_str()).unwrap_or("");
+        let uploaded_at = v
+            .get("uploaded_at")
+            .or_else(|| v.get("created_at"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        out.push(CloudsmithVersionEntry {
+            slug: slug.to_string(),
+            version: version.to_string(),
+            uploaded_at: uploaded_at.to_string(),
+        });
     }
     Ok(out)
 }

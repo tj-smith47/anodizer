@@ -39,13 +39,14 @@ pub(crate) fn publish_to_homebrew_core(
             .id
             .clone()
             .unwrap_or_else(|| format!("homebrew_cores[{}]", idx));
-        let owner =
-            anodizer_core::crate_scope::repository_entry_owner(&ctx.config, cfg.ids.as_deref());
+        let owner = super::resolve::entry_crate_name(ctx, cfg);
         if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-            log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+            anodizer_core::crate_scope::report_owned_elsewhere(
+                ctx,
+                log,
                 &format!("homebrew-core bump '{label}'"),
                 std::slice::from_ref(&owner),
-            ));
+            );
             continue;
         }
         log.status(&format!("processing homebrew-core bump '{}'", label));

@@ -21,33 +21,23 @@ pub(crate) enum CloudsmithPackageState {
     Unverifiable,
 }
 
-/// Classify a Cloudsmith packages-list response body against the local md5.
+/// Classify the entries of a Cloudsmith packages list against the local md5.
 ///
 /// Pure function so the decision rule can be unit-tested without I/O.
-/// Cloudsmith returns a JSON array of package objects; each entry has at
-/// least `filename` and `checksum_md5`. The first entry whose `filename`
-/// matches `art_name` exactly is the answer.
+/// Each entry has at least `filename` and `checksum_md5`. The first entry
+/// whose `filename` matches `art_name` exactly is the answer.
 ///
 /// Field names verified against the live Cloudsmith OpenAPI spec at
 /// `https://api.cloudsmith.io/openapi/` — `Package` definition:
 ///
 /// - `filename`: string (title "Filename")
 /// - `checksum_md5`: string, readOnly
-///
-/// The packages_list endpoint (`GET /packages/{owner}/{repo}/`) returns
-/// `type: array, items: $ref '#/definitions/Package'` — no envelope.
-pub(crate) fn classify_cloudsmith_package_response(
-    body: &str,
+pub(crate) fn classify_cloudsmith_packages(
+    entries: &[serde_json::Value],
     art_name: &str,
     local_md5: &str,
-) -> Result<CloudsmithPackageState> {
-    let parsed: serde_json::Value = serde_json::from_str(body)
-        .with_context(|| format!("cloudsmith: parse packages-list body: {}", body.trim()))?;
-    let array = match parsed.as_array() {
-        Some(a) => a,
-        None => return Ok(CloudsmithPackageState::NotFound),
-    };
-    for entry in array {
+) -> CloudsmithPackageState {
+    for entry in entries {
         let filename = entry.get("filename").and_then(|v| v.as_str()).unwrap_or("");
         if filename != art_name {
             continue;
@@ -64,14 +54,87 @@ pub(crate) fn classify_cloudsmith_package_response(
             // reports an empty checksum), so this must NOT skip-and-claim a
             // match — the caller uploads and lets the 409 path resolve a true
             // duplicate.
-            return Ok(CloudsmithPackageState::Unverifiable);
+            return CloudsmithPackageState::Unverifiable;
         }
         if remote_md5 == local_md5.to_ascii_lowercase() {
-            return Ok(CloudsmithPackageState::SkipIdempotent);
+            return CloudsmithPackageState::SkipIdempotent;
         }
-        return Ok(CloudsmithPackageState::Md5Mismatch { remote: remote_md5 });
+        return CloudsmithPackageState::Md5Mismatch { remote: remote_md5 };
     }
-    Ok(CloudsmithPackageState::NotFound)
+    CloudsmithPackageState::NotFound
+}
+
+/// The page size every packages-list read asks for.
+pub(crate) const PACKAGES_PAGE_SIZE: usize = 100;
+
+/// The most packages-list pages one read follows (100 000 packages) before
+/// it stops with an error rather than read a list that never ends.
+pub(crate) const MAX_PACKAGES_PAGES: u32 = 1000;
+
+/// Parse one packages-list page. The endpoint (`GET /packages/{owner}/{repo}/`)
+/// returns `type: array, items: $ref '#/definitions/Package'`, no envelope;
+/// any other JSON shape is read as the end of the list (`None`).
+pub(crate) fn parse_packages_page(body: &str) -> Result<Option<Vec<serde_json::Value>>> {
+    let parsed: serde_json::Value = serde_json::from_str(body)
+        .with_context(|| format!("cloudsmith: parse packages-list body: {}", body.trim()))?;
+    Ok(match parsed {
+        serde_json::Value::Array(entries) => Some(entries),
+        _ => None,
+    })
+}
+
+/// Read every page of the packages-list endpoint for `query`, 100 entries a
+/// page (`page=1`, `page=2`, …), until a short page or a body that is not an
+/// array, and return the entries of all of them. A package past the first
+/// page is still found. Retries 5xx/429/transport through the shared retry
+/// helper; 4xx fast-fails.
+///
+/// # Errors
+///
+/// A page could not be read or parsed, or the list ran past
+/// [`MAX_PACKAGES_PAGES`] pages.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_packages_paged(
+    client: &reqwest::blocking::Client,
+    list_url: &str,
+    query: &str,
+    token: &str,
+    label: &str,
+    subject: &str,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> Result<Vec<serde_json::Value>> {
+    let page_size = PACKAGES_PAGE_SIZE.to_string();
+    let mut out = Vec::new();
+    for page in 1..=MAX_PACKAGES_PAGES {
+        let page_str = page.to_string();
+        let (_status, body) = retry_request(label, subject, policy, deadline, log, || {
+            client
+                .get(list_url)
+                .query(&[
+                    ("query", query),
+                    ("page", page_str.as_str()),
+                    ("page_size", page_size.as_str()),
+                ])
+                .header("Authorization", format!("token {}", token))
+                .header("Accept", "application/json")
+                .send()
+        })?;
+        let Some(entries) = parse_packages_page(&body)
+            .with_context(|| format!("cloudsmith: packages-list page {page}"))?
+        else {
+            return Ok(out);
+        };
+        let short = entries.len() < PACKAGES_PAGE_SIZE;
+        out.extend(entries);
+        if short {
+            return Ok(out);
+        }
+    }
+    anyhow::bail!(
+        "cloudsmith: the packages list for '{query}' runs past {MAX_PACKAGES_PAGES} pages of {PACKAGES_PAGE_SIZE}"
+    )
 }
 
 // keep_versions pruning — pure selection
@@ -245,26 +308,29 @@ pub(crate) fn check_cloudsmith_package_exists(
         "checking existing cloudsmith package for '{}' (query={})",
         art_name, query
     ));
-    let result = retry_request("packages/list", art_name, policy, deadline, log, || {
-        client
-            .get(list_url)
-            .query(&[("query", query), ("page_size", "100")])
-            .header("Authorization", format!("token {}", token))
-            .header("Accept", "application/json")
-            .send()
-    });
-    let (_status, body) = match result {
-        Ok(pair) => pair,
+    let result = list_packages_paged(
+        client,
+        list_url,
+        query,
+        token,
+        "packages/list",
+        art_name,
+        policy,
+        deadline,
+        log,
+    );
+    let entries = match result {
+        Ok(entries) => entries,
         Err(err) => {
             // Treat any failure to query as "unknown" — fall through to
             // upload rather than spuriously bail. The error has already been
             // shaped (and any bearer tokens redacted) by retry_request.
             log.warn(&format!(
-                "could not query existing cloudsmith packages for '{}' ({}); attempting upload anyway",
+                "could not query existing cloudsmith packages for '{}' ({:#}); attempting upload anyway",
                 art_name, err
             ));
             return Ok(CloudsmithPackageState::NotFound);
         }
     };
-    classify_cloudsmith_package_response(&body, art_name, local_md5)
+    Ok(classify_cloudsmith_packages(&entries, art_name, local_md5))
 }

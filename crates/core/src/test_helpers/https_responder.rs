@@ -260,6 +260,16 @@ fn parse_content_length(header_block: &[u8]) -> Option<usize> {
     None
 }
 
+/// A fresh self-signed certificate for `127.0.0.1` and `localhost` and its
+/// private key, each PEM-encoded, for a test that configures a client
+/// certificate.
+pub fn self_signed_pem() -> (String, String) {
+    let pair =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string(), "localhost".to_string()])
+            .expect("generate self-signed cert");
+    (pair.cert.pem(), pair.signing_key.serialize_pem())
+}
+
 #[cfg(test)]
 mod self_tests {
     use super::*;

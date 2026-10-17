@@ -110,6 +110,15 @@ impl anodizer_core::Publisher for IruPublisher {
         iru_config_inactive(ctx)
     }
 
+    /// An `iru:` block with a `library_item_id` updates one Custom App, so in
+    /// a repository whose crates tag separately only the pass of the crate
+    /// whose downloads it uploads runs it. Without one, each run creates an
+    /// item of its own and every pass may.
+    fn repository_level_owners(&self, ctx: &Context) -> Option<Vec<String>> {
+        let cfg = &ctx.config.iru;
+        (!cfg.creates()).then(|| vec![super::publish::entry_owner(ctx, cfg)])
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         if iru_config_inactive(ctx) {
             return Vec::new();

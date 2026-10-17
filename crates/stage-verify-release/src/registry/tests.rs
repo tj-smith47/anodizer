@@ -89,14 +89,12 @@ fn a_registry_port_and_a_digest_suffix_are_read_correctly() {
 
 #[test]
 fn docker_hub_references_are_asked_of_the_distribution_endpoint() {
-    let url = parse_image_ref("owner/app:1.0.0").unwrap().manifest_url();
+    let url = manifest_url(&parse_image_ref("owner/app:1.0.0").unwrap());
     assert_eq!(
         url,
         "https://registry-1.docker.io/v2/owner/app/manifests/1.0.0"
     );
-    let local = parse_image_ref("localhost:5000/app:1.0.0")
-        .unwrap()
-        .manifest_url();
+    let local = manifest_url(&parse_image_ref("localhost:5000/app:1.0.0").unwrap());
     assert_eq!(local, "http://localhost:5000/v2/app/manifests/1.0.0");
 }
 
@@ -319,9 +317,7 @@ fn every_loopback_spelling_is_asked_over_plain_http() {
         assert!(!is_loopback(host), "{host} is a remote registry");
     }
     assert_eq!(
-        parse_image_ref("[::1]:5000/app:1.0.0")
-            .unwrap()
-            .manifest_url(),
+        manifest_url(&parse_image_ref("[::1]:5000/app:1.0.0").unwrap()),
         "http://[::1]:5000/v2/app/manifests/1.0.0"
     );
 }

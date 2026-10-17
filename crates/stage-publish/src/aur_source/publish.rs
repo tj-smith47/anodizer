@@ -265,10 +265,12 @@ pub(crate) fn publish_top_level_aur_sources_into(
     // ships, so it renders under that crate's tag.
     let owner = ctx.config.release_owner_crate_name().to_string();
     if !anodizer_core::crate_scope::publishes_owned_entry(ctx, &owner) {
-        log.verbose(&anodizer_core::crate_scope::owned_elsewhere_line(
+        anodizer_core::crate_scope::report_owned_elsewhere(
+            ctx,
+            log,
             "the top-level aur_sources entries",
             std::slice::from_ref(&owner),
-        ));
+        );
         return Ok(());
     }
     let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;

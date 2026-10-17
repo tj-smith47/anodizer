@@ -78,10 +78,15 @@ fn encode_gemfury_targets(targets: &[GemFuryTarget]) -> anodizer_core::PublishEv
 /// after some artifacts published undoes exactly what this run placed. Every
 /// target is attempted: a delete that fails (or a missing token) is warned
 /// about, and the targets still on the Fury repo are returned so the caller
-/// records them for a later `tag rollback`.
-fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<GemFuryTarget> {
+/// records them for a later `tag rollback`, each with whether it is only a
+/// 404 the token could not show to be an absence.
+fn delete_recorded_targets(
+    ctx: &mut Context,
+    targets: &[GemFuryTarget],
+) -> Vec<(GemFuryTarget, bool)> {
     let log = ctx.logger("publish");
     let mut left: Vec<GemFuryTarget> = Vec::new();
+    let mut unproven: Vec<GemFuryTarget> = Vec::new();
     let client = match anodizer_core::http::blocking_client(Duration::from_secs(30)) {
         Ok(c) => c,
         Err(e) => {
@@ -90,8 +95,8 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
                  manual cleanup required via the GemFury dashboard",
                 e
             ));
-            left.extend_from_slice(targets);
-            return left;
+            left.extend(targets.iter().cloned());
+            return left.into_iter().map(|t| (t, false)).collect();
         }
     };
     let policy = ctx.retry_policy();
@@ -174,6 +179,16 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
                 ));
                 absent += 1;
             }
+            Err(e)
+                if e.downcast_ref::<anodizer_core::CannotShowAbsent>()
+                    .is_some() =>
+            {
+                log.warn(&format!(
+                    "could not show gemfury package '{}/{}@{}' absent ({:#}); check it by hand",
+                    t.account, t.package, t.version, e
+                ));
+                unproven.push(t.clone());
+            }
             Err(e) => {
                 log.warn(&format!(
                     "failed to delete gemfury package '{}/{}@{}' ({:#}); manual cleanup required",
@@ -187,9 +202,12 @@ fn delete_recorded_targets(ctx: &mut Context, targets: &[GemFuryTarget]) -> Vec<
         "gemfury rollback complete — {} deleted, {} already absent, {}",
         count_noun(deleted, "version", "versions"),
         count_noun(absent, "version", "versions"),
-        count_noun(left.len(), "failure", "failures")
+        count_noun(left.len() + unproven.len(), "failure", "failures")
     ));
-    left
+    left.into_iter()
+        .map(|t| (t, false))
+        .chain(unproven.into_iter().map(|t| (t, true)))
+        .collect()
 }
 
 /// The evidence naming the packages in `pushed`.
@@ -288,7 +306,10 @@ impl anodizer_core::Publisher for GemFuryPublisher {
                      the partial push before failing the release",
                     count_noun(pushed.len(), "artifact was pushed", "artifacts were pushed")
                 ));
-                let left = delete_recorded_targets(ctx, &pushed);
+                let left: Vec<GemFuryTarget> = delete_recorded_targets(ctx, &pushed)
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect();
                 if !left.is_empty() {
                     ctx.record_pending_evidence(gemfury_evidence(&left));
                 }
@@ -329,8 +350,13 @@ impl anodizer_core::Publisher for GemFuryPublisher {
             })
             .collect();
         let mut outcome = anodizer_core::RollbackOutcome::new("gemfury");
-        for t in delete_recorded_targets(ctx, &targets) {
-            outcome.left_in_place(format!("{}/{}@{}", t.account, t.package, t.version));
+        for (t, unproven) in delete_recorded_targets(ctx, &targets) {
+            let label = format!("{}/{}@{}", t.account, t.package, t.version);
+            if unproven {
+                outcome.absence_unproven(label);
+            } else {
+                outcome.left_in_place(label);
+            }
         }
         outcome.into_result()
     }

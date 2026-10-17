@@ -86,19 +86,22 @@ pub(crate) fn resolve_pr_token(
     }
 }
 
-/// Resolve the formula name: `cfg.name` (templated), else the first
-/// `ids:`-scoped crate name, else the primary crate name, else the project
-/// name.
-/// The crate a `homebrew_cores:` entry bumps: its first `ids` entry, else
-/// the primary crate, the crate its default formula name comes from. The
-/// entry renders under that crate's own version and tag.
+/// Resolve the formula name: `cfg.name` (templated), else the entry's crate
+/// ([`entry_crate_name`]).
+/// The crate a `homebrew_cores:` entry bumps: the crate whose binary the
+/// formula builds ([`anodizer_core::crate_scope::packing_entry_owner`]: its
+/// first `ids` crate, else the crate owning the run's binaries, else the
+/// first crate with a build, else the release owner), the crate its default
+/// formula name comes from. The entry renders under that crate's own
+/// version and tag and is published in that crate's pass.
 pub(crate) fn entry_crate_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> String {
-    cfg.ids
-        .as_ref()
-        .and_then(|ids| ids.iter().find(|id| !id.is_empty()))
-        .cloned()
-        .or_else(|| ctx.config.primary_crate_name().map(str::to_string))
-        .unwrap_or_else(|| ctx.config.project_name.clone())
+    use anodizer_core::artifact::ArtifactKind;
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
+        matches!(
+            a.kind,
+            ArtifactKind::Binary | ArtifactKind::UploadableBinary | ArtifactKind::UniversalBinary
+        )
+    })
 }
 
 pub(crate) fn resolve_formula_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> Result<String> {
@@ -124,23 +127,15 @@ pub(super) fn is_homebrew_core(owner: &str, repo: &str) -> bool {
 }
 
 /// Derive the source-repo `(owner, repo)` for the default tarball URL: the
-/// `ids:`-scoped (else primary) crate's `release.github`, then the top-level
+/// entry's crate's ([`entry_crate_name`]) `release.github`, then the top-level
 /// `release.github`, then the origin remote — the latter two via the
 /// canonical [`resolve_github_slug`](anodizer_core::git::resolve_github_slug)
 /// (config override → remote, applied once),
 /// so the repo identity is never re-parsed ad hoc.
 fn source_repo_coords(ctx: &Context, cfg: &HomebrewCoreConfig) -> Option<(String, String)> {
-    let universe = ctx.config.crate_universe();
-    let scoped = cfg
-        .ids
-        .as_ref()
-        .and_then(|ids| ids.first())
-        .and_then(|id| universe.iter().find(|c| &c.name == id))
-        .or_else(|| {
-            ctx.config
-                .primary_crate_name()
-                .and_then(|n| universe.iter().find(|c| c.name == n))
-        });
+    let universe = ctx.config.repository_universe();
+    let entry_crate = entry_crate_name(ctx, cfg);
+    let scoped = universe.iter().find(|c| c.name == entry_crate);
     let gh = scoped
         .and_then(|c| c.release.as_ref())
         .and_then(|r| r.github.as_ref())
