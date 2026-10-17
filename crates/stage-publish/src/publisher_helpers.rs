@@ -868,6 +868,38 @@ pub(crate) fn entry_inactive(
     anodizer_core::env_preflight::entry_inactive(ctx, crate_name, skip, skip_upload, if_condition)
 }
 
+/// [`entry_inactive`] for a top-level entry whose `ids:` can select several
+/// crates: inactive only when its gates are off under every crate it
+/// selects ([`anodizer_core::env_preflight::top_level_entry_inactive`]).
+pub(crate) fn top_level_entry_inactive(
+    ctx: &anodizer_core::context::Context,
+    ids: Option<&[String]>,
+    skip: Option<&anodizer_core::config::StringOrBool>,
+    skip_upload: Option<&anodizer_core::config::StringOrBool>,
+    if_condition: Option<&str>,
+) -> bool {
+    anodizer_core::env_preflight::top_level_entry_inactive(
+        ctx,
+        ids,
+        skip,
+        skip_upload,
+        if_condition,
+    )
+}
+
+/// [`entry_inactive`] for a repository-level entry published once, under
+/// the crate that owns it
+/// ([`anodizer_core::env_preflight::owned_entry_inactive`]).
+pub(crate) fn owned_entry_inactive(
+    ctx: &anodizer_core::context::Context,
+    owner: &str,
+    skip: Option<&anodizer_core::config::StringOrBool>,
+    skip_upload: Option<&anodizer_core::config::StringOrBool>,
+    if_condition: Option<&str>,
+) -> bool {
+    anodizer_core::env_preflight::owned_entry_inactive(ctx, owner, skip, skip_upload, if_condition)
+}
+
 /// True when `target` is admitted by an optional `targets:` allowlist: an
 /// absent (`None`) or empty allowlist admits every target; otherwise only
 /// triples listed in it. Shared by the npm and pypi per-target publishers so

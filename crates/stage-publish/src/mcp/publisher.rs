@@ -246,9 +246,9 @@ fn version_absence(
 fn mcp_config_inactive(ctx: &Context) -> bool {
     let cfg = &ctx.config.mcp;
     cfg.name.as_deref().unwrap_or("").is_empty()
-        || crate::publisher_helpers::entry_inactive(
+        || crate::publisher_helpers::owned_entry_inactive(
             ctx,
-            None,
+            &super::mcp_scope_crate(ctx),
             cfg.skip.as_ref(),
             None,
             cfg.if_condition.as_deref(),

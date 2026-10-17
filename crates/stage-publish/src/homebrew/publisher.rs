@@ -273,9 +273,9 @@ fn active_homebrew_cask_configs(ctx: &Context) -> Vec<&anodizer_core::config::Ho
         .iter()
         .flatten()
         .filter(|c| {
-            !crate::publisher_helpers::entry_inactive(
+            !crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                c.ids.as_deref(),
                 None,
                 c.skip_upload.as_ref(),
                 c.if_condition.as_deref(),
@@ -805,9 +805,9 @@ impl anodizer_core::Publisher for HomebrewPublisher {
             ctx.config.homebrew_casks.iter().flatten(),
             |cask| {
                 // Casks have no `skip` field; gate on skip_upload + if only.
-                !crate::publisher_helpers::entry_inactive(
+                !crate::publisher_helpers::top_level_entry_inactive(
                     ctx,
-                    None,
+                    cask.ids.as_deref(),
                     None,
                     cask.skip_upload.as_ref(),
                     cask.if_condition.as_deref(),

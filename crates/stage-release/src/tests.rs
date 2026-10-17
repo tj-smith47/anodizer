@@ -7423,9 +7423,20 @@ fn a_snapshot_or_nightly_release_header_renders_the_previous_tag_in_every_config
                 .map(|(_, m)| m)
                 .filter(|m| m.contains("HDR "))
                 .collect();
+            // The synthesized tag has no place in the tag list, so each crate
+            // reads the tag before its family's newest real tag.
+            let expected: &[&str] = match mode {
+                "per-crate" => &[
+                    "prev=[core-v0.9.0][core-v0.9.0]",
+                    "prev=[app-v1.9.0][app-v1.9.0]",
+                ],
+                _ => &["prev=[v0.9.0][v0.9.0]"],
+            };
             assert!(
-                !notes.is_empty() && notes.iter().all(|m| m.contains("prev=[")),
-                "{mode} nightly={nightly}: {notes:?}"
+                !notes.is_empty()
+                    && notes.iter().all(|m| expected.iter().any(|e| m.contains(e)))
+                    && expected.iter().all(|e| notes.iter().any(|m| m.contains(e))),
+                "{mode} nightly={nightly}: expected {expected:?} in {notes:?}"
             );
         }
     }

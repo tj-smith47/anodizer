@@ -3,6 +3,7 @@ use crate::config::{self, BeforePublishArtifactFilter, HookEntry};
 use crate::log::StageLogger;
 use crate::template::{self, TemplateVars};
 use anyhow::{Context as _, Result};
+use std::collections::HashMap;
 
 /// Render a hook template string through the full Tera engine.
 ///
@@ -376,8 +377,10 @@ fn before_publish_stage_inner(
     log: &StageLogger,
     resolve_tag: &dyn Fn(&crate::context::Context, &crate::config::CrateConfig) -> Option<String>,
 ) -> Result<()> {
-    // 1. Global `before_publish:` — fires ONCE over the full artifact set
-    //    with the run-level template vars (UNCHANGED behavior).
+    // 1. Global `before_publish:` — fires over the full artifact set. A
+    //    per-artifact entry renders, and reads its `if:`, in the scope of
+    //    the artifact's crate; a `run_once` entry in the release owner's,
+    //    as the root hook lanes do.
     if let Some(hooks) = ctx
         .config
         .before_publish
@@ -385,10 +388,23 @@ fn before_publish_stage_inner(
         .and_then(|c| c.hooks.as_ref())
         .filter(|h| !h.is_empty())
     {
-        let base_vars = ctx.template_vars().clone();
+        let once_vars = crate::crate_scope::release_owner_vars(ctx)?;
         let artifacts: Vec<Artifact> = ctx.artifacts.all().to_vec();
+        let mut crate_vars: HashMap<String, TemplateVars> = HashMap::new();
+        for artifact in &artifacts {
+            if !artifact.crate_name.is_empty() && !crate_vars.contains_key(&artifact.crate_name) {
+                let vars =
+                    crate::crate_scope::crate_scoped_vars_if_tagged(ctx, &artifact.crate_name)?;
+                crate_vars.insert(artifact.crate_name.clone(), vars);
+            }
+        }
+        let scopes = BeforePublishScopes {
+            once: &once_vars,
+            per_crate: &crate_vars,
+            fallback: ctx.template_vars(),
+        };
         for entry in hooks {
-            run_before_publish_entry(entry, &artifacts, dry_run, log, &base_vars)?;
+            run_before_publish_entry_scoped(entry, &artifacts, dry_run, log, &scopes)?;
         }
     }
 
@@ -624,12 +640,40 @@ fn run_per_crate_before_publish_with_resolver(
 /// the hook command once per match with per-artifact template variables
 /// bound. Returns `Err` on first hook failure so the pipeline aborts
 /// before any publisher dispatches.
+/// The variables a top-level `before_publish:` entry renders with.
+struct BeforePublishScopes<'a> {
+    /// A `run_once` entry's: the release owner's scope.
+    once: &'a TemplateVars,
+    /// A per-artifact entry's, by the artifact's crate.
+    per_crate: &'a HashMap<String, TemplateVars>,
+    /// An artifact that names no crate.
+    fallback: &'a TemplateVars,
+}
+
+/// [`run_before_publish_entry_scoped`] with one set of variables for the
+/// whole entry: a crate's own `before_publish:` block, already in its scope.
 fn run_before_publish_entry(
     entry: &HookEntry,
     artifacts: &[Artifact],
     dry_run: bool,
     log: &StageLogger,
     base_vars: &TemplateVars,
+) -> Result<()> {
+    let per_crate = HashMap::new();
+    let scopes = BeforePublishScopes {
+        once: base_vars,
+        per_crate: &per_crate,
+        fallback: base_vars,
+    };
+    run_before_publish_entry_scoped(entry, artifacts, dry_run, log, &scopes)
+}
+
+fn run_before_publish_entry_scoped(
+    entry: &HookEntry,
+    artifacts: &[Artifact],
+    dry_run: bool,
+    log: &StageLogger,
+    scopes: &BeforePublishScopes<'_>,
 ) -> Result<()> {
     let (cmd_label, ids_filter, kind_filter, run_once) = match entry {
         HookEntry::Simple(s) => (s.as_str(), None, BeforePublishArtifactFilter::All, false),
@@ -655,7 +699,7 @@ fn run_before_publish_entry(
         run_hooks_inner(
             single,
             "before-publish",
-            HookRunContext::new(dry_run, log, Some(base_vars)),
+            HookRunContext::new(dry_run, log, Some(scopes.once)),
             HookResultLine::Suppressed,
         )?;
         if !dry_run {
@@ -684,10 +728,14 @@ fn run_before_publish_entry(
             }
         }
 
-        let mut vars = base_vars.clone();
+        let mut vars = scopes
+            .per_crate
+            .get(&artifact.crate_name)
+            .unwrap_or(scopes.fallback)
+            .clone();
         bind_per_artifact_vars(&mut vars, artifact);
         // Export the artifact filename as `$ANODIZER_ARTIFACT` (same value as the
-        // `{{ ArtifactName }}` template var) so a hook `cmd` can read it from the
+        // `{{ .ArtifactName }}` template var) so a hook `cmd` can read it from the
         // process environment — unquoted and injection-safe — as documented. Uses
         // the same `with_extra_env` channel on_error / on_rollback use for their
         // `ANODIZER_*` vars. Bound ONLY in this per-artifact path; the run_once
@@ -1474,11 +1522,11 @@ mod tests {
     use crate::context::{Context, ContextOptions};
 
     /// A crate config carrying a per-crate `before_publish` hook that writes
-    /// the rendered `{{ Version }}` and each `{{ ArtifactName }}` it sees to
+    /// the rendered `{{ .Version }}` and each `{{ .ArtifactName }}` it sees to
     /// `out_file` — so a test can assert which version-scope and which
     /// artifacts the hook observed.
     fn crate_with_before_publish(name: &str, out_file: &str) -> CrateConfig {
-        let probe = format!("echo {name}:{{{{ Version }}}}:{{{{ ArtifactName }}}} >> {out_file}");
+        let probe = format!("echo {name}:{{{{ .Version }}}}:{{{{ .ArtifactName }}}} >> {out_file}");
         CrateConfig {
             name: name.to_string(),
             path: ".".to_string(),
@@ -1805,7 +1853,7 @@ mod tests {
         base.set("Version", "1.2.3");
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: HookShell::on_this_host().append_line("once:{{ Version }}", &out),
+                cmd: HookShell::on_this_host().append_line("once:{{ .Version }}", &out),
                 run_once: true,
                 ..Default::default()
             }),
@@ -1969,7 +2017,7 @@ mod tests {
         let base = TemplateVars::new();
         run_before_publish_entry(
             &HookEntry::Structured(StructuredHook {
-                cmd: HookShell::on_this_host().append_line("{{ ArtifactName }}", &out),
+                cmd: HookShell::on_this_host().append_line("{{ .ArtifactName }}", &out),
                 run_once: false,
                 ..Default::default()
             }),
@@ -2009,7 +2057,7 @@ mod tests {
             pkg_artifact("foo", "c.deb"),
         ];
         let base = TemplateVars::new();
-        // Read `$ANODIZER_ARTIFACT` from the process env — NOT `{{ ArtifactName }}`
+        // Read `$ANODIZER_ARTIFACT` from the process env — NOT `{{ .ArtifactName }}`
         // — so this fails if the env channel is unbound even when the template
         // var works.
         run_before_publish_entry(
@@ -2084,14 +2132,14 @@ mod tests {
     // per-crate before / after lifecycle stages
 
     /// A crate config carrying a per-crate `before` (or `after`) lifecycle
-    /// hook that appends `<phase>:<name>:{{ Version }}` to `out_file`, so a
+    /// hook that appends `<phase>:<name>:{{ .Version }}` to `out_file`, so a
     /// test can assert which phase fired, for which crate, under which
     /// version scope. `phase` is the label written by the hook ("before" /
     /// "after"); whether it ends up in `.before` or `.after` is the caller's
     /// choice via `set_before`.
     fn crate_with_lifecycle(name: &str, out_file: &str, set_before: bool) -> CrateConfig {
         let phase = if set_before { "before" } else { "after" };
-        let probe = format!("echo {phase}:{name}:{{{{ Version }}}} >> {out_file}");
+        let probe = format!("echo {phase}:{name}:{{{{ .Version }}}} >> {out_file}");
         let hooks = Some(HooksConfig {
             hooks: Some(vec![HookEntry::Simple(probe)]),
             post: None,
@@ -2561,6 +2609,82 @@ mod tests {
             );
         }
         assert!(!pwned.exists(), "the error text ran as a command");
+    }
+    /// A top-level `before_publish:` entry renders, and reads its `if:`, in
+    /// the scope of each artifact's crate, so a separately tagged crate's
+    /// artifact sees its own `Version`; a `run_once` entry renders in the
+    /// release owner's scope.
+    #[cfg(feature = "test-helpers")]
+    #[test]
+    fn a_top_level_before_publish_entry_reads_each_artifacts_crate_in_every_config_mode() {
+        use crate::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+        let repo = two_family_repo();
+        let shell = HookShell::on_this_host();
+        for mode in SCOPE_MODES {
+            let tmp = tempfile::tempdir().unwrap();
+            let gated = tmp.path().join("gated.txt");
+            let every = tmp.path().join("every.txt");
+            let once = tmp.path().join("once.txt");
+            let mut config = scope_mode_config(mode, |c| {
+                if c.name == "app" {
+                    c.release = Some(crate::config::ReleaseConfig::default());
+                }
+            });
+            config.before_publish = Some(HooksConfig {
+                hooks: Some(vec![
+                    structured(
+                        &shell.append_literal("{{ .ArtifactName }}", &gated),
+                        Some("{{ eq .Version \"2.0.0\" }}"),
+                    ),
+                    structured(
+                        &shell.append_literal("{{ .ArtifactName }}={{ .Version }}", &every),
+                        None,
+                    ),
+                    HookEntry::Structured(StructuredHook {
+                        cmd: shell.append_literal("{{ .Version }}", &once),
+                        run_once: true,
+                        ..Default::default()
+                    }),
+                ]),
+                post: None,
+            });
+            let crates: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            for name in &crates {
+                ctx.artifacts
+                    .add(pkg_artifact(name, &format!("{name}.deb")));
+            }
+            let log = ctx.logger("before-publish");
+            before_publish_stage_inner(
+                &mut ctx,
+                false,
+                &log,
+                &crate::crate_scope::resolve_crate_tag,
+            )
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+
+            let read = |path: &std::path::Path| {
+                crate::test_helpers::shell_script::read_output(path).unwrap_or_default()
+            };
+            let expected_gated: String = crates
+                .iter()
+                .filter(|c| scope_mode_version(mode, c) == "2.0.0")
+                .map(|c| format!("{c}.deb\n"))
+                .collect();
+            assert_eq!(read(&gated), expected_gated, "{mode}: the gated entry");
+            let expected_every: String = crates
+                .iter()
+                .map(|c| format!("{c}.deb={}\n", scope_mode_version(mode, c)))
+                .collect();
+            assert_eq!(read(&every), expected_every, "{mode}: every artifact");
+            assert_eq!(
+                read(&once),
+                format!("{}\n", scope_mode_version(mode, "app")),
+                "{mode}: run_once renders in the release owner's scope"
+            );
+        }
     }
 }
 

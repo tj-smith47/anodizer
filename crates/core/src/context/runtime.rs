@@ -144,4 +144,13 @@ impl Context {
             log.capped_at(Verbosity::Quiet)
         }
     }
+
+    /// True the first time `key` is claimed in this run and false after, so
+    /// a warning keyed by what it reports prints once however many entries
+    /// ask the same question.
+    pub fn claim_once(&self, key: &str) -> bool {
+        self.render_log_claims
+            .borrow_mut()
+            .insert(format!("once:{key}"))
+    }
 }

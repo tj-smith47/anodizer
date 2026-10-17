@@ -440,7 +440,19 @@ pub fn publishes_owned_entry(ctx: &Context, owner: &str) -> bool {
     if !repository_tagged_separately(ctx) {
         return true;
     }
-    let owner = if ctx
+    let owner = owned_entry_crate(ctx, owner);
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .iter()
+        .any(|c| c.name == owner)
+}
+
+/// The crate a repository-level entry owned by `owner`
+/// ([`repository_entry_owner`]) is published and gated under: `owner` when
+/// it names a crate of the repository, else the release owner, as
+/// [`publishes_owned_entry`] reads it.
+pub fn owned_entry_crate<'a>(ctx: &'a Context, owner: &'a str) -> &'a str {
+    if ctx
         .config
         .repository_universe()
         .iter()
@@ -449,11 +461,57 @@ pub fn publishes_owned_entry(ctx: &Context, owner: &str) -> bool {
         owner
     } else {
         ctx.config.release_owner_crate_name()
-    };
-    ctx.config
+    }
+}
+
+/// The crates whose scopes a top-level entry's `skip:` and `if:` gates are
+/// read under outside a publish pass, when the crates tag separately: the
+/// selected crates its `ids:` name, else the selected crates owning an
+/// artifact its `ids:` match ([`crate::artifact::matches_id_filter`]), else
+/// every selected crate. Empty when the gates read the run's own scope: the
+/// crates share one version, or a publish pass already scopes the run.
+pub fn top_level_entry_crates(ctx: &Context, ids: Option<&[String]>) -> Vec<String> {
+    if ctx.publish_pass.is_some() || !crates_tagged_separately(ctx) {
+        return Vec::new();
+    }
+    let selected: Vec<String> = ctx
+        .config
         .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let ids = ids.filter(|ids| !ids.is_empty());
+    let mut named: Vec<String> = selected
         .iter()
-        .any(|c| c.name == owner)
+        .filter(|c| ids.is_some_and(|ids| ids.contains(c)))
+        .cloned()
+        .collect();
+    if named.is_empty() && ids.is_some() {
+        named = selected
+            .iter()
+            .filter(|c| {
+                ctx.artifacts
+                    .all()
+                    .iter()
+                    .any(|a| &a.crate_name == *c && crate::artifact::matches_id_filter(a, ids))
+            })
+            .cloned()
+            .collect();
+    }
+    if named.is_empty() { selected } else { named }
+}
+
+/// Whether `crate_name` is a separately tagged crate with no release tag
+/// this run can read, in a run that is not a snapshot or nightly. Its
+/// scope would fall back to the run's own variables, which carry a
+/// sibling's version.
+pub fn crate_tag_unresolved(ctx: &Context, crate_name: &str) -> bool {
+    if !crates_tagged_separately(ctx) || ctx.is_snapshot() || ctx.is_nightly() {
+        return false;
+    }
+    ctx.config
+        .find_crate(crate_name)
+        .is_some_and(|c| resolve_crate_tag(ctx, c).is_none())
 }
 
 /// The verbose line naming a repository-level entry another pass publishes.

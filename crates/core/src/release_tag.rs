@@ -264,10 +264,11 @@ pub const CRATE_TAG_VARS: &[&str] = &[
 /// `tag.tag_prefix`, as the run-wide one is. `PreviousTag` is the previous tag
 /// of the crate's own family: one left behind from another family would bound
 /// a changelog range that spans two tracks, so a failed lookup empties it.
-/// A tag with no previous tag of its family (a first release, or the version
-/// a snapshot or nightly run synthesizes, which is no tag at all) leaves it
-/// empty too, so a template naming it still renders, as the run-wide value
-/// does when git reports no previous tag.
+/// In a snapshot or nightly run, whose tag is synthesized, it is the tag
+/// before the family's newest real tag, as the run-wide value is. A tag with
+/// no previous tag of its family (a first release) leaves it empty too, so a
+/// template naming it still renders, as the run-wide value does when git
+/// reports no previous tag.
 ///
 /// [`anchor_crate_tag`] applies these to the context, and a crate's template
 /// scope ([`crate::crate_scope::CrateScope`]) applies the same list, so the
@@ -293,14 +294,44 @@ pub fn crate_tag_vars(
             ));
         }
     }
-    let previous = crate::git::find_previous_tag_in_family(
-        tag,
-        &tag_template,
-        ctx.config.git.as_ref(),
-        Some(ctx.template_vars()),
-        ctx.config.monorepo_tag_prefix(),
-        &siblings,
-    );
+    let repo = ctx
+        .options
+        .project_root
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let monorepo_prefix = ctx.config.monorepo_tag_prefix();
+    // A snapshot or nightly tag is synthesized and has no place in the tag
+    // list, so its previous tag is the one before the family's newest real
+    // tag, as the run-wide `PreviousTag` is.
+    let anchor = if ctx.is_snapshot() || ctx.is_nightly() {
+        crate::git::find_latest_tag_matching_with_prefix_in(
+            &repo,
+            &tag_template,
+            ctx.config.git.as_ref(),
+            Some(ctx.template_vars()),
+            monorepo_prefix,
+        )
+        .map(|latest| {
+            latest.map(|t| match monorepo_prefix {
+                Some(prefix) => crate::git::strip_monorepo_prefix(&t, prefix).to_string(),
+                None => t,
+            })
+        })
+    } else {
+        Ok(Some(tag.to_string()))
+    };
+    let previous = anchor.and_then(|anchor| match anchor {
+        Some(anchor) => crate::git::find_previous_tag_in_family_in(
+            &repo,
+            &anchor,
+            &tag_template,
+            ctx.config.git.as_ref(),
+            Some(ctx.template_vars()),
+            monorepo_prefix,
+            &siblings,
+        ),
+        None => Ok(None),
+    });
     let own_version = if ctx.is_snapshot() || ctx.is_nightly() {
         None
     } else {

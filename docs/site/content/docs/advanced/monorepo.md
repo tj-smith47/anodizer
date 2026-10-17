@@ -227,6 +227,38 @@ anodizer release --crate my-cli
 
 A top-level entry that is not declared under a crate renders in the scope of the crate whose artifacts it handles. `uploads:`, `artifactories:` and a custom publisher render each artifact under its own crate's tag. An `npms:` entry, or a `makeselfs:` or `appimages:` group, makes one package from its artifacts, so one over several separately tagged crates renders under the run's own tag and warns naming the crates. The repository-level artifacts (the source archive, the source RPM, the install script, templated files, SBOMs of the whole project) render under the release owner, the first crate with a `release:` block.
 
+### Per-crate `skip`, `skip_upload` and `if` gates
+
+An entry's `skip:`, `skip_upload:` and `if:` gates, and the `announce:` block's `enabled:`, render in the same scope as the entry, so a gate that reads a version reads the version of the crate the entry publishes:
+
+| Entry | The gate reads |
+|---|---|
+| an entry declared under a crate (`homebrew:`, `scoop:`, `cargo:`, …), a `before_publish:` hook, a custom `publishers:` entry | its crate's tag |
+| a repository-level entry (`npms:`, `pypis:`, `homebrew_cores:`, `mcp:`, `schemastore:`, `dockerhub:`, a top-level `aur_sources:` entry) | the tag of the crate that publishes it |
+| a top-level entry whose `ids:` can select several crates (`uploads:`, `artifactories:`, `cloudsmiths:`, `gemfury:`, `iru:`, a top-level `homebrew_casks:` entry, `announce:`) | each selected crate's tag in turn; the entry runs for every crate whose gate lets it through |
+
+```yaml
+workspaces:
+  - name: tools
+    crates:
+      - name: core
+        tag_template: "core-v{{ .Version }}"
+      - name: app
+        tag_template: "app-v{{ .Version }}"
+uploads:
+  - name: mirror
+    target: "https://dl.example.com/{{ .CrateName }}/{{ .Version }}/"
+    if: '{{ eq .Prerelease "" }}'   # each crate's own Prerelease: stable releases only
+```
+
+A crate that tags separately and has no release tag yet has no version for its gates to read. An entry of that crate whose gate is a template runs, and the run warns once per crate:
+
+```text
+Warning crate 'app' has no release tag, so a skip or if template on its entries is read as active rather than under another crate's version
+```
+
+A literal gate (`skip: true`, `if: "false"`) reads no version and is honoured. A dry run is where such a crate shows up; a real release stops on it before any publisher runs.
+
 ### Per-crate vs root changelogs
 
 Each crate can keep its own `crates/<name>/CHANGELOG.md`, contribute to a shared

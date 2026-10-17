@@ -97,20 +97,42 @@ pub fn env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
     use anodizer_core::EnvRequirement as Req;
-    use anodizer_core::env_preflight::{entry_inactive, secret_requirement, template_env_refs};
+    use anodizer_core::env_preflight::{
+        secret_requirement, template_env_refs, top_level_entry_inactive,
+    };
 
     let Some(a) = ctx.config.announce.as_ref() else {
         return Vec::new();
     };
-    if entry_inactive(ctx, None, a.skip.as_ref(), None, a.if_condition.as_deref()) {
+    if top_level_entry_inactive(ctx, None, a.skip.as_ref(), None, a.if_condition.as_deref()) {
         return Vec::new();
     }
 
+    // An announcer's `enabled` renders in the scope of each crate the stage
+    // announces, as its `skip` and `if` do; it is active when it is enabled
+    // under any of them, and a crate whose scope cannot be read counts as
+    // enabling it.
+    let crates = anodizer_core::crate_scope::top_level_entry_crates(ctx, None);
+    let scopes: Vec<Option<anodizer_core::template::TemplateVars>> = crates
+        .iter()
+        .map(|c| {
+            if anodizer_core::crate_scope::crate_tag_unresolved(ctx, c) {
+                return None;
+            }
+            anodizer_core::crate_scope::crate_scoped_vars_if_tagged(ctx, c).ok()
+        })
+        .collect();
     let active = |enabled: Option<&anodizer_core::config::StringOrBool>| match enabled {
         None => false,
-        Some(v) => v
+        Some(v) if scopes.is_empty() => v
             .try_evaluates_to_true(|t| ctx.render_template(t))
             .unwrap_or(true),
+        Some(v) => scopes.iter().any(|vars| match vars {
+            None => true,
+            Some(vars) => v
+                .try_evaluates_to_true(|t| anodizer_core::template::render(t, vars))
+                .unwrap_or(true),
+        }),
     };
     let all = |vars: &[&str]| Req::EnvAllOf {
         vars: vars.iter().map(|s| (*s).to_string()).collect(),

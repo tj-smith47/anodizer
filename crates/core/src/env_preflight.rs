@@ -755,13 +755,22 @@ pub fn env_ref_requirements(source: &str, value: &str) -> Vec<SourcedRequirement
 /// preflight. Anything unrenderable is treated as ACTIVE so preflight
 /// over-collects and never silently drops a requirement.
 ///
-/// `crate_name` is the crate that declares the entry, `None` for a
-/// top-level entry. The gates render in that crate's own scope
+/// `crate_name` is the crate whose scope the gates render in: the crate
+/// that declares the entry, or the crate a top-level entry is read for
+/// ([`top_level_entry_inactive`], [`owned_entry_inactive`]). The gates render
+/// in that crate's own scope
 /// ([`crate_scoped_vars`](crate::crate_scope::crate_scoped_vars)), so a
 /// separately tagged crate's `if: '{{ eq .Version "2.0.0" }}'` reads its own
-/// version; a crate with no release tag renders in the run's scope, and a
-/// top-level entry renders in the scope of the crate the publish pass in
-/// progress publishes, else in the run's own.
+/// version. `None` renders in the scope of the crate the publish pass in
+/// progress publishes, else in the run's own; it is right only for a block
+/// its stage reads in the run's scope (the `notarize:` block's `skip:`).
+///
+/// A separately tagged crate with no release tag
+/// ([`crate_tag_unresolved`](crate::crate_scope::crate_tag_unresolved)) has
+/// no version to read, and the run's scope holds a sibling's, so an entry of
+/// it whose gate is a template counts as active and one warning per crate
+/// names the crate; a literal gate (`skip: true`) reads no version and is
+/// honoured.
 pub fn entry_inactive(
     ctx: &crate::context::Context,
     crate_name: Option<&str>,
@@ -772,6 +781,18 @@ pub fn entry_inactive(
     let owner = crate_name
         .map(str::to_string)
         .or_else(|| crate::crate_scope::publish_pass_crate(ctx));
+    let templated = skip.is_some_and(|v| v.is_template())
+        || skip_upload.is_some_and(|v| v.is_template())
+        || crate::config::active_if_gate(if_condition).is_some_and(|c| c.contains('{'));
+    if let Some(name) = owner.as_deref()
+        && templated
+        && crate::crate_scope::crate_tag_unresolved(ctx, name)
+    {
+        if ctx.claim_once(&format!("untagged-gate:{name}")) {
+            ctx.logger("publish").warn(&untagged_gate_warning(name));
+        }
+        return false;
+    }
     let scoped;
     let vars = match owner {
         Some(name) => match crate::crate_scope::crate_scoped_vars_if_tagged(ctx, &name) {
@@ -796,6 +817,56 @@ pub fn entry_inactive(
             Ok(false)
         )
     })
+}
+
+/// The warning for a gated entry of a crate with no release tag
+/// ([`entry_inactive`]).
+pub fn untagged_gate_warning(crate_name: &str) -> String {
+    format!(
+        "crate '{crate_name}' has no release tag, so a skip or if template on its entries is read as active rather than under another crate's version"
+    )
+}
+
+/// [`entry_inactive`] for a top-level entry whose `ids:` can select several
+/// crates (`artifactories:`, `uploads:`, `cloudsmiths:`, `gemfury:`, `iru:`,
+/// a top-level `homebrew_casks:` entry, the `announce:` block, which the
+/// announce stage reads per crate). Inside a publish pass, or when the
+/// crates share one version, the gates read the pass's or the run's scope.
+/// Otherwise they are read under each crate the entry selects
+/// ([`top_level_entry_crates`](crate::crate_scope::top_level_entry_crates)),
+/// and the entry is inactive only when it is inactive under every one of
+/// them: it publishes for any crate whose version lets it through.
+pub fn top_level_entry_inactive(
+    ctx: &crate::context::Context,
+    ids: Option<&[String]>,
+    skip: Option<&crate::config::StringOrBool>,
+    skip_upload: Option<&crate::config::StringOrBool>,
+    if_condition: Option<&str>,
+) -> bool {
+    let crates = crate::crate_scope::top_level_entry_crates(ctx, ids);
+    if crates.is_empty() {
+        return entry_inactive(ctx, None, skip, skip_upload, if_condition);
+    }
+    crates
+        .iter()
+        .all(|c| entry_inactive(ctx, Some(c), skip, skip_upload, if_condition))
+}
+
+/// [`entry_inactive`] for a repository-level entry published once, under
+/// one crate (`npms:`, `pypis:`, `homebrew_cores:`, `mcp:`, `schemastore:`,
+/// `dockerhub:`, a top-level `aur_sources:` entry): the gates read the scope
+/// of the crate that owns it
+/// ([`owned_entry_crate`](crate::crate_scope::owned_entry_crate) of
+/// `owner`), the scope it publishes under.
+pub fn owned_entry_inactive(
+    ctx: &crate::context::Context,
+    owner: &str,
+    skip: Option<&crate::config::StringOrBool>,
+    skip_upload: Option<&crate::config::StringOrBool>,
+    if_condition: Option<&str>,
+) -> bool {
+    let crate_name = crate::crate_scope::owned_entry_crate(ctx, owner);
+    entry_inactive(ctx, Some(crate_name), skip, skip_upload, if_condition)
 }
 
 /// Requirement for a templated secret-bearing config value with an env-var
@@ -868,6 +939,146 @@ pub fn configured_build_targets(ctx: &crate::context::Context) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The calls of [`entry_inactive`] in `text` whose crate argument is the
+    /// literal `None`, each as the text from the call to its closing paren.
+    fn root_scoped_entry_gates(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let needle = "entry_inactive(";
+        let mut from = 0;
+        while let Some(at) = text[from..].find(needle) {
+            let start = from + at;
+            from = start + needle.len();
+            let prev = text[..start].chars().next_back();
+            if prev.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut depth = 1usize;
+            let mut end = from;
+            for (i, c) in text[from..].char_indices() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    end = from + i;
+                    break;
+                }
+            }
+            let args = &text[from..end];
+            let mut depth = 0usize;
+            let mut parts = Vec::new();
+            let mut part = String::new();
+            for c in args.chars() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        parts.push(std::mem::take(&mut part));
+                        continue;
+                    }
+                    _ => {}
+                }
+                part.push(c);
+            }
+            parts.push(part);
+            if parts.get(1).is_some_and(|p| p.trim() == "None") {
+                found.push(
+                    text[start..=end]
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+        }
+        found
+    }
+
+    /// Each body allowed to read an entry's gates in the run's scope, by file
+    /// and function, with its reason.
+    const ROOT_SCOPED_GATES: &[(&str, &str, &str)] = &[
+        (
+            "crates/core/src/env_preflight.rs",
+            "top_level_entry_inactive",
+            "no crate is selected: inside a publish pass, or when the crates share one version, the run's scope is each crate's",
+        ),
+        (
+            "crates/stage-notarize/src/lib.rs",
+            "env_requirements",
+            "the notarize stage reads the block's skip once, in the run's scope",
+        ),
+    ];
+
+    fn body_name(body: &str) -> Option<&str> {
+        let at = body.find("fn ")? + 3;
+        let rest = &body[at..];
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+        Some(&rest[..end])
+    }
+
+    /// A per-crate-capable entry's gates read the scope of the crate it
+    /// publishes for: no production body passes `None` as the crate of
+    /// [`entry_inactive`] outside `ROOT_SCOPED_GATES`, and every entry there
+    /// still matches a call.
+    #[cfg(feature = "test-helpers")]
+    #[test]
+    fn no_entry_gate_is_read_in_the_runs_scope_outside_the_listed_bodies() {
+        use crate::test_helpers::test_sources::production_corpus;
+        let mut bare = Vec::new();
+        let mut used = vec![false; ROOT_SCOPED_GATES.len()];
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            for body in &source.bodies {
+                let calls = root_scoped_entry_gates(body);
+                if calls.is_empty() {
+                    continue;
+                }
+                let name = body_name(body).unwrap_or("");
+                match ROOT_SCOPED_GATES
+                    .iter()
+                    .position(|(file, f, _)| path.ends_with(file) && *f == name)
+                {
+                    Some(i) => used[i] = true,
+                    None => bare.extend(calls.into_iter().map(|c| format!("{path}: {name}: {c}"))),
+                }
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "these read an entry's gates in the run's scope; pass the crate the entry publishes for \
+             (top_level_entry_inactive, owned_entry_inactive) or list the body with its reason:\n{}",
+            bare.join("\n")
+        );
+        let stale: Vec<_> = ROOT_SCOPED_GATES
+            .iter()
+            .zip(&used)
+            .filter(|(_, u)| !**u)
+            .map(|((file, f, _), _)| format!("{file}: {f}"))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "stale ROOT_SCOPED_GATES entries: {stale:?}"
+        );
+    }
+
+    #[test]
+    fn the_root_scope_gate_scan_reads_only_a_literal_none_crate() {
+        let calls = |t: &str| root_scoped_entry_gates(t);
+        assert_eq!(
+            calls("entry_inactive(ctx, None, a.skip.as_ref(), None, None)"),
+            vec!["entry_inactive(ctx, None, a.skip.as_ref(), None, None)"]
+        );
+        assert_eq!(
+            calls("x::entry_inactive(\n    ctx,\n    None,\n    s,\n    None,\n    g,\n)").len(),
+            1
+        );
+        assert!(calls("entry_inactive(ctx, Some(c), None, None, None)").is_empty());
+        assert!(calls("entry_inactive(ctx, f(None), None, None, None)").is_empty());
+        assert!(calls("top_level_entry_inactive(ctx, None, s, None, g)").is_empty());
+        assert!(calls("owned_entry_inactive(ctx, None, s, None, g)").is_empty());
+        assert!(calls("entry_inactive(ctx, crate_name, s, None, g)").is_empty());
+    }
 
     #[test]
     fn configured_producer_stages_reports_only_present_blocks() {

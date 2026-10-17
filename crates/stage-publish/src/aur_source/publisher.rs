@@ -182,9 +182,9 @@ fn any_aur_source_active(ctx: &Context) -> bool {
             )
         });
     let top_level_active = ctx.config.aur_sources.iter().flatten().any(|a| {
-        !crate::publisher_helpers::entry_inactive(
+        !crate::publisher_helpers::owned_entry_inactive(
             ctx,
-            None,
+            ctx.config.release_owner_crate_name(),
             a.skip.as_ref(),
             a.skip_upload.as_ref(),
             a.if_condition.as_deref(),
@@ -269,9 +269,9 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .iter()
             .flatten()
             .filter(|a| {
-                !crate::publisher_helpers::entry_inactive(
+                !crate::publisher_helpers::owned_entry_inactive(
                     ctx,
-                    None,
+                    ctx.config.release_owner_crate_name(),
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),
@@ -448,9 +448,9 @@ impl anodizer_core::Publisher for AurSourcePublisher {
             .iter()
             .flatten()
             .filter(|a| {
-                !crate::publisher_helpers::entry_inactive(
+                !crate::publisher_helpers::owned_entry_inactive(
                     ctx,
-                    None,
+                    ctx.config.release_owner_crate_name(),
                     a.skip.as_ref(),
                     a.skip_upload.as_ref(),
                     a.if_condition.as_deref(),

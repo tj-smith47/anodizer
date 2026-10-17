@@ -114,17 +114,17 @@ impl anodizer_core::Publisher for SchemastorePublisher {
 /// their gates can never drift.
 fn schemastore_active(ctx: &Context) -> bool {
     let cfg = &ctx.config.schemastore;
-    let globally_inactive = crate::publisher_helpers::entry_inactive(
+    let globally_inactive = crate::publisher_helpers::owned_entry_inactive(
         ctx,
-        None,
+        ctx.config.release_owner_crate_name(),
         cfg.skip.as_ref(),
         None,
         cfg.if_condition.as_deref(),
     );
     let any_schema_active = cfg.schemas.iter().any(|s| {
-        !crate::publisher_helpers::entry_inactive(
+        !crate::publisher_helpers::owned_entry_inactive(
             ctx,
-            None,
+            ctx.config.release_owner_crate_name(),
             s.skip.as_ref(),
             None,
             s.if_condition.as_deref(),

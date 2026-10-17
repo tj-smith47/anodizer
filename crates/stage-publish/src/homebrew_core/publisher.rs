@@ -144,9 +144,12 @@ pub(crate) fn active_homebrew_core_configs(
                     &ctx.config,
                     entry.ids.as_deref(),
                 ),
-            ) && !crate::publisher_helpers::entry_inactive(
+            ) && !crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                None,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    entry.ids.as_deref(),
+                ),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -513,9 +516,12 @@ impl anodizer_core::Publisher for HomebrewCorePublisher {
 
         let mut acc = PreflightCheck::Pass;
         for cfg in ctx.config.homebrew_cores.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                None,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    cfg.ids.as_deref(),
+                ),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

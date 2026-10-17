@@ -117,3 +117,50 @@ fn split_then_merge_round_trips_a_shard_that_built_nothing() {
     let (os, _) = anodizer_core::target::map_target(&host_triple());
     split_then_merge_expecting(&["--skip=build"], &os, "loaded 0 artifacts from 1 context");
 }
+
+/// A `--split --dry-run` shard creates no shard directory, copies no
+/// binary and writes no `context.json` or `matrix.json`, so the next real
+/// run finds dist empty. A real split runs first so the binary the dry-run
+/// build registers exists on disk.
+#[test]
+fn a_dry_run_split_writes_nothing_into_dist() {
+    if !tool_on_path("cargo") {
+        eprintln!("skipping: cargo not on PATH");
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    bootstrap_minimal_cargo_repo(tmp.path(), "rt");
+    let real = run_anodizer(tmp.path(), &["release", "--snapshot", "--split"]);
+    assert!(
+        real.status.success(),
+        "release --split failed:\n{}",
+        String::from_utf8_lossy(&real.stderr)
+    );
+    std::fs::remove_dir_all(tmp.path().join("dist")).unwrap();
+
+    let split = run_anodizer(
+        tmp.path(),
+        &["release", "--snapshot", "--split", "--dry-run"],
+    );
+    let split_err = String::from_utf8_lossy(&split.stderr);
+    assert!(
+        split.status.success(),
+        "release --split --dry-run failed:\n{split_err}"
+    );
+    assert!(
+        split_err.contains("(dry-run) would write"),
+        "the dry run must name what it would write:\n{split_err}"
+    );
+    let dist = tmp.path().join("dist");
+    let left: Vec<String> = match std::fs::read_dir(&dist) {
+        Ok(entries) => entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "config.yaml")
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    assert!(
+        left.is_empty(),
+        "a dry run left {left:?} in dist:\n{split_err}"
+    );
+}

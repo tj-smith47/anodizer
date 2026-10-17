@@ -46,9 +46,9 @@ fn evidence(targets: &[IruTargetSnapshot]) -> PublishEvidence {
 fn iru_config_inactive(ctx: &Context) -> bool {
     let cfg = &ctx.config.iru;
     cfg.url.as_deref().unwrap_or("").trim().is_empty()
-        || crate::publisher_helpers::entry_inactive(
+        || crate::publisher_helpers::top_level_entry_inactive(
             ctx,
-            None,
+            cfg.ids.as_deref(),
             cfg.skip.as_ref(),
             None,
             cfg.if_condition.as_deref(),

@@ -530,9 +530,9 @@ pub(crate) fn active_dockerhub_configs(
             anodizer_core::crate_scope::publishes_owned_entry(
                 ctx,
                 &dockerhub_entry_owner(&ctx.config, entry),
-            ) && !crate::publisher_helpers::entry_inactive(
+            ) && !crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                None,
+                &dockerhub_entry_owner(&ctx.config, entry),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -797,9 +797,9 @@ impl anodizer_core::Publisher for DockerhubPublisher {
         let mut acc = PreflightCheck::Pass;
         let mut probed: HashSet<(String, String)> = HashSet::new();
         for entry in ctx.config.dockerhub.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                None,
+                &dockerhub_entry_owner(&ctx.config, entry),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

@@ -2619,3 +2619,49 @@ fn a_configured_announce_secret_is_rendered_trimmed_and_falls_through_when_blank
     );
     assert!(!msg.contains("hunter2"), "{msg}");
 }
+
+/// The announce block's `if:` and an announcer's `enabled` read the version
+/// of each crate the stage announces, so the preflight asks for the
+/// announcer's secrets when any crate's version lets it through, in every
+/// config mode.
+#[test]
+fn the_announce_requirements_read_each_crates_version_in_every_config_mode() {
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+    };
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        for gate in ["1.0.0", "2.0.0", "9.9.9"] {
+            let gate_tmpl = format!("{{{{ eq .Version \"{gate}\" }}}}");
+            let expect_active = ["core", "app"]
+                .iter()
+                .any(|c| scope_mode_version(mode, c) == gate);
+            let by_if = AnnounceConfig {
+                if_condition: Some(gate_tmpl.clone()),
+                discord: Some(DiscordAnnounce {
+                    enabled: Some(StringOrBool::Bool(true)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let by_enabled = AnnounceConfig {
+                discord: Some(DiscordAnnounce {
+                    enabled: Some(StringOrBool::String(gate_tmpl.clone())),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            for (field, announce) in [("if", by_if), ("enabled", by_enabled)] {
+                let mut config = scope_mode_config(mode, |_| {});
+                config.announce = Some(announce);
+                let ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+                let reqs = crate::env_requirements(&ctx);
+                assert_eq!(
+                    !reqs.is_empty(),
+                    expect_active,
+                    "{mode}, {field} gate {gate}: {reqs:?}"
+                );
+            }
+        }
+    }
+}

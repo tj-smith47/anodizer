@@ -87,9 +87,12 @@ pub(crate) fn active_npm_configs(ctx: &Context) -> Vec<&anodizer_core::config::N
                     &ctx.config,
                     entry.ids.as_deref(),
                 ),
-            ) && !crate::publisher_helpers::entry_inactive(
+            ) && !crate::publisher_helpers::owned_entry_inactive(
                 ctx,
-                None,
+                &anodizer_core::crate_scope::repository_entry_owner(
+                    &ctx.config,
+                    entry.ids.as_deref(),
+                ),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

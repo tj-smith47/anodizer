@@ -178,6 +178,37 @@ fn the_walk_detector_reads_both_extension_spellings() {
     ));
 }
 
+/// A trait method with no body ends at its `;`, so the items after the
+/// trait are bodies and items of their own and not part of it.
+#[test]
+fn a_declaration_without_a_body_ends_at_its_semicolon() {
+    // `fn` is split across literals so the source walk of this file reads
+    // no function here.
+    let src = concat!(
+        "pub trait Entries {\n",
+        "    f",
+        "n write_into<W>(\n        self,\n        tar: W,\n    ) -> Result<()>;\n",
+        "}\n\n",
+        "pub f",
+        "n writer(p: &Path) {\n    let _ = std::fs::write(p, b);\n}\n\n",
+        "static S: u8 = 1;\n",
+    );
+    assert_eq!(
+        function_bodies(src),
+        vec![
+            concat!(
+                "    f",
+                "n write_into<W>(\n        self,\n        tar: W,\n    ) -> Result<()>;"
+            ),
+            concat!(
+                "pub f",
+                "n writer(p: &Path) {\n    let _ = std::fs::write(p, b);\n}"
+            ),
+        ]
+    );
+    assert_eq!(item_initializers(src), vec!["static S: u8 = 1;"]);
+}
+
 /// Every `fn` spelling this workspace contains must open a body, or a
 /// structural guard composing the split simply never examines the
 /// function — the shape it was built to catch passes unseen.

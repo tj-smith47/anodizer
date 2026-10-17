@@ -971,6 +971,21 @@ fn let_holding(body: &str, in_literal: &[bool], at: usize) -> Option<usize> {
             }
         }
         let opener = opener?;
+        // Only a value the block ends with is the block's value: a helper in
+        // a statement of its own (`let _scope = …;`) stays in that block.
+        let mut depth = 0usize;
+        for i in pos..bytes.len() {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' if depth == 0 => break,
+                b'}' | b')' | b']' => depth = depth.saturating_sub(1),
+                b';' if depth == 0 => return None,
+                _ => {}
+            }
+        }
         let mut depth = 0usize;
         let mut stmt = 0;
         for i in (0..opener).rev() {
@@ -1043,9 +1058,17 @@ fn scope_extents(
         if !helpers.contains(&m.as_str()) || in_literal[at] {
             continue;
         }
-        let at = let_holding(body, in_literal, at).unwrap_or(at);
+        let helper_at = at;
+        let held = let_holding(body, in_literal, at);
+        let at = held.unwrap_or(at);
         let mut end = block_end(body, in_literal, at);
-        match bound_name(body, in_literal, at).as_deref() {
+        let name = match held {
+            Some(l) => cached_regex(r"^let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
+                .captures(&body[l..])
+                .map(|c| c[1].to_string()),
+            None => bound_name(body, in_literal, at),
+        };
+        match name.as_deref() {
             Some("_") => {
                 end = body[at..end]
                     .char_indices()
@@ -1053,13 +1076,29 @@ fn scope_extents(
                     .map_or(end, |(i, _)| at + i);
             }
             Some(guard) => {
-                let drop = cached_regex(format!(r"\bdrop\(\s*{guard}\s*\)"));
-                if let Some(d) = drop
-                    .find_iter(&body[at..end])
-                    .map(|d| at + d.start())
-                    .find(|d| !in_literal[*d])
-                {
-                    end = d;
+                // The guard ends where it is dropped, where it is moved into
+                // a field or another binding (`h.g = guard;`, `H { g: guard
+                // }`, `let other = guard;`), and, when it sits in a field of
+                // the value the `let` binds (`H { g: Some(own_crate_scope(…)?)
+                // }`), where that field is assigned (`h.g = None;`).
+                let field = cached_regex(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:Some\s*\(\s*)?$")
+                    .captures(&body[..helper_at])
+                    .filter(|_| held.is_some())
+                    .map(|c| c[1].to_string());
+                let mut ends = vec![format!(r"\bdrop\(\s*{guard}\s*\)")];
+                ends.push(format!(r"(?:[:=]|\bmove)\s*{guard}\s*[,;}}]"));
+                if let Some(field) = field {
+                    ends.push(format!(r"\b{guard}\s*\.\s*{field}\s*=[^=]"));
+                }
+                let from = body[at..end].find(';').map_or(end, |i| at + i);
+                for pattern in ends {
+                    if let Some(d) = cached_regex(pattern)
+                        .find_iter(&body[from..end])
+                        .map(|d| from + d.start())
+                        .find(|d| !in_literal[*d])
+                    {
+                        end = end.min(d);
+                    }
                 }
             }
             None => {}
@@ -1069,65 +1108,137 @@ fn scope_extents(
     extents
 }
 
-/// The `impl` blocks of `text`, each as (first line, last line, type), the
-/// last line found as [`function_bodies`](crate::test_helpers::test_sources::function_bodies)
-/// finds the end of a `fn`: the `}` at the item's indent.
-fn impl_blocks(text: &str) -> Vec<(usize, usize, String, bool)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let head = crate::test_helpers::test_sources::cached_regex(r"^(\s*)(?:unsafe\s+)?impl\b");
-    let mut blocks = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let Some(c) = head.captures(line) else {
+/// The `{` that the `}` at `close` closes.
+fn block_open(body: &str, in_literal: &[bool], close: usize) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut depth = 0usize;
+    for k in (0..close).rev() {
+        if in_literal[k] {
             continue;
-        };
-        let end = if line.trim_end().ends_with('}') {
-            i
-        } else {
-            let closing = format!("{}}}", &c[1]);
-            lines[i + 1..]
-                .iter()
-                .position(|l| *l == closing)
-                .map_or(lines.len() - 1, |p| i + 1 + p)
-        };
-        let header = lines[i..=end].join("\n");
-        let header = header.split('{').next().unwrap_or_default();
-        let stage =
-            crate::test_helpers::test_sources::cached_regex(r"\bStage\s+for\b").is_match(header);
-        blocks.push((i, end, impl_type(header), stage));
+        }
+        match bytes[k] {
+            b'}' => depth += 1,
+            b'{' if depth == 0 => return Some(k),
+            b'{' => depth -= 1,
+            _ => {}
+        }
     }
-    blocks
+    None
 }
 
-/// The type an `impl` header implements for: `impl<'a> Announcer for
-/// Mattermost<'a>` gives `Mattermost`.
-fn impl_type(header: &str) -> String {
-    let rest = header.trim_start();
-    let rest = rest.strip_prefix("unsafe").unwrap_or(rest).trim_start();
-    let mut rest = rest.strip_prefix("impl").unwrap_or(rest).trim_start();
-    if rest.starts_with('<') {
+/// The closures of `body` a `let` binds, each as the byte range of the
+/// closure and the name it is bound to: `let f = |c| …;`, and a closure
+/// that is the value of a block a `let` binds (`let f = { …; |c| … };`).
+fn bound_closures(body: &str, in_literal: &[bool]) -> Vec<(std::ops::Range<usize>, String)> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let bytes = body.as_bytes();
+    let let_head = cached_regex(
+        r"^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*(?:move\s+)?$",
+    );
+    // The start of the statement or tail expression holding offset `at`,
+    // read back over balanced brackets.
+    let expr_start = |at: usize| {
         let mut depth = 0usize;
-        for (i, c) in rest.char_indices() {
-            match c {
-                '<' => depth += 1,
-                '>' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        rest = &rest[i + 1..];
-                        break;
-                    }
-                }
+        for i in (0..at).rev() {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => return i + 1,
+                b'(' | b'[' | b'{' => depth -= 1,
+                b';' if depth == 0 => return i + 1,
                 _ => {}
             }
         }
+        0
+    };
+    // The end of the expression starting at `from`: a depth-0 `,` or `;`,
+    // or the bracket that closes the one it sits in.
+    let expr_end = |from: usize| {
+        let block = body[from..].trim_start().starts_with('{');
+        let mut depth = 0usize;
+        for i in from..bytes.len() {
+            if in_literal[i] {
+                continue;
+            }
+            match bytes[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => return i,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 && block {
+                        return i + 1;
+                    }
+                }
+                b',' | b';' if depth == 0 => return i,
+                _ => {}
+            }
+        }
+        bytes.len()
+    };
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'|' || in_literal[i] {
+            i += 1;
+            continue;
+        }
+        let lead = body[..i].trim_end();
+        let opens = lead.ends_with(['=', '(', ',', '{', ';', '['])
+            || cached_regex(r"\b(?:move|return)$").is_match(lead);
+        if !opens || lead.ends_with("==") || lead.ends_with("!=") {
+            i += 1;
+            continue;
+        }
+        let params_end = if bytes.get(i + 1) == Some(&b'|') {
+            i + 1
+        } else {
+            match (i + 1..bytes.len()).find(|&j| bytes[j] == b'|' && !in_literal[j]) {
+                Some(j) => j,
+                None => break,
+            }
+        };
+        let mut from = params_end + 1;
+        let rest = &body[from..];
+        if let Some(arrow) = cached_regex(r"^\s*->[^{]*").find(rest) {
+            from += arrow.end();
+        }
+        let end = expr_end(from);
+        let start = if lead.ends_with("move") {
+            lead.len() - "move".len()
+        } else {
+            i
+        };
+        // Climb out of each block the closure is the value of.
+        let (mut at, mut tail) = (start, end);
+        let mut name = None;
+        for _ in 0..4 {
+            let head_from = expr_start(at);
+            if let Some(c) = let_head.captures(&body[head_from..at]) {
+                name = Some(c[1].to_string());
+                break;
+            }
+            if !body[head_from..at].trim().is_empty() || !body[tail..].trim_start().starts_with('}')
+            {
+                break;
+            }
+            let close = tail + (body[tail..].len() - body[tail..].trim_start().len());
+            let open = block_open(body, in_literal, close);
+            match open {
+                Some(k) => {
+                    at = k;
+                    tail = close + 1;
+                }
+                None => break,
+            }
+        }
+        if let Some(name) = name {
+            found.push((start..end, name));
+        }
+        i = end.max(i + 1);
     }
-    let target = rest.rsplit_once(" for ").map_or(rest, |(_, t)| t).trim();
-    let target = target.trim_start_matches('&').trim_start();
-    let target = target.strip_prefix("mut ").unwrap_or(target).trim_start();
-    let path = target
-        .split(|c: char| c == '<' || c.is_whitespace())
-        .next()
-        .unwrap_or_default();
-    path.rsplit("::").next().unwrap_or_default().to_string()
+    found
 }
 
 /// One function body of the scan.
@@ -1137,6 +1248,12 @@ struct ScanBody {
     /// The type of the `impl` block holding the function, empty for a free
     /// function.
     owner: String,
+    /// The method sits in an `impl Trait for Type` block, so a call through
+    /// a trait object reaches it without naming the type.
+    of_trait: bool,
+    /// Every identifier the body writes, its signature included, so a
+    /// method call on a value of an inherent type is told by the type named.
+    words: std::collections::BTreeSet<String>,
     name: String,
     unit: Option<String>,
     reads: bool,
@@ -1214,7 +1331,14 @@ fn reaches(
             if u.on_self {
                 return same && caller.owner == callee.owner;
             }
-            return same || imported(&callee.owner);
+            // A method of an inherent impl is called on a value of its type,
+            // which the caller names (a parameter, a binding, a constructor)
+            // or is a method of; a same-named method of another type is no
+            // call of it.
+            let receiver = callee.of_trait
+                || caller.owner == callee.owner
+                || caller.words.contains(&callee.owner);
+            return receiver && (same || imported(&callee.owner));
         }
         if last == "Self" {
             return same && caller.owner == callee.owner;
@@ -1311,7 +1435,9 @@ fn scope_scan(
     sources: &[(std::path::PathBuf, String, Vec<String>)],
     allowed: &[(&str, &str, &str, &str)],
 ) -> ScopeScan {
-    use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
+    use crate::test_helpers::test_sources::{
+        body_impls, cached_regex, impl_blocks, literal_spans, without_comments,
+    };
     use std::collections::{BTreeMap, BTreeSet};
     let helpers: Vec<&str> = SCOPE_HELPERS
         .iter()
@@ -1355,23 +1481,15 @@ fn scope_scan(
             }
         }
         imports.insert(rel.clone(), used);
-        let mut cursor = 0;
-        for raw in raw_bodies {
-            let line = raw.lines().next().and_then(|first| {
-                let at = cursor + text.get(cursor..)?.find(first)?;
-                cursor = at + first.len();
-                Some(text[..at].matches('\n').count())
+        let owners = body_impls(text, raw_bodies, &impls);
+        for (raw, block) in raw_bodies.iter().zip(owners) {
+            let (owner, stage, of_trait) = block.map_or((String::new(), false, false), |b| {
+                (
+                    b.owner.clone(),
+                    cached_regex(r"\bStage\s+for\b").is_match(&b.header),
+                    b.of_trait(),
+                )
             });
-            let (owner, stage) = line
-                .and_then(|l| {
-                    impls
-                        .iter()
-                        .filter(|(s, e, _, _)| *s <= l && l <= *e)
-                        .max_by_key(|(s, _, _, _)| *s)
-                })
-                .map_or((String::new(), false), |(_, _, t, stage)| {
-                    (t.clone(), *stage)
-                });
             let body = without_comments(raw);
             let Some(name) = cached_regex(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
                 .captures(&body)
@@ -1389,7 +1507,33 @@ fn scope_scan(
             }
             let start = body.find('{').unwrap_or(body.len());
             let extents = scope_extents(&body, &in_literal, start, &helpers);
-            let covered = |p: usize| extents.iter().any(|e| e.contains(&p));
+            let in_extent = |p: usize| extents.iter().any(|e| e.contains(&p));
+            // A closure a `let` binds runs where it is called, so a use
+            // inside it is covered when every call of it is.
+            let closures = bound_closures(&body, &in_literal);
+            let covered = |p: usize| {
+                let Some((range, name)) = closures
+                    .iter()
+                    .filter(|(r, _)| r.contains(&p))
+                    .min_by_key(|(r, _)| r.len())
+                else {
+                    return in_extent(p);
+                };
+                let calls: Vec<usize> = cached_regex(format!(r"\b{name}\s*\("))
+                    .find_iter(&body[range.end..])
+                    .map(|m| range.end + m.start())
+                    .filter(|&c| {
+                        !in_literal[c]
+                            && !body[..c].trim_end().ends_with(['.', ':'])
+                            && !body[..c].trim_end().ends_with("fn")
+                    })
+                    .collect();
+                if calls.is_empty() {
+                    in_extent(p)
+                } else {
+                    calls.iter().all(|&c| in_extent(c))
+                }
+            };
             let reads = version_reads(&body, &literals, &in_literal);
             let bare_read = reads.iter().copied().find(|&p| !covered(p)).map(|p| {
                 let from = body[..p].rfind('\n').map_or(0, |i| i + 1);
@@ -1476,10 +1620,17 @@ fn scope_scan(
                     covered: covered(start + m.start()),
                 });
             }
+            let words = word
+                .find_iter(&body)
+                .filter(|m| !in_literal[m.start()])
+                .map(|m| m.as_str().to_string())
+                .collect();
             bodies.push(ScanBody {
                 path: rel.clone(),
                 krate: krate.clone(),
                 owner,
+                of_trait,
+                words,
                 unit: scope_unit(path),
                 reads: !reads.is_empty(),
                 bare_read,
@@ -2060,13 +2211,87 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     );
     assert!(by_type.stale.is_empty());
     assert_eq!(
-        impl_type("impl<'a> Announcer for Mattermost<'a> "),
+        crate::test_helpers::test_sources::impl_type("impl<'a> Announcer for Mattermost<'a> "),
         "Mattermost"
     );
     assert_eq!(
-        impl_type("impl<T: Clone> crate::x::Store<T>\nwhere T: Send\n"),
+        crate::test_helpers::test_sources::impl_type(
+            "impl<T: Clone> crate::x::Store<T>\nwhere T: Send\n"
+        ),
         "Store"
     );
+
+    // A method of an inherent impl is reached by a call on a value of its
+    // type: a scoped `.preflight(` on a trait object does not reach a
+    // same-named method of another type, which no body calls.
+    let inherent = "pub struct GemFuryPublisher;\nimpl Publisher for GemFuryPublisher {\n    fn preflight(&self, ctx: &Context) -> String {\n        String::new()\n    }\n}\n\
+                    fn drive(p: &dyn Publisher, ctx: &mut Context) {\n    let _scope = own_crate_scope(ctx, \"a\");\n    p.preflight(ctx);\n}\n\
+                    pub(crate) struct ProbeExtra;\nimpl ProbeExtra {\n    pub(crate) fn preflight(&self, ctx: &Context) -> String {\n        ctx.version()\n    }\n}\n";
+    let p3b = scan(&[("stage-publish/src/gemfury/publisher.rs", inherent)], &[]);
+    assert_eq!(
+        p3b.details,
+        vec![
+            "stage-publish/src/gemfury/publisher.rs ProbeExtra::preflight: `ctx.version()`: no body calls it"
+                .to_string()
+        ]
+    );
+    let typed_call = format!(
+        "{inherent}fn drive_extra(x: &ProbeExtra, ctx: &mut Context) {{\n    let _scope = own_crate_scope(ctx, \"a\");\n    x.preflight(ctx);\n}}\n"
+    );
+    let reached = scan(
+        &[("stage-publish/src/gemfury/publisher.rs", &typed_call)],
+        &[],
+    );
+    assert!(reached.bare.is_empty(), "{:?}", reached.details);
+
+    // A closure runs where it is called: one defined under a guard and
+    // called after the guard's block is bare; one called under the guard
+    // is not.
+    let p7 = "pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let f = {\n        let _scope = own_crate_scope(ctx, n)?;\n        |c: &Context| c.render_template(\"{{ .Version }}\")\n    };\n    f(ctx)\n}\n";
+    assert_eq!(
+        found(p7).details,
+        vec![
+            "stage-x/src/lib.rs probe: `|c: &Context| c.render_template(\"{{ .Version }}\")`: no body calls it"
+                .to_string()
+        ]
+    );
+    let called_inside = "pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let v = {\n        let _scope = own_crate_scope(ctx, n)?;\n        let g = |c: &Context| c.render_template(\"{{ .Version }}\");\n        g(ctx)?\n    };\n    Ok(v)\n}\n";
+    assert!(
+        found(called_inside).bare.is_empty(),
+        "{:?}",
+        found(called_inside).details
+    );
+    let bound_after = "pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let scope = own_crate_scope(ctx, n)?;\n    let g = |c: &Context| c.render_template(\"{{ .Version }}\");\n    drop(scope);\n    g(ctx)\n}\n";
+    assert_eq!(
+        found(bound_after).bare,
+        vec![bare("stage-x/src/lib.rs", "probe")]
+    );
+
+    // A guard held in a field ends where the field is assigned or the
+    // holder is dropped, and one moved into another binding ends at the
+    // move.
+    let p8 = "struct ProbeHolder {\n    guard: Option<CrateScope>,\n}\n\
+              pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let mut h = ProbeHolder { guard: Some(own_crate_scope(ctx, n)?) };\n    h.guard = None;\n    drop(h);\n    ctx.render_template(\"{{ .Version }}\")\n}\n";
+    assert_eq!(
+        found(p8).details,
+        vec![
+            "stage-x/src/lib.rs probe: `ctx.render_template(\"{{ .Version }}\")`: no body calls it"
+                .to_string()
+        ]
+    );
+    let field_reset = "pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let mut h = ProbeHolder { guard: Some(own_crate_scope(ctx, n)?) };\n    h.guard = None;\n    ctx.render_template(\"{{ .Version }}\")\n}\n";
+    assert_eq!(
+        found(field_reset).bare,
+        vec![bare("stage-x/src/lib.rs", "probe")]
+    );
+    let field_held = "pub fn probe(ctx: &mut Context, n: &str) -> Result<String> {\n    let h = ProbeHolder { guard: Some(own_crate_scope(ctx, n)?) };\n    let v = ctx.render_template(\"{{ .Version }}\");\n    drop(h);\n    v\n}\n";
+    assert!(
+        found(field_held).bare.is_empty(),
+        "{:?}",
+        found(field_held).details
+    );
+    let moved = "pub fn probe(ctx: &mut Context, n: &str, h: &mut Holder) -> Result<String> {\n    let scope = own_crate_scope(ctx, n)?;\n    h.guard = scope;\n    ctx.render_template(\"{{ .Version }}\")\n}\n";
+    assert_eq!(found(moved).bare, vec![bare("stage-x/src/lib.rs", "probe")]);
 }
 
 /// The `crate_scope_vars` shortcode names exactly the variables a crate's

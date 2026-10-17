@@ -470,9 +470,9 @@ fn active_upload_configs(ctx: &Context) -> Vec<&anodizer_core::config::UploadCon
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            !crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -563,9 +563,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
             // env pair, and anonymous entries (neither config value set) demand
             // nothing — a hard `EnvAllOf` would false-fail a valid anonymous
             // (public mirror / pre-signed URL) setup.
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -742,9 +742,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
 
         let mut acc = PreflightCheck::Pass;
         for entry in ctx.config.uploads.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

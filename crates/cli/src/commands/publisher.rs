@@ -92,12 +92,60 @@ pub fn run_publishers_in_crate_scopes(
         let default_label = format!("publisher[{}]", i);
         let label = publisher.name.as_deref().unwrap_or(&default_label);
 
-        // Check template-conditional skip
-        if let Some(ref d) = publisher.skip {
-            let off = d
-                .try_evaluates_to_true(|tmpl| template::render(tmpl, base_vars))
-                .with_context(|| format!("[publisher] render skip template for {}", label))?;
-            if off {
+        // The gates read the scope of each crate whose artifacts the
+        // publisher matches, the scope its command renders in, so a
+        // separately tagged crate's `if: '{{ eq .Version "2.0.0" }}'` reads
+        // its own version; a crate whose gate is off is left out, and the
+        // publisher is skipped only when every crate's gate is off.
+        let mut scopes: Vec<&str> = Vec::new();
+        for a in artifacts
+            .iter()
+            .filter(|a| matches_publisher_filter(a, publisher))
+        {
+            if crate_vars.contains_key(&a.crate_name) && !scopes.contains(&a.crate_name.as_str()) {
+                scopes.push(&a.crate_name);
+            }
+        }
+        let gate = |vars: &TemplateVars, scope: &str| -> Result<Option<&'static str>> {
+            let in_scope = if scope.is_empty() {
+                String::new()
+            } else {
+                format!(" (crate '{scope}')")
+            };
+            if let Some(ref d) = publisher.skip
+                && d.try_evaluates_to_true(|tmpl| template::render(tmpl, vars))
+                    .with_context(|| {
+                        format!("[publisher] render skip template for {label}{in_scope}")
+                    })?
+            {
+                return Ok(Some("skip"));
+            }
+            let proceed = anodizer_core::config::evaluate_if_condition(
+                publisher.if_condition.as_deref(),
+                &format!("publisher '{label}'{in_scope}"),
+                |tmpl| template::render(tmpl, vars),
+            )?;
+            Ok((!proceed).then_some("if"))
+        };
+        let mut open: Vec<&str> = Vec::new();
+        let mut closed_by = None;
+        if scopes.is_empty() {
+            closed_by = gate(base_vars, "")?;
+        } else {
+            for scope in &scopes {
+                match gate(&crate_vars[*scope], scope)? {
+                    None => open.push(scope),
+                    Some(why) => {
+                        closed_by.get_or_insert(why);
+                    }
+                }
+            }
+            if !open.is_empty() {
+                closed_by = None;
+            }
+        }
+        match closed_by {
+            Some("skip") => {
                 log.verbose(&format!(
                     "skipped publisher {} — skip=true (template)",
                     label
@@ -107,24 +155,23 @@ pub fn run_publishers_in_crate_scopes(
                 }
                 continue;
             }
-        }
-
-        // Check template-conditional gate (`if:`).
-        let proceed = anodizer_core::config::evaluate_if_condition(
-            publisher.if_condition.as_deref(),
-            &format!("publisher '{}'", label),
-            |tmpl| template::render(tmpl, base_vars),
-        )?;
-        if !proceed {
-            log.verbose(&format!(
-                "skipped publisher {} — `if` condition evaluated falsy",
-                label
-            ));
-            if let Some(sm) = skip_memento {
-                sm.remember("publisher", label, "skipped by `if` condition");
+            Some(_) => {
+                log.verbose(&format!(
+                    "skipped publisher {} — `if` condition evaluated falsy",
+                    label
+                ));
+                if let Some(sm) = skip_memento {
+                    sm.remember("publisher", label, "skipped by `if` condition");
+                }
+                continue;
             }
-            continue;
+            None => {}
         }
+        let crate_open = |a: &Artifact| {
+            scopes.is_empty()
+                || !scopes.contains(&a.crate_name.as_str())
+                || open.contains(&a.crate_name.as_str())
+        };
 
         // Resolve extra_files globs into additional artifacts
         let mut extra_artifacts: Vec<Artifact> = Vec::new();
@@ -207,7 +254,7 @@ pub fn run_publishers_in_crate_scopes(
 
         let matching: Vec<&Artifact> = artifacts
             .iter()
-            .filter(|a| matches_publisher_filter(a, publisher))
+            .filter(|a| matches_publisher_filter(a, publisher) && crate_open(a))
             .chain(extra_artifacts.iter())
             .collect();
 
@@ -1822,6 +1869,79 @@ crates:
                     logged.iter().any(|m| m.contains(&want)),
                     "{mode}: no `{want}` in {logged:?}"
                 );
+            }
+        }
+    }
+
+    /// A publisher's `if:` reads the version of each crate whose artifacts it
+    /// matches: only the artifacts of a crate whose gate holds run, and the
+    /// publisher is skipped when no crate's gate holds, in every config mode.
+    #[test]
+    fn a_publishers_gate_reads_each_artifacts_crate_version_in_every_config_mode() {
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, scope_mode_version, two_family_repo,
+        };
+
+        let repo = two_family_repo();
+        for mode in SCOPE_MODES {
+            let ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, |_| {}),
+                ContextOptions::default(),
+            );
+            let artifacts: Vec<Artifact> = ctx
+                .config
+                .crates
+                .iter()
+                .map(|c| Artifact {
+                    crate_name: c.name.clone(),
+                    ..make_artifact(
+                        ArtifactKind::Archive,
+                        &format!("/dist/{}.tar.gz", c.name),
+                        None,
+                    )
+                })
+                .collect();
+            let crate_vars = artifact_crate_vars(&ctx, &artifacts).unwrap();
+            for gate in ["1.0.0", "2.0.0", "9.9.9"] {
+                let publisher = PublisherConfig {
+                    if_condition: Some(format!("{{{{ eq .Version \"{gate}\" }}}}")),
+                    ..make_publisher("echo {{ .ArtifactPath }}", None, None)
+                };
+                let (log, capture) =
+                    StageLogger::with_capture("publisher", anodizer_core::log::Verbosity::Verbose);
+                run_publishers_in_crate_scopes(
+                    &[publisher],
+                    &artifacts,
+                    ctx.template_vars(),
+                    &crate_vars,
+                    true,
+                    &log,
+                    1,
+                    None,
+                )
+                .unwrap();
+                let logged: Vec<String> =
+                    capture.all_messages().into_iter().map(|(_, m)| m).collect();
+                let ran: Vec<&str> = artifacts
+                    .iter()
+                    .map(|a| a.crate_name.as_str())
+                    .filter(|c| {
+                        let line = format!("echo /dist/{c}.tar.gz");
+                        logged.iter().any(|m| m.contains(&line))
+                    })
+                    .collect();
+                let want: Vec<&str> = artifacts
+                    .iter()
+                    .map(|a| a.crate_name.as_str())
+                    .filter(|c| scope_mode_version(mode, c) == gate)
+                    .collect();
+                assert_eq!(ran, want, "{mode}, gate {gate}: {logged:?}");
+                let skipped = logged
+                    .iter()
+                    .any(|m| m.contains("`if` condition evaluated falsy"));
+                assert_eq!(skipped, want.is_empty(), "{mode}, gate {gate}: {logged:?}");
             }
         }
     }

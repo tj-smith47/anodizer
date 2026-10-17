@@ -55,6 +55,8 @@ mod publish_pass_tests;
 #[cfg(test)]
 mod registry_versions_tests;
 mod report;
+#[cfg(test)]
+mod top_level_gate_tests;
 
 /// Test-support module: `FakePublisher`, `FakeOutcome`, etc.
 ///

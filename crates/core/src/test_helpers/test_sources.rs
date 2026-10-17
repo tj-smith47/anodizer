@@ -37,7 +37,9 @@
 use std::path::{Path, PathBuf};
 
 mod comments;
+mod impls;
 pub use comments::{comment_spans, literal_spans, without_comments, without_comments_or_literals};
+pub use impls::{ImplBlock, body_impls, impl_blocks, impl_type};
 
 /// Every production `.rs` file under `dir`, recursively.
 ///
@@ -150,6 +152,12 @@ pub fn function_bodies(src: &str) -> Vec<String> {
         if !opens_fn_item(trimmed) {
             continue;
         }
+        // A declaration with no body (a trait's `fn f(&self);`) ends at its
+        // `;`: read on to the indent's `}`, it would take in the items after it.
+        if let Some(decl) = signature_end(&lines[i..]).filter(|&(_, body)| !body) {
+            bodies.push(lines[i..=i + decl.0].join("\n"));
+            continue;
+        }
         let indent = line.len() - trimmed.len();
         let closing = format!("{}}}", " ".repeat(indent));
         let end = lines[i + 1..]
@@ -160,6 +168,21 @@ pub fn function_bodies(src: &str) -> Vec<String> {
         bodies.push(lines[i..=end].join("\n"));
     }
     bodies
+}
+
+/// Where the signature starting at `lines[0]` ends, as (line, whether a body
+/// follows): the first line that opens a `{` or ends in `;`.
+fn signature_end(lines: &[&str]) -> Option<(usize, bool)> {
+    lines.iter().enumerate().find_map(|(k, l)| {
+        let code = l.split("//").next().unwrap_or_default().trim_end();
+        if code.contains('{') {
+            Some((k, true))
+        } else if code.ends_with(';') {
+            Some((k, false))
+        } else {
+            None
+        }
+    })
 }
 
 /// Split Rust source into its `static` and `const` items outside every
@@ -188,10 +211,13 @@ pub fn item_initializers(src: &str) -> Vec<String> {
             continue;
         }
         let closing = format!("{}}}", " ".repeat(line.len() - trimmed.len()));
-        let end = lines[i + 1..]
-            .iter()
-            .position(|l| *l == closing)
-            .map_or(lines.len() - 1, |p| i + 1 + p);
+        let end = match signature_end(&lines[i..]) {
+            Some((decl, false)) => i + decl,
+            _ => lines[i + 1..]
+                .iter()
+                .position(|l| *l == closing)
+                .map_or(lines.len() - 1, |p| i + 1 + p),
+        };
         in_fn[i..=end].iter_mut().for_each(|f| *f = true);
     }
     let mut items = Vec::new();

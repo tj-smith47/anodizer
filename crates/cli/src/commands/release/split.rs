@@ -212,12 +212,29 @@ pub(super) fn run_split(
     // Modified in place so every stage writes to the subdirectory
     ctx.config.dist = split_dist.clone();
 
-    std::fs::create_dir_all(&split_dist)
-        .with_context(|| format!("create split dist directory: {}", split_dist.display()))?;
+    // A dry run writes nothing into dist: the release refuses a non-empty
+    // dist, so a file left here would fail the next real run.
+    let dry_run = ctx.is_dry_run();
+    if !dry_run {
+        std::fs::create_dir_all(&split_dist)
+            .with_context(|| format!("create split dist directory: {}", split_dist.display()))?;
+    }
 
     // Run only the build pipeline
     let p = pipeline::build_split_pipeline();
     p.run(ctx, log)?;
+
+    // A dry-run build registers each binary at the path a real build would
+    // write, and a binary an earlier `cargo build` left there exists, so the
+    // dry run stops before the copy.
+    if dry_run {
+        log.status(&format!(
+            "(dry-run) would write {} + context to {}",
+            anodizer_core::text::count_noun(ctx.artifacts.all().len(), "artifact", "artifacts"),
+            split_dist.join(anodizer_core::dist::CONTEXT_JSON).display()
+        ));
+        return Ok(());
+    }
 
     // Copy binary artifacts into the split dist directory so they survive
     // upload/download between split and merge machines.  Update the artifact

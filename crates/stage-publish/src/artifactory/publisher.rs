@@ -40,9 +40,9 @@ fn active_artifactory_configs(ctx: &Context) -> Vec<&anodizer_core::config::Arti
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            !crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -267,9 +267,9 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
 
         let mut acc = PreflightCheck::Pass;
         for entry in ctx.config.artifactories.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),

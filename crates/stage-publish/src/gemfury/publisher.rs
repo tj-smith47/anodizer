@@ -217,9 +217,9 @@ fn active_gemfury_configs(ctx: &Context) -> Vec<&anodizer_core::config::GemFuryC
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            !crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -366,9 +366,9 @@ impl anodizer_core::Publisher for GemFuryPublisher {
 
         let mut acc = PreflightCheck::Pass;
         for cfg in ctx.config.gemfury.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                cfg.ids.as_deref(),
                 cfg.skip.as_ref(),
                 None,
                 cfg.if_condition.as_deref(),

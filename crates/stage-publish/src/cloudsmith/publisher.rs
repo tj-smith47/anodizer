@@ -159,9 +159,9 @@ pub(crate) fn active_cloudsmith_configs(
         .iter()
         .flatten()
         .filter(|entry| {
-            !crate::publisher_helpers::entry_inactive(
+            !crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
@@ -433,9 +433,9 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
 
         let mut acc = PreflightCheck::Pass;
         for entry in ctx.config.cloudsmiths.iter().flatten() {
-            if crate::publisher_helpers::entry_inactive(
+            if crate::publisher_helpers::top_level_entry_inactive(
                 ctx,
-                None,
+                entry.ids.as_deref(),
                 entry.skip.as_ref(),
                 None,
                 entry.if_condition.as_deref(),
