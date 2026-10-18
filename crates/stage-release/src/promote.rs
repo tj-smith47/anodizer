@@ -799,6 +799,7 @@ mod tests {
                 tag: "v1.2.0-rc.1".into(),
                 release_id: Some(42),
                 drafts_listed: None,
+                drafts_listed_by: None,
             }],
         });
         let mut report = PublishReport::default();
@@ -1124,6 +1125,7 @@ mod tests {
                 tag: "v9.9.9".into(),
                 release_id: Some(1),
                 drafts_listed: None,
+                drafts_listed_by: None,
             }],
         });
 
@@ -1144,6 +1146,7 @@ mod tests {
                     tag: "v2.0.0-rc.2".into(),
                     release_id: Some(7),
                     drafts_listed: None,
+                    drafts_listed_by: None,
                 },
                 GithubReleaseTargetSnapshot {
                     crate_name: "app".into(),
@@ -1152,6 +1155,7 @@ mod tests {
                     tag: "v2.0.0-rc.1".into(),
                     release_id: Some(8),
                     drafts_listed: None,
+                    drafts_listed_by: None,
                 },
             ],
         });
@@ -1619,6 +1623,7 @@ mod tests {
                 tag: "v3.0.0-rc.1".into(),
                 release_id: Some(77),
                 drafts_listed: None,
+                drafts_listed_by: None,
             }],
         });
         let mut report = PublishReport::default();

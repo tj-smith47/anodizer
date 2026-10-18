@@ -22,12 +22,14 @@ use std::path::PathBuf;
 
 mod artifactory;
 mod blob;
+mod draft_listing;
 mod iru;
 mod mcp;
 mod npm;
 mod pypi;
 pub use artifactory::*;
 pub use blob::*;
+pub use draft_listing::{CredentialFingerprint, DraftListing};
 pub use iru::*;
 use mcp::carries_secret_by_default;
 pub use mcp::*;
@@ -356,10 +358,16 @@ pub struct GithubReleaseTargetSnapshot {
     /// Whether the releases listing (`GET /repos/{owner}/{repo}/releases`),
     /// read with the token that created the release while it was still a
     /// draft, held that draft. A fine-grained or GitHub App user token proves
-    /// a release absent at rollback only with `Some(true)`; `None` when the
+    /// a release absent at rollback only with `Some(true)` read by the same
+    /// token ([`drafts_listed_by`](Self::drafts_listed_by)); `None` when the
     /// run did not ask (the release was already live, or the listing failed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafts_listed: Option<bool>,
+    /// The token that read [`drafts_listed`](Self::drafts_listed), as a
+    /// fingerprint; `None` on a record written before it was kept, which
+    /// proves nothing at rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafts_listed_by: Option<CredentialFingerprint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

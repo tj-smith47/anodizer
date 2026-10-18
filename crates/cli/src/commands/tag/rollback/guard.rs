@@ -1,6 +1,5 @@
 use super::registry_probe::{
-    check_not_burned_on_crates_io, check_not_burned_on_npm_pypi, collect_run_summaries,
-    crates_versioned_by_tag,
+    check_not_burned_on_crates_io, check_not_burned_on_npm_pypi, crates_versioned_by_tag,
 };
 use super::release_probe::check_no_published_releases;
 use super::types::{RollbackRefusal, refusal_next_step};
@@ -317,10 +316,11 @@ pub(super) fn check_not_irreversibly_published(
     tags: &[String],
     repo_config: &anodizer_core::config::Config,
     probes: &BurnProbes<'_>,
+    summaries: &super::registry_probe::RunSummaries,
     log: &StageLogger,
 ) -> Result<Vec<String>> {
     let dist = resolve_dist_dir(cwd, repo_config);
-    let summaries = collect_run_summaries(&dist, log);
+    let summaries = summaries.under(&dist, log);
     let mut burned: Vec<(String, Vec<String>)> = Vec::new();
     let mut unsummarized: Vec<String> = Vec::new();
     for tag in tags {

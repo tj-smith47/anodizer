@@ -116,8 +116,9 @@ pub struct WrittenRelease {
     /// How many assets the stage uploaded to it; zero under `skip_upload`.
     pub assets: usize,
     /// Whether the releases listing, read with the release token while the
-    /// release was a draft, held it (GitHub only; `None` when not asked).
-    pub drafts_listed: Option<bool>,
+    /// release was a draft, held it, and that token's fingerprint (GitHub
+    /// only; `None` when not asked).
+    pub drafts_listed: Option<crate::publish_evidence::DraftListing>,
 }
 
 /// One `publishers:` entry that ran this run, and how many artifacts it ran on.

@@ -1161,7 +1161,14 @@ fn release_cleanup_deletes_release_matched_by_tag() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
+    delete_release_at_tag(
+        tmp.path(),
+        &gh,
+        "v1.0.0",
+        true,
+        &DraftListings::new(),
+        &quiet_log(),
+    );
 
     let calls = std::fs::read_to_string(&record).expect("gh must have been consulted");
     assert!(
@@ -1231,7 +1238,14 @@ fn release_cleanup_noop_when_no_release_exists() {
         r#"echo '[{"id": 3, "tag_name": "v0.9.0"}]'"#,
     );
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
+    let outcome = delete_release_at_tag(
+        tmp.path(),
+        &gh,
+        "v1.0.0",
+        true,
+        &DraftListings::new(),
+        &quiet_log(),
+    );
 
     assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
@@ -1278,7 +1292,8 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
         let gh = write_lookup_404_gh_stub(tmp.path(), &record, listing);
         let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
 
-        let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &log);
+        let outcome =
+            delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &DraftListings::new(), &log);
 
         if why.contains("cannot tell") {
             assert!(matches!(outcome, ReleaseCleanup::Unproven), "{listing}");
@@ -1290,8 +1305,14 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
             lines.iter().any(|m| m.contains(why)),
             "{listing}: {lines:#?}"
         );
-        let unattributed =
-            delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, None, &quiet_log());
+        let unattributed = delete_release_at_tag(
+            tmp.path(),
+            &gh,
+            "v1.0.0",
+            false,
+            &DraftListings::new(),
+            &quiet_log(),
+        );
         assert!(
             matches!(unattributed, ReleaseCleanup::Cleared),
             "an unattributed tag's release is never this rollback's to keep the tag for"
@@ -1307,7 +1328,8 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_lookup_404_gh_stub_with(tmp.path(), &record, r#"{"push": false}"#, "echo '[]'");
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &log);
+    let outcome =
+        delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &DraftListings::new(), &log);
     assert!(matches!(outcome, ReleaseCleanup::Unproven));
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
@@ -1327,9 +1349,19 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
 /// draft: with no record, or a recorded `false`, an attributed rollback
 /// keeps the tag as unproven; with `true` the 404 reads as absent. No
 /// release is read back by id.
+/// A fine-grained or App user token proves a release absent only through
+/// the release run's record that the same token's listing held its draft:
+/// the record is read for the repository `origin` names and the tag, its
+/// token's SHA-256 must be the one gh
+/// holds, and a record of another token, of another repository, one written
+/// before the token was kept, a recorded `false` and no record leave the
+/// release unproven and keep the tag. Neither the token nor its hash is
+/// printed.
 #[test]
 #[cfg(unix)]
 fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing() {
+    use anodizer_core::git::credential_fingerprint;
+    use anodizer_core::publish_evidence::DraftListing;
     let fine = "is a fine-grained personal access token, whose own repository grant can hide \
                 draft releases its user's role shows";
     let app_user = "is a GitHub App user-to-server token, which sees only what both its user \
@@ -1337,11 +1369,59 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     let no_record = "no release run recorded whether its token's listing held its own draft";
     let said_no = "the release run recorded that its token's listing of the releases did not \
                    hold its own draft";
+    let no_token = "the release run recorded no token beside its draft listing";
+    let refused = |kind: &str, why: &str| {
+        format!(
+            "the credential gh holds {kind}, and {why} on o/r, so the listing cannot be shown \
+             to hold draft releases"
+        )
+    };
+    let another = |kind: &str| {
+        format!(
+            "the credential gh holds {kind}, and the run's draft listing on o/r was proved with \
+             a different token (installation token), so the listing cannot be shown to hold \
+             draft releases; run the rollback with the token that released, or confirm the \
+             release is gone and pass --force"
+        )
+    };
+    let listing = |owner: &str, repo: &str, held: bool, by: Option<&str>| -> DraftListings {
+        [(
+            (owner.to_string(), repo.to_string(), "v1.0.0".to_string()),
+            DraftListing {
+                held,
+                by: by.map(credential_fingerprint),
+            },
+        )]
+        .into()
+    };
     for (token, kind) in [("github_pat_fine", fine), ("ghu_app_user", app_user)] {
-        for (recorded, why) in [
-            (None, Some(no_record)),
-            (Some(false), Some(said_no)),
-            (Some(true), None),
+        for (case, recorded, why) in [
+            (
+                "no record",
+                DraftListings::new(),
+                Some(refused(kind, no_record)),
+            ),
+            (
+                "a recorded false",
+                listing("o", "r", false, Some(token)),
+                Some(refused(kind, said_no)),
+            ),
+            (
+                "a record naming no token",
+                listing("o", "r", true, None),
+                Some(refused(kind, no_token)),
+            ),
+            (
+                "a record of another token",
+                listing("o", "r", true, Some("ghs_actions")),
+                Some(another(kind)),
+            ),
+            (
+                "a record of another repository",
+                listing("o", "other", true, Some(token)),
+                Some(refused(kind, no_record)),
+            ),
+            ("the same token", listing("o", "r", true, Some(token)), None),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             init_github_origin_repo(tmp.path());
@@ -1354,30 +1434,45 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
                 r#"echo '[{"id": 5, "tag_name": "v0.9.0", "draft": true}]'"#,
             );
             let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
-            let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, recorded, &log);
+            let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &recorded, &log);
             let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
-            let case = format!("{token} {recorded:?}");
-            match why {
+            let case = format!("{token}: {case}");
+            match &why {
                 Some(why) => {
                     assert!(matches!(outcome, ReleaseCleanup::Unproven), "{case}");
                     let want = format!(
                         "cannot tell an absent target from one this credential cannot see: \
-                         listing the releases of o/r answered: the credential gh holds {kind}, \
-                         and {why} on o/r, so the listing cannot be shown to hold draft releases"
+                         listing the releases of o/r answered: {why}"
                     );
                     assert!(
                         lines.iter().any(|m| m.contains(&want)),
                         "{case}: {lines:#?}"
                     );
+                    let mut opts = opts_for(tmp.path(), None);
+                    opts.no_push = false;
+                    let attributed: std::collections::HashSet<String> =
+                        ["v1.0.0".to_string()].into();
+                    delete_tags(
+                        tmp.path(),
+                        &gh,
+                        &["v1.0.0".to_string()],
+                        &attributed,
+                        &recorded,
+                        &opts,
+                        &quiet_log(),
+                    );
+                    let kept = git::get_tags_at_head_in(tmp.path()).unwrap();
+                    assert!(kept.contains(&"v1.0.0".to_string()), "{case}: {kept:?}");
                 }
                 None => assert!(
                     matches!(outcome, ReleaseCleanup::Cleared),
                     "{case}: {lines:#?}"
                 ),
             }
+            let hash = credential_fingerprint(token).sha256;
             assert!(
-                !lines.iter().any(|m| m.contains(token)),
-                "the token is never printed: {lines:#?}"
+                !lines.iter().any(|m| m.contains(token) || m.contains(&hash)),
+                "neither the token nor its hash is printed: {lines:#?}"
             );
             let calls = std::fs::read_to_string(&record).unwrap();
             assert!(
@@ -1389,27 +1484,38 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     }
 }
 
-/// The rollback reads each tag's draft-listing answer from the run records
-/// in dist: a tag whose records disagree keeps `false`, and a target that
-/// recorded no answer is left out, so the rollback treats it as unproven.
+/// The rollback reads each repository's and tag's draft-listing answer from
+/// the run records in dist, all of them read once: two repositories that
+/// share a tag keep their own answers, an owner and name are folded to one
+/// case, records of one release that disagree keep `false`, records naming
+/// different tokens name none, and a target that recorded no answer is left
+/// out, so the rollback treats it as unproven. An unreadable summary is
+/// warned about once however many readers ask.
 #[test]
 #[cfg(unix)]
-fn the_draft_listing_answer_is_read_from_the_run_records_and_a_disagreement_keeps_false() {
-    use anodizer_core::publish_evidence::{GithubReleaseExtra, GithubReleaseTargetSnapshot};
+fn the_draft_listing_answer_is_read_per_repository_and_tag_and_a_disagreement_proves_nothing() {
+    use anodizer_core::git::credential_fingerprint;
+    use anodizer_core::publish_evidence::{
+        DraftListing, GithubReleaseExtra, GithubReleaseTargetSnapshot,
+    };
     use anodizer_core::{PublishEvidence, PublishEvidenceExtra};
-    let row = |targets: Vec<(&str, Option<bool>)>| {
+    type Target<'a> = (&'a str, &'a str, &'a str, Option<bool>, Option<&'a str>);
+    let row = |targets: Vec<Target<'_>>| {
         let mut evidence = PublishEvidence::new("github-release");
         evidence.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
             github_release_targets: targets
                 .into_iter()
-                .map(|(tag, drafts_listed)| GithubReleaseTargetSnapshot {
-                    crate_name: "app".into(),
-                    owner: "o".into(),
-                    repo: "r".into(),
-                    tag: tag.into(),
-                    release_id: Some(5),
-                    drafts_listed,
-                })
+                .map(
+                    |(owner, repo, tag, drafts_listed, by)| GithubReleaseTargetSnapshot {
+                        crate_name: "app".into(),
+                        owner: owner.into(),
+                        repo: repo.into(),
+                        tag: tag.into(),
+                        release_id: Some(5),
+                        drafts_listed,
+                        drafts_listed_by: by.map(credential_fingerprint),
+                    },
+                )
                 .collect(),
         });
         let mut result = summary_result(
@@ -1427,9 +1533,11 @@ fn the_draft_listing_answer_is_read_from_the_run_records_and_a_disagreement_keep
         "v1.0.0",
         true,
         vec![row(vec![
-            ("v1.0.0", Some(true)),
-            ("v2.0.0", Some(true)),
-            ("v3.0.0", None),
+            ("Acme", "Widget", "v1.0.0", Some(true), Some("ghu_one")),
+            ("acme", "gadget", "v1.0.0", Some(false), Some("ghu_one")),
+            ("acme", "widget", "v2.0.0", Some(true), Some("ghu_one")),
+            ("acme", "widget", "v3.0.0", None, Some("ghu_one")),
+            ("acme", "widget", "v4.0.0", Some(true), Some("ghu_one")),
         ])],
     );
     write_summary(
@@ -1437,17 +1545,80 @@ fn the_draft_listing_answer_is_read_from_the_run_records_and_a_disagreement_keep
         "run-b",
         "v2.0.0",
         true,
-        vec![row(vec![("v2.0.0", Some(false))])],
+        vec![row(vec![
+            ("acme", "widget", "v2.0.0", Some(false), Some("ghu_one")),
+            ("acme", "widget", "v4.0.0", Some(true), Some("ghu_two")),
+        ])],
     );
-    let (log, _capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
-    let read = super::deletion::recorded_draft_listings(
-        tmp.path(),
-        &anodizer_core::config::Config::default(),
-        &log,
-    );
-    let want: std::collections::HashMap<String, bool> =
-        [("v1.0.0".to_string(), true), ("v2.0.0".to_string(), false)].into();
+    let broken = tmp.path().join("dist/run-c/summary.json");
+    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    std::fs::write(&broken, "not json").unwrap();
+    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+    let summaries = RunSummaries::default();
+    let config = anodizer_core::config::Config::default();
+    let read = recorded_draft_listings(tmp.path(), &config, &summaries, &log);
+    let again = recorded_draft_listings(tmp.path(), &config, &summaries, &log);
+    assert_eq!(read, again);
+    let key = |repo: &str, tag: &str| ("acme".to_string(), repo.to_string(), tag.to_string());
+    let held = |held: bool, by: Option<&str>| DraftListing {
+        held,
+        by: by.map(credential_fingerprint),
+    };
+    let want: DraftListings = [
+        (key("widget", "v1.0.0"), held(true, Some("ghu_one"))),
+        (key("gadget", "v1.0.0"), held(false, Some("ghu_one"))),
+        (key("widget", "v2.0.0"), held(false, Some("ghu_one"))),
+        (key("widget", "v4.0.0"), held(true, None)),
+    ]
+    .into();
     assert_eq!(read, want);
+    let unreadable = capture
+        .all_messages()
+        .into_iter()
+        .filter(|(_, m)| m.starts_with("ignoring unreadable run summary"))
+        .count();
+    assert_eq!(unreadable, 1, "the summaries are read once");
+}
+
+/// A whole rollback reads the run summaries once: with `--all-tags`, the
+/// guard and the draft-listing record all asking, an unreadable summary is
+/// warned about once.
+#[test]
+#[serial(cwd)]
+#[cfg(unix)]
+fn a_rollback_warns_about_an_unreadable_run_summary_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        "crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{ Version }}\"\n",
+    )
+    .unwrap();
+    init_github_origin_repo(dir);
+    write_summary(dir, "run-v1.0.0", "v1.0.0", false, vec![]);
+    write_run_report(dir, "run-v1.0.0", "orphan-mgr");
+    let broken = dir.join("dist/run-v0.9.0/summary.json");
+    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    std::fs::write(broken, "not json").unwrap();
+
+    let stub_dir = tempfile::tempdir().unwrap();
+    let gh = write_gh_stub(stub_dir.path(), r#"echo '{"id": 1, "draft": true}'"#);
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+
+    let mut opts = opts_for(dir, None);
+    opts.dry_run = true;
+    opts.all_tags = true;
+    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+    run_with_logger(opts, &gh, log).expect("dry-run rollback must succeed");
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    let warned = lines
+        .iter()
+        .filter(|m| {
+            m.starts_with("ignoring unreadable run summary")
+                && m.ends_with("run-v0.9.0/summary.json: not a recognized run summary document")
+        })
+        .count();
+    assert_eq!(warned, 1, "{lines:#?}");
 }
 
 #[test]
@@ -1462,7 +1633,14 @@ fn release_cleanup_skipped_for_non_github_origin() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
+    delete_release_at_tag(
+        tmp.path(),
+        &gh,
+        "v1.0.0",
+        true,
+        &DraftListings::new(),
+        &quiet_log(),
+    );
 
     assert!(
         !record.exists(),
@@ -1482,7 +1660,14 @@ fn release_cleanup_preserves_unattributed_release() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, None, &quiet_log());
+    let outcome = delete_release_at_tag(
+        tmp.path(),
+        &gh,
+        "v1.0.0",
+        false,
+        &DraftListings::new(),
+        &quiet_log(),
+    );
 
     assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
@@ -1511,7 +1696,14 @@ fn release_cleanup_retains_tag_when_release_delete_fails() {
         ),
     );
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
+    let outcome = delete_release_at_tag(
+        tmp.path(),
+        &gh,
+        "v1.0.0",
+        true,
+        &DraftListings::new(),
+        &quiet_log(),
+    );
 
     assert!(
         matches!(outcome, ReleaseCleanup::Retained),
@@ -1528,7 +1720,14 @@ fn release_cleanup_warning_names_the_cause_of_a_failed_lookup() {
     let missing = tmp.path().join("nonexistent-gh");
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
 
-    let outcome = delete_release_at_tag(tmp.path(), &missing, "v1.0.0", true, None, &log);
+    let outcome = delete_release_at_tag(
+        tmp.path(),
+        &missing,
+        "v1.0.0",
+        true,
+        &DraftListings::new(),
+        &log,
+    );
 
     assert!(matches!(outcome, ReleaseCleanup::Retained));
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
@@ -1656,6 +1855,7 @@ fn guard_refuses_on_a_v1_summary_carrying_failure_policy() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a v1 summary recording an irreversible publish must block the rollback");
@@ -1702,6 +1902,7 @@ fn guard_refuses_when_summary_shows_irreversible_publish() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("irreversible publish in the summary must block rollback");
@@ -1762,6 +1963,7 @@ fn guard_permits_when_summary_shows_only_reversible_publishers() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("reversible-only summary must permit rollback without probing GitHub");
@@ -1804,6 +2006,7 @@ fn guard_refuses_on_legacy_summary_without_the_flag() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("legacy summary with a Submitter that published must block");
@@ -1838,6 +2041,7 @@ fn guard_falls_back_to_release_probe_when_no_summary_matches_the_tag() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("unsummarized tag must fall back to the release probe");
@@ -1872,6 +2076,7 @@ fn guard_reads_per_crate_summary_layout() {
         &["mycrate-v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("per-crate summary must be found and must block");
@@ -1929,6 +2134,7 @@ fn guard_finds_the_run_summary_of_every_tag_a_release_cut_in_every_mode() {
                 &tags,
                 &config,
                 &probes_with_crates_io(&|_, _| Ok(false)),
+                &super::registry_probe::RunSummaries::default(),
                 &quiet_log(),
             )
             .unwrap_or_else(|e| panic!("{mode} {tags:?}: the guard must pass: {e:#}"));
@@ -1955,6 +2161,7 @@ fn guard_ignores_malformed_summary_and_falls_back_to_probe() {
         &["v1.0.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("malformed summary + 404 probe must permit rollback");
@@ -2063,6 +2270,7 @@ fn crates_io_probe_refuses_burned_version_despite_clean_summary() {
         &["crd-v0.5.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a version live on the crates.io index must refuse rollback");
@@ -2114,6 +2322,7 @@ fn crates_io_refusal_notes_possible_squatting_without_summary() {
         &["v0.1.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("index-live version must refuse rollback");
@@ -2165,6 +2374,7 @@ fn crates_io_probe_permits_absent_version_with_clean_summary() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("clean summary + version absent from the index must permit rollback");
@@ -2200,6 +2410,7 @@ fn crates_io_probe_unreachable_index_fails_closed() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("an unreachable index must fail closed");
@@ -2235,6 +2446,7 @@ fn crates_io_probe_bails_when_tag_maps_to_no_crate() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("an unmappable tag must fail closed");
@@ -2282,6 +2494,7 @@ fn crates_io_probe_proceeds_when_mapped_crates_skip_crates_io() {
         &["corp-v1.0.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("a mapped crate outside crates.io carries no cargo one-way door");
@@ -2313,6 +2526,7 @@ fn crates_io_probe_dedups_repeated_crate_version_probes() {
         &["v1.0.0".to_string(), "sub/v1.0.0".to_string()],
         &config,
         &probes_with_crates_io(&probe),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("version absent from the index must permit rollback");
@@ -2377,6 +2591,7 @@ fn npm_pypi_pypi_live_hit_refuses() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&immutable_probe_untouched, &pypi),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a version live on PyPI must refuse rollback");
@@ -2427,6 +2642,7 @@ fn npm_pypi_npm_live_hit_refuses() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&npm, &immutable_probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a version live on npm must refuse rollback");
@@ -2485,6 +2701,7 @@ fn npm_pypi_probes_summarized_tag_catching_recorded_failed_landing() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&npm, &immutable_probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a summarized tag whose npm version is live must still refuse");
@@ -2525,6 +2742,7 @@ fn npm_pypi_unreachable_registry_fails_closed() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&immutable_probe_untouched, &pypi),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("an unreachable immutable registry must fail closed");
@@ -2568,6 +2786,7 @@ fn npm_pypi_templated_name_fails_closed() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&immutable_probe_untouched, &immutable_probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("an unresolvable templated package name must fail closed");
@@ -2596,6 +2815,7 @@ fn npm_pypi_unconfigured_config_proceeds() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&immutable_probe_untouched, &immutable_probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("a config with no npm/pypi door must permit rollback without probing");
@@ -2622,6 +2842,7 @@ fn npm_pypi_entry_not_versioned_by_tag_proceeds() {
         &["app-v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&immutable_probe_untouched, &immutable_probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("a tag that versions no npm/pypi entry must permit rollback");
@@ -2665,6 +2886,7 @@ fn npm_pypi_summarized_clean_tag_probed_and_permitted() {
         &["v1.0.0".to_string()],
         &config,
         &probes_with_npm_pypi(&not_live, &not_live),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect("a summarized tag the live probe confirms un-burned permits rollback");
@@ -3742,6 +3964,7 @@ fn the_rollback_refusal_quoted_in_the_resilience_docs_is_what_the_guard_produces
         &["v0.8.0".to_string()],
         &no_cargo_config(),
         &probes_with_crates_io(&probe_untouched),
+        &super::registry_probe::RunSummaries::default(),
         &quiet_log(),
     )
     .expect_err("a burned version must be refused");
@@ -3806,6 +4029,7 @@ fn a_registry_with_credentials_is_printed_masked_in_every_refusal() {
             &["v1.0.0".to_string()],
             &config,
             &probes_with_npm_pypi(probe, probe),
+            &super::registry_probe::RunSummaries::default(),
             &quiet_log(),
         )
         .expect_err("a burned or unreachable registry refuses rollback");

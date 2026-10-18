@@ -477,6 +477,7 @@ mod tests {
             tag: "v1.2.3".into(),
             release_id: Some(7),
             drafts_listed: None,
+            drafts_listed_by: None,
         }
     }
 

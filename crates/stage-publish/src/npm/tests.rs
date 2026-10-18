@@ -6966,3 +6966,186 @@ fn the_registry_flag_reads_the_token_the_npmrc_keys_for_it() {
         );
     }
 }
+
+/// The probe of `tag rollback` refuses a `platform_name_template` that reads
+/// a variable the per-target scope does not seed, wherever the template
+/// reads it: bare, as a `default` operand, in an `if` condition (Tera and Go
+/// spellings), or a function reading the environment, a file or the clock.
+/// A template reading every seeded variable is probed.
+#[test]
+fn the_burn_probe_refuses_a_platform_name_reading_a_run_variable_anywhere() {
+    use super::platform_render::PLATFORM_NAME_VARS;
+    use super::static_published_names;
+    let crate_cfg = demo_crate_with_targets(
+        &["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"],
+        &["x86_64-unknown-linux-musl"],
+    );
+    let ctx = TestContextBuilder::new()
+        .sealed_env()
+        .project_name("demo")
+        .tag("v2.0.0")
+        .crates(vec![crate_cfg])
+        .build();
+    let with_template = |t: &str| NpmConfig {
+        scope: None,
+        metapackage: Some("myapp".into()),
+        bin: Some("myapp".into()),
+        libc_aware: false,
+        platform_name_template: Some(t.into()),
+        ..Default::default()
+    };
+    let refused = [
+        (
+            r#"{{ ProjectName | default(value="x") }}-{{ Os }}-{{ NpmCpu }}"#,
+            "[ProjectName]",
+        ),
+        (
+            "myapp{% if Version %}-v{{ Version }}{% endif %}-{{ Os }}-{{ NpmCpu }}",
+            "[Version]",
+        ),
+        ("myapp{{ if .Tag }}-x{{ end }}-{{ .Os }}", "[Tag]"),
+        (
+            r#"myapp-{{ .Os }}-{{ .Arch | default(value=Version) }}"#,
+            "[Version]",
+        ),
+        (
+            r#"myapp-{{ envOrDefault "PFX" "x" }}-{{ .Os }}"#,
+            "[envOrDefault]",
+        ),
+        (r#"myapp-{{ isEnvSet "PFX" }}-{{ .Os }}"#, "[isEnvSet]"),
+        (r#"myapp-{{ readFile "pfx.txt" }}-{{ .Os }}"#, "[readFile]"),
+        (r#"myapp-{{ time "2006" }}-{{ .Os }}"#, "[time]"),
+        ("myapp-{{ .Os }}-{{ .Env.PFX }}", "[Env]"),
+        (
+            "{{ ProjectName }}-{{ Os }}-{{ Version }}",
+            "[ProjectName, Version]",
+        ),
+    ];
+    for (template, named) in refused {
+        let err = static_published_names(&ctx.config, "demo", &with_template(template))
+            .expect_err(template);
+        assert_eq!(
+            err,
+            format!("its platform_name_template reads {named}, which only a release run provides"),
+            "{template}"
+        );
+    }
+
+    // Every run variable a release scope holds is refused, bare, as a
+    // default operand and in a condition.
+    let run_vars: Vec<String> = ctx
+        .template_vars()
+        .all()
+        .keys()
+        .filter(|k| !PLATFORM_NAME_VARS.contains(&k.as_str()))
+        .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .cloned()
+        .collect();
+    for name in ["Version", "Tag", "ProjectName"] {
+        assert!(
+            run_vars.iter().any(|v| v == name),
+            "{name} among {run_vars:?}"
+        );
+    }
+    // Names a release scope holds outside the plain map, and the per-artifact
+    // and libc variables no platform name is given.
+    let mut every_run_var = run_vars;
+    every_run_var
+        .extend(["Var", "Env", "Libc", "ArtifactName", "ArtifactPath", "Now"].map(String::from));
+    for name in &every_run_var {
+        for template in [
+            format!("myapp-{{{{ Os }}}}-{{{{ {name} }}}}"),
+            format!(r#"myapp-{{{{ Os }}}}-{{{{ {name} | default(value="x") }}}}"#),
+            format!("myapp-{{{{ Os }}}}{{% if {name} %}}-x{{% endif %}}"),
+        ] {
+            let err = static_published_names(&ctx.config, "demo", &with_template(&template))
+                .expect_err(&template);
+            assert!(
+                err.contains(&format!("reads [{name}]")),
+                "{template}: {err}"
+            );
+        }
+    }
+
+    // Every seeded variable, in every spelling, is probed.
+    let every_seeded = PLATFORM_NAME_VARS
+        .iter()
+        .map(|v| format!("{{{{ {v} | default(value=\"_\") }}}}"))
+        .collect::<Vec<_>>()
+        .join("-");
+    let template = format!(
+        "myapp-{every_seeded}{{% if Arm64 %}}-arm{{% endif %}}{{{{ if .Amd64 }}}}-x{{{{ end }}}}"
+    );
+    let names = static_published_names(&ctx.config, "demo", &with_template(&template))
+        .expect("every seeded variable renders outside a run");
+    assert!(
+        names.iter().any(|n| n.starts_with("myapp-darwin-")),
+        "{names:?}"
+    );
+}
+
+/// The per-target scope the release renders a platform name in seeds
+/// exactly [`PLATFORM_NAME_VARS`] over the crate scope, so the probe admits
+/// every variable the release gives the template and nothing else.
+#[test]
+fn the_platform_name_scope_seeds_exactly_the_variables_the_probe_admits() {
+    use super::platform_render::{PLATFORM_NAME_VARS, platform_name_scope};
+    use std::collections::BTreeSet;
+    let base = anodizer_core::template::TemplateVars::new();
+    let before: BTreeSet<String> = base.all().keys().cloned().collect();
+    let want: BTreeSet<String> = PLATFORM_NAME_VARS.iter().map(|s| s.to_string()).collect();
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "i686-pc-windows-msvc",
+        "armv7-unknown-linux-gnueabihf",
+        "powerpc64le-unknown-linux-gnu",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
+        let Some(triple) = super::manifest::npm_triple(target) else {
+            continue;
+        };
+        for amd64 in [None, Some("v3")] {
+            let seeded = platform_name_scope(&base, target, amd64, &triple);
+            let added: BTreeSet<String> = seeded
+                .all()
+                .keys()
+                .filter(|k| !before.contains(*k))
+                .cloned()
+                .collect();
+            assert_eq!(added, want, "{target} {amd64:?}");
+        }
+    }
+}
+
+/// npm.md's rollback paragraph names the variables and functions the probe
+/// reads by, from the code's own lists.
+#[test]
+fn the_npm_page_names_the_variables_the_burn_probe_admits() {
+    use super::platform_render::PLATFORM_NAME_VARS;
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/npm.md");
+    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let listed = |after: &str| -> Vec<String> {
+        let start = flat
+            .find(after)
+            .unwrap_or_else(|| panic!("npm.md holds {after:?}"))
+            + after.len();
+        let end = start + flat[start..].find(')').expect("the list closes");
+        flat[start..end]
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(
+        listed("the variables the release gives it per target ("),
+        PLATFORM_NAME_VARS
+    );
+    assert_eq!(
+        listed("calls a function that reads the environment, a file or the clock ("),
+        super::static_names::RUN_STATE_FUNCTIONS
+    );
+}

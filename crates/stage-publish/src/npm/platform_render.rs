@@ -13,13 +13,37 @@ use super::manifest::{
 };
 use super::optional_deps::{MetaCommand, PlatformPackage, join_bin_dir, validate_npm_package_name};
 
-/// Render one per-platform package name from `platform_name_template`.
-///
-/// Beyond `scope_vars` (the crate scope the name renders in), seeds the artifact's per-target
-/// scope (`Os` / `Arch` / `Target` / `Abi` and the variant variables, the
-/// amd64 level from `amd64_variant`) and the npm selectors from
-/// [`NpmTriple::name_template_vars`]. A rendered name without a leading `@`
-/// is prefixed with `scope` when one is configured; the final name is
+/// The variables [`render_platform_name`] seeds for each target: the
+/// artifact's per-target scope and the npm selectors. A
+/// `platform_name_template` that reads only these names the same packages
+/// in a release run and outside one.
+pub(super) const PLATFORM_NAME_VARS: &[&str] = &[
+    "Os", "Arch", "Target", "Abi", "Arm", "Arm64", "Amd64", "Mips", "I386", "Ppc64", "Riscv64",
+    "NpmOs", "NpmCpu", "NpmLibc",
+];
+
+/// `scope_vars` with [`PLATFORM_NAME_VARS`] seeded for `target`: the
+/// artifact's per-target scope (`Os` / `Arch` / `Target` / `Abi` and the
+/// variant variables, the amd64 level from `amd64_variant`) and the npm
+/// selectors from [`NpmTriple::name_template_vars`].
+pub(super) fn platform_name_scope(
+    scope_vars: &anodizer_core::template::TemplateVars,
+    target: &str,
+    amd64_variant: Option<&str>,
+    triple: &NpmTriple,
+) -> anodizer_core::template::TemplateVars {
+    let mut vars = scope_vars.clone();
+    anodizer_core::archive_name::seed_artifact_target_vars(&mut vars, Some(target), amd64_variant);
+    for (key, value) in triple.name_template_vars() {
+        vars.set(key, value);
+    }
+    vars
+}
+
+/// Render one per-platform package name from `platform_name_template` in
+/// `scope_vars` (the crate scope the name renders in) seeded by
+/// [`platform_name_scope`]. A rendered name without a leading `@` is
+/// prefixed with `scope` when one is configured; the final name is
 /// validated as a legal npm name.
 pub(super) fn render_platform_name(
     scope_vars: &anodizer_core::template::TemplateVars,
@@ -29,11 +53,7 @@ pub(super) fn render_platform_name(
     amd64_variant: Option<&str>,
     triple: &NpmTriple,
 ) -> Result<String> {
-    let mut vars = scope_vars.clone();
-    anodizer_core::archive_name::seed_artifact_target_vars(&mut vars, Some(target), amd64_variant);
-    for (key, value) in triple.name_template_vars() {
-        vars.set(key, value);
-    }
+    let vars = platform_name_scope(scope_vars, target, amd64_variant, triple);
     let rendered = anodizer_core::template::render(template, &vars).with_context(|| {
         format!("npm: render platform_name_template {template:?} for target '{target}'")
     })?;

@@ -422,7 +422,7 @@ mod tests {
             ),
             (
                 "core/src/git/github_api.rs",
-                "gh_credential",
+                "gh_auth_token",
                 1,
                 "gh auth token makes no request; it reads the OS keyring, where gh waits at most 60 s a call and makes at most 2 calls",
             ),

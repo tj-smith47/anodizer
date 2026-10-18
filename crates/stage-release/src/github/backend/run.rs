@@ -8,6 +8,10 @@ use super::*;
 ///   release while it was a draft.
 /// - `Ok(None)` when no `release.github` config is present for the crate
 ///   (callers should `continue` the outer loop with a warning already logged).
+///
+/// `written` is set as soon as the release exists and its draft listing was
+/// read, before any asset upload, so a run that fails afterwards still knows
+/// the release it left behind and the listing answer a rollback needs.
 pub(crate) fn run_github_backend(
     env: &BackendEnv<'_>,
     crate_cfg: &CrateConfig,
@@ -15,6 +19,7 @@ pub(crate) fn run_github_backend(
     spec: &GithubReleaseSpec<'_>,
     upload_opts: &UploadOpts,
     artifact_entries: &[(std::path::PathBuf, Option<String>)],
+    written: &mut Option<crate::run::BackendRelease>,
 ) -> Result<Option<crate::run::BackendRelease>> {
     let BackendEnv {
         rt,
@@ -111,7 +116,7 @@ pub(crate) fn run_github_backend(
 
     // Build the octocrab instance and perform async API calls inside a
     // dedicated tokio runtime (the Stage trait is synchronous).
-    let (url, drafts_listed) = rt.block_on(async {
+    rt.block_on(async {
         // Wrap octo in Arc up front so the retry-wrapped closures (and the
         // parallel upload tasks downstream) can `Clone` a fresh handle per
         // attempt without moving the original.
@@ -453,7 +458,10 @@ pub(crate) fn run_github_backend(
             )
             .await
             {
-                Ok(held) => Some(held),
+                Ok(held) => Some(anodizer_core::publish_evidence::DraftListing {
+                    held,
+                    by: Some(anodizer_core::git::credential_fingerprint(&token_str)),
+                }),
                 Err(e) => {
                     log.verbose(&format!(
                         "could not read whether the releases listing holds draft {}: {e:#}",
@@ -481,6 +489,14 @@ pub(crate) fn run_github_backend(
             tag,
         );
         let release_id_raw = release.id.into_inner();
+        *written = Some(crate::run::BackendRelease {
+            url: html_url,
+            download_base: gh_download_base.clone(),
+            owner: github.owner.clone(),
+            repo: github.name.clone(),
+            drafts_listed,
+            live: !release.draft,
+        });
 
         // Re-touching an already-live release (the publish-pipeline pass that
         // runs after the release stage already created, uploaded, and
@@ -581,6 +597,9 @@ pub(crate) fn run_github_backend(
                         tag, github.owner, github.name
                     )
                 })?;
+            if let Some(w) = written.as_mut() {
+                w.live = true;
+            }
             if !retouch_live {
                 log.status(&format!(
                     "published release '{}' (draft → live)",
@@ -711,14 +730,8 @@ pub(crate) fn run_github_backend(
             }
         }
 
-        Ok::<(String, Option<bool>), anyhow::Error>((html_url, drafts_listed))
+        Ok::<(), anyhow::Error>(())
     })?;
 
-    Ok(Some(crate::run::BackendRelease {
-        url,
-        download_base: gh_download_base,
-        owner: github.owner.clone(),
-        repo: github.name.clone(),
-        drafts_listed,
-    }))
+    Ok(written.take())
 }

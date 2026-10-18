@@ -365,6 +365,33 @@ pub fn root_variables(template: &str) -> Vec<String> {
     names
 }
 
+/// The variables `template` reads from its context, as the template engine
+/// compiles it after the Go syntax is translated: a bare name, the root of a
+/// field path (`Env` in `{{ .Env.TOKEN }}`), and every name read in a filter
+/// argument, an `if` or `for` condition, or a `default` operand. A loop's own
+/// variable and a function's name are not variables, so neither is listed.
+///
+/// ```
+/// use anodizer_core::template::template_variables;
+/// let read = template_variables(r#"{{ ProjectName | default(value="x") }}-{{ .Os }}"#).unwrap();
+/// assert_eq!(read.into_iter().collect::<Vec<_>>(), ["Os", "ProjectName"]);
+/// let read = template_variables("{{ if .Version }}v{{ end }}{% for t in Tags %}{{ t }}{% endfor %}").unwrap();
+/// assert_eq!(read.into_iter().collect::<Vec<_>>(), ["Tags", "Version"]);
+/// ```
+pub fn template_variables(template: &str) -> Result<std::collections::BTreeSet<String>> {
+    check_block_expressions(template)?;
+    let preprocessed_raw = preprocess(template);
+    let preprocessed = protect_shell_param_length(&preprocessed_raw)?;
+    let preprocessed = double_string_literal_backslashes(preprocessed.as_ref());
+    let mut tera = BASE_TERA.clone();
+    tera.add_raw_template("__inline__", preprocessed.as_ref())
+        .with_context(|| format!("failed to parse template: {}", template))?;
+    let read = tera
+        .get_template_variables("__inline__")
+        .with_context(|| format!("failed to read the variables of template: {}", template))?;
+    Ok(read.into_iter().map(str::to_string).collect())
+}
+
 /// Render `template` against `vars`, routing all env reads (Env.X fallback,
 /// `envOrDefault` / `isEnvSet` fallback, SDE-aware `time(...)` /
 /// `now_format` filters) through the injected `host_env`.

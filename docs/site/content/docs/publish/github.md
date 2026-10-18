@@ -455,20 +455,42 @@ GitHub's docs do not say whether a fine-grained token's own Contents grant
 narrows the drafts its user's role would list, and a user-to-server token
 sees only what both its user and the App may see, while both answers in the
 first row report the user's role. So such a token proves it sees the drafts
-only by having listed one. While a release created with `draft: true` is
-still a draft, the release run reads `GET /repos/{owner}/{repo}/releases?per_page=100`
-(every page) with the token that created it and records in the run record
-whether that listing held the draft (`drafts_listed: true` or `false` on
-the release's target). At rollback the record for the tag decides: `true`
-proves the listing, and `false` or no record (the release was created
-live, the listing failed, or the run record is gone) leaves the absence
-unproven. A release read back by id proves nothing here: after the delete,
-or for the release whose 404 is being confirmed, it answers 404 whatever
-the token sees. The record speaks for the token that created the release,
-so run the rollback with the same token. A 403 on `GET /user` that names no
-installation token (a rate limit, an SSO enforcement) proves nothing.
-Without that proof the row is `rollback-failed` (absence unproven) and the
-tag is kept.
+only by having listed one.
+
+Every release anodizer creates starts as a draft, whatever `draft:` says,
+and is published only after its assets upload. While it is a draft, the
+release run reads `GET /repos/{owner}/{repo}/releases?per_page=100` (every
+page) with the token that created it, and records in the run record whether
+that listing held the draft (`drafts_listed: true` or `false` on the
+release's target) beside the SHA-256 of that token and its kind
+(`drafts_listed_by`). The hash is never printed. The record is written as
+soon as the listing answers, so a release whose upload or publish fails
+afterwards still has it. Only a pass that finds the release already
+published (a re-run over a live release) records nothing.
+
+At rollback the record for the repository and the tag decides:
+
+| Record | Absence |
+|---|---|
+| `true`, made with the token gh holds now (its SHA-256 is the recorded one) | proved |
+| `true`, made with another token | unproven, with the line below |
+| `true` with no token recorded (a run record written before anodizer kept it) | unproven |
+| `false`, or no record (the listing failed, or the run record is gone) | unproven |
+
+A record made with another token names the kind of each token and never
+either hash:
+
+```text
+the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (installation token), so the listing cannot be shown to hold draft releases; run the rollback with the token that released, or confirm the release is gone and pass --force
+```
+
+The record is keyed by repository as well as tag, so two repositories
+releasing the same tag each keep their own answer. A release read back by
+id proves nothing here: after the delete, or for the release whose 404 is
+being confirmed, it answers 404 whatever the token sees. A 403 on
+`GET /user` that names no installation token (a rate limit, an SSO
+enforcement) proves nothing. Without that proof the row is
+`rollback-failed` (absence unproven) and the tag is kept.
 
 ### Draft reuse
 

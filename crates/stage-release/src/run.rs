@@ -230,7 +230,8 @@ fn release_one_crate(
         return Ok(());
     }
 
-    let backend_result = dispatch_to_scm_backend(
+    let mut left_behind = None;
+    let backend_result = match dispatch_to_scm_backend(
         ctx,
         log,
         rt,
@@ -243,7 +244,34 @@ fn release_one_crate(
         &release_mode,
         &flags,
         &artifact_entries,
-    )?;
+        &mut left_behind,
+    ) {
+        Ok(written) => written,
+        Err(e) => {
+            // The release exists though a later step (an upload, the publish,
+            // the retention sweep) failed: it is this run's work, and the
+            // rollback deletes it with the listing answer read for it.
+            if let Some(release) = left_behind {
+                ctx.stage_outputs
+                    .releases_written
+                    .push(anodizer_core::context::WrittenRelease {
+                        crate_name: crate_name.to_string(),
+                        owner: release.owner,
+                        repo: release.repo,
+                        tag: tag.clone(),
+                        url: release.url,
+                        draft: !release.live,
+                        drafts_listed: release.drafts_listed,
+                        assets: if flags.skip_upload {
+                            0
+                        } else {
+                            artifact_entries.len()
+                        },
+                    });
+            }
+            return Err(e);
+        }
+    };
 
     if let Some(BackendRelease {
         url: release_url,
@@ -251,6 +279,7 @@ fn release_one_crate(
         owner: repo_owner,
         repo: repo_name,
         drafts_listed,
+        live: _,
     }) = backend_result
     {
         ctx.stage_outputs
@@ -698,6 +727,7 @@ fn dispatch_to_scm_backend(
     release_mode: &str,
     flags: &ResolvedReleaseFlags,
     artifact_entries: &[(std::path::PathBuf, Option<String>)],
+    written: &mut Option<BackendRelease>,
 ) -> Result<Option<BackendRelease>> {
     let untracked = |written: Option<(String, String, String, String)>| {
         written.map(|(url, download_base, owner, repo)| BackendRelease {
@@ -706,6 +736,7 @@ fn dispatch_to_scm_backend(
             owner,
             repo,
             drafts_listed: None,
+            live: true,
         })
     };
     match ctx.token_type {
@@ -799,6 +830,7 @@ fn dispatch_to_scm_backend(
                 &spec,
                 &upload_opts,
                 artifact_entries,
+                written,
             )?)
         }
     }
@@ -814,8 +846,12 @@ pub(crate) struct BackendRelease {
     pub(crate) owner: String,
     pub(crate) repo: String,
     /// Whether the token's releases listing held the release while it was a
-    /// draft (GitHub only; `None` when not asked).
-    pub(crate) drafts_listed: Option<bool>,
+    /// draft, and that token's fingerprint (GitHub only; `None` when not
+    /// asked).
+    pub(crate) drafts_listed: Option<anodizer_core::publish_evidence::DraftListing>,
+    /// Whether the release is published; a backend that fails before its
+    /// publish leaves a draft.
+    pub(crate) live: bool,
 }
 
 /// Whether the release written is a draft nobody can download from yet.

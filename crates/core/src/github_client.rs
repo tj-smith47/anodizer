@@ -81,10 +81,10 @@ pub struct ListReleasesParams {
     pub owner: String,
     pub repo: String,
     /// What the release run recorded about its token's listing
-    /// ([`GithubReleaseTargetSnapshot::drafts_listed`](crate::publish_evidence::GithubReleaseTargetSnapshot::drafts_listed)):
-    /// a fine-grained credential's listing is proof of an absence only with
-    /// `Some(true)`.
-    pub drafts_listed: Option<bool>,
+    /// ([`GithubReleaseTargetSnapshot::draft_listing`](crate::publish_evidence::GithubReleaseTargetSnapshot::draft_listing)):
+    /// a fine-grained credential's listing is proof of an absence only when
+    /// the listing held the draft and was read by the token gh holds.
+    pub drafts_listed: Option<crate::publish_evidence::DraftListing>,
 }
 
 /// Parameters for deleting a release.

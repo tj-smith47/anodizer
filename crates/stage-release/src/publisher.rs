@@ -125,7 +125,7 @@ fn confirm_release_absent(
     let listed = client.list_releases(&ListReleasesParams {
         owner: target.owner.clone(),
         repo: target.repo.clone(),
-        drafts_listed: target.drafts_listed,
+        drafts_listed: target.draft_listing(),
     });
     match listed {
         Ok(releases)
@@ -271,20 +271,21 @@ fn collect_release_targets(ctx: &Context) -> anyhow::Result<Vec<GithubReleaseTar
             continue;
         };
         let tag = resolve_release_tag(ctx, c, release_cfg.tag.as_deref())?;
-        let drafts_listed = ctx
+        let listing = ctx
             .stage_outputs
             .releases_written
             .iter()
             .find(|w| w.owner == owner && w.repo == name && w.tag == tag)
-            .and_then(|w| w.drafts_listed);
-        out.push(GithubReleaseTarget {
+            .and_then(|w| w.drafts_listed.clone());
+        let mut target = GithubReleaseTarget {
             crate_name: c.name.clone(),
             owner,
             repo: name,
             tag,
-            release_id: None,
-            drafts_listed,
-        });
+            ..GithubReleaseTarget::default()
+        };
+        target.set_draft_listing(listing);
+        out.push(target);
     }
     Ok(out)
 }
@@ -296,13 +297,16 @@ fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
     ctx.stage_outputs
         .releases_written
         .iter()
-        .map(|w| GithubReleaseTarget {
-            crate_name: w.crate_name.clone(),
-            owner: w.owner.clone(),
-            repo: w.repo.clone(),
-            tag: w.tag.clone(),
-            release_id: None,
-            drafts_listed: w.drafts_listed,
+        .map(|w| {
+            let mut target = GithubReleaseTarget {
+                crate_name: w.crate_name.clone(),
+                owner: w.owner.clone(),
+                repo: w.repo.clone(),
+                tag: w.tag.clone(),
+                ..GithubReleaseTarget::default()
+            };
+            target.set_draft_listing(w.drafts_listed.clone());
+            target
         })
         .collect()
 }
@@ -706,7 +710,7 @@ mod gh_cli_client {
                 std::path::Path::new("gh"),
                 &params.owner,
                 &params.repo,
-                params.drafts_listed,
+                params.drafts_listed.as_ref(),
             )?;
             Ok(listed
                 .into_iter()
@@ -1110,6 +1114,7 @@ mod publisher_tests {
                 tag: "v1.0.0".into(),
                 release_id: Some(42),
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-helper".into(),
@@ -1118,6 +1123,7 @@ mod publisher_tests {
                 tag: "helper/v0.1.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
         ];
         let extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
@@ -1148,6 +1154,7 @@ mod publisher_tests {
                     tag: "v1.0.0".into(),
                     release_id: Some(42),
                     drafts_listed: None,
+                    drafts_listed_by: None,
                 }],
             },
         );
@@ -1207,6 +1214,7 @@ mod publisher_tests {
             tag: tag.into(),
             release_id,
             drafts_listed: Some(true),
+            drafts_listed_by: Some(anodizer_core::git::credential_fingerprint("ghu_release")),
         };
         match mode {
             "per-crate" => vec![target("core", "core-v1.0.0"), target("app", "app-v2.0.0")],
@@ -1372,9 +1380,11 @@ mod publisher_tests {
                 let listed = mock.list_releases_call_count();
                 assert_eq!(listed > 0, answer.lists, "{case}: {listed} listings");
                 assert!(
-                    mock.list_releases_calls()
-                        .iter()
-                        .all(|c| c.drafts_listed == Some(true)),
+                    mock.list_releases_calls().iter().all(|c| c.drafts_listed
+                        == Some(anodizer_core::publish_evidence::DraftListing {
+                            held: true,
+                            by: Some(anodizer_core::git::credential_fingerprint("ghu_release")),
+                        })),
                     "{case}: every listing carries the run's recorded answer"
                 );
                 assert_eq!(mock.delete_tag_call_count(), 0, "{case}");
@@ -1429,6 +1439,7 @@ mod publisher_tests {
             tag: "v1.0.0".into(),
             release_id: Some(42),
             drafts_listed: None,
+            drafts_listed_by: None,
         };
         let mut evidence = PublishEvidence::new("github-release");
         evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
@@ -1556,6 +1567,7 @@ mod publisher_tests {
                 tag: "v1.0.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-cli".into(),
@@ -1564,6 +1576,7 @@ mod publisher_tests {
                 tag: "v1.0.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-helper".into(),
@@ -1572,6 +1585,7 @@ mod publisher_tests {
                 tag: "v1.0.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
         ];
 
@@ -1614,6 +1628,7 @@ mod publisher_tests {
                 tag: "alpha/v1.0.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
             GithubReleaseTarget {
                 crate_name: "beta".into(),
@@ -1622,6 +1637,7 @@ mod publisher_tests {
                 tag: "beta/v1.0.0".into(),
                 release_id: None,
                 drafts_listed: None,
+                drafts_listed_by: None,
             },
         ];
 
@@ -1637,6 +1653,7 @@ mod publisher_tests {
             tag: tag.into(),
             release_id: Some(999), // sentinel — must be overwritten by capture
             drafts_listed: None,
+            drafts_listed_by: None,
         }
     }
 
@@ -1723,6 +1740,7 @@ mod publisher_tests {
                         tag: "v1.0.0".into(),
                         release_id: None,
                         drafts_listed: None,
+                        drafts_listed_by: None,
                     }],
                 },
             );
@@ -1813,6 +1831,11 @@ mod publisher_tests {
     /// release stage already ran, and a failed delegation.
     #[test]
     fn the_recorded_draft_listing_reaches_the_rollback_record() {
+        let by = || {
+            Some(anodizer_core::git::credential_fingerprint(
+                "github_pat_release",
+            ))
+        };
         for held in [Some(true), Some(false), None] {
             let mut ctx = TestContextBuilder::new()
                 .tag("v1.0.0")
@@ -1830,7 +1853,10 @@ mod publisher_tests {
                     url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
                     draft: false,
                     assets: 0,
-                    drafts_listed: held,
+                    drafts_listed: held.map(|held| anodizer_core::publish_evidence::DraftListing {
+                        held,
+                        by: by(),
+                    }),
                 });
             let evidence = GithubReleasePublisher::with_client(Arc::new(MockGitHubClient::new()))
                 .run(&mut ctx)
@@ -1838,6 +1864,11 @@ mod publisher_tests {
             let targets = decode_github_release_targets(&evidence.extra);
             assert_eq!(targets.len(), 1);
             assert_eq!(targets[0].drafts_listed, held, "{held:?}");
+            assert_eq!(
+                targets[0].drafts_listed_by,
+                held.and_then(|_| by()),
+                "the token that read the listing is recorded beside it: {held:?}"
+            );
         }
     }
 
@@ -1913,7 +1944,10 @@ mod publisher_tests {
                         url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
                         draft: false,
                         assets: 0,
-                        drafts_listed: Some(false),
+                        drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
+                            held: false,
+                            by: Some(anodizer_core::git::credential_fingerprint("ghs_release")),
+                        }),
                     });
             }
             let mock = MockGitHubClient::new();
@@ -1937,6 +1971,10 @@ mod publisher_tests {
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].release_id, Some(7));
         assert_eq!(targets[0].drafts_listed, Some(false));
+        assert_eq!(
+            targets[0].drafts_listed_by,
+            Some(anodizer_core::git::credential_fingerprint("ghs_release"))
+        );
         assert!(kept.records_published_work());
 
         assert!(

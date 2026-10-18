@@ -22,6 +22,7 @@ mod promote;
 pub mod publish;
 pub mod publisher;
 mod staging;
+mod static_names;
 mod stderr;
 mod unpublish;
 
@@ -87,7 +88,7 @@ pub fn static_entry_crate_candidates(
 ///
 /// - postinstall mode: the one package (`manifest::resolve_name`);
 /// - optional-deps mode: each per-platform package of the configured targets
-///   (`optional_deps::static_platform_names`, the publisher's own name
+///   (`static_names::static_platform_names`, the publisher's own name
 ///   derivation), which the release publishes before the metapackage, plus
 ///   the metapackage unless `skip_metapackage` is literally true. A templated
 ///   `skip_metapackage` keeps the metapackage in the set: asking about a
@@ -121,7 +122,7 @@ pub fn static_published_names(
         }
         anodizer_core::config::NpmMode::OptionalDeps => {
             let mut names: Vec<String> =
-                optional_deps::static_platform_names(config, cfg, crate_name)?
+                static_names::static_platform_names(config, cfg, crate_name)?
                     .into_iter()
                     .collect();
             let skipped = cfg

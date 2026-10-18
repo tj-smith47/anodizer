@@ -383,7 +383,13 @@ fn all_tags_adds_every_other_tag_the_run_cut_that_still_exists() {
 
     for start in RUN_TAGS {
         let mut deletable = vec![start.to_string()];
-        super::run::extend_with_run_siblings(repo, &mut deletable, &log).expect("extend");
+        super::run::extend_with_run_siblings(
+            repo,
+            &mut deletable,
+            &super::registry_probe::RunSummaries::default(),
+            &log,
+        )
+        .expect("extend");
         let other = RUN_TAGS.iter().find(|t| **t != start).expect("sibling");
         assert_eq!(
             deletable,
@@ -394,7 +400,13 @@ fn all_tags_adds_every_other_tag_the_run_cut_that_still_exists() {
 
     git(repo, &["tag", "-d", "app-v2.0.0"]);
     let mut deletable = vec!["core-v1.0.0".to_string()];
-    super::run::extend_with_run_siblings(repo, &mut deletable, &log).expect("extend");
+    super::run::extend_with_run_siblings(
+        repo,
+        &mut deletable,
+        &super::registry_probe::RunSummaries::default(),
+        &log,
+    )
+    .expect("extend");
     assert_eq!(
         deletable,
         vec!["core-v1.0.0"],
@@ -402,7 +414,13 @@ fn all_tags_adds_every_other_tag_the_run_cut_that_still_exists() {
     );
 
     let mut deletable = vec!["v9.9.9".to_string()];
-    super::run::extend_with_run_siblings(repo, &mut deletable, &log).expect("extend");
+    super::run::extend_with_run_siblings(
+        repo,
+        &mut deletable,
+        &super::registry_probe::RunSummaries::default(),
+        &log,
+    )
+    .expect("extend");
     assert_eq!(deletable, vec!["v9.9.9"], "a tag no run cut adds nothing");
 }
 
@@ -452,6 +470,7 @@ fn a_sibling_crates_burned_submitter_does_not_hold_a_tag_when_rows_name_their_cr
             &["core-v1.0.0".to_string()],
             &config(&dist),
             &probes,
+            &super::registry_probe::RunSummaries::default(),
             &log,
         );
         let app = super::guard::check_not_irreversibly_published(
@@ -460,6 +479,7 @@ fn a_sibling_crates_burned_submitter_does_not_hold_a_tag_when_rows_name_their_cr
             &["app-v2.0.0".to_string()],
             &config(&dist),
             &probes,
+            &super::registry_probe::RunSummaries::default(),
             &log,
         )
         .expect_err("app's own burn holds its tag");
@@ -544,6 +564,7 @@ fn the_npm_burn_probe_asks_about_the_version_of_the_crate_that_owns_the_entry() 
             &tags,
             &config,
             &probes,
+            &super::registry_probe::RunSummaries::default(),
             &StageLogger::new("test", Verbosity::Quiet),
         );
         let asked = asked.into_inner().expect("lock");

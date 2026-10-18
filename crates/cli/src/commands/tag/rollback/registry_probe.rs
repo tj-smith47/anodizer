@@ -532,6 +532,39 @@ pub(super) fn check_not_burned_on_npm_pypi(
     Ok(())
 }
 
+/// The run summaries under each dist directory a rollback reads, each
+/// directory read once, so the guard, `--all-tags` and the draft-listing
+/// record share one read and an unreadable summary is warned about once.
+/// The withdrawal rewrites only the rows' status, never their evidence, so
+/// a summary read before the unwind still holds what the run recorded.
+#[derive(Default)]
+pub(super) struct RunSummaries {
+    read: std::cell::RefCell<
+        std::collections::HashMap<
+            std::path::PathBuf,
+            std::rc::Rc<Vec<anodizer_stage_publish::run_summary::RunSummary>>,
+        >,
+    >,
+}
+
+impl RunSummaries {
+    /// The summaries under `dist`, read on the first call for it.
+    pub(super) fn under(
+        &self,
+        dist: &std::path::Path,
+        log: &StageLogger,
+    ) -> std::rc::Rc<Vec<anodizer_stage_publish::run_summary::RunSummary>> {
+        if let Some(read) = self.read.borrow().get(dist) {
+            return read.clone();
+        }
+        let read = std::rc::Rc::new(collect_run_summaries(dist, log));
+        self.read
+            .borrow_mut()
+            .insert(dist.to_path_buf(), read.clone());
+        read
+    }
+}
+
 /// Collect every parseable run summary under `<dist>/run-*/summary.json`
 /// (single-crate / lockstep layout) and `<dist>/<crate>/run-*/summary.json`
 /// (per-crate workspace layout). Unreadable or unparseable files warn
@@ -543,7 +576,7 @@ pub(super) fn check_not_burned_on_npm_pypi(
 /// wrote — precisely the ones a rollback interrogates. A strict read drops
 /// them as "unreadable", losing the burn evidence for submitters with no
 /// network-probe backstop and turning an attributed tag unattributed.
-pub(super) fn collect_run_summaries(
+fn collect_run_summaries(
     dist: &std::path::Path,
     log: &StageLogger,
 ) -> Vec<anodizer_stage_publish::run_summary::RunSummary> {

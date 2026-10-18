@@ -45,10 +45,10 @@ pub use detect::{
 };
 pub use github_api::{
     GH_API_TIMEOUT, GITHUB_TOKEN_ENV_LADDER, GitHubHttpStatus, commit_author_login,
-    commit_author_login_with_binary, create_tag_via_github_api_in, gh_api_delete_with_binary,
-    gh_api_get, gh_api_get_paginated, gh_api_get_paginated_with_binary, gh_api_get_with_binary,
-    gh_api_get_with_binary_with_env, gh_list_releases_with_binary, gh_stderr_status,
-    github_http_status, github_token_env_hint, non_blank_token, render_secret,
+    commit_author_login_with_binary, create_tag_via_github_api_in, credential_fingerprint,
+    gh_api_delete_with_binary, gh_api_get, gh_api_get_paginated, gh_api_get_paginated_with_binary,
+    gh_api_get_with_binary, gh_api_get_with_binary_with_env, gh_list_releases_with_binary,
+    gh_stderr_status, github_http_status, github_token_env_hint, non_blank_token, render_secret,
     resolve_github_token, resolve_github_token_with_env,
 };
 pub use github_probe::{

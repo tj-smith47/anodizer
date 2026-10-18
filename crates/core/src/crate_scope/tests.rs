@@ -505,10 +505,10 @@ const SCOPE_WRAPPERS: &[&str] = &[
 /// an entry point listed here covers the bodies it alone calls.
 const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
     (
-        "stage-publish/src/npm/optional_deps.rs",
+        "stage-publish/src/npm/static_names.rs",
         "",
         "static_platform_names",
-        "renders the platform name with no run variables at all, only each target's own, and refuses a template that reads any other variable: the names tag rollback probes outside a release run",
+        "renders the platform name in a scope holding only each target's own variables (PLATFORM_NAME_VARS) and refuses a template that reads any other variable, in a default operand or a condition too, or calls a function that reads the environment, a file or the clock: the names tag rollback probes outside a release run",
     ),
     (
         "cli/src/commands/release/split.rs",

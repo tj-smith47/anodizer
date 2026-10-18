@@ -18,14 +18,14 @@ use anyhow::{Result, bail};
 /// state is never destroyed. When an owned release cannot be confirmed gone,
 /// the tag is KEPT (both remote and local) so the rollback stays retryable
 /// rather than orphaning the release under a deleted tag. `drafts_listed`
-/// holds, per tag, what the release run recorded about its token's listing
-/// of the draft ([`recorded_draft_listings`]).
+/// holds, per repository and tag, what the release run recorded about its
+/// token's listing of the draft ([`recorded_draft_listings`]).
 pub(super) fn delete_tags(
     cwd: &std::path::Path,
     gh_binary: &std::path::Path,
     deletable: &[String],
     attributed: &std::collections::HashSet<String>,
-    drafts_listed: &std::collections::HashMap<String, bool>,
+    drafts_listed: &DraftListings,
     opts: &RollbackOpts,
     log: &StageLogger,
 ) {
@@ -52,7 +52,7 @@ pub(super) fn delete_tags(
                 gh_binary,
                 tag,
                 attributed.contains(tag),
-                drafts_listed.get(tag).copied(),
+                drafts_listed,
                 log,
             ) {
                 ReleaseCleanup::Cleared => {}
@@ -97,18 +97,35 @@ pub(super) fn delete_tags(
     }
 }
 
-/// What the release runs recorded, per tag, about whether their token's
-/// releases listing held the draft (`drafts_listed` on each
-/// `github-release` target). Two records of one tag that disagree read as
-/// `false`, the answer that proves nothing.
+/// What the release runs recorded about their token's listing of the draft,
+/// keyed by the repository the release went to and its tag (`owner`, `repo`,
+/// `tag`, the first two case-folded), so a tag two repositories share holds
+/// each one's own answer.
+pub(super) type DraftListings = std::collections::HashMap<
+    (String, String, String),
+    anodizer_core::publish_evidence::DraftListing,
+>;
+
+/// The key of a repository and tag in [`DraftListings`]. GitHub reads an
+/// owner and a repository name in any case, so both are folded.
+fn draft_listing_key(owner: &str, repo: &str, tag: &str) -> (String, String, String) {
+    (owner.to_lowercase(), repo.to_lowercase(), tag.to_string())
+}
+
+/// What the release runs recorded about whether their token's releases
+/// listing held the draft (`drafts_listed` and `drafts_listed_by` on each
+/// `github-release` target). Two records of one repository and tag that
+/// disagree hold `false` when either says `false`, and name no token when
+/// they name different ones: each is the answer that proves nothing.
 pub(super) fn recorded_draft_listings(
     cwd: &std::path::Path,
     config: &anodizer_core::config::Config,
+    summaries: &super::registry_probe::RunSummaries,
     log: &StageLogger,
-) -> std::collections::HashMap<String, bool> {
+) -> DraftListings {
     let dist = super::guard::resolve_dist_dir(cwd, config);
-    let mut out = std::collections::HashMap::new();
-    for summary in super::registry_probe::collect_run_summaries(&dist, log) {
+    let mut out = DraftListings::new();
+    for summary in summaries.under(&dist, log).iter() {
         for target in summary
             .results
             .iter()
@@ -123,11 +140,18 @@ pub(super) fn recorded_draft_listings(
             })
             .flatten()
         {
-            if let Some(held) = target.drafts_listed {
-                out.entry(target.tag.clone())
-                    .and_modify(|seen: &mut bool| *seen &= held)
-                    .or_insert(held);
-            }
+            let Some(listing) = target.draft_listing() else {
+                continue;
+            };
+            let key = draft_listing_key(&target.owner, &target.repo, &target.tag);
+            out.entry(key)
+                .and_modify(|seen| {
+                    seen.held &= listing.held;
+                    if seen.by != listing.by {
+                        seen.by = None;
+                    }
+                })
+                .or_insert(listing);
         }
     }
     out
@@ -151,9 +175,10 @@ pub(super) enum ReleaseCleanup {
 
 /// Clean up the GitHub release at `tag` for a rollback.
 ///
-/// `drafts_listed` is what the release run recorded about its token's
-/// listing of the draft, which a fine-grained or App user token needs before
-/// a 404 reads as an absence.
+/// `drafts_listed` is what the release runs recorded about their token's
+/// listing of the draft, read for the repository `origin` names and `tag`,
+/// which a fine-grained or App user token needs before a 404 reads as an
+/// absence.
 ///
 /// `attributed` is true when a run summary ties this tag to the attempt being
 /// rolled back (or `--force` overrode the guard): only then is the release
@@ -171,7 +196,7 @@ pub(super) fn delete_release_at_tag(
     gh_binary: &std::path::Path,
     tag: &str,
     attributed: bool,
-    drafts_listed: Option<bool>,
+    drafts_listed: &DraftListings,
     log: &StageLogger,
 ) -> ReleaseCleanup {
     let (owner, repo) = match git::resolve_github_slug_in(None, None, cwd) {
@@ -193,7 +218,8 @@ pub(super) fn delete_release_at_tag(
             // repository or its drafts, so the release is absent only when the
             // same credential lists the releases and the tag is not among them.
             if git::github_http_status(&e) == Some(404) {
-                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, drafts_listed) {
+                let recorded = drafts_listed.get(&draft_listing_key(&owner, &repo, tag));
+                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, recorded) {
                     Ok(listed) if !listed.iter().any(|(_, listed_tag)| listed_tag == tag) => {
                         log.verbose(&format!(
                             "no GitHub release exists at {tag} — nothing to clean up"

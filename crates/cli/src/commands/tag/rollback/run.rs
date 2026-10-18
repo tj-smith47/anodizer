@@ -79,6 +79,7 @@ pub(super) fn run_with_logger(
         );
     }
 
+    let summaries = super::registry_probe::RunSummaries::default();
     let mut deletable: Vec<String> = Vec::new();
     for tag in &all_tags_at_sha {
         match classify_tag(tag) {
@@ -101,7 +102,7 @@ pub(super) fn run_with_logger(
     }
 
     if opts.all_tags {
-        extend_with_run_siblings(&cwd, &mut deletable, &log)?;
+        extend_with_run_siblings(&cwd, &mut deletable, &summaries, &log)?;
     }
 
     // Published-state guard, BEFORE any mutation (including dry-run,
@@ -232,6 +233,7 @@ pub(super) fn run_with_logger(
             &deletable,
             &repo_config,
             &probes,
+            &summaries,
             &log,
         )?;
         let attributed = deletable
@@ -304,7 +306,7 @@ pub(super) fn run_with_logger(
     }
     let drafts_listed = repo_config
         .as_ref()
-        .map(|c| super::deletion::recorded_draft_listings(&cwd, c, &log))
+        .map(|c| super::deletion::recorded_draft_listings(&cwd, c, &summaries, &log))
         .unwrap_or_default();
 
     // Local mutation runs FIRST so a failed revert / reset leaves the
@@ -431,13 +433,14 @@ pub(super) fn run_with_logger(
 pub(super) fn extend_with_run_siblings(
     cwd: &std::path::Path,
     deletable: &mut Vec<String>,
+    summaries: &super::registry_probe::RunSummaries,
     log: &StageLogger,
 ) -> Result<()> {
     let config = crate::pipeline::load_repo_config(cwd)
         .map_err(|e| anyhow::anyhow!("--all-tags reads the release runs' summaries through the anodizer config, which could not be loaded: {e:#}"))?;
     let dist = super::guard::resolve_dist_dir(cwd, &config);
     let mut siblings: Vec<String> = Vec::new();
-    for summary in super::registry_probe::collect_run_summaries(&dist, log) {
+    for summary in summaries.under(&dist, log).iter() {
         if !deletable.iter().any(|t| summary.covers_tag(t)) {
             continue;
         }

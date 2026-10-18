@@ -281,7 +281,15 @@ fn run_backend(
         token,
     };
     let release_cfg = crate_cfg.release.as_ref().expect("release cfg present");
-    run_github_backend(&env, crate_cfg, release_cfg, spec, opts, artifacts)
+    run_github_backend(
+        &env,
+        crate_cfg,
+        release_cfg,
+        spec,
+        opts,
+        artifacts,
+        &mut None,
+    )
 }
 
 /// Like [`run_backend`] but attaches a [`LogCapture`] so a test can assert
@@ -304,7 +312,15 @@ fn run_backend_capturing(
         token,
     };
     let release_cfg = crate_cfg.release.as_ref().expect("release cfg present");
-    let result = run_github_backend(&env, crate_cfg, release_cfg, spec, opts, artifacts);
+    let result = run_github_backend(
+        &env,
+        crate_cfg,
+        release_cfg,
+        spec,
+        opts,
+        artifacts,
+        &mut None,
+    );
     (result, capture)
 }
 
@@ -354,7 +370,14 @@ fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
         let written = run_backend(&rt, &ctx, &token, &crate_cfg, &make_spec(&anc), &opts, &[])
             .expect("run_github_backend succeeds")
             .expect("returns Some");
-        assert_eq!(written.drafts_listed, want, "{case}");
+        assert_eq!(
+            written.drafts_listed,
+            want.map(|held| anodizer_core::publish_evidence::DraftListing {
+                held,
+                by: Some(anodizer_core::git::credential_fingerprint("test-token")),
+            }),
+            "{case}: the answer and the token that read it"
+        );
         let entries = log.lock().expect("log mutex");
         let create = entries
             .iter()
@@ -2394,5 +2417,121 @@ fn the_stage_records_the_releases_it_wrote_before_a_later_crate_failed() {
         }],
         "the record carries the URL the forge returned, the draft flag and the \
          asset count the job summary reads"
+    );
+}
+
+/// A release whose upload fails after its draft was created is still
+/// recorded, with the answer the listing gave while the draft existed and
+/// the token that read it, so the rollback that withdraws it can prove a
+/// later 404 an absence. A release configured `draft: false` is created as
+/// a draft too, as the GitHub Releases page states.
+#[test]
+fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::stage::Stage;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"local content");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let release = release_json(addr, 42, true, "v1.2.3");
+    let routes = vec![
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/repos/o/r/releases",
+            response: http_201(release.clone()),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases?per_page=100&page=1",
+            response: http_ok(format!("[{release}]")),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/42",
+            response: http_ok(release),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/42?name=demo.tar.gz",
+            response: http_422_already_exists(),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/42/assets?per_page=100&page=1",
+            response: http_ok(format!("[{}]", asset_json(9, "demo.tar.gz", 9999))),
+            times: None,
+        },
+    ];
+    let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+
+    let mut ctx = build_ctx_attempts_one(addr);
+    let mut crate_cfg = build_crate_cfg();
+    crate_cfg.release.as_mut().unwrap().draft = Some(false);
+    ctx.config.crates = vec![crate_cfg];
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::Archive,
+        name: "demo.tar.gz".to_string(),
+        path: artifact_path,
+        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        crate_name: "demo".to_string(),
+        metadata: Default::default(),
+        size: None,
+    });
+
+    crate::ReleaseStage
+        .run(&mut ctx)
+        .expect_err("the upload conflict fails the stage");
+
+    let entries = log.lock().unwrap().clone();
+    let create: serde_json::Value = serde_json::from_str(
+        &entries
+            .iter()
+            .find(|e| e.method == "POST" && e.path == "/repos/o/r/releases")
+            .expect("the create")
+            .body,
+    )
+    .expect("a JSON create body");
+    assert_eq!(
+        create["draft"],
+        serde_json::json!(true),
+        "a release configured `draft: false` is created as a draft"
+    );
+    assert!(
+        !entries.iter().any(|e| e.method == "PATCH"),
+        "the release was never published"
+    );
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("publish/github.md");
+    let prose = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "Every release anodizer creates starts as a draft, whatever `draft:` says, and is \
+         published only after its assets upload.",
+        "The record is written as soon as the listing answers, so a release whose upload or \
+         publish fails afterwards still has it.",
+        "Only a pass that finds the release already published (a re-run over a live release) \
+         records nothing.",
+    ] {
+        assert!(prose.contains(sentence), "github.md states: {sentence}");
+    }
+    assert_eq!(
+        ctx.stage_outputs.releases_written,
+        vec![anodizer_core::context::WrittenRelease {
+            crate_name: "demo".into(),
+            owner: "o".into(),
+            repo: "r".into(),
+            tag: "v1.2.3".into(),
+            url: format!("http://{addr}/o/r/releases/tag/v1.2.3"),
+            draft: true,
+            assets: 1,
+            drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
+                held: true,
+                by: Some(anodizer_core::git::credential_fingerprint("test-token")),
+            }),
+        }],
+        "the draft the failed upload left is recorded with its listing"
     );
 }

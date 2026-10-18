@@ -5094,7 +5094,7 @@ fn every_artifact_scope_hands_the_seeder_its_optional_target() {
     // The npm platform renderer takes the triple's target as a `&str` the
     // caller already resolved, so `Some(target)` is the whole answer there.
     const ALWAYS_TARGETED: [&str; 1] =
-        ["npm/platform_render.rs: pub(super) fn render_platform_name("];
+        ["npm/platform_render.rs: pub(super) fn platform_name_scope("];
     let bodies: Vec<(String, String)> = per_target_bodies("seed_artifact_target_vars(")
         .into_iter()
         .filter(|(name, _)| !name.contains(DEFINITION))
