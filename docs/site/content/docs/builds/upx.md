@@ -34,10 +34,11 @@ supports the following fields:
 | `binary` | string | `"upx"` | Path or name of the UPX executable |
 | `compress` | string | none | Compression level: `"1"` through `"9"`, or `"best"` (maps to `--best`) |
 | `lzma` | bool | `false` | Enable LZMA compression (`--lzma` flag) |
-| `brute` | bool | `false` | Enable brute-force compression (`--brute` flag). Very slow but produces the smallest output. |
+| `brute` | bool | `false` | Brute-force compression (`--brute` flag). It can run for longer than a hosted runner's job limit; see [Brute-force compression](#brute-force-compression) and use `compress: best` with `lzma: true` instead. |
 | `args` | list of strings | `[]` | Additional raw arguments passed to UPX after all other flags |
 | `targets` | list of glob patterns | none | Only compress binaries built for matching target triples. Omit to compress all targets. |
 | `required` | bool | `false` | When `true`, fail the build if the UPX binary is not found. When `false`, skip with a warning. |
+| `timeout` | duration | `10m` | The longest one UPX run may take (`"90s"`, `"10m"`, `"1h"`). A run still going at the limit is killed with its whole process tree and the stage fails. See [Time limit](#time-limit). |
 
 The `enabled` field must be explicitly set to `true` (or a template that
 renders `true` or `1`, in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values))) for the config to take effect. An omitted or `null` `enabled`
@@ -120,6 +121,73 @@ upx:
     - "--best"
     - "--lzma"
 ```
+
+## Time limit
+
+Every UPX run is held to `timeout`, `10m` unless the entry sets it. That is
+about 16 times what `compress: best` with `lzma: true` takes on a 50 MB
+binary (37.7 s), and well under the 60- and 360-minute job limits of a
+hosted runner. A run still going at the limit is killed together with every
+process it started, and the stage fails with one line that names the tool,
+the binary, the limit and the key that raises it:
+
+```text
+upx: compressing dist/app did not finish within 10m and was killed; raise upx[0].timeout if it needs longer (a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled)
+```
+
+```yaml
+upx:
+  - enabled: true
+    compress: best
+    lzma: true
+    timeout: 20m   # a very large binary on a slow runner
+```
+
+## Brute-force compression
+
+`brute: true` passes `--brute`, which makes UPX try every compression method
+and filter in turn. Measured on a 50 MB x86_64 binary:
+
+| Flags | Time |
+|-------|------|
+| `--best --lzma` (`compress: best`, `lzma: true`) | 37.7 s |
+| `--brute` (`brute: true`) | still running after 1000 s |
+
+On the cfgd nightly run 38874612969 (2026-10-16) the aarch64 `--brute` run
+went from 09:13 until the job's 60-minute `timeout-minutes` killed it at
+09:34. A step that holds the CPU until the job's time limit can trip
+GitHub's abuse detection and get the account's GitHub Actions disabled,
+which happened to the account that ran it. Use `compress: best` with
+`lzma: true`; the extra bytes `--brute` saves are rarely worth a release
+that does not finish.
+
+`anodizer check config` warns on every entry that sets `brute: true`:
+
+```yaml
+upx:
+  - enabled: true
+    brute: true
+```
+
+```text
+$ anodizer check config
+   • validating configuration
+     Warning upx[0]: brute: true runs upx --brute, which was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
+   • Config is valid.
+```
+
+Under `--strict` the same entry is refused unless it sets `timeout` itself,
+so a strict run never leaves brute compression to the default limit:
+
+```text
+$ anodizer check config --strict
+   • validating configuration
+     Warning upx[0]: brute: true runs upx --brute, which was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
+       Error upx[0]: brute: true needs an explicit upx[0].timeout under --strict, since a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled
+       Error config validation failed with 1 error
+```
+
+A strict `anodizer release` refuses the entry the same way before UPX runs.
 
 ## Target filtering
 

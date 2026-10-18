@@ -324,6 +324,12 @@ mod missing_output_warning {
             rename_after: None,
             authenticode_result: None,
             verify: None,
+            limit: Some(anodizer_core::run::ToolLimit::new(
+                "noop-signer",
+                "signs[0].timeout",
+                None,
+                anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
+            )),
         }
     }
 
@@ -420,6 +426,9 @@ mod missing_output_warning {
                 ),
             ],
             stdin_data: Some(vec![b'x'; 16 << 20]),
+            // The terminal path: a bounded run ignores a closed stdin and
+            // ends the signer at its limit instead.
+            limit: None,
             ..job_registering(&noop_signer(), &[])
         };
         let (log, _cap) = StageLogger::with_capture("sign", Verbosity::Normal);
@@ -439,6 +448,37 @@ mod missing_output_warning {
             let _ = std::process::Command::new("kill").arg(pid.trim()).status();
         }
         assert!(!alive, "the signer {} outlived the failed job", pid.trim());
+    }
+
+    /// A signer that outlives its `timeout:` is ended with its process tree,
+    /// and the job fails with the one-line message naming the signer, the
+    /// artifact, the limit and the key that raises it.
+    #[test]
+    fn a_signer_past_its_timeout_is_ended_and_named() {
+        let dir = FakeToolDir::new();
+        dir.tool("slow-signer").sleeps(30).install();
+        let job = SignJob {
+            cmd: dir.tool_path("slow-signer").to_string_lossy().into_owned(),
+            limit: Some(anodizer_core::run::ToolLimit::new(
+                "slow-signer",
+                "signs[0].timeout",
+                Some(&anodizer_core::config::HumanDuration(
+                    std::time::Duration::from_millis(300),
+                )),
+                anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
+            )),
+            ..job_registering(&noop_signer(), &[])
+        };
+        let (log, _cap) = StageLogger::with_capture("sign", Verbosity::Normal);
+        let started = std::time::Instant::now();
+        let err = execute_sign_job(&job, &log).expect_err("the signer times out");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(
+            format!("{err:#}"),
+            "slow-signer: signing app.tar.gz did not finish within 300ms and was killed; \
+             raise signs[0].timeout if it needs longer (a step that holds the CPU until the \
+             job's time limit can get the account's GitHub Actions disabled)"
+        );
     }
 
     #[test]

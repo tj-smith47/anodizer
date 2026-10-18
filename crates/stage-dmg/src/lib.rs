@@ -137,7 +137,7 @@ fn hdiutil_resource_busy(output: &std::process::Output) -> bool {
 /// hdiutil's own message.
 enum CreateFailure {
     Busy(std::process::Output),
-    Spawn(std::io::Error),
+    Spawn(anyhow::Error),
 }
 
 // A local process failure (no HTTP response) carries no server-asked wait.
@@ -147,29 +147,33 @@ impl std::fmt::Display for CreateFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Busy(out) => f.write_str(String::from_utf8_lossy(&out.stderr).trim()),
-            Self::Spawn(e) => write!(f, "{e}"),
+            Self::Spawn(e) => write!(f, "{e:#}"),
         }
     }
 }
 
 /// Run the imaging command, re-asking a `Resource busy` `hdiutil create` under
 /// the run's `retry:` policy. Any other completed process is returned as-is
-/// for `check_output` to judge; a spawn failure is returned at once.
+/// for `check_output` to judge; a spawn failure, and an attempt that outlived
+/// `limit`, is returned at once.
 fn create_image(
     cmd_args: &[String],
     policy: &anodizer_core::retry::RetryPolicy,
     deadline: Option<std::time::Instant>,
+    limit: &anodizer_core::run::ToolLimit,
+    what: &str,
     log: &anodizer_core::log::StageLogger,
-) -> std::io::Result<std::process::Output> {
+) -> anyhow::Result<std::process::Output> {
     use std::ops::ControlFlow;
     let outcome = anodizer_core::retry::retry_sync_deadline(
         anodizer_core::retry::RetryLog::new("dmg create", log),
         policy,
         deadline,
         |_attempt| {
-            let output = anodizer_core::tool_detect::command(&cmd_args[0])
-                .args(&cmd_args[1..])
-                .recorded_output()
+            let mut command = anodizer_core::tool_detect::command(&cmd_args[0]);
+            command.args(&cmd_args[1..]);
+            let output = limit
+                .capture(&mut command, log, what)
                 .map_err(|e| ControlFlow::Break(CreateFailure::Spawn(e)))?;
             if hdiutil_resource_busy(&output) {
                 return Err(ControlFlow::Continue(CreateFailure::Busy(output)));
@@ -777,14 +781,26 @@ impl Stage for DmgStage {
 
                         log.verbose(&format!("running {}", cmd_args.join(" ")));
 
-                        let output = create_image(&cmd_args, &policy, deadline, &log)
-                            .with_context(|| {
-                                format!(
-                                    "execute dmg tool for crate {} target {:?}",
-                                    krate.name, target
-                                )
-                            })?;
-                        log.check_output(output, "dmg")?;
+                        let limit = anodizer_core::run::ToolLimit::new(
+                            cmd_args[0].as_str(),
+                            format!("dmgs[{entry}].timeout (crate '{}')", krate.name),
+                            dmg_cfg.timeout.as_ref(),
+                            anodizer_core::config::DmgConfig::DEFAULT_TIMEOUT,
+                        );
+                        let output = create_image(
+                            &cmd_args,
+                            &policy,
+                            deadline,
+                            &limit,
+                            &format!(
+                                "creating {} for crate {} target {:?}",
+                                dmg_path.display(),
+                                krate.name,
+                                target
+                            ),
+                            &log,
+                        )?;
+                        limit.check_output(&log, output)?;
 
                         log.status(&format!(
                             "built DMG {}",

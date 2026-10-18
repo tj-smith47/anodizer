@@ -578,6 +578,7 @@ fn run() {
                     cli.config.as_deref(),
                     workspace.as_deref(),
                     &publishers,
+                    cli.strict,
                     cli.verbose,
                     cli.debug,
                     cli.quiet,

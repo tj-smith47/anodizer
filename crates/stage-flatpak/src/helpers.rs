@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -66,6 +65,8 @@ pub(crate) fn resolve_extra_file_specs(
 /// mod_timestamp to the output file.
 pub(crate) struct FlatpakJob {
     pub(crate) work_dir: PathBuf,
+    /// The bound on each of the two subprocesses, from the entry's `timeout:`.
+    pub(crate) limit: anodizer_core::run::ToolLimit,
     pub(crate) output_name: String,
     /// Process-cwd-relative bundle path, by design: the parallel phase's
     /// `set_file_mtime` runs inside the Rust process whose cwd is the dist
@@ -526,30 +527,33 @@ pub(crate) fn run_flatpak_job(
     let thread_log = anodizer_core::log::StageLogger::new("flatpak", verbosity);
 
     thread_log.verbose(&format!("running {}", job.builder_args.join(" ")));
-    let output = anodizer_core::tool_detect::command(&job.builder_args[0])
+    let mut command = anodizer_core::tool_detect::command(&job.builder_args[0]);
+    command
         .args(&job.builder_args[1..])
-        .current_dir(&job.work_dir)
-        .recorded_output()
-        .with_context(|| {
-            format!(
-                "execute flatpak-builder for crate {} target {:?}",
-                job.crate_name, job.target
-            )
-        })?;
-    thread_log.check_output(output, "flatpak-builder")?;
+        .current_dir(&job.work_dir);
+    job.limit.checked(
+        &mut command,
+        &thread_log,
+        &format!(
+            "building {} for crate {} target {:?}",
+            job.output_name, job.crate_name, job.target
+        ),
+    )?;
 
     thread_log.verbose(&format!("running {}", job.bundle_args.join(" ")));
-    let output = anodizer_core::tool_detect::command(&job.bundle_args[0])
+    let bundle = job.limit.for_tool("flatpak build-bundle");
+    let mut command = anodizer_core::tool_detect::command(&job.bundle_args[0]);
+    command
         .args(&job.bundle_args[1..])
-        .current_dir(&job.work_dir)
-        .recorded_output()
-        .with_context(|| {
-            format!(
-                "execute flatpak build-bundle for crate {} target {:?}",
-                job.crate_name, job.target
-            )
-        })?;
-    thread_log.check_output(output, "flatpak build-bundle")?;
+        .current_dir(&job.work_dir);
+    bundle.checked(
+        &mut command,
+        &thread_log,
+        &format!(
+            "bundling {} for crate {} target {:?}",
+            job.output_name, job.crate_name, job.target
+        ),
+    )?;
 
     // Remove the flatpak-builder scratch tree (ostree `repo/`, the
     // `.flatpak-builder/` object cache, the `build/` checkout, the staged

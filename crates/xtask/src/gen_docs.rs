@@ -564,6 +564,12 @@ const SECOND_LEVEL_SECTIONS: &[(&str, &str, &str)] = &[
     ),
     ("crates[].docker_digest", "CrateConfig", "docker_digest"),
     ("crates[].nfpms", "CrateConfig", "nfpms"),
+    ("crates[].dmgs", "CrateConfig", "dmgs"),
+    ("crates[].msis", "CrateConfig", "msis"),
+    ("crates[].pkgs", "CrateConfig", "pkgs"),
+    ("crates[].nsis", "CrateConfig", "nsis"),
+    ("crates[].flatpaks", "CrateConfig", "flatpaks"),
+    ("crates[].snapcrafts", "CrateConfig", "snapcrafts"),
     ("crates[].publish", "CrateConfig", "publish"),
     ("crates[].publish.cargo", "PublishConfig", "cargo"),
     (
@@ -1130,6 +1136,8 @@ mod tests {
         "PowerShell",
         "ScoopInstaller",
         "WinGet",
+        "WiX",
+        "WixUIExtension",
         // Keys and names in the formats other tools read: winget manifests,
         // the Chocolatey feed, a Homebrew download strategy class, a
         // PowerShell option.

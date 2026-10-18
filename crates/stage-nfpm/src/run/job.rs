@@ -1,5 +1,4 @@
 use super::*;
-use anodizer_core::run::RecordedCommand as _;
 
 /// The Debian architecture variant a build stamps, or `None` when it stamps
 /// none.
@@ -201,6 +200,7 @@ pub(crate) fn build_nfpm_job(
     target: Option<&str>,
     crate_name: &str,
     pkg_metadata: HashMap<String, String>,
+    limit: anodizer_core::run::ToolLimit,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<NfpmJob> {
     let tmp_dir = tempfile::tempdir().context("create temp dir for nfpm config")?;
@@ -263,6 +263,7 @@ pub(crate) fn build_nfpm_job(
         target: target.map(str::to_string),
         crate_name: crate_name.to_string(),
         pkg_metadata,
+        limit,
     })
 }
 
@@ -302,12 +303,14 @@ pub(crate) fn execute_nfpm_jobs(
         }
         let thread_log = log.with_child_env(&cmd);
         thread_log.verbose(&thread_log.redact(&format!("running {}", job.cmd_args.join(" "))));
-        let output = cmd.recorded_output().with_context(|| {
-            format!(
-                "execute nfpm for format {} (crate {} target {:?})",
+        let output = job.limit.capture(
+            &mut cmd,
+            &thread_log,
+            &thread_log.redact(&format!(
+                "packing {} for crate {} target {:?}",
                 job.format, job.crate_name, job.target
-            )
-        })?;
+            )),
+        )?;
         // Older nfpm binaries report an unregistered packager for msix; point
         // the user at the minimum version. Only on that signature — attaching it
         // to every msix failure (config validation, IO) misdirects users whose
@@ -317,7 +320,7 @@ pub(crate) fn execute_nfpm_jobs(
             && [&output.stdout, &output.stderr]
                 .iter()
                 .any(|s| String::from_utf8_lossy(s).contains("no packager registered"));
-        let checked = thread_log.check_output(output, "nfpm");
+        let checked = job.limit.check_output(&thread_log, output);
         match checked {
             Err(e) if unregistered_packager => {
                 return Err(e.context("the 'msix' packager requires nfpm >= 2.46.0"));

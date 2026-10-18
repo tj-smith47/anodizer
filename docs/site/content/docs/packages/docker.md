@@ -117,6 +117,7 @@ crates:
           post:
             - cmd: echo "built {{ Images | join(sep=',') }}"
         use: buildx                     # optional; "buildx" (default) | "podman" (Linux-only)
+        timeout: 30m                    # optional; one build attempt's limit (default 30m)
 ```
 
 ## Authentication
@@ -181,6 +182,7 @@ image. There is no `replace_existing_*` flag — registry semantics handle it.
 | `sbom` | bool/template | `false` | Add `--sbom=true` to buildx |
 | `hooks` | object | none | `pre:` / `post:` hooks; see Hooks below |
 | `use` | string | `buildx` | Backend: `buildx` or `podman` (Linux-only) |
+| `timeout` | duration | `30m` | The longest one build attempt may take (`"30m"`, `"2h"`). A build still going at the limit is killed with its whole process tree and retried while the run's `retry.max_elapsed` budget lasts; the failure names this key. Raise it for a multi-arch build under QEMU |
 
 ## Auto-injected OCI labels
 

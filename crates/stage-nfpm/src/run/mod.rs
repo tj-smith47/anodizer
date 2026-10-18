@@ -68,6 +68,8 @@ pub(crate) struct NfpmJob {
     target: Option<String>,
     crate_name: String,
     pkg_metadata: std::collections::HashMap<String, String>,
+    /// The wall-clock bound on the `nfpm pkg` run.
+    limit: anodizer_core::run::ToolLimit,
 }
 
 /// Every package path this run plans to write, with the job that claimed it.
@@ -443,6 +445,12 @@ fn process_nfpm_format(
         return Ok(());
     }
 
+    let limit = anodizer_core::run::ToolLimit::new(
+        "nfpm",
+        format!("nfpms[{entry}].timeout (crate '{crate_name}')"),
+        nfpm_cfg.timeout.as_ref(),
+        anodizer_core::config::NfpmConfig::DEFAULT_TIMEOUT,
+    );
     jobs.push(build_nfpm_job(
         ctx,
         nfpm_cfg,
@@ -452,6 +460,7 @@ fn process_nfpm_format(
         target.as_deref(),
         crate_name,
         pkg_metadata,
+        limit,
         log,
     )?);
 

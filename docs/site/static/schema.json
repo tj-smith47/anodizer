@@ -1212,6 +1212,18 @@
             }
           ]
         },
+        "timeout": {
+          "description": "The longest one linuxdeploy run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "update_information": {
           "description": "zsync delta-update metadata embedded in the AppImage, passed to linuxdeploy via the `UPDATE_INFORMATION` env var. When omitted, the AppImage carries no update information and `UPDATE_INFORMATION` is left unset (matching linuxdeploy's default).",
           "default": null,
@@ -5490,6 +5502,18 @@
             "$ref": "#/definitions/TemplatedExtraFile"
           }
         },
+        "timeout": {
+          "description": "The longest one hdiutil attempt may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "use": {
           "description": "Which artifact type to package: \"binary\" (default) or \"appbundle\".",
           "default": null,
@@ -5925,6 +5949,18 @@
             "null"
           ]
         },
+        "timeout": {
+          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "verify": {
           "description": "Verification of each signature after signing. Docker signatures are verified with `cosign verify` against the registry the signature was just pushed to.",
           "default": null,
@@ -6109,6 +6145,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "timeout": {
+          "description": "The longest one build attempt may take, as a duration (`\"30m\"`, `\"2h\"`). A build still going at the limit is killed with its whole process tree, and the attempt is retried while the run's `retry.max_elapsed` budget lasts. Default: `30m`, half a 60-minute job limit, so a stalled build ends while the job can still report it; a multi-arch build under QEMU that needs longer sets it.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "use": {
           "description": "Docker backend for build commands: `\"buildx\"` (default) or `\"podman\"`.\n\nThe default `\"buildx\"` invokes `docker buildx build` with the full set of BuildKit features (multi-platform, attestations, `--rewrite-timestamp`, SBOM, OCI exporter). Setting `use: podman` swaps the binary to `podman build` and drops every buildx-only flag. The docker stage fails an entry that combines `use: podman` with `sbom` reading true outside a snapshot (`sbom` defaults to `true`, so set `sbom: false`), or with a `--rewrite-timestamp`, `--sbom`, `--provenance`, `--attest`, `--output`, `--cache-from` or `--cache-to` flag, because plain podman does not recognise them. Any value other than `buildx` or `podman` fails the same way.\n\n**Linux-only.** On a macOS or Windows host the docker stage fails an entry with `use: podman` with an error naming the entry, before any `podman` command runs. `check config` does not check the host.",
@@ -6483,6 +6531,18 @@
           "anyOf": [
             {
               "$ref": "#/definitions/StringOrBool"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "description": "The longest one flatpak-builder or bundle run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
             },
             {
               "type": "null"
@@ -9318,6 +9378,18 @@
               "type": "null"
             }
           ]
+        },
+        "timeout": {
+          "description": "The longest one makeself run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -10081,6 +10153,18 @@
             }
           ]
         },
+        "timeout": {
+          "description": "The longest one WiX tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "version": {
           "description": "WiX schema version: v3 or v4 (auto-detected from .wxs if omitted).",
           "default": null,
@@ -10588,6 +10672,18 @@
           "anyOf": [
             {
               "$ref": "#/definitions/NfpmScripts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout": {
+          "description": "The longest one nfpm run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
             },
             {
               "type": "null"
@@ -12500,6 +12596,18 @@
           "items": {
             "$ref": "#/definitions/TemplatedExtraFile"
           }
+        },
+        "timeout": {
+          "description": "The longest one makensis run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -12694,6 +12802,18 @@
           "items": {
             "$ref": "#/definitions/TemplatedExtraFile"
           }
+        },
+        "timeout": {
+          "description": "The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "use": {
           "description": "Which artifact type to package: \"binary\" (default) or \"appbundle\".",
@@ -14213,6 +14333,18 @@
               "type": "null"
             }
           ]
+        },
+        "timeout": {
+          "description": "The longest one SBOM tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a scanner reads each artifact once, so this is about 16 times what `upx --best --lzma` takes on a 50 MB binary, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -14758,6 +14890,18 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "timeout": {
+          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "verify": {
@@ -15500,7 +15644,7 @@
           ]
         },
         "required": {
-          "description": "When `true`, a failed snap upload counts as a required-publisher failure: trips the submitter gate and appears in `report.required_failures()` so the CLI exits non-zero.\n\nDefault: `false` — a failed snap upload does not abort the pipeline. It is still reported as a post-publish delivery issue by `verify-release` regardless of this setting: `required` governs only whether the run ABORTS mid-pipeline. It has no say in whether an attempted failure gets certified as a clean release.\n\nWhen multiple snapcraft configs exist, the stage records ONE aggregated `PublisherResult`: `required = true` if ANY config opted in.",
+          "description": "When `true`, a failed snap upload counts as a required-publisher failure: trips the submitter gate and appears in `report.required_failures()` so the CLI exits non-zero.\n\nDefault: `false` — a failed snap upload does not abort the pipeline. It is still reported as a post-publish delivery issue by `verify-release` regardless of this setting: `required` governs only whether the run ABORTS mid-pipeline. It has no say in whether an attempted failure gets certified as a clean release.\n\nWhen several snapcraft entries exist, the stage reports one result for all of them, and it is required when ANY entry sets `required: true`.",
           "default": null,
           "type": [
             "boolean",
@@ -15537,6 +15681,18 @@
           "items": {
             "$ref": "#/definitions/TemplatedExtraFile"
           }
+        },
+        "timeout": {
+          "description": "The longest one snapcraft pack run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "title": {
           "description": "Canonical application title (user-facing in store).",
@@ -15676,6 +15832,18 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "timeout": {
+          "description": "The longest one git archive run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -15977,6 +16145,18 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "timeout": {
+          "description": "The longest one rpmbuild run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "url": {
@@ -16811,7 +16991,7 @@
       "type": "object",
       "properties": {
         "args": {
-          "description": "Extra arguments passed to UPX (e.g., [\"-9\", \"--brute\"]).",
+          "description": "Extra arguments passed to UPX after every other flag (e.g., `[\"--force-macos\"]`).",
           "default": [],
           "type": "array",
           "items": {
@@ -16824,7 +17004,7 @@
           "type": "string"
         },
         "brute": {
-          "description": "Use brute-force compression (--brute flag). Very slow but produces smallest output.",
+          "description": "Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `check config` warns on `brute: true`, and `--strict` refuses it unless the entry sets `timeout`.",
           "default": null,
           "type": [
             "boolean",
@@ -16893,6 +17073,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "timeout": {
+          "description": "The longest one UPX run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, about 16 times what `--best --lzma` takes on a 50 MB binary and well under a hosted runner's job limit.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false

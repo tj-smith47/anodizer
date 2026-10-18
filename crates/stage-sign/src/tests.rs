@@ -300,6 +300,7 @@ fn all_and_checksum_filters_sign_every_checksum_kind_without_recursion() {
     use anodizer_core::test_helpers::has_recursive_sidecar_chain;
 
     let gpg_sign = |filter: &str| SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg".to_string()),
         cmd: Some("gpg".to_string()),
@@ -446,6 +447,7 @@ fn signs_loop_skips_only_when_every_consumer_is_deselected() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let gpg_sign = || SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg".to_string()),
         cmd: Some("gpg".to_string()),
@@ -594,6 +596,7 @@ fn binary_signs_loop_follows_the_signature_consumer_set() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let cosign_sign = || SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("binkey".to_string()),
         cmd: Some("echo".to_string()),
@@ -771,6 +774,7 @@ fn test_multiple_sign_configs_run_independently() {
     // Two sign configs targeting different artifact types
     let signs = vec![
         SignConfig {
+            timeout: None,
             asset_name_template: None,
             verify: None,
             id: Some("gpg".to_string()),
@@ -788,6 +792,7 @@ fn test_multiple_sign_configs_run_independently() {
             if_condition: None,
         },
         SignConfig {
+            timeout: None,
             asset_name_template: None,
             verify: None,
             id: Some("cosign".to_string()),
@@ -921,6 +926,7 @@ fn test_ids_filter_restricts_signed_artifacts() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg".to_string()),
         cmd: Some("echo".to_string()),
@@ -1056,6 +1062,7 @@ fn test_dry_run_logs_without_executing() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg".to_string()),
         cmd: Some("/nonexistent/binary/that/does/not/exist".to_string()),
@@ -1150,6 +1157,7 @@ fn test_sign_none_filter_skips_entirely() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("skip".to_string()),
         cmd: Some("false".to_string()), // Would fail if executed
@@ -1198,6 +1206,7 @@ fn test_sign_if_false_records_skip_memento() {
     // memento entry so operators can tell an intentionally-disabled sign
     // config apart from a misconfigured one in the pipeline summary.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gated".to_string()),
         cmd: Some("false".to_string()),
@@ -1236,6 +1245,7 @@ fn test_sign_positional_label_when_id_missing() {
     // form `<stage-label>[N]` in the skip summary so users can still
     // find it in their config.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         cmd: Some("false".to_string()),
@@ -1267,6 +1277,7 @@ fn test_missing_signing_binary_errors_with_command_name() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("test".to_string()),
         cmd: Some("/nonexistent/path/to/gpg-that-does-not-exist".to_string()),
@@ -1319,6 +1330,7 @@ fn test_signing_command_nonzero_exit_errors_with_details() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("test".to_string()),
         cmd: Some("false".to_string()), // always exits with code 1
@@ -1384,6 +1396,7 @@ fn test_resolve_sign_args_both_placeholders_in_single_arg() {
 #[test]
 fn test_stdin_file_missing_errors_with_path() {
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         cmd: None,
@@ -1488,6 +1501,7 @@ fn test_sign_env_vars_passed_to_command() {
 
     let (cmd, args) = shell_echo_to_file("ANODIZER_TEST_SIGN_ENV", &marker_str);
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("test-env".to_string()),
         cmd: Some(cmd),
@@ -1556,6 +1570,7 @@ fn test_sign_stdin_is_template_rendered() {
 
     let (cmd, args) = shell_stdin_capture_to_file(&marker_str);
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("test-stdin".to_string()),
         cmd: Some(cmd),
@@ -1628,6 +1643,7 @@ fn test_docker_sign_stdin_is_template_rendered() {
 
     let (cmd, args) = shell_stdin_capture_to_file(&marker_str);
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("test-stdin".to_string()),
         cmd: Some(cmd),
@@ -1884,6 +1900,7 @@ fn test_docker_sign_ids_filter() {
     use anodizer_core::config::DockerSignConfig;
 
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         cmd: Some("echo".to_string()),
         args: Some(vec!["sign".to_string(), "{{ .Artifact }}".to_string()]),
@@ -1971,6 +1988,7 @@ fn test_sign_with_certificate_dry_run() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("cosign".to_string()),
         cmd: Some("cosign".to_string()),
@@ -2038,6 +2056,7 @@ fn test_sign_stage_registers_signature_artifacts_dry_run() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg".to_string()),
         cmd: Some("gpg".to_string()),
@@ -2092,6 +2111,7 @@ fn test_sign_stage_registers_certificate_artifacts_dry_run() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("cosign".to_string()),
         cmd: Some("cosign".to_string()),
@@ -2174,6 +2194,7 @@ fn test_docker_sign_env_vars_passed_to_command() {
 
     let (cmd, args) = shell_echo_to_file("ANODIZER_TEST_DOCKER_ENV", &marker_str);
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("test-env".to_string()),
         cmd: Some(cmd),
@@ -2227,6 +2248,7 @@ fn assert_docker_sign_deselected_not_run(opts: anodizer_core::context::ContextOp
     let (cmd, args) = shell_echo_to_file("ANODIZER_TEST_DOCKER_SIGN", &marker_str);
 
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("deselect-probe".to_string()),
         cmd: Some(cmd),
@@ -2304,6 +2326,7 @@ fn docker_sign_in_allowlist_is_not_deselected() {
     let marker_str = marker_path.to_string_lossy().to_string();
     let (cmd, args) = shell_echo_to_file("ANODIZER_TEST_DOCKER_SIGN", &marker_str);
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("selected-probe".to_string()),
         cmd: Some(cmd),
@@ -2426,6 +2449,7 @@ fn test_if_condition_false_skips_sign() {
     // Sign config with if: "false" — should be skipped entirely.
     // If not skipped, the nonexistent binary would cause an error.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("skipped".to_string()),
         cmd: Some("/nonexistent/sign-tool".to_string()),
@@ -2472,6 +2496,7 @@ fn test_if_condition_true_proceeds() {
     // Sign config with if: "true" — should proceed normally.
     // Uses "echo" which always succeeds.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("active".to_string()),
         cmd: Some("echo".to_string()),
@@ -2526,6 +2551,7 @@ fn test_if_condition_template_renders_to_empty_skips_sign() {
     // template-that-renders-empty path, which is the actual runtime
     // gate behavior the operator-facing skip reports.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("skipped".to_string()),
         cmd: Some("/nonexistent/sign-tool".to_string()),
@@ -2629,6 +2655,7 @@ fn run_signs_capture_skips(
 #[test]
 fn keyless_cosign_is_skipped_under_harness() {
     let sign = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("cosign-keyless".to_string()),
         cmd: Some("cosign".to_string()),
@@ -2668,6 +2695,7 @@ fn keyless_cosign_is_skipped_under_harness() {
 
 fn keyless_checksum_sign(id: &str, args: Vec<&str>) -> SignConfig {
     SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some(id.to_string()),
         cmd: Some("cosign".to_string()),
@@ -2765,6 +2793,7 @@ fn keyless_docker_config_matching_no_image_still_records_the_harness_skip() {
         .env("ANODIZER_IN_DETERMINISM_HARNESS", "1")
         .build();
     ctx.config.docker_signs = Some(vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         cmd: Some("cosign".to_string()),
         args: Some(vec!["sign".to_string(), "{{ .Artifact }}".to_string()]),
@@ -2850,6 +2879,7 @@ fn empty_match_docker_config_is_classified_from_the_rendered_arguments() {
     use anodizer_core::config::DockerSignConfig;
 
     let docker_sign = |id: &str, args: Vec<&str>| DockerSignConfig {
+        timeout: None,
         verify: None,
         cmd: Some("cosign".to_string()),
         args: Some(args.into_iter().map(str::to_string).collect()),
@@ -2902,6 +2932,7 @@ fn empty_match_docker_config_is_classified_from_the_rendered_arguments() {
 #[test]
 fn keyed_cosign_is_not_skipped_under_harness() {
     let sign = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("cosign-keyed".to_string()),
         cmd: Some("cosign".to_string()),
@@ -2985,6 +3016,7 @@ fn cosign_consent_env_noop_for_non_cosign_and_respects_explicit() {
 #[test]
 fn keyless_cosign_is_not_skipped_outside_harness() {
     let sign = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("cosign-keyless".to_string()),
         cmd: Some("cosign".to_string()),
@@ -3020,6 +3052,7 @@ fn keyless_cosign_is_not_skipped_outside_harness() {
 #[test]
 fn gpg_is_not_skipped_under_harness() {
     let sign = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("gpg-sign".to_string()),
         cmd: Some("gpg".to_string()),
@@ -3056,6 +3089,7 @@ fn test_if_condition_snapshot_template() {
     // This sign config with if: "{{ IsSnapshot }}" should only run
     // when in snapshot mode.
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("snapshot-only".to_string()),
         cmd: Some("/nonexistent/sign-tool".to_string()),
@@ -3126,6 +3160,7 @@ fn test_binary_signs_only_signs_binaries() {
     use anodizer_core::artifact::{Artifact, ArtifactKind};
 
     let binary_signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("binary-gpg".to_string()),
         cmd: Some("echo".to_string()),
@@ -3196,6 +3231,7 @@ fn test_binary_signs_if_condition_works() {
 
     // binary_signs with if: "false" should be skipped
     let binary_signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("skipped".to_string()),
         cmd: Some("/nonexistent/sign-tool".to_string()),
@@ -3250,6 +3286,7 @@ fn test_docker_sign_digest_and_artifact_id_template_vars() {
         &marker_str,
     );
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("test-vars".to_string()),
         cmd: Some(cmd),
@@ -3352,6 +3389,7 @@ fn test_docker_sign_signs_by_digest_not_tag() {
             )
         };
         let docker_signs = vec![DockerSignConfig {
+            timeout: None,
             verify: None,
             id: Some("digest-ref".to_string()),
             cmd: Some(cmd),
@@ -3434,6 +3472,7 @@ fn docker_sign_signed_images_with(
         ),
     );
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: (!verify_on).then(|| anodizer_core::config::SignVerifyConfig {
             enabled: Some(false),
             ..Default::default()
@@ -3540,6 +3579,7 @@ fn test_docker_sign_without_digest_signs_bare_tag_never_fabricates() {
         ],
     );
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("test-no-meta".to_string()),
         cmd: Some(cmd),
@@ -3597,6 +3637,7 @@ fn test_output_capture_with_real_command() {
     let (cmd, mut base_args) = echo_command();
     base_args.push("hello-from-sign".to_string());
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("test-output".to_string()),
         cmd: Some(cmd),
@@ -3702,6 +3743,7 @@ fn test_binary_signs_signature_default_adds_dot_sig() {
     ctx.template_vars_mut().set("Mips", "");
 
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: None,
@@ -3741,6 +3783,7 @@ fn test_binary_signs_signature_arm_artifact_gets_dot_sig() {
     ctx.template_vars_mut().set("Mips", "");
 
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: None,
@@ -3780,6 +3823,7 @@ fn test_binary_signs_signature_amd64v2_artifact_gets_dot_sig() {
     ctx.template_vars_mut().set("Mips", "");
 
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: None,
@@ -3812,6 +3856,7 @@ fn test_binary_signs_signature_amd64v2_artifact_gets_dot_sig() {
 fn test_normal_signs_uses_simple_default() {
     let ctx = TestContextBuilder::new().dry_run(true).build();
     let sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: None,
@@ -3882,6 +3927,7 @@ fn test_binary_signs_sets_os_arch_from_target_triple() {
     use anodizer_core::artifact::Artifact;
 
     let binary_sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: Some("binary".to_string()),
@@ -3955,6 +4001,7 @@ fn test_binary_signs_armv7_default_template_appends_only_sig_ext() {
     use anodizer_core::artifact::Artifact;
 
     let binary_sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: Some("binary".to_string()),
@@ -4024,6 +4071,7 @@ fn test_binary_signs_armv7_templates_render_composite_arch_and_empty_arm() {
     use anodizer_core::artifact::Artifact;
 
     let binary_sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: Some("binary".to_string()),
@@ -4107,6 +4155,7 @@ fn test_binary_signs_amd64_variant_metadata_renders_in_signature_template() {
         (Default::default(), ".v1.sig"),
     ] {
         let binary_sign_cfg = SignConfig {
+            timeout: None,
             asset_name_template: None,
             verify: None,
             id: None,
@@ -4234,6 +4283,7 @@ fn test_binary_signs_register_target_qualified_names_per_target() {
     // `archives:` entry covers these, so each takes the uncovered-target
     // name: `<binary>-<version>-<triple>`.
     let binary_sign_cfg = SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: None,
         artifacts: Some("binary".to_string()),
@@ -4347,6 +4397,7 @@ fn test_docker_sign_id_defaults_to_default() {
 
     // Config with no explicit id — should default to "default".
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: None,
         cmd: Some("echo".to_string()),
@@ -4386,6 +4437,7 @@ fn test_docker_sign_explicit_id_preserved() {
     use anodizer_core::config::DockerSignConfig;
 
     let cfg = DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("my-signer".to_string()),
         cmd: None,
@@ -4410,6 +4462,7 @@ fn test_docker_sign_none_id_defaults() {
     use anodizer_core::config::DockerSignConfig;
 
     let cfg = DockerSignConfig {
+        timeout: None,
         verify: None,
         id: None,
         cmd: None,
@@ -4485,6 +4538,7 @@ fn test_docker_sign_duplicate_ids_rejected() {
 
     let docker_signs = vec![
         DockerSignConfig {
+            timeout: None,
             verify: None,
             id: Some("signer".to_string()),
             cmd: Some("echo".to_string()),
@@ -4500,6 +4554,7 @@ fn test_docker_sign_duplicate_ids_rejected() {
             certificate: None,
         },
         DockerSignConfig {
+            timeout: None,
             verify: None,
             id: Some("signer".to_string()), // duplicate!
             cmd: Some("echo".to_string()),
@@ -4539,6 +4594,7 @@ fn test_docker_sign_duplicate_default_ids_rejected() {
     // Two configs with no explicit id — both default to "default"
     let docker_signs = vec![
         DockerSignConfig {
+            timeout: None,
             verify: None,
             id: None,
             cmd: Some("echo".to_string()),
@@ -4554,6 +4610,7 @@ fn test_docker_sign_duplicate_default_ids_rejected() {
             certificate: None,
         },
         DockerSignConfig {
+            timeout: None,
             verify: None,
             id: None,
             cmd: Some("echo".to_string()),
@@ -4598,6 +4655,7 @@ fn test_docker_sign_digest_go_compat_syntax() {
     // Use Go-compat syntax {{ .Digest }} which gets preprocessed to {{ Digest }}
     let (cmd, args) = shell_echo_literal_to_file("{{ Digest }}", &marker_str);
     let docker_signs = vec![DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some("test-digest-case".to_string()),
         cmd: Some(cmd),
@@ -5872,6 +5930,7 @@ mod cosign_tuf_race {
     /// with the stub's state directory exported in the child env.
     fn stub_signs(stub: &Path, state: &Path) -> Vec<SignConfig> {
         vec![SignConfig {
+            timeout: None,
             asset_name_template: None,
             verify: None,
             id: Some("cosign-keyless".to_string()),
@@ -6388,6 +6447,7 @@ mod cosign_tuf_race {
             .sealed_env()
             .build();
         ctx.config.docker_signs = Some(vec![DockerSignConfig {
+            timeout: None,
             verify: None,
             cmd: Some(stub.to_string_lossy().into_owned()),
             args: Some(vec!["sign".to_string(), "{{ .Artifact }}".to_string()]),
@@ -6719,6 +6779,7 @@ mod cosign_tuf_race {
         let mut args = vec!["sign".to_string(), "{{ .Artifact }}".to_string()];
         args.extend(extra_args.iter().map(|a| a.to_string()));
         let docker_signs = vec![DockerSignConfig {
+            timeout: None,
             verify: None,
             cmd: Some(stub.to_string_lossy().into_owned()),
             args: Some(args),
@@ -6778,6 +6839,7 @@ mod cosign_tuf_race {
         );
 
         let docker_signs = vec![DockerSignConfig {
+            timeout: None,
             verify: None,
             cmd: Some(stub.to_string_lossy().into_owned()),
             args: Some(vec!["sign".to_string(), "{{ .Artifact }}".to_string()]),
@@ -6840,6 +6902,7 @@ mod cosign_tuf_race {
         let stub = write_script(tmp.path(), "cosign", "#!/bin/sh\nexit 0\n");
 
         let docker_signs = vec![DockerSignConfig {
+            timeout: None,
             verify: None,
             cmd: Some(stub.to_string_lossy().into_owned()),
             args: Some(vec!["sign".to_string(), "{{ .Artifact }}".to_string()]),
@@ -7307,7 +7370,7 @@ mod cosign_tuf_race {
 
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("failed to spawn '{{ .Env.COSIGN_BIN }}'"),
+            msg.contains("failed to spawn {{ .Env.COSIGN_BIN }}"),
             "the literal template string must be what was spawned: {msg}"
         );
         assert!(
@@ -8017,6 +8080,7 @@ fn missing_signature_output_is_still_recorded_as_an_artifact() {
     std::fs::write(&subject, b"payload").expect("write subject");
 
     let signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("noop".to_string()),
         cmd: Some(
@@ -8107,6 +8171,7 @@ fn signer_writes_where_the_signature_artifact_is_registered() {
     std::fs::write(&binary, b"bin").unwrap();
 
     let binary_signs = vec![SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some("touch".to_string()),
         cmd: Some("touch".to_string()),
@@ -9716,6 +9781,7 @@ fn a_none_config_does_not_mask_a_failing_sibling_on_any_sign_slice() {
     use anodizer_core::config::DockerSignConfig;
 
     let sign = |id: &str, artifacts: &str| SignConfig {
+        timeout: None,
         asset_name_template: None,
         id: Some(id.to_string()),
         cmd: Some("false".to_string()),
@@ -9775,6 +9841,7 @@ fn a_none_config_does_not_mask_a_failing_sibling_on_any_sign_slice() {
     );
 
     let docker = |id: &str, artifacts: &str| DockerSignConfig {
+        timeout: None,
         verify: None,
         id: Some(id.to_string()),
         cmd: Some("false".to_string()),

@@ -33,6 +33,18 @@ pub struct SbomConfig {
         default
     )]
     pub skip: Option<StringOrBool>,
+    /// The longest one SBOM tool run may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `10m`, a
+    /// scanner reads each artifact once, so this is about 16 times what `upx
+    /// --best --lzma` takes on a 50 MB binary, and well under a hosted runner's
+    /// job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl SbomConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 impl SbomConfig {

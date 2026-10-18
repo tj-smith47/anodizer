@@ -44,6 +44,14 @@ pub(crate) fn process_sign_configs(
             .id
             .clone()
             .unwrap_or_else(|| format!("{}[{}]", label, sign_idx));
+        let timeout_key = format!(
+            "{}[{sign_idx}].timeout",
+            if label == "binary-sign" {
+                "binary_signs"
+            } else {
+                "signs"
+            }
+        );
 
         // Evaluate the `if` conditional template — skip when rendered
         // result is falsy. Render failure hard-errors.
@@ -78,6 +86,7 @@ pub(crate) fn process_sign_configs(
                 log,
                 label,
                 &sub_label,
+                &timeout_key,
                 parallelism,
             )?;
             continue;
@@ -608,6 +617,14 @@ pub(crate) fn process_sign_configs(
                 redact_extra: Vec::new(),
                 env_remove: Vec::new(),
                 verify: None,
+                limit: anodizer_core::run::ToolLimit::bounds_a_terminal_prompt().then(|| {
+                    anodizer_core::run::ToolLimit::new(
+                        cmd.clone(),
+                        timeout_key.clone(),
+                        sign_cfg.timeout.as_ref(),
+                        anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
+                    )
+                }),
             });
         }
 

@@ -104,10 +104,21 @@ pub struct SnapcraftConfig {
     /// whether the run ABORTS mid-pipeline. It has no say in whether an
     /// attempted failure gets certified as a clean release.
     ///
-    /// When multiple snapcraft configs exist, the stage records ONE
-    /// aggregated `PublisherResult`: `required = true` if ANY config opted
-    /// in.
+    /// When several snapcraft entries exist, the stage reports one result
+    /// for all of them, and it is required when ANY entry sets
+    /// `required: true`.
     pub required: Option<bool>,
+    /// The longest one snapcraft pack run may take, as a duration (`"30m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `30m`, since
+    /// a pack can first fetch its base and build its parts, and well under a
+    /// hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl SnapcraftConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]

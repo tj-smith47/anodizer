@@ -85,6 +85,7 @@ DMG only processes binary artifacts targeting Darwin (macOS). Binaries for other
 | `amd64_variant` | enum | | amd64 microarchitecture variant filter — exactly one of `v1`/`v2`/`v3`/`v4` (any other value is rejected when the config is parsed). |
 | `if` | string | | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `skip` | bool/string | `false` | Skip this DMG config. Accepts bool or template string. |
+| `timeout` | duration | `10m` | The longest one hdiutil attempt may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
 
 ## Volume name
 

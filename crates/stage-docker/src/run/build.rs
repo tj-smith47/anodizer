@@ -543,6 +543,12 @@ fn queue_v2_build_for_platforms(
             id: v2_cfg.id.clone(),
             use_backend: Some(backend_label.to_string()),
             deadline: ctx.retry_deadline(),
+            limit: anodizer_core::run::ToolLimit::new(
+                backend_label,
+                format!("dockers_v2[{idx}].timeout (crate '{}')", krate.name),
+                v2_cfg.timeout.as_ref(),
+                anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+            ),
             is_podman,
             push: should_push,
             dist: dist.to_path_buf(),

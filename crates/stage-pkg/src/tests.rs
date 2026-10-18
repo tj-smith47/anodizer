@@ -254,6 +254,7 @@ fn test_flat_pkg_is_byte_reproducible_across_time() {
             Some("11.0"),
             None, // no mod_timestamp => fallback-epoch path
             &pkg_path,
+            &test_limit(),
             &log,
         )
         .unwrap();
@@ -360,6 +361,7 @@ fn test_build_flat_pkg_linux_emits_xar_layout() {
         Some("11.0"),
         Some("1704067200"),
         &pkg_path,
+        &test_limit(),
         &log,
     )
     .expect("flat pkg build");
@@ -2260,4 +2262,13 @@ fn test_collect_find_paths_includes_dot_root() {
     let mut paths = collect_find_paths(dir.path()).unwrap();
     paths.sort();
     assert_eq!(paths, vec![".".to_string(), "./f".to_string()]);
+}
+
+fn test_limit() -> anodizer_core::run::ToolLimit {
+    anodizer_core::run::ToolLimit::new(
+        "xar",
+        "pkgs[0].timeout",
+        None,
+        anodizer_core::config::PkgConfig::DEFAULT_TIMEOUT,
+    )
 }

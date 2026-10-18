@@ -95,10 +95,22 @@ pub struct SignConfig {
     /// falsy test applies to what a non-blank gate renders.
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
+    /// The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A
+    /// run still going at the limit is killed with its whole process tree, and
+    /// the stage fails naming this key. Default: `10m`, a signer runs in
+    /// seconds and a keyless one also waits on its transparency log; a
+    /// passphrase prompt on the terminal of an interactive run is not bounded.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl SignConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 crate::redact::debug_redacted!(SignConfig {
     id,
+    timeout,
     artifacts,
     cmd,
     args,
@@ -492,10 +504,23 @@ pub struct DockerSignConfig {
     /// falsy test applies to what a non-blank gate renders.
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
+    /// The longest one image signer run may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `10m`, a
+    /// signer runs in seconds and a keyless one also waits on its transparency
+    /// log; a passphrase prompt on the terminal of an interactive run is not
+    /// bounded.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl DockerSignConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 crate::redact::debug_redacted!(DockerSignConfig {
     id,
+    timeout,
     artifacts,
     cmd,
     args,

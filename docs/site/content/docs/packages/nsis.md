@@ -64,6 +64,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 | `replace` | bool | `false` | Remove source archives, keeping only the installer |
 | `mod_timestamp` | string | none | Reproducible build timestamp (template) |
 | `disable` | string/bool | none | Disable this config |
+| `timeout` | duration | `10m` | The longest one makensis run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
 
 ## Prerequisites
 

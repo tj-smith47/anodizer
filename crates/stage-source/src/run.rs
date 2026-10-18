@@ -62,6 +62,12 @@ impl SourceStage {
             .as_ref()
             .context("source stage invoked without source config (programmer bug)")?;
         let format = source_cfg.archive_format().to_string();
+        let limit = anodizer_core::run::ToolLimit::new(
+            "git archive",
+            "source.timeout",
+            source_cfg.timeout.as_ref(),
+            anodizer_core::config::SourceConfig::DEFAULT_TIMEOUT,
+        );
 
         // Determine the archive name. Cloned (not borrowed) so the later
         // `template_vars_mut()` write for `SourcePrefix` does not collide with
@@ -261,6 +267,7 @@ impl SourceStage {
             log: &log,
             strict: ctx.is_strict(),
             sde_mtime,
+            limit: &limit,
         })?;
 
         // The artifact name is the filename (e.g. "foo-1.0.0.tar.gz").

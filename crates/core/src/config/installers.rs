@@ -51,6 +51,18 @@ pub struct DmgConfig {
     ///
     /// Supports template variables. Defaults to the project name.
     pub volume_name: Option<String>,
+    /// The longest one hdiutil attempt may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `10m`, about
+    /// 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool
+    /// that makes one pass over the artifact, and well under a hosted runner's
+    /// job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl DmgConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 // MsiConfig
@@ -103,6 +115,17 @@ pub struct MsiConfig {
     /// Pre/post MSI-build hooks, under the keys `pre` and `post`. Runs
     /// before / after candle+light for each matched artifact.
     pub hooks: Option<BuildHooksConfig>,
+    /// The longest one WiX tool run may take, as a duration (`"10m"`, `"90s"`).
+    /// A run still going at the limit is killed with its whole process tree,
+    /// and the stage fails naming this key. Default: `10m`, about 16 times what
+    /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
+    /// pass over the artifact, and well under a hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl MsiConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 // PkgConfig (macOS .pkg installer)
@@ -155,6 +178,18 @@ pub struct PkgConfig {
     /// falsy test applies to what a non-blank gate renders.
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
+    /// The longest one pkgbuild run, or one run of a Linux builder tool, may
+    /// take, as a duration (`"10m"`, `"90s"`). A run still going at the limit
+    /// is killed with its whole process tree, and the stage fails naming this
+    /// key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a
+    /// 50 MB binary, for a tool that makes one pass over the artifact, and well
+    /// under a hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl PkgConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 // NsisConfig (Windows NSIS installer)
@@ -204,6 +239,17 @@ pub struct NsisConfig {
     /// falsy test applies to what a non-blank gate renders.
     #[serde(rename = "if")]
     pub if_condition: Option<String>,
+    /// The longest one makensis run may take, as a duration (`"10m"`, `"90s"`).
+    /// A run still going at the limit is killed with its whole process tree,
+    /// and the stage fails naming this key. Default: `10m`, about 16 times what
+    /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
+    /// pass over the artifact, and well under a hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl NsisConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 // AppBundleConfig (macOS .app bundle)
@@ -289,6 +335,17 @@ pub struct FlatpakConfig {
         default
     )]
     pub skip: Option<StringOrBool>,
+    /// The longest one flatpak-builder or bundle run may take, as a duration
+    /// (`"30m"`, `"90s"`). A run still going at the limit is killed with its
+    /// whole process tree, and the stage fails naming this key. Default: `30m`,
+    /// since a build can first fetch its runtime and SDK, and well under a
+    /// hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl FlatpakConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 }
 
 #[cfg(test)]

@@ -594,41 +594,60 @@ impl Stage for DockerSignStage {
                     }
 
                     let log = &log.with_child_env(&command);
-                    let mut child = command.recorded_spawn().with_context(|| {
-                        log.redact(&format!(
-                            "sign: failed to spawn '{}' for docker image {}",
-                            cmd, image_str
-                        ))
-                    })?;
-
-                    if let Some(data) = stdin_data {
-                        if let Some(mut child_stdin) = child.take_stdin() {
-                            let written = child_stdin.write_all(&data);
-                            drop(child_stdin);
-                            if let Err(e) = written {
-                                // A signer that stopped reading may still be running.
-                                let _ = child.end();
-                                return Err(e).with_context(|| {
-                                    log.redact(&format!(
-                                        "sign: failed to write stdin for docker image {}",
-                                        image_str
-                                    ))
-                                });
+                    let output = if anodizer_core::run::ToolLimit::bounds_a_terminal_prompt() {
+                        let limit = anodizer_core::run::ToolLimit::new(
+                            cmd.clone(),
+                            format!("docker_signs[{sign_id}].timeout"),
+                            docker_sign_cfg.timeout.as_ref(),
+                            anodizer_core::config::DockerSignConfig::DEFAULT_TIMEOUT,
+                        );
+                        // Capped so the signer's streams print only through
+                        // `output:` below, after the scrub.
+                        let quiet = log.capped_at(anodizer_core::log::Verbosity::Normal);
+                        let what = log.redact(&format!("signing docker image {image_str}"));
+                        match &stdin_data {
+                            Some(data) => {
+                                limit.capture_with_stdin(&mut command, data, &quiet, &what)?
                             }
-                        } else {
-                            log.warn(&log.redact(&format!(
-                                "stdin data provided but child process stdin unavailable for docker image {}",
-                                image_str
-                            )));
+                            None => limit.capture(&mut command, &quiet, &what)?,
                         }
-                    }
+                    } else {
+                        let mut child = command.recorded_spawn().with_context(|| {
+                            log.redact(&format!(
+                                "sign: failed to spawn '{}' for docker image {}",
+                                cmd, image_str
+                            ))
+                        })?;
 
-                    let output = child.wait_with_output().with_context(|| {
-                        log.redact(&format!(
-                            "sign: failed to wait for '{}' for docker image {}",
-                            cmd, image_str
-                        ))
-                    })?;
+                        if let Some(data) = stdin_data {
+                            if let Some(mut child_stdin) = child.take_stdin() {
+                                let written = child_stdin.write_all(&data);
+                                drop(child_stdin);
+                                if let Err(e) = written {
+                                    // A signer that stopped reading may still be running.
+                                    let _ = child.end();
+                                    return Err(e).with_context(|| {
+                                        log.redact(&format!(
+                                            "sign: failed to write stdin for docker image {}",
+                                            image_str
+                                        ))
+                                    });
+                                }
+                            } else {
+                                log.warn(&log.redact(&format!(
+                                    "stdin data provided but child process stdin unavailable for docker image {}",
+                                    image_str
+                                )));
+                            }
+                        }
+
+                        child.wait_with_output().with_context(|| {
+                            log.redact(&format!(
+                                "sign: failed to wait for '{}' for docker image {}",
+                                cmd, image_str
+                            ))
+                        })?
+                    };
 
                     // Redact secrets from stdout/stderr before any output or logging.
                     // Use the already-rendered env pairs (rendered values are what

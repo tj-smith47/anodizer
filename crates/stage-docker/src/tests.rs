@@ -3257,6 +3257,7 @@ fn test_docker_build_job_env_vars_field() {
         digest_name_template: None,
         env_vars: env,
         deadline: None,
+        limit: default_build_limit(),
     };
 
     assert_eq!(job.env_vars.len(), 2);
@@ -3381,6 +3382,7 @@ fn test_podman_real_publish_pushes_every_tag() {
         digest_name_template: None,
         env_vars: BTreeMap::new(),
         deadline: None,
+        limit: default_build_limit(),
     };
 
     assert!(
@@ -3426,6 +3428,7 @@ fn test_podman_multi_platform_real_publish_pushes_manifest_all() {
         digest_name_template: None,
         env_vars: BTreeMap::new(),
         deadline: None,
+        limit: default_build_limit(),
     };
 
     let multi_platform = job.platforms_list.len() > 1;
@@ -3469,6 +3472,7 @@ fn test_podman_snapshot_and_dry_run_do_not_push() {
         digest_name_template: None,
         env_vars: BTreeMap::new(),
         deadline: None,
+        limit: default_build_limit(),
     };
 
     // Snapshot/dry-run: should_push resolves false → no publish.
@@ -7492,6 +7496,7 @@ fn echo_probe_job(build_bin: &std::path::Path, staging: &std::path::Path) -> Doc
         digest_name_template: None,
         env_vars: BTreeMap::from([("REGISTRY_TOKEN".to_string(), ECHO_SECRET.to_string())]),
         deadline: None,
+        limit: default_build_limit(),
     }
 }
 
@@ -8502,4 +8507,128 @@ fn a_skip_push_template_reads_the_documented_spellings() {
         assert_eq!(read(value, "rc.1"), on_prerelease, "{value:?}");
         assert_eq!(read(value, ""), on_stable, "{value:?}");
     }
+}
+
+fn default_build_limit() -> anodizer_core::run::ToolLimit {
+    anodizer_core::run::ToolLimit::new(
+        "buildx",
+        "dockers_v2[0].timeout (crate 'app')",
+        None,
+        anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+    )
+}
+
+/// A podman build job over `program` held to `limit`, with nothing to push
+/// and no digest to read.
+fn limited_build_job(
+    program: &std::path::Path,
+    staging: &std::path::Path,
+    limit: Option<Duration>,
+    max_attempts: u32,
+) -> DockerBuildJob {
+    DockerBuildJob {
+        cmd_args: vec![program.to_string_lossy().into_owned(), "build".to_string()],
+        backend_label: "podman".to_string(),
+        crate_name: "app".to_string(),
+        idx: 0,
+        max_attempts,
+        base_delay: Duration::from_millis(1),
+        max_delay: Some(Duration::from_millis(1)),
+        rendered_tags: vec!["registry.example/app:1.0.0".to_string()],
+        platforms_list: vec!["linux/amd64".to_string()],
+        staging_dir: staging.to_path_buf(),
+        id: None,
+        use_backend: Some("podman".to_string()),
+        is_podman: true,
+        push: false,
+        dist: staging.to_path_buf(),
+        skip_digest: true,
+        digest_name_template: None,
+        env_vars: BTreeMap::new(),
+        deadline: None,
+        limit: anodizer_core::run::ToolLimit::new(
+            "podman",
+            "dockers_v2[0].timeout (crate 'app')",
+            limit.map(anodizer_core::config::HumanDuration).as_ref(),
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
+    }
+}
+
+#[test]
+fn the_default_docker_build_timeout_is_thirty_minutes() {
+    assert_eq!(
+        anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        Duration::from_secs(30 * 60)
+    );
+    let cfg: anodizer_core::config::DockerV2Config =
+        serde_yaml_ng::from_str("dockerfile: Dockerfile\ntimeout: 2h\n").unwrap();
+    assert_eq!(
+        cfg.timeout.map(|t| t.duration()),
+        Some(Duration::from_secs(2 * 60 * 60))
+    );
+}
+
+#[test]
+fn a_docker_build_past_its_timeout_is_killed_retried_and_names_the_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("podman").sleeps(30).install();
+    let job = limited_build_job(
+        &tools.tool_path("podman"),
+        tmp.path(),
+        Some(Duration::from_secs(1)),
+        2,
+    );
+    let log = anodizer_core::log::StageLogger::new("docker", anodizer_core::log::Verbosity::Quiet);
+
+    let started = std::time::Instant::now();
+    let Err(err) = super::build::execute_docker_build(&job, &log) else {
+        panic!("a build past its limit must fail");
+    };
+    let err = format!("{err:#}");
+    let elapsed = started.elapsed();
+
+    assert!(
+        err.contains(
+            "podman: building registry.example/app:1.0.0 did not finish within 1s and was \
+             killed; raise dockers_v2[0].timeout (crate 'app') if it needs longer (a step that \
+             holds the CPU until the job's time limit can get the account's GitHub Actions \
+             disabled)"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        tools.calls("podman").len(),
+        2,
+        "a timed-out attempt stays retriable"
+    );
+    assert!(
+        elapsed < Duration::from_secs(25),
+        "the stub's 30 s wait was not ended at the limit: {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_docker_build_inside_its_timeout_passes_and_sends_the_same_args() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = anodizer_core::log::StageLogger::new("docker", anodizer_core::log::Verbosity::Quiet);
+
+    let unbounded = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    unbounded.tool("podman").install();
+    let job = limited_build_job(&unbounded.tool_path("podman"), tmp.path(), None, 1);
+    super::build::execute_docker_build(&job, &log).expect("a build under the default limit");
+
+    let bounded = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    bounded.tool("podman").sleeps(1).install();
+    let job = limited_build_job(
+        &bounded.tool_path("podman"),
+        tmp.path(),
+        Some(Duration::from_secs(60)),
+        1,
+    );
+    super::build::execute_docker_build(&job, &log).expect("a build inside its timeout");
+
+    assert_eq!(bounded.calls("podman"), unbounded.calls("podman"));
+    assert_eq!(bounded.calls("podman"), vec![vec!["build".to_string()]]);
 }

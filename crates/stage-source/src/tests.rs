@@ -292,6 +292,7 @@ fn test_source_config_defaults() {
 fn test_source_config_enabled() {
     use anodizer_core::config::{SourceConfig, SourceFileEntry};
     let cfg = SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("zip".to_string()),
         name_template: Some("{{ .ProjectName }}-src-{{ .Version }}".to_string()),
@@ -561,6 +562,7 @@ fn test_stage_dry_run_does_not_create_files() {
         .build();
 
     ctx.config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.gz".to_string()),
         name_template: None,
@@ -630,6 +632,7 @@ fn test_stage_run_does_not_depend_on_cwd() {
         .build();
 
     ctx.config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.gz".to_string()),
         name_template: None,
@@ -753,6 +756,7 @@ fn source_prefix_var_set_from_rendered_prefix_template() {
     // synthetic git tag.
     ctx.template_vars_mut().set("Version", "0.5.0-SNAPSHOT-abc");
     ctx.config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.gz".to_string()),
         name_template: None,
@@ -788,6 +792,7 @@ fn source_prefix_var_empty_when_prefix_template_unset() {
         .project_root(tmp.path().to_path_buf())
         .build();
     ctx.config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.gz".to_string()),
         name_template: None,
@@ -833,6 +838,7 @@ fn source_prefix_var_reflects_trailing_slash_directory_semantics() {
             .project_root(tmp.path().to_path_buf())
             .build();
         ctx.config.source = Some(SourceConfig {
+            timeout: None,
             enabled: Some(true),
             format: Some("tar.gz".to_string()),
             name_template: None,
@@ -1047,6 +1053,7 @@ fn test_source_stage_run_creates_archive_in_git_repo() {
         .project_name("test-project")
         .commit(&real_commit)
         .source(SourceConfig {
+            timeout: None,
             enabled: Some(true),
             format: Some("tar.gz".to_string()),
             name_template: None,
@@ -1133,6 +1140,7 @@ fn test_source_archive_strip_parent_flattens_nested_file() {
         log: &log,
         strict: false,
         sde_mtime: None,
+        limit: &TEST_LIMIT,
     });
 
     let archive_path =
@@ -1208,6 +1216,7 @@ fn test_source_archive_strip_parent_with_dst() {
         log: &log,
         strict: false,
         sde_mtime: None,
+        limit: &TEST_LIMIT,
     });
 
     let archive_path =
@@ -1271,6 +1280,7 @@ fn test_source_archive_no_strip_parent_dst_is_literal_rename() {
         log: &log,
         strict: false,
         sde_mtime: None,
+        limit: &TEST_LIMIT,
     });
 
     let archive_path =
@@ -1338,6 +1348,7 @@ fn test_source_extra_files_with_info() {
         log: &log,
         strict: false,
         sde_mtime: None,
+        limit: &TEST_LIMIT,
     });
 
     assert!(result.is_ok(), "failed: {:?}", result.err());
@@ -1455,6 +1466,7 @@ fn test_source_archive_zip_extras_match_source_compression_default_deflated() {
         log: &log,
         strict: false,
         sde_mtime: None,
+        limit: &TEST_LIMIT,
     })
     .unwrap();
 
@@ -1604,6 +1616,7 @@ fn test_source_archive_zip_extras_deterministic_under_sde() {
             log: &log,
             strict: false,
             sde_mtime: Some(1_577_836_800), // 2020-01-01T00:00:00Z
+            limit: &TEST_LIMIT,
         })
         .unwrap_or_else(|e| panic!("create_source_archive should succeed: {e}"));
         std::fs::read(&path).unwrap()
@@ -1673,6 +1686,7 @@ fn zip_source_inputs<'a>(
         log,
         strict: false,
         sde_mtime,
+        limit: &TEST_LIMIT,
     }
 }
 
@@ -1819,6 +1833,7 @@ fn extra_files_appear_once_under_one_path_rule_in_every_format() {
             log: &log,
             strict: false,
             sde_mtime: None,
+            limit: &TEST_LIMIT,
         })
         .unwrap_or_else(|e| panic!("[{format}] source archive: {e}"));
 
@@ -1906,6 +1921,7 @@ fn a_source_archive_without_extras_keeps_the_git_archive_layout() {
                 log,
                 strict: false,
                 sde_mtime: Some(1_600_000_000),
+                limit: &TEST_LIMIT,
             }
         }
         let a = create_source_archive(&inputs(&dist_a, format, tmp.path(), &log))
@@ -1969,6 +1985,7 @@ fn duplicate_extras_are_reported_once_per_archive() {
             log: &log,
             strict: false,
             sde_mtime: None,
+            limit: &TEST_LIMIT,
         })
         .unwrap_or_else(|e| panic!("{format}: create_source_archive should succeed: {e}"));
 
@@ -2034,6 +2051,7 @@ fn source_ctx_in_repo(
         .build();
     ctx.template_vars_mut().set("Version", "1.0.0");
     ctx.config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.gz".to_string()),
         name_template: None,
@@ -2263,3 +2281,13 @@ fn a_source_archive_extra_file_carries_the_run_date() {
         assert_eq!(mtime, expected, "SOURCE_DATE_EPOCH {env_sde:?}");
     }
 }
+
+static TEST_LIMIT: std::sync::LazyLock<anodizer_core::run::ToolLimit> =
+    std::sync::LazyLock::new(|| {
+        anodizer_core::run::ToolLimit::new(
+            "git archive",
+            "source.timeout",
+            None,
+            anodizer_core::config::SourceConfig::DEFAULT_TIMEOUT,
+        )
+    });

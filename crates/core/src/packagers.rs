@@ -63,6 +63,17 @@ pub struct MakeselfConfig {
         default
     )]
     pub skip: Option<StringOrBool>,
+    /// The longest one makeself run may take, as a duration (`"10m"`, `"90s"`).
+    /// A run still going at the limit is killed with its whole process tree,
+    /// and the stage fails naming this key. Default: `10m`, about 16 times what
+    /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
+    /// pass over the artifact, and well under a hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl MakeselfConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
@@ -329,6 +340,18 @@ pub struct AppImageConfig {
         default
     )]
     pub skip: Option<StringOrBool>,
+    /// The longest one linuxdeploy run may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `10m`, about
+    /// 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool
+    /// that makes one pass over the artifact, and well under a hosted runner's
+    /// job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl AppImageConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 /// A file or directory copied into the AppDir before linuxdeploy assembles
@@ -491,6 +514,17 @@ pub struct SrpmConfig {
     /// Skip this config. Accepts bool or template string.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip: Option<StringOrBool>,
+    /// The longest one rpmbuild run may take, as a duration (`"10m"`, `"90s"`).
+    /// A run still going at the limit is killed with its whole process tree,
+    /// and the stage fails naming this key. Default: `10m`, about 16 times what
+    /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
+    /// pass over the artifact, and well under a hosted runner's job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl SrpmConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 // SRPM signatures share [`NfpmSignatureConfig`]; the SRPM-style
@@ -516,7 +550,7 @@ mod tests {
         assert!(missing.is_empty(), "undocumented srpm fields: {missing:?}");
         assert_eq!(
             fields.len(),
-            27,
+            28,
             "the schema scan found a different number of fields"
         );
     }

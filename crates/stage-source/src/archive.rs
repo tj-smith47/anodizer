@@ -20,6 +20,8 @@ pub(crate) struct SourceArchiveInputs<'a> {
     /// Pre-resolved `SOURCE_DATE_EPOCH` mtime. Caller resolves via
     /// `ctx.env_var` so archive creation stays free of `std::env` calls.
     pub(crate) sde_mtime: Option<u64>,
+    /// The bound on `git archive`, from `source.timeout`.
+    pub(crate) limit: &'a anodizer_core::run::ToolLimit,
 }
 
 /// Convert a `SOURCE_DATE_EPOCH` seconds value into a zip `DateTime` for an
@@ -113,6 +115,7 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
         log,
         strict,
         sde_mtime,
+        limit,
     } = *inputs;
     let (git_format, extension) = match format {
         "tar.gz" | "tgz" => ("tar.gz", "tar.gz"),
@@ -167,9 +170,11 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
         initial_path.display(),
         commit,
     ));
-    let output = cmd
-        .recorded_output()
-        .context("source: failed to run 'git archive'")?;
+    let output = limit.capture(
+        &mut cmd,
+        log,
+        &format!("archiving {} as {}", commit, initial_path.display()),
+    )?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

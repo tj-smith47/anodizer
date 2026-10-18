@@ -622,6 +622,21 @@ pub fn run_capture(cmd: &mut Command, log: &StageLogger, label: &str) -> Result<
     capture_impl(cmd, log, label, None)
 }
 
+/// [`run_capture_timeout`] with `stdin` written to the child, for
+/// [`super::ToolLimit::capture_with_stdin`].
+pub(super) fn capture_with_stdin_timeout(
+    cmd: &mut Command,
+    stdin: &[u8],
+    log: &StageLogger,
+    label: &str,
+    timeout: Duration,
+) -> Result<Output> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    capture_inner(cmd, Some(stdin), log, label, Some(timeout))
+}
+
 /// Shared body of [`run_capture`] / [`run_capture_timeout`]: the piped-stdio
 /// setup lives once so a future stdio default cannot diverge between the
 /// bounded and unbounded entry points.

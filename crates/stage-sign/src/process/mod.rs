@@ -106,6 +106,11 @@ struct SignJob {
     /// verifies". `None` when verification is disabled, skipped (inputs not
     /// derivable), or in dry-run.
     verify: Option<crate::verify::VerifyJob>,
+    /// The bound on the signer run, from the entry's `timeout:`. `None` while
+    /// anodizer holds the terminal foreground: a bounded child runs in a
+    /// process group of its own, where a passphrase prompt reading the
+    /// terminal is stopped (`ToolLimit::bounds_a_terminal_prompt`).
+    limit: Option<anodizer_core::run::ToolLimit>,
 }
 
 /// Best-effort removal of an Authenticode job's `-out` temp on the error path.
@@ -119,6 +124,69 @@ struct SignJob {
 fn cleanup_rename_temp(job: &SignJob) {
     if let Some((from, _)) = &job.rename_after {
         let _ = std::fs::remove_file(from);
+    }
+}
+
+/// Run a signer with no time limit while anodizer holds the terminal
+/// foreground, so a passphrase prompt reads the terminal (a bounded child runs
+/// in a process group of its own, where a terminal read stops it).
+fn run_at_the_terminal(
+    job: &SignJob,
+    command: &mut std::process::Command,
+    log: &StageLogger,
+) -> Result<std::process::Output> {
+    let mut child = match command.recorded_spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            cleanup_rename_temp(job);
+            return Err(e).with_context(|| {
+                log.redact(&format!(
+                    "{}: failed to spawn '{}' for {}",
+                    job.label, job.cmd, job.artifact_display
+                ))
+            });
+        }
+    };
+
+    if let Some(ref data) = job.stdin_data {
+        if let Some(mut child_stdin) = child.take_stdin() {
+            let written = child_stdin.write_all(data);
+            drop(child_stdin); // Explicitly close stdin so child sees EOF
+            if let Err(e) = written {
+                // A signer that stopped reading may still be running.
+                let _ = child.end();
+                cleanup_rename_temp(job);
+                return Err(e).with_context(|| {
+                    log.redact(&format!(
+                        "{}: failed to write stdin for {}",
+                        job.label, job.artifact_display
+                    ))
+                });
+            }
+        } else {
+            // Proceeding would run the signer WITHOUT its intended stdin,
+            // producing a signature over missing input. Fail hard instead.
+            let _ = child.end();
+            cleanup_rename_temp(job);
+            anyhow::bail!(log.redact(&format!(
+                "{}: stdin data was provided but the child process stdin is \
+                 unavailable for {} — refusing to sign without it",
+                job.label, job.artifact_display
+            )));
+        }
+    }
+
+    match child.wait_with_output() {
+        Ok(output) => Ok(output),
+        Err(e) => {
+            cleanup_rename_temp(job);
+            Err(e).with_context(|| {
+                log.redact(&format!(
+                    "{}: failed to wait for '{}' for {}",
+                    job.label, job.cmd, job.artifact_display
+                ))
+            })
+        }
     }
 }
 
@@ -183,60 +251,29 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     for k in &job.env_remove {
         command.env_remove(k);
     }
-    let log = &log.with_child_env(&command);
+    let log = &log
+        .with_child_env(&command)
+        .with_job_env(job.redact_extra.iter().cloned());
 
-    let mut child = match command.recorded_spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            cleanup_rename_temp(job);
-            return Err(e).with_context(|| {
-                log.redact(&format!(
-                    "{}: failed to spawn '{}' for {}",
-                    job.label, job.cmd, job.artifact_display
-                ))
-            });
-        }
-    };
-
-    if let Some(ref data) = job.stdin_data {
-        if let Some(mut child_stdin) = child.take_stdin() {
-            let written = child_stdin.write_all(data);
-            drop(child_stdin); // Explicitly close stdin so child sees EOF
-            if let Err(e) = written {
-                // A signer that stopped reading may still be running.
-                let _ = child.end();
+    let output = if let Some(limit) = &job.limit {
+        // The capture is held to the default level so it prints nothing live:
+        // the job's `output:` decides below whether the signer's streams are
+        // shown, after they are scrubbed.
+        let quiet = log.capped_at(anodizer_core::log::Verbosity::Normal);
+        let what = log.redact(&format!("signing {}", job.artifact_display));
+        let run = match &job.stdin_data {
+            Some(data) => limit.capture_with_stdin(&mut command, data, &quiet, &what),
+            None => limit.capture(&mut command, &quiet, &what),
+        };
+        match run {
+            Ok(output) => output,
+            Err(e) => {
                 cleanup_rename_temp(job);
-                return Err(e).with_context(|| {
-                    log.redact(&format!(
-                        "{}: failed to write stdin for {}",
-                        job.label, job.artifact_display
-                    ))
-                });
+                return Err(e);
             }
-        } else {
-            // Proceeding would run the signer WITHOUT its intended stdin,
-            // producing a signature over missing input. Fail hard instead.
-            let _ = child.end();
-            cleanup_rename_temp(job);
-            anyhow::bail!(log.redact(&format!(
-                "{}: stdin data was provided but the child process stdin is \
-                 unavailable for {} — refusing to sign without it",
-                job.label, job.artifact_display
-            )));
         }
-    }
-
-    let output = match child.wait_with_output() {
-        Ok(output) => output,
-        Err(e) => {
-            cleanup_rename_temp(job);
-            return Err(e).with_context(|| {
-                log.redact(&format!(
-                    "{}: failed to wait for '{}' for {}",
-                    job.label, job.cmd, job.artifact_display
-                ))
-            });
-        }
+    } else {
+        run_at_the_terminal(job, &mut command, log)?
     };
 
     // Redact secrets from stdout/stderr before any output or logging.

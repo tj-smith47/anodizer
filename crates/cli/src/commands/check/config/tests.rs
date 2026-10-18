@@ -558,9 +558,17 @@ workspaces:
     )
     .unwrap();
 
-    run(Some(&config_path), Some("ws-a"), &[], false, false, true)
-        .expect("scoped run must not fail on the sibling workspace's cycle");
-    let err = run(Some(&config_path), None, &[], false, false, true)
+    run(
+        Some(&config_path),
+        Some("ws-a"),
+        &[],
+        false,
+        false,
+        false,
+        true,
+    )
+    .expect("scoped run must not fail on the sibling workspace's cycle");
+    let err = run(Some(&config_path), None, &[], false, false, false, true)
         .expect_err("the no-flag run still validates the whole file");
     assert!(err.to_string().contains("validation failed"), "got: {err}");
 }
@@ -1041,6 +1049,7 @@ fn test_invalid_source_format_fails() {
     use anodizer_core::config::SourceConfig;
     let mut config = make_config(vec![make_crate("a", "a-v{{ .Version }}", None)]);
     config.source = Some(SourceConfig {
+        timeout: None,
         enabled: Some(true),
         format: Some("tar.bz2".to_string()),
         name_template: None,
@@ -1059,6 +1068,7 @@ fn test_valid_source_formats_pass() {
     for fmt in &["tar.gz", "tgz", "tar", "zip"] {
         let mut config = make_config(vec![make_crate("a", "a-v{{ .Version }}", None)]);
         config.source = Some(SourceConfig {
+            timeout: None,
             enabled: Some(true),
             format: Some(fmt.to_string()),
             name_template: None,
@@ -4049,13 +4059,13 @@ fn check_config_counts_a_crate_cask_under_either_spelling_as_homebrew() {
          cask: { name: app }\n",
     ] {
         let (_tmp, path) = write(publish);
-        run(Some(&path), None, &homebrew, false, false, true)
+        run(Some(&path), None, &homebrew, false, false, false, true)
             .unwrap_or_else(|e| panic!("{publish}: {e:#}"));
     }
 
     let (_tmp, path) =
         write("      homebrew:\n        cask: { name: one }\n      homebrew_cask: { name: two }\n");
-    let err = run(Some(&path), None, &[], false, false, true).expect_err("both spellings");
+    let err = run(Some(&path), None, &[], false, false, false, true).expect_err("both spellings");
     assert!(
         format!("{err:#}").contains(
             "crates[app].publish.homebrew_cask: both `homebrew_cask:` and `homebrew.cask:` are set"
@@ -4315,4 +4325,140 @@ fn an_entry_that_packs_crates_tagged_separately_is_refused_until_its_ids_name_on
         "homebrew_casks:\n  - name: demo\n",
     );
     assert!(entry_owner_errors(&linux_core).is_empty());
+}
+
+/// Run the whole check on `yaml` with a capturing logger and return what an
+/// operator sees: every status, warning and error line, then the error the
+/// run returns, each with the label the renderer prints before it.
+fn check_config_lines(yaml: &str, strict: bool) -> Vec<String> {
+    use anodizer_core::log::{LogLevel, Verbosity};
+    let mut config: Config = serde_yaml_ng::from_str(yaml).expect("the loader accepts it");
+    anodizer_core::defaults_merge::apply_defaults(&mut config);
+    let (log, capture) = StageLogger::with_capture("check", Verbosity::Normal);
+    log.status("validating configuration");
+    let outcome = run_checks_in(&config, false, strict, &log, Path::new("/nonexistent"));
+    let mut lines: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .filter_map(|(level, message)| match level {
+            LogLevel::Status => Some(format!("• {message}")),
+            LogLevel::Warn => Some(format!("Warning {message}")),
+            LogLevel::Error => Some(format!("Error {message}")),
+            _ => None,
+        })
+        .collect();
+    if let Err(e) = outcome {
+        lines.push(format!("Error {e:#}"));
+    }
+    lines
+}
+
+#[test]
+fn brute_compression_warns_and_a_strict_run_refuses_it_without_a_timeout() {
+    let warning = "upx[1]: brute: true runs upx --brute, which was still running after 1000 s on \
+                   a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step \
+                   that holds the CPU until the job's time limit can get the account's GitHub \
+                   Actions disabled, so use compress: best and lzma: true";
+    let refusal = "upx[1]: brute: true needs an explicit upx[1].timeout under --strict, since a \
+                   step that holds the CPU until the job's time limit can get the account's \
+                   GitHub Actions disabled";
+    let yaml = |brute: &str, timeout: &str| {
+        format!(
+            "project_name: app\nupx:\n  - enabled: true\n    compress: best\n  - enabled: true\n{brute}{timeout}"
+        )
+    };
+    let warnings_and_errors = |yaml: &str, strict: bool| -> Vec<String> {
+        check_config_lines(yaml, strict)
+            .into_iter()
+            .filter(|l| !l.starts_with("• "))
+            .collect()
+    };
+
+    for brute in ["", "    brute: false\n"] {
+        for strict in [false, true] {
+            assert_eq!(
+                warnings_and_errors(&yaml(brute, ""), strict),
+                Vec::<String>::new(),
+                "{brute:?} strict={strict}"
+            );
+        }
+    }
+    let brute = "    brute: true\n";
+    assert_eq!(
+        warnings_and_errors(&yaml(brute, ""), false),
+        vec![format!("Warning {warning}")]
+    );
+    assert_eq!(
+        warnings_and_errors(&yaml(brute, ""), true),
+        vec![
+            format!("Warning {warning}"),
+            format!("Error {refusal}"),
+            "Error config validation failed with 1 error".to_string(),
+        ]
+    );
+    assert_eq!(
+        warnings_and_errors(&yaml(brute, "    timeout: 2h\n"), true),
+        vec![format!("Warning {warning}")]
+    );
+}
+
+/// The upx page quotes the brute-compression warning and the strict refusal
+/// as `check config` prints them, and the timeout line the stage fails with.
+#[test]
+fn the_lines_quoted_in_the_upx_docs_are_what_check_config_and_the_stage_print() {
+    let page = read_docs_page("builds/upx.md");
+    let section = page
+        .split_once("## Brute-force compression")
+        .expect("the brute section is on the page")
+        .1;
+    let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
+    let blocks = fenced_blocks(section);
+    let yaml = &blocks
+        .iter()
+        .find(|block| block.language() == "yaml")
+        .expect("the section shows a config")
+        .body;
+    let transcripts: Vec<_> = blocks
+        .iter()
+        .filter(|block| block.language() == "text")
+        .collect();
+    assert_eq!(transcripts.len(), 2, "a plain and a strict run");
+    for block in transcripts {
+        let mut lines = block.body.lines();
+        let command = lines.next().expect("the block opens with its command");
+        let strict = match command {
+            "$ anodizer check config" => false,
+            "$ anodizer check config --strict" => true,
+            other => panic!("unexpected command line {other:?}"),
+        };
+        let quoted: Vec<String> = lines.map(|l| l.trim_start().to_string()).collect();
+        assert_eq!(
+            check_config_lines(&format!("project_name: app\n{yaml}"), strict),
+            quoted,
+            "{command}"
+        );
+    }
+
+    let time_limit = page
+        .split_once("## Time limit")
+        .expect("the time limit section is on the page")
+        .1;
+    let quoted = fenced_blocks(time_limit)
+        .into_iter()
+        .find(|block| block.language() == "text")
+        .expect("the section quotes the failure")
+        .body;
+    let limit = anodizer_core::run::ToolLimit::new(
+        "upx",
+        "upx[0].timeout",
+        None,
+        anodizer_core::config::UpxConfig::DEFAULT_TIMEOUT,
+    );
+    assert_eq!(
+        quoted.trim_end(),
+        limit.timeout_message("compressing dist/app")
+    );
+
+    assert_eq!(quoted_warning_lines("builds/upx.md").len(), 2);
+    assert_eq!(quoted_error_lines("builds/upx.md").len(), 2);
 }

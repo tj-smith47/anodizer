@@ -34,6 +34,7 @@ pub(crate) fn process_authenticode_config(
     log: &StageLogger,
     label: &str,
     sub_label: &str,
+    timeout_key: &str,
     parallelism: usize,
 ) -> Result<()> {
     // Resolve the cert path: literal `cert_file` (templated) wins; otherwise
@@ -266,6 +267,14 @@ pub(crate) fn process_authenticode_config(
             // trust model (PKCS#7 in the PE/MSI container); the detached
             // cosign/gpg verifiers do not apply.
             verify: None,
+            limit: anodizer_core::run::ToolLimit::bounds_a_terminal_prompt().then(|| {
+                anodizer_core::run::ToolLimit::new(
+                    tool.clone(),
+                    timeout_key,
+                    sign_cfg.timeout.as_ref(),
+                    anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
+                )
+            }),
         });
     }
 

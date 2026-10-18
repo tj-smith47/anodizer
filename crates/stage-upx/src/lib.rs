@@ -6,7 +6,6 @@
     )
 )]
 
-use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 
 use anodizer_core::artifact::ArtifactKind;
@@ -92,7 +91,7 @@ impl Stage for UpxStage {
 
         let parallelism = ctx.options.parallelism.max(1);
 
-        for upx_cfg in &upx_configs {
+        for (index, upx_cfg) in upx_configs.iter().enumerate() {
             // enabled supports template strings via tmpl.Bool()
             let is_enabled = match upx_cfg.enabled.as_ref() {
                 Some(v) => v
@@ -105,6 +104,11 @@ impl Stage for UpxStage {
             }
 
             validate_compress(upx_cfg.compress.as_deref())?;
+            if ctx.is_strict()
+                && let Some(refusal) = upx_cfg.brute_strict_refusal(index)
+            {
+                anyhow::bail!("{refusal}");
+            }
 
             let binary = &upx_cfg.binary;
 
@@ -203,6 +207,12 @@ impl Stage for UpxStage {
             // anodizer_core::parallel preserves bounded concurrency,
             // submission-order results, fail-fast within a chunk, and
             // attributable panic reporting.
+            let limit = anodizer_core::run::ToolLimit::new(
+                "upx",
+                format!("upx[{index}].timeout"),
+                upx_cfg.timeout.as_ref(),
+                UpxConfig::DEFAULT_TIMEOUT,
+            );
             let run_job = |job: &(std::path::PathBuf, Option<String>)| -> Result<()> {
                 let (artifact_path, target) = job;
                 let thread_log = anodizer_core::log::StageLogger::new("upx", log.verbosity());
@@ -249,9 +259,11 @@ impl Stage for UpxStage {
                 }
                 cmd.args(&upx_cfg.args);
                 cmd.arg(artifact_path);
-                let output = cmd.recorded_output().with_context(|| {
-                    format!("upx: failed to spawn '{}' for {}", binary, artifact_str)
-                })?;
+                let output = limit.capture(
+                    &mut cmd,
+                    &thread_log,
+                    &format!("compressing {artifact_str}"),
+                )?;
 
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -279,7 +291,7 @@ impl Stage for UpxStage {
                             combined.trim(),
                         ));
                     } else {
-                        thread_log.check_output(output, binary)?;
+                        limit.check_output(&thread_log, output)?;
                     }
                 } else {
                     let size_after = match std::fs::metadata(artifact_path) {
@@ -1073,6 +1085,8 @@ crates: []
             let mut ctx = fx.ctx(|cfg| {
                 cfg.compress = Some("best".to_string());
                 cfg.lzma = Some(true);
+                // Every flag the stage can emit, in order; brute here is no
+                // recommendation (it can hold a runner past its job limit).
                 cfg.brute = Some(true);
                 cfg.args = vec!["--ultra-brute".to_string()];
             });
@@ -1269,6 +1283,7 @@ crates: []
                 binary: fx.upx_binary(),
                 compress: Some("9".to_string()),
                 lzma: Some(true),
+                // A dry run spawns nothing, so the slowest flags are safe to log.
                 brute: Some(true),
                 args: vec!["--ultra-brute".to_string()],
                 ..Default::default()
@@ -1291,6 +1306,136 @@ crates: []
             UpxStage.run(&mut ctx).expect("dry run succeeds");
             assert!(!fx.tools.was_called("upx"), "dry-run must not spawn upx");
             assert_eq!(std::fs::read(&fx.binary_path).unwrap(), b"0123456789");
+        }
+    }
+
+    // A bounded run, on every host: the stub is a `sh` script on Unix and a
+    // `.cmd` file run by `cmd.exe` on Windows.
+    mod bounded_run {
+        use super::*;
+        use anodizer_core::config::{HumanDuration, StringOrBool};
+        use anodizer_core::test_helpers::fake_tool::FakeToolDir;
+        use std::time::{Duration, Instant};
+
+        fn ctx_for(
+            tools: &FakeToolDir,
+            artifact: &std::path::Path,
+            timeout: Option<Duration>,
+        ) -> anodizer_core::context::Context {
+            let cfg = UpxConfig {
+                enabled: Some(StringOrBool::Bool(true)),
+                binary: tools.tool_path("upx").to_string_lossy().into_owned(),
+                compress: Some("best".to_string()),
+                lzma: Some(true),
+                timeout: timeout.map(HumanDuration),
+                ..Default::default()
+            };
+            let mut ctx = TestContextBuilder::new().upx(vec![cfg]).build();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Binary,
+                name: "myapp".to_string(),
+                path: artifact.to_path_buf(),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: "test".to_string(),
+                metadata: Default::default(),
+                size: None,
+            });
+            ctx
+        }
+
+        #[test]
+        fn a_upx_run_past_its_timeout_is_killed_and_names_the_key_that_raises_it() {
+            let tmp = tempfile::tempdir().unwrap();
+            let artifact = tmp.path().join("myapp");
+            std::fs::write(&artifact, b"0123456789").unwrap();
+            let tools = FakeToolDir::new();
+            tools.tool("upx").sleeps(30).install();
+            let mut ctx = ctx_for(&tools, &artifact, Some(Duration::from_secs(1)));
+
+            let started = Instant::now();
+            let err = format!("{:#}", UpxStage.run(&mut ctx).unwrap_err());
+            let elapsed = started.elapsed();
+
+            assert_eq!(
+                err,
+                format!(
+                    "upx: compressing {} did not finish within 1s and was killed; raise \
+                     upx[0].timeout if it needs longer (a step that holds the CPU until the \
+                     job's time limit can get the account's GitHub Actions disabled)",
+                    artifact.display()
+                )
+            );
+            assert!(
+                elapsed < Duration::from_secs(20),
+                "the stub's 30 s wait was not ended at the limit: {elapsed:?}"
+            );
+        }
+
+        #[test]
+        fn a_upx_run_inside_its_timeout_passes_and_sends_the_same_args() {
+            let tmp = tempfile::tempdir().unwrap();
+            let artifact = tmp.path().join("myapp");
+            std::fs::write(&artifact, b"0123456789").unwrap();
+
+            let unbounded = FakeToolDir::new();
+            unbounded.tool("upx").install();
+            let mut ctx = ctx_for(&unbounded, &artifact, None);
+            UpxStage
+                .run(&mut ctx)
+                .expect("a run under the default limit passes");
+
+            let bounded = FakeToolDir::new();
+            bounded.tool("upx").sleeps(1).install();
+            let mut ctx = ctx_for(&bounded, &artifact, Some(Duration::from_secs(60)));
+            UpxStage
+                .run(&mut ctx)
+                .expect("a run inside its timeout passes");
+
+            let sent = bounded.calls("upx");
+            assert_eq!(sent, unbounded.calls("upx"));
+            assert_eq!(
+                sent,
+                vec![vec![
+                    "--quiet".to_string(),
+                    "--best".to_string(),
+                    "--lzma".to_string(),
+                    artifact.to_string_lossy().into_owned(),
+                ]]
+            );
+        }
+
+        #[test]
+        fn a_strict_run_refuses_brute_without_an_explicit_timeout() {
+            let tmp = tempfile::tempdir().unwrap();
+            let artifact = tmp.path().join("myapp");
+            std::fs::write(&artifact, b"0123456789").unwrap();
+            let tools = FakeToolDir::new();
+            tools.tool("upx").install();
+
+            let mut ctx = ctx_for(&tools, &artifact, None);
+            ctx.config.upx[0].brute = Some(true);
+            ctx.options.strict = true;
+            let err = format!("{:#}", UpxStage.run(&mut ctx).unwrap_err());
+            assert_eq!(
+                err,
+                "upx[0]: brute: true needs an explicit upx[0].timeout under --strict, since a \
+                 step that holds the CPU until the job's time limit can get the account's \
+                 GitHub Actions disabled"
+            );
+            assert!(!tools.was_called("upx"), "a refused entry runs nothing");
+
+            let mut ctx = ctx_for(&tools, &artifact, Some(Duration::from_secs(60)));
+            ctx.config.upx[0].brute = Some(true);
+            ctx.options.strict = true;
+            UpxStage
+                .run(&mut ctx)
+                .expect("an explicit timeout lets brute run under --strict");
+            assert!(tools.calls("upx")[0].contains(&"--brute".to_string()));
+        }
+
+        #[test]
+        fn the_default_upx_timeout_is_ten_minutes() {
+            assert_eq!(UpxConfig::DEFAULT_TIMEOUT, Duration::from_secs(600));
         }
     }
 }

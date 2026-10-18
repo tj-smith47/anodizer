@@ -409,6 +409,22 @@ pub(super) fn check_checksum_algorithms(config: &Config, warnings: &mut Vec<Stri
     }
 }
 
+/// `brute: true` on a `upx:` entry warns, and under `--strict` without an
+/// explicit `timeout` is an error.
+pub(super) fn check_upx_brute(
+    config: &Config,
+    strict: bool,
+    warnings: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    for (index, upx) in config.upx.iter().enumerate() {
+        warnings.extend(upx.brute_warning(index));
+        if strict {
+            errors.extend(upx.brute_strict_refusal(index));
+        }
+    }
+}
+
 /// `source.format` must be one of the supported archive formats.
 pub(super) fn check_source_format(config: &Config, errors: &mut Vec<String>) {
     if let Some(ref source) = config.source

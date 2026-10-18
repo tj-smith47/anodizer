@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::build::BuildHooksConfig;
 use super::release::{SkipPushConfig, skip_push_schema};
-use super::{StringOrBool, deserialize_string_or_bool_opt};
+use super::{HumanDuration, StringOrBool, deserialize_string_or_bool_opt};
 
 // Use `DockerV2Config` (canonical) for docker image builds.
 
@@ -164,8 +164,20 @@ pub struct DockerV2Config {
     /// `podman` command runs. `check config` does not check the host.
     #[serde(rename = "use")]
     pub use_backend: Option<String>,
+    /// The longest one build attempt may take, as a duration (`"30m"`,
+    /// `"2h"`). A build still going at the limit is killed with its whole
+    /// process tree, and the attempt is retried while the run's
+    /// `retry.max_elapsed` budget lasts. Default: `30m`, half a 60-minute job
+    /// limit, so a stalled build ends while the job can still report it; a
+    /// multi-arch build under QEMU that needs longer sets it.
+    pub timeout: Option<HumanDuration>,
     // No `skip_push` field — use the canonical `skip:` to suppress
     // the publish step (matches every other publisher / pipe in anodizer).
+}
+
+impl DockerV2Config {
+    /// The limit one build attempt is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 }
 
 // DockerDigestConfig

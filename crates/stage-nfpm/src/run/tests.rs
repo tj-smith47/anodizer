@@ -20,6 +20,12 @@ fn failing_job(dir: &tempfile::TempDir, msg: &str) -> NfpmJob {
         target: None,
         crate_name: "demo".to_string(),
         pkg_metadata: Default::default(),
+        limit: anodizer_core::run::ToolLimit::new(
+            "nfpm",
+            "nfpms[0].timeout (crate 'demo')",
+            None,
+            anodizer_core::config::NfpmConfig::DEFAULT_TIMEOUT,
+        ),
     }
 }
 

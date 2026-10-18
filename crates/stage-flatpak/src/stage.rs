@@ -186,6 +186,12 @@ pub(crate) fn process_binary_iteration(
     ));
 
     Ok(BinaryOutcome::Job(FlatpakJob {
+        limit: anodizer_core::run::ToolLimit::new(
+            "flatpak-builder",
+            format!("flatpaks[{entry}].timeout (crate '{}')", krate.name),
+            flatpak_cfg.timeout.as_ref(),
+            anodizer_core::config::FlatpakConfig::DEFAULT_TIMEOUT,
+        ),
         work_dir,
         output_name,
         output_path,

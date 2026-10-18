@@ -85,6 +85,7 @@ PKG only processes binary artifacts targeting Darwin (macOS) — the *output* is
 | `mod_timestamp` | string | | Fixed timestamp for reproducible builds. Templates allowed (e.g. `{{ CommitTimestamp }}`). Applied to the staging directory contents before `pkgbuild` bundles them — timestamps propagate into the pkg payload tar. |
 | `skip` | bool/string | `false` | Skip this PKG config. Accepts `true`/`false` or a Tera template. Also accepts the `disable:` spelling for back-compat with imported GoReleaser configs. |
 | `if` | string | | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. Render failure is a hard error. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `timeout` | duration | `10m` | The longest one pkgbuild run, or one run of a Linux builder tool may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
 
 ## Behavior
 

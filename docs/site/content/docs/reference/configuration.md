@@ -154,6 +154,7 @@ appimages:
 | `os` | list of string | — | Target OS filter (default: ["linux"]). AppImage is a Linux-only format. |
 | `runtime_harvest` | object | — | Runtime-asset harvest hook: run the freshly-built binary ONCE on the host to populate a directory, then bundle that directory into the AppDir. The harvested data is architecture-independent (grammars, themes, queries), so it is produced once on the host-native binary and reused for every target's AppImage. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts bool or template string. |
+| `timeout` | string | — | The longest one linuxdeploy run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `update_information` | string | — | zsync delta-update metadata embedded in the AppImage, passed to linuxdeploy via the `UPDATE_INFORMATION` env var. When omitted, the AppImage carries no update information and `UPDATE_INFORMATION` is left unset (matching linuxdeploy's default). |
 
 ## `artifactories` {#artifactories}
@@ -283,6 +284,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 | `signature` | string | — | Signature output filename template (supports templates). |
 | `stdin` | string | — | Content written to the signing command's stdin (e.g. a passphrase), rendered as a template (`{{ Env.GPG_PASSPHRASE }}`). The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `signs[<id or index>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
+| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | object | — | Post-sign verification knobs. Verification is ON by default wherever its inputs are derivable (keyed cosign, keyless cosign on GitHub Actions, gpg); set `verify: { enabled: false }` to disable, or supply the keyless certificate identity / issuer when they cannot be derived from the environment. |
 
 ## `changelog` {#changelog}
@@ -338,21 +340,21 @@ Cloudsmith publisher configuration. Pushes packages to Cloudsmith repositories.
 | `checksum` | object | — | Checksum configuration for this crate. |
 | `cross` | "auto" \| "zigbuild" \| "cross" \| "cargo" | — | Cross-compilation strategy for this crate: auto, zigbuild, cross, or cargo. |
 | `depends_on` | list of string | — | Other crates this crate depends on; ensures release ordering. |
-| `dmgs` | list of object | — | macOS DMG disk image configurations for this crate. |
+| `dmgs` | list of [object](#crates-dmgs) | — | macOS DMG disk image configurations for this crate. |
 | `docker_digest` | [object](#crates-docker-digest) | — | Docker image digest file configuration for this crate. |
 | `docker_manifests` | list of [object](#crates-docker-manifests) | — | Docker multi-platform manifest configurations for this crate. |
 | `dockers_v2` | list of [object](#crates-dockers-v2) | — | Docker V2 image build configurations for this crate (canonical API: images+tags, annotations, build_args, sbom, disable). The legacy `docker:` block was removed; this is the only docker block. The `docker_v2:` spelling is still accepted via serde alias for back-compat. |
-| `flatpaks` | list of object | — | Linux Flatpak bundle configurations for this crate. |
-| `msis` | list of object | — | Windows MSI installer configurations for this crate. |
+| `flatpaks` | list of [object](#crates-flatpaks) | — | Linux Flatpak bundle configurations for this crate. |
+| `msis` | list of [object](#crates-msis) | — | Windows MSI installer configurations for this crate. |
 | `name` | string | — | Crate name as published (must match the Cargo.toml package name). |
 | `nfpms` | list of [object](#crates-nfpms) | — | Linux package (deb, rpm, apk) configurations for this crate. Renamed from `nfpm:` (singular) for spelling parity with `Defaults.nfpms` and the rest of the plural-name per-crate packaging lists (`dmgs`, `msis`, `pkgs`, `nsis`, ...). The `nfpm:` spelling is still accepted via serde alias for back-compat. |
 | `no_unique_dist_dir` | 0 \| 1 \| bool \| string | — | When true (or template evaluating to "true"), all build outputs are placed in a flat `dist/` directory. When false, each goes to `dist/{target}/`. |
-| `nsis` | list of object | — | NSIS installer configurations for this crate. |
+| `nsis` | list of [object](#crates-nsis) | — | NSIS installer configurations for this crate. |
 | `path` | string | — | Relative path to the crate directory from the project root. |
-| `pkgs` | list of object | — | macOS PKG installer configurations for this crate. |
+| `pkgs` | list of [object](#crates-pkgs) | — | macOS PKG installer configurations for this crate. |
 | `publish` | [object](#crates-publish) | — | Publishing targets (Homebrew, Scoop, AUR, etc.) for this crate. |
 | `release` | [object](#release) | — | GitHub release configuration for this crate. |
-| `snapcrafts` | list of object | — | Snapcraft package configurations for this crate. |
+| `snapcrafts` | list of [object](#crates-snapcrafts) | — | Snapcraft package configurations for this crate. |
 | `tag_template` | string | — | Git tag template used to tag and identify releases (supports templates). The first rung that applies wins:<br><br>1. this field, when set; 2. `defaults.crates.tag_template`; 3. `<tag.tag_prefix>{{ Version }}` when the repo sets `tag.tag_prefix`; 4. `v{{ Version }}` when the root `Cargo.toml` declares `[workspace.package].version` (a lockstep workspace); 5. the `<name>-v{{ Version }}` convention.<br><br>Rungs 3 and 4 never apply to a config with a `workspaces:` list. Rungs 2–4 are folded into this field at config load; read the resolved family through `tag_family_template()` and do not touch this field directly. |
 | `universal_binaries` | list of object | — | macOS universal binary (fat binary) configurations for this crate. |
 | `version` | string | — | Pinned semver version. When set, `anodizer bump --strict` refuses to edit this crate's `Cargo.toml` to anything other than this value; without `--strict`, the bump proceeds with a warning. Lets a release captain freeze a crate's version while still running broad `--workspace` bumps. |
@@ -388,22 +390,22 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 | `checksum` | object | — | Default checksum settings, merged into every crate's `checksum` block. Same shape as `crates[].checksum`. |
 | `crates` | object | — | Per-crate fallbacks for a config with a top-level `crates:` list: `tag_template` is used by every crate whose own `tag_template` is unset or empty. Setting this block without a top-level `crates:` list, or together with `defaults.workspaces`, fails when the config loads. |
 | `cross` | "auto" \| "zigbuild" \| "cross" \| "cargo" | — | Cross-compilation strategy for every crate that sets no `cross`: auto, zigbuild, cross, or cargo. Same values as `crates[].cross`. |
-| `dmgs` | object | — | Default DMG settings, merged into each crate's DMG entry with the same `id`, or appended when none matches. |
+| `dmgs` | [object](#crates-dmgs) | — | Default DMG settings, merged into each crate's DMG entry with the same `id`, or appended when none matches. |
 | `docker_signs` | [object](#docker-signs) | — | Default Docker image signing settings, used as the one top-level `docker_signs` entry when that list is unset or empty. |
 | `dockers_v2` | [object](#crates-dockers-v2) | — | Default Docker (V2 API) image settings, merged into each crate's `dockers_v2` entry with the same `id`, or appended when none matches. The `docker_v2:` spelling is still accepted. |
 | `env` | list of string | — | Environment variables (`KEY=VALUE` strings) put before the top-level `env`, so a top-level entry with the same key wins. |
-| `flatpaks` | object | — | Default flatpak settings, merged into each crate's flatpak entry with the same `id`, or appended when none matches. |
+| `flatpaks` | [object](#crates-flatpaks) | — | Default flatpak settings, merged into each crate's flatpak entry with the same `id`, or appended when none matches. |
 | `install_scripts` | [object](#install-scripts) | — | Default install-script settings, used as the one top-level `install_scripts` entry when that list is empty. |
 | `makeselves` | [object](#makeselfs) | — | Default makeself settings, used as the one top-level `makeselfs` entry when that list is empty. |
-| `msis` | object | — | Default MSI settings, merged into each crate's MSI entry with the same `id`, or appended when none matches. |
+| `msis` | [object](#crates-msis) | — | Default MSI settings, merged into each crate's MSI entry with the same `id`, or appended when none matches. |
 | `nfpms` | [object](#crates-nfpms) | — | Default nfpm (deb/rpm/apk) settings, merged into each crate's nfpm entry with the same `id` (or, with no `id`, `package_name`), or appended when none matches. |
 | `notarize` | [object](#notarize) | — | Default macOS notarization settings, merged into the top-level `notarize` block. |
-| `nsis` | object | — | Default NSIS settings, merged into each crate's NSIS entry with the same `id`, or appended when none matches. |
-| `pkgs` | object | — | Default macOS PKG settings, merged into each crate's PKG entry with the same `id`, or appended when none matches. |
+| `nsis` | [object](#crates-nsis) | — | Default NSIS settings, merged into each crate's NSIS entry with the same `id`, or appended when none matches. |
+| `pkgs` | [object](#crates-pkgs) | — | Default macOS PKG settings, merged into each crate's PKG entry with the same `id`, or appended when none matches. |
 | `publish` | object | — | Default publisher settings, one block per publisher, each merged into every crate's matching `publish.*` block. |
 | `sbom` | [object](#sboms) | — | Default SBOM settings, used as the one top-level `sboms` entry when that list is empty. |
 | `sign` | [object](#binary-signs) | — | Default artifact signing settings, used as the one top-level `signs` entry when that list is empty. |
-| `snapcrafts` | object | — | Default snapcraft settings, merged into each crate's snapcraft entry with the same `name`, or appended when none matches. |
+| `snapcrafts` | [object](#crates-snapcrafts) | — | Default snapcraft settings, merged into each crate's snapcraft entry with the same `name`, or appended when none matches. |
 | `source` | [object](#source) | — | Default source-archive settings, merged into the top-level `source` block. |
 | `srpms` | [object](#srpms) | — | Default SRPM settings, merged into the top-level `srpms` block. |
 | `targets` | list of string | — | Build targets for every build that sets no `targets` of its own (e.g. `["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]`). When unset or empty, anodizer's built-in target list applies. |
@@ -426,6 +428,7 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 | `signature` | string | — | Ignored. A container signature is stored in the registry beside the image, and no file is written, so the docker sign stage synthesizes the `<image>@<digest>.sig` name its argv substitutes and reads this template nowhere. |
 | `stdin` | string | — | Content written to the signing command's stdin. Rendered as a template with nothing substituted first, so neither `{{ .Artifact }}` nor `${artifact}` names anything here. The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `docker_signs[<id>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
+| `timeout` | string | — | The longest one image signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | object | — | Verification of each signature after signing. Docker signatures are verified with `cosign verify` against the registry the signature was just pushed to. |
 
 ## `dockerhub` {#dockerhub}
@@ -645,6 +648,7 @@ iru:
 | `os` | list of string | — | Target OS filter (default: ["linux", "darwin"]). |
 | `script` | string | — | Startup script to run when the archive is extracted and executed. Required — the archive will not be created without this. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `timeout` | string | — | The longest one makeself run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `mcp` {#mcp}
 MCP server registry publisher configuration.
@@ -913,6 +917,7 @@ All fields are optional in YAML; missing fields fall back to the defaults (10 at
 | `id` | string | — | Unique identifier for this SBOM config (default: "default"). |
 | `ids` | list of string | — | Filter by artifact IDs (ignored if artifacts="source"). |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this SBOM config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `timeout` | string | — | The longest one SBOM tool run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a scanner reads each artifact once, so this is about 16 times what `upx --best --lzma` takes on a 50 MB binary, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `schemastore` {#schemastore}
 Top-level `schemastore:` block. Shared fields here are defaults for every entry in `schemas`; a per-entry field overrides them (cascade).
@@ -943,6 +948,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `signature` | string | — | Signature output filename template (supports templates). |
 | `stdin` | string | — | Content written to the signing command's stdin (e.g. a passphrase), rendered as a template (`{{ Env.GPG_PASSPHRASE }}`). The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `signs[<id or index>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
+| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | object | — | Post-sign verification knobs. Verification is ON by default wherever its inputs are derivable (keyed cosign, keyless cosign on GitHub Actions, gpg); set `verify: { enabled: false }` to disable, or supply the keyless certificate identity / issuer when they cannot be derived from the environment. |
 
 ## `snapshot` {#snapshot}
@@ -958,6 +964,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `format` | string | — | Archive format for the source tarball: tar.gz, tgz, tar, or zip (default: tar.gz). |
 | `name_template` | string | — | Filename template for the source archive (supports templates). |
 | `prefix_template` | string | — | Prefix prepended to all paths inside the archive (supports templates). Defaults to name_template value. Use this to set a different prefix than the archive name. |
+| `timeout` | string | — | The longest one git archive run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `srpms` {#srpms}
 | Field | Type | Default | Description |
@@ -986,6 +993,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts bool or template string. |
 | `spec_file` | string | — | Path to the RPM spec file template. |
 | `summary` | string | — | Summary line. |
+| `timeout` | string | — | The longest one rpmbuild run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `url` | string | — | Homepage URL. |
 | `vendor` | string | — | Package vendor. |
 | `version_metadata` | string | — | Build metadata appended to the version (e.g. git commit hash). |
@@ -1062,9 +1070,9 @@ All rendered template files are uploaded to the release by default. Both `src` a
 ## `upx` {#upx}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `args` | list of string | `[]` | Extra arguments passed to UPX (e.g., ["-9", "--brute"]). |
+| `args` | list of string | `[]` | Extra arguments passed to UPX after every other flag (e.g., `["--force-macos"]`). |
 | `binary` | string | `upx` | UPX executable path or name (default: "upx"). |
-| `brute` | bool | — | Use brute-force compression (--brute flag). Very slow but produces smallest output. |
+| `brute` | bool | — | Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `check config` warns on `brute: true`, and `--strict` refuses it unless the entry sets `timeout`. |
 | `compress` | string | — | UPX compression level string (e.g., "1"-"9", "best"). Maps to `--compress` flag. |
 | `enabled` | 0 \| 1 \| bool \| string | — | Whether to compress binaries with UPX. Accepts a bool or a template string that evaluates to a bool. |
 | `id` | string | — | Unique identifier for this UPX config. |
@@ -1072,6 +1080,7 @@ All rendered template files are uploaded to the release by default. Both `src` a
 | `lzma` | bool | — | Use LZMA compression (--lzma flag). |
 | `required` | bool | `false` | When true, fail the build if UPX is not found. |
 | `targets` | list of string | — | Target triples to compress binaries for (empty means all targets). |
+| `timeout` | string | — | The longest one UPX run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, about 16 times what `--best --lzma` takes on a 50 MB binary and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `verify_release` {#verify-release}
 Top-level `verify_release:` block.
@@ -1149,6 +1158,7 @@ Notable fields:
 | `sbom` | 0 \| 1 \| bool \| string | — | Adds `--attest=type=sbom` to the buildx build when the value is, or a template renders, `true` or `1` (any letter case). Default: `true`. A snapshot run never adds it. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this docker build entirely when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
 | `tags` | list of string | `[]` | Tag suffixes (e.g., ["latest", "{{ Version }}"]). Each image is tagged with each tag. |
+| `timeout` | string | — | The longest one build attempt may take, as a duration (`"30m"`, `"2h"`). A build still going at the limit is killed with its whole process tree, and the attempt is retried while the run's `retry.max_elapsed` budget lasts. Default: `30m`, half a 60-minute job limit, so a stalled build ends while the job can still report it; a multi-arch build under QEMU that needs longer sets it.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `use` | string | — | Docker backend for build commands: `"buildx"` (default) or `"podman"`.<br><br>The default `"buildx"` invokes `docker buildx build` with the full set of BuildKit features (multi-platform, attestations, `--rewrite-timestamp`, SBOM, OCI exporter). Setting `use: podman` swaps the binary to `podman build` and drops every buildx-only flag. The docker stage fails an entry that combines `use: podman` with `sbom` reading true outside a snapshot (`sbom` defaults to `true`, so set `sbom: false`), or with a `--rewrite-timestamp`, `--sbom`, `--provenance`, `--attest`, `--output`, `--cache-from` or `--cache-to` flag, because plain podman does not recognise them. Any value other than `buildx` or `podman` fails the same way.<br><br>**Linux-only.** On a macOS or Windows host the docker stage fails an entry with `use: podman` with an error naming the entry, before any `podman` command runs. `check config` does not check the host. |
 
 ## `crates[].docker_manifests` {#crates-docker-manifests}
@@ -1215,9 +1225,129 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `suggests` | list of string | — | Packages suggested (weaker than recommends) by this package. |
 | `templated_contents` | list of object | — | Extra file contents whose source files are Tera-rendered before packaging. Each entry mirrors `contents`; the difference is that at stage time the file at `src` is read, rendered through the template engine, written to a temp file, and then included in the package at `dst` using the temp file as the real source. Useful for shipping config files with templated values (version, commit, maintainer, etc.). |
 | `templated_scripts` | object | — | Lifecycle scripts whose script-file bodies are Tera-rendered before packaging Each path is read, rendered through the template engine, written to a temp file, and used as the real script. If a field is set on both `scripts` and `templated_scripts`, the templated version wins. |
+| `timeout` | string | — | The longest one nfpm run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `umask` | integer | — | File permission umask. Accepts a YAML int (`18`), an octal-prefixed string (`"0o022"`), or a leading-zero octal string (`"022"`). |
 | `vendor` | string | — | Package vendor name — the distributing entity recorded in the rpm/deb Vendor field. When unset, derived from the crate's first `Cargo.toml [package].authors` entry with any `<email>` suffix stripped (e.g. `"Ada Lovelace <ada@x>"` → `"Ada Lovelace"`). |
 | `version_metadata` | string | — | Version metadata (e.g. git commit hash). |
+
+## `crates[].dmgs` {#crates-dmgs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. When unset, all amd64 variants are included (no filtering). Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extra_files` | list of (object \| string) | — | Additional files to include in the DMG (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this DMG config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this DMG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output DMG filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only DMG. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this DMG config. Accepts bool or template string. |
+| `templated_extra_files` | list of object | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one hdiutil attempt may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
+| `volume_name` | string | — | Volume label shown in Finder when the image is mounted.<br><br>Supports template variables. Defaults to the project name. |
+
+## `crates[].msis` {#crates-msis}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extensions` | list of string | — | WiX extensions to enable (e.g., "WixUIExtension"). Templates allowed. |
+| `extra_files` | list of string | — | Additional files available in the WiX build context (simple filenames). |
+| `hooks` | object | — | Pre/post MSI-build hooks, under the keys `pre` and `post`. Runs before / after candle+light for each matched artifact. |
+| `id` | string | — | Unique identifier for this MSI config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this MSI config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output MSI filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only MSI. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this MSI config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `timeout` | string | — | The longest one WiX tool run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `version` | string | — | WiX schema version: v3 or v4 (auto-detected from .wxs if omitted). |
+| `wxs` | string | — | Path to the WiX source file (.wxs). Goes through template engine. Required. |
+
+## `crates[].pkgs` {#crates-pkgs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `extra_files` | list of (object \| string) | — | Additional files to include in the package (glob or {glob, name_template}). Anodizer-additive. |
+| `id` | string | — | Unique identifier for this PKG config. |
+| `identifier` | string | — | Package identifier in reverse-domain notation (e.g. com.example.myapp). Required. Templates allowed (e.g. `com.example.{{ ProjectName }}`). |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this PKG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install_location` | string | — | Installation path. Default: /usr/local/bin. Templates allowed. |
+| `min_os_version` | string | — | Minimum macOS version (e.g. "10.13"). Forwarded to `pkgbuild --min-os-version`. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. Templates allowed (e.g. `{{ CommitTimestamp }}`). |
+| `name` | string | — | Output PKG filename (supports templates). Default: `{{ ProjectName }}_{{ Arch }}` (no extension enforced; user controls it). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only PKG. |
+| `scripts` | string | — | Path to scripts directory containing preinstall/postinstall scripts. Templates allowed. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this PKG config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `templated_extra_files` | list of object | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Anodizer-additive. |
+| `timeout` | string | — | The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
+
+## `crates[].nsis` {#crates-nsis}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the installer (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this NSIS config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this NSIS config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output installer filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the installer. |
+| `script` | string | — | Path to the NSIS script template (.nsi). Goes through template engine. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this NSIS config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `templated_extra_files` | list of object | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one makensis run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `crates[].flatpaks` {#crates-flatpaks}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `app_id` | string | — | Flatpak application ID in reverse-DNS notation (e.g. org.example.MyApp). Required. |
+| `command` | string | — | Command to run inside the Flatpak sandbox. Defaults to first binary name. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the binary (glob or {glob, name_template}). |
+| `finish_args` | list of string | — | Sandbox permissions (e.g. --share=network, --socket=x11). |
+| `id` | string | — | Unique identifier for this Flatpak config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name_template` | string | — | Output .flatpak filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the Flatpak bundle. |
+| `runtime` | string | — | Flatpak runtime (e.g. org.freedesktop.Platform). Required. |
+| `runtime_version` | string | — | Flatpak runtime version (e.g. "24.08"). Required. |
+| `sdk` | string | — | Flatpak SDK (e.g. org.freedesktop.Sdk). Required. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Flatpak config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `timeout` | string | — | The longest one flatpak-builder or bundle run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `crates[].snapcrafts` {#crates-snapcrafts}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `apps` | map | — | Application configurations defining daemons, commands, env vars. |
+| `assumes` | list of string | — | Required snapd features/versions. |
+| `base` | string | — | Runtime base snap: core, core18, core20, core22, core24, bare. |
+| `channel_templates` | list of string | — | Distribution channels: edge, beta, candidate, stable. |
+| `confinement` | string | — | Security confinement level: strict, devmode, classic. |
+| `description` | string | — | Extended description (user-facing in store). |
+| `extra_files` | list of (object \| string) | — | Additional static files to bundle (string shorthand or structured form). |
+| `grade` | string | — | Release stability level: stable, devel. |
+| `hooks` | map | — | Snap hooks — maps hook name to arbitrary hook config. |
+| `icon` | string | — | Path to the snap icon image (`.png` or `.svg`).<br><br>When set, anodizer copies the file to `meta/gui/<name>.<ext>` inside the staged prime directory before `snapcraft pack` runs. The icon is delivered to the Snap Store via snapcraft's GUI metadata channel and never appears in `snap.json`, keeping uploads schema-clean. (The Snap Store rejects `snap.json` that contains an `icon:` key with "Additional properties are not allowed ('icon' was unexpected)".)<br><br>The source path may be absolute or relative to the project root. Anodizer errors before staging if the file does not exist. |
+| `id` | string | — | Unique identifier for this snapcraft config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the snapcraft config is skipped. Render failure hard-errors. The `snapcrafts[].if:`. Distinct from `skip:` (always-skip predicate). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `layout` | map | — | Directory mappings for sandbox accessibility.<br><br>Accepts the legacy plural `layouts:` spelling via serde alias for back-compat with imported configs. |
+| `license` | string | — | License identifier (SPDX format). |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Snap package name in the store. |
+| `name_template` | string | — | Template for the output snap filename. |
+| `plugs` | map | — | Top-level snap plug definitions (structured map). Keys are plug names, values are either `null` (simple plug) or an object with `interface` and optional attributes (e.g. `{ interface: "content", target: "$SNAP/shared" }`). An arbitrary key/value map for this field. |
+| `publish` | bool | — | Whether to publish to the snapcraft store. |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only snap. |
+| `required` | bool | — | When `true`, a failed snap upload counts as a required-publisher failure: trips the submitter gate and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false` — a failed snap upload does not abort the pipeline. It is still reported as a post-publish delivery issue by `verify-release` regardless of this setting: `required` governs only whether the run ABORTS mid-pipeline. It has no say in whether an attempted failure gets certified as a clean release.<br><br>When several snapcraft entries exist, the stage reports one result for all of them, and it is required when ANY entry sets `required: true`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this snapcraft config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `summary` | string | — | Single-line elevator pitch (max 79 characters). |
+| `templated_extra_files` | list of object | — | Extra files whose contents are rendered through the template engine before bundling. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+| `timeout` | string | — | The longest one snapcraft pack run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `title` | string | — | Canonical application title (user-facing in store). |
 
 ## `crates[].publish` {#crates-publish}
 | Field | Type | Default | Description |

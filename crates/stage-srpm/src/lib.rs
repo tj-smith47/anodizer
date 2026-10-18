@@ -6,7 +6,6 @@
     )
 )]
 
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -360,15 +359,22 @@ impl Stage for SrpmStage {
         }
 
         rpmbuild_cmd.arg(&spec_dest);
-        let output = rpmbuild_cmd
-            .recorded_output()
-            .with_context(|| "srpm: failed to spawn rpmbuild")?;
-
-        // Route through the logger so stderr/stdout are passed through
-        // env-driven redaction before they reach the error chain. rpmbuild
-        // echoes GPG_PASSPHRASE / SRPM_PASSPHRASE on signing failure.
-        log.with_child_env(&rpmbuild_cmd)
-            .check_output(output, "rpmbuild -bs")?;
+        // Route through the child logger so stderr/stdout are passed through
+        // env-driven redaction before they reach the terminal or the error
+        // chain. rpmbuild echoes GPG_PASSPHRASE / SRPM_PASSPHRASE on signing
+        // failure.
+        let child_log = log.with_child_env(&rpmbuild_cmd);
+        let limit = anodizer_core::run::ToolLimit::new(
+            "rpmbuild",
+            "srpms.timeout",
+            srpm_cfg.timeout.as_ref(),
+            anodizer_core::config::SrpmConfig::DEFAULT_TIMEOUT,
+        );
+        limit.checked(
+            &mut rpmbuild_cmd,
+            &child_log,
+            &child_log.redact(&format!("building {}", srpm_path.display())),
+        )?;
 
         // Find the generated SRPM in SRPMS/
         let generated: Vec<PathBuf> = glob::glob(&format!("{}/**/*.src.rpm", srpms_dir.display()))
@@ -1936,7 +1942,8 @@ crates:
         tools.tool("rpmbuild").exit(1).stderr("boom").install();
         let _g = tools.activate();
 
-        let err = SrpmStage.run(&mut ctx).unwrap_err().to_string();
+        let err = SrpmStage.run(&mut ctx).unwrap_err();
+        let err = format!("{err:#}");
         assert!(
             err.contains("exit code: 1"),
             "error must carry the exit code; got: {err}"

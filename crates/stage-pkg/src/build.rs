@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::fs;
 use std::process::Command;
 
@@ -122,6 +121,7 @@ fn xml_escape(s: &str) -> String {
 fn cpio_gzip_archive(
     src_root: &std::path::Path,
     dest: &std::path::Path,
+    limit: &anodizer_core::run::ToolLimit,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     // The name list is built and sorted here in place of a
@@ -138,38 +138,25 @@ fn cpio_gzip_archive(
         name_list.push('\n');
     }
 
-    let mut child = Command::new("cpio")
-        .args(["-o", "--format", "odc", "-R", "0:0"])
-        .current_dir(src_root)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .recorded_spawn()
-        .with_context(|| format!("execute cpio for {}", src_root.display()))?;
-    let written = match child.take_stdin() {
-        Some(mut stdin) => {
-            use std::io::Write as _;
-            stdin
-                .write_all(name_list.as_bytes())
-                .with_context(|| format!("write cpio name list for {}", src_root.display()))
-        }
-        None => Err(anyhow::anyhow!(
-            "cpio stdin was not piped despite being requested"
-        )),
-    };
-    if let Err(e) = written {
-        // cpio may still be running after it stopped reading its stdin.
-        let _ = child.end();
-        return Err(e);
-    }
-    let output = child
-        .wait_with_output()
-        .with_context(|| format!("await cpio for {}", src_root.display()))?;
-    if !output.status.success() {
-        log.check_output(output, "cpio")?;
-        return Ok(());
-    }
-    let normalized = normalize_odc_cpio(&output.stdout);
+    // cpio writes the archive to a file: on stdout it would reach the verbose
+    // tee of the bounded run, which prints both streams as they arrive.
+    let scratch = tempfile::tempdir().context("create temp dir for the cpio archive")?;
+    let archive = scratch.path().join("payload.cpio");
+    let cpio = limit.for_tool("cpio");
+    let mut cmd = Command::new("cpio");
+    cmd.args(["-o", "--format", "odc", "-R", "0:0", "-F"])
+        .arg(&archive)
+        .current_dir(src_root);
+    let output = cpio.capture_with_stdin(
+        &mut cmd,
+        name_list.as_bytes(),
+        log,
+        &format!("archiving {}", src_root.display()),
+    )?;
+    cpio.check_output(log, output)?;
+    let raw = fs::read(&archive)
+        .with_context(|| format!("read the cpio archive of {}", src_root.display()))?;
+    let normalized = normalize_odc_cpio(&raw);
 
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write as _;
@@ -259,6 +246,7 @@ pub fn build_flat_pkg_linux(
     min_os_version: Option<&str>,
     mod_timestamp: Option<&str>,
     pkg_path: &std::path::Path,
+    limit: &anodizer_core::run::ToolLimit,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     let work = tempfile::tempdir().context("create temp work dir for flat pkg")?;
@@ -313,22 +301,19 @@ pub fn build_flat_pkg_linux(
     apply_mtime_recursive(&pkgroot, stamp_time)?;
 
     // Payload: cpio(odc) of the pkgroot, inode/dev-zeroed and gzipped in-process.
-    cpio_gzip_archive(&pkgroot, &component.join("Payload"), log)?;
+    cpio_gzip_archive(&pkgroot, &component.join("Payload"), limit, log)?;
 
     // Bom: mkbom of the pkgroot. `-u 0 -g 0` forces root ownership so the Bom's
     // encoded uid/gid match the `-R 0:0` Payload and native pkgbuild, with none of
     // the runner's per-user ids leaking in.
     let bom_out = component.join("Bom");
-    let output = Command::new("mkbom")
-        .arg("-u")
-        .arg("0")
-        .arg("-g")
-        .arg("0")
-        .arg(&pkgroot)
-        .arg(&bom_out)
-        .recorded_output()
-        .with_context(|| format!("execute mkbom for {}", pkgroot.display()))?;
-    log.check_output(output, "mkbom")?;
+    let mut cmd = Command::new("mkbom");
+    cmd.args(["-u", "0", "-g", "0"]).arg(&pkgroot).arg(&bom_out);
+    limit.for_tool("mkbom").checked(
+        &mut cmd,
+        log,
+        &format!("writing the Bom of {}", pkgroot.display()),
+    )?;
 
     // Scripts: cpio.gz of the scripts dir, referenced from PackageInfo. pkgbuild
     // packages preinstall/postinstall this way for Installer to extract+run.
@@ -339,7 +324,7 @@ pub fn build_flat_pkg_linux(
             if let Some(mtime) = parsed_mtime {
                 apply_mtime_recursive(sp, mtime)?;
             }
-            cpio_gzip_archive(sp, &component.join("Scripts"), log)?;
+            cpio_gzip_archive(sp, &component.join("Scripts"), limit, log)?;
             scripts_attr =
                 "    <scripts>\n      <postinstall file=\"./postinstall\"/>\n    </scripts>\n"
                     .to_string();
@@ -405,17 +390,14 @@ pub fn build_flat_pkg_linux(
             .context("resolve cwd for pkg output path")?
             .join(pkg_path)
     };
-    let output = Command::new("xar")
-        .arg("--compression")
-        .arg("none")
-        .arg("-cf")
+    let mut cmd = Command::new("xar");
+    cmd.args(["--compression", "none", "-cf"])
         .arg(&pkg_abs)
-        .arg("Distribution")
-        .arg("base.pkg")
-        .current_dir(&flatdir)
-        .recorded_output()
-        .with_context(|| format!("execute xar for {}", pkg_abs.display()))?;
-    log.check_output(output, "xar")?;
+        .args(["Distribution", "base.pkg"])
+        .current_dir(&flatdir);
+    limit
+        .for_tool("xar")
+        .checked(&mut cmd, log, &format!("flattening {}", pkg_abs.display()))?;
 
     // The xar TOC embeds wall-clock per-file ctime/mtime/atime, the live
     // inode, and an archive-level creation-time that msitools' xar fills from

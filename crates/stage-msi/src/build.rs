@@ -2,7 +2,6 @@
 //! the WiX compile/link invocation, dry-run logging, artifact creation, and
 //! the `before:` / `after:` hook execution.
 
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -319,6 +318,12 @@ fn build_msi_target(
         crate_name,
         target.as_deref(),
         &msi_arch,
+        &anodizer_core::run::ToolLimit::new(
+            "wix",
+            format!("msis[{entry}].timeout (crate '{crate_name}')"),
+            msi_cfg.timeout.as_ref(),
+            anodizer_core::config::MsiConfig::DEFAULT_TIMEOUT,
+        ),
         log,
     )?;
     drop(tmp_dir);
@@ -656,6 +661,7 @@ fn execute_msi_build(
     crate_name: &str,
     target: Option<&str>,
     msi_arch: &str,
+    limit: &anodizer_core::run::ToolLimit,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     if wix_version == WixVersion::Wixl && !rendered_extensions.is_empty() {
@@ -703,15 +709,17 @@ fn execute_msi_build(
     }
 
     log.verbose(&format!("running {}", commands.primary.join(" ")));
-    let output = anodizer_core::tool_detect::command(&commands.primary[0])
-        .args(&commands.primary[1..])
-        .recorded_output()
-        .with_context(|| {
-            format!(
-                "msi: execute {} for crate {} target {:?}",
-                commands.primary[0], crate_name, target
-            )
-        })?;
+    let primary = limit.for_tool(commands.primary[0].as_str());
+    let mut command = anodizer_core::tool_detect::command(&commands.primary[0]);
+    command.args(&commands.primary[1..]);
+    let output = primary.capture(
+        &mut command,
+        log,
+        &format!(
+            "building {} for crate {crate_name} target {target:?}",
+            msi_path.display()
+        ),
+    )?;
     // WiX rejects a non-numeric Product/@Version with CNDL0108 (and the
     // cascading CNDL0010 "Version not found"); the usual cause is a `.wxs`
     // interpolating `{{ Version }}` — which may carry a pre-release / build
@@ -724,7 +732,7 @@ fn execute_msi_build(
             .iter()
             .any(|code| stdout.contains(code) || stderr.contains(code))
     };
-    let checked = log.check_output(output, &commands.primary[0]);
+    let checked = primary.check_output(log, output);
     if version_rejected {
         checked.context(MSI_VERSION_HINT)?;
     } else {
@@ -733,16 +741,16 @@ fn execute_msi_build(
 
     if let Some(link_cmd) = &commands.link {
         log.verbose(&format!("running {}", link_cmd.join(" ")));
-        let output = anodizer_core::tool_detect::command(&link_cmd[0])
-            .args(&link_cmd[1..])
-            .recorded_output()
-            .with_context(|| {
-                format!(
-                    "msi: execute {} for crate {} target {:?}",
-                    link_cmd[0], crate_name, target
-                )
-            })?;
-        log.check_output(output, &link_cmd[0])?;
+        let mut command = anodizer_core::tool_detect::command(&link_cmd[0]);
+        command.args(&link_cmd[1..]);
+        limit.for_tool(link_cmd[0].as_str()).checked(
+            &mut command,
+            log,
+            &format!(
+                "linking {} for crate {crate_name} target {target:?}",
+                msi_path.display()
+            ),
+        )?;
     }
 
     if let Some(ts) = mod_timestamp

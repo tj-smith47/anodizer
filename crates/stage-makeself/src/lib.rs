@@ -364,10 +364,10 @@ fn execute_makeself_job(
 
     let mut command = Command::new("makeself");
     command.args(&args).current_dir(&job.work_dir);
-    anodizer_core::run::run_checked(
+    job.limit.checked(
         &mut command,
         &thread_log,
-        &format!("makeself '{}' (id={})", job.filename, job.id),
+        &format!("packing '{}' (id={})", job.filename, job.id),
     )?;
 
     let built_path = job.work_dir.join(&job.filename);
@@ -478,6 +478,8 @@ struct MakeselfJob {
     source_date_epoch: Option<i64>,
     /// The source date as makeself's `--packaging-date` value.
     packaging_date: Option<String>,
+    /// The wall-clock bound on the `makeself` run.
+    limit: anodizer_core::run::ToolLimit,
 }
 
 impl Stage for MakeselfStage {
@@ -838,6 +840,12 @@ fn build_makeself_platform_job(
         source_date_epoch: anodizer_core::sde::source_date_epoch_with_env(ctx.env_source())?
             .map(|dt| dt.timestamp()),
         packaging_date: resolve_packaging_date_with_env(ctx.env_source())?,
+        limit: anodizer_core::run::ToolLimit::new(
+            "makeself",
+            format!("makeselfs[{entry}].timeout"),
+            cfg.timeout.as_ref(),
+            anodizer_core::config::MakeselfConfig::DEFAULT_TIMEOUT,
+        ),
     });
 
     Ok(())
@@ -2062,7 +2070,8 @@ crates:
             .install();
         let _g = tools.activate();
 
-        let err = MakeselfStage.run(&mut ctx).unwrap_err().to_string();
+        let err = MakeselfStage.run(&mut ctx).unwrap_err();
+        let err = format!("{err:#}");
         assert!(err.contains("makeself"), "{err}");
         assert!(err.contains("boomcfg"), "error must name the id: {err}");
         assert!(

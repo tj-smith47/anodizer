@@ -297,6 +297,12 @@ fn sample_job(tmp: &Path, entries: Vec<AppDirEntry>) -> AppImageJob {
         primary_crate_name: "myapp".to_string(),
         amd64_variant: None,
         sde_epoch: None,
+        limit: anodizer_core::run::ToolLimit::new(
+            "linuxdeploy",
+            "appimages[0].timeout",
+            None,
+            anodizer_core::config::AppImageConfig::DEFAULT_TIMEOUT,
+        ),
     }
 }
 

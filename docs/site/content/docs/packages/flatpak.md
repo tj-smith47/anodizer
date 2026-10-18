@@ -75,6 +75,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 | `replace` | bool | `false` | Remove source archives, keeping only the Flatpak |
 | `mod_timestamp` | string | none | Reproducible build timestamp (template) |
 | `disable` | string/bool | none | Disable this config |
+| `timeout` | duration | `30m` | The longest one flatpak-builder or bundle run may take (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
 
 ## Prerequisites
 

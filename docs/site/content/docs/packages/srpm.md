@@ -106,6 +106,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 | `prerelease` | string | none | Prerelease component of the package version (e.g. `rc1`), appended to the generated spec's `Version:` after a `~` |
 | `version_metadata` | string | none | Build-metadata component of the package version (e.g. a commit hash), appended to the generated spec's `Version:` after a `+` |
 | `skip` | string/bool | none | Skip this config (accepts bool or template string) |
+| `timeout` | duration | `10m` | The longest one rpmbuild run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
 
 ### Signature config
 

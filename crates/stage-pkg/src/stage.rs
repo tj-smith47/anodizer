@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -542,6 +541,12 @@ impl Stage for PkgStage {
                             format!("create pkg output dir: {}", output_dir.display())
                         })?;
 
+                        let limit = anodizer_core::run::ToolLimit::new(
+                            "pkgbuild",
+                            format!("pkgs[{entry}].timeout (crate '{}')", krate.name),
+                            pkg_cfg.timeout.as_ref(),
+                            anodizer_core::config::PkgConfig::DEFAULT_TIMEOUT,
+                        );
                         match builder {
                             PkgBuilder::Pkgbuild => {
                                 let cmd_args = pkgbuild_command(
@@ -556,16 +561,18 @@ impl Stage for PkgStage {
 
                                 log.verbose(&format!("running {}", cmd_args.join(" ")));
 
-                                let output = anodizer_core::tool_detect::command(&cmd_args[0])
-                                    .args(&cmd_args[1..])
-                                    .recorded_output()
-                                    .with_context(|| {
-                                        format!(
-                                            "execute pkgbuild for crate {} target {:?}",
-                                            krate.name, target
-                                        )
-                                    })?;
-                                log.check_output(output, "pkgbuild")?;
+                                let mut command = anodizer_core::tool_detect::command(&cmd_args[0]);
+                                command.args(&cmd_args[1..]);
+                                limit.checked(
+                                    &mut command,
+                                    &log,
+                                    &format!(
+                                        "building {} for crate {} target {:?}",
+                                        pkg_path.display(),
+                                        krate.name,
+                                        target
+                                    ),
+                                )?;
 
                                 // Stamp the output mtime for native-vs-Linux
                                 // parity (the Linux path stamps its .pkg too).
@@ -590,6 +597,7 @@ impl Stage for PkgStage {
                                     pkg_cfg.min_os_version.as_deref(),
                                     mod_timestamp_rendered.as_deref(),
                                     &pkg_path,
+                                    &limit.for_tool("xar"),
                                     &log,
                                 )?;
                             }

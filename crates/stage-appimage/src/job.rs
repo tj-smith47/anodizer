@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -110,6 +109,8 @@ pub(crate) struct AppImageJob {
     /// via `ctx.env_var` so the parallel execution phase never calls
     /// `std::env`; `None` outside a reproducible (harness) build.
     pub(crate) sde_epoch: Option<i64>,
+    /// The wall-clock bound on the `linuxdeploy` run.
+    pub(crate) limit: anodizer_core::run::ToolLimit,
 }
 
 /// Execute a prepared AppImage job: assemble the AppDir, then spawn
@@ -177,12 +178,11 @@ pub(crate) fn execute_appimage_job(
     if let Some(epoch) = job.sde_epoch {
         command.env("SOURCE_DATE_EPOCH", epoch.to_string());
     }
-    let output = command.recorded_output().with_context(|| {
-        format!(
-            "appimage: failed to spawn 'linuxdeploy' for {} (is linuxdeploy on PATH?)",
-            job.filename
-        )
-    })?;
+    let output = job.limit.capture(
+        &mut command,
+        &thread_log,
+        &format!("creating AppImage {}", job.filename),
+    )?;
 
     if !output.status.success() {
         let log = thread_log.with_child_env(&command);

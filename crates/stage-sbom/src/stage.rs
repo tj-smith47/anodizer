@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -344,9 +343,17 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
             id
         )));
 
-        let output = command
-            .recorded_output()
-            .with_context(|| format!("sbom[{}]: failed to run '{}'", id, cmd))?;
+        let output = anodizer_core::run::ToolLimit::new(
+            cmd.to_string(),
+            format!("sboms[{id}].timeout"),
+            sbom_cfg.timeout.as_ref(),
+            SbomConfig::DEFAULT_TIMEOUT,
+        )
+        .capture(
+            &mut command,
+            &child_log,
+            &child_log.redact(&format!("cataloging {artifact_rel} for sbom[{id}]")),
+        )?;
 
         if !output.status.success() {
             let stderr = child_log.redact(&String::from_utf8_lossy(&output.stderr));

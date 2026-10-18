@@ -54,6 +54,18 @@ pub struct SourceConfig {
     #[serde(default, deserialize_with = "deserialize_source_files")]
     #[schemars(schema_with = "source_files_schema")]
     pub files: Vec<SourceFileEntry>,
+    /// The longest one git archive run may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree, and the stage fails naming this key. Default: `10m`, about
+    /// 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool
+    /// that makes one pass over the artifact, and well under a hosted runner's
+    /// job limit.
+    pub timeout: Option<crate::config::HumanDuration>,
+}
+
+impl SourceConfig {
+    /// The limit one run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 impl SourceConfig {

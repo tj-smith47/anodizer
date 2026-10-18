@@ -129,6 +129,7 @@ struct SnapcraftJob {
     target: Option<String>,
     crate_name: String,
     artifact_metadata: HashMap<String, String>,
+    limit: anodizer_core::run::ToolLimit,
 }
 
 impl Stage for SnapcraftStage {
@@ -461,6 +462,12 @@ fn process_snap_target(
         target: target.clone(),
         crate_name: crate_name.to_string(),
         artifact_metadata,
+        limit: anodizer_core::run::ToolLimit::new(
+            "snapcraft",
+            format!("snapcrafts[{entry}].timeout (crate '{crate_name}')"),
+            snap_cfg.timeout.as_ref(),
+            SnapcraftConfig::DEFAULT_TIMEOUT,
+        ),
     });
 
     Ok(())
@@ -491,7 +498,11 @@ fn run_snap_jobs(
 
         let mut command = anodizer_core::tool_detect::command(&job.cmd_args[0]);
         command.args(&job.cmd_args[1..]);
-        anodizer_core::run::run_checked(&mut command, &thread_log, "snapcraft pack")?;
+        job.limit.checked(
+            &mut command,
+            &thread_log,
+            &format!("packing {}", job.snap_path.display()),
+        )?;
 
         let snap_name = job
             .snap_path

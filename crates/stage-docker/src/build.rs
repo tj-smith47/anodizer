@@ -18,15 +18,22 @@ use super::detect::is_retriable_build;
 /// the push budget. Matches the snapcraft upload bound (large remote upload).
 const PODMAN_PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Wall-clock bound on a single docker/podman build job. A buildx `build --push`
-/// fuses image assembly with a registry upload in one process, so a stalled push
-/// (or a remote base-image fetch that never drains) would otherwise hang the
-/// release forever. Sized to the operator-facing whole-build ceiling: a single
-/// build outliving an hour is already past the expected envelope, so killing it
-/// there catches a true stall without false-killing a slow but legitimate
-/// multi-arch build. On expiry the whole build subtree is killed and the attempt
-/// retries within the build budget.
-const DOCKER_BUILD_TIMEOUT: Duration = Duration::from_secs(3600);
+/// Adds the limit's one-line message to a build attempt that ran past it.
+fn name_a_build_timeout(
+    e: anyhow::Error,
+    limit: &anodizer_core::run::ToolLimit,
+    what: &str,
+) -> anyhow::Error {
+    let timed_out = anodizer_core::retry::error_links(e.as_ref()).any(|link| {
+        link.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
+    });
+    if timed_out {
+        e.context(limit.timeout_message(what))
+    } else {
+        e
+    }
+}
 
 // list_staging_dir_recursive — diagnostic file listing
 
@@ -166,6 +173,11 @@ pub(crate) struct DockerBuildJob {
     /// deadline rides on the job to bound their `buildx build` / `podman push`
     /// retry ladders. `None` leaves them attempt-count-bounded only.
     pub(crate) deadline: Option<std::time::Instant>,
+    /// The time one build attempt may take (`dockers_v2[i].timeout`). A
+    /// buildx `build --push` fuses image assembly with the registry upload in
+    /// one process, so a stalled push or a base-image fetch that never drains
+    /// would otherwise hold the runner until its job limit.
+    pub(crate) limit: anodizer_core::run::ToolLimit,
 }
 
 /// Result of executing a single docker build job.
@@ -217,10 +229,15 @@ pub(crate) fn execute_docker_build(
                 &mut cmd,
                 log,
                 &format!("docker {}", job.backend_label),
-                DOCKER_BUILD_TIMEOUT,
+                job.limit.limit(),
             ) {
                 Ok(o) => o,
                 Err(e) => {
+                    // Context, not a replacement: the io TimedOut below it is
+                    // what marks the attempt retriable.
+                    let what =
+                        job_log.redact(&format!("building {}", job.rendered_tags.join(", ")));
+                    let e = name_a_build_timeout(e, &job.limit, &what);
                     let e = e.context(format!(
                         "docker: execute {} for crate {} index {} (attempt {}/{})",
                         job.backend_label, job.crate_name, job.idx, attempt, job.max_attempts

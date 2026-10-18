@@ -6,7 +6,6 @@
     )
 )]
 
-use anodizer_core::run::RecordedCommand as _;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -596,16 +595,24 @@ impl Stage for NsisStage {
 
                         log.verbose(&format!("running {}", cmd_args.join(" ")));
 
-                        let output = anodizer_core::tool_detect::command(&cmd_args[0])
-                            .args(&cmd_args[1..])
-                            .recorded_output()
-                            .with_context(|| {
-                                format!(
-                                    "execute makensis for crate {} target {:?}",
-                                    krate.name, target
-                                )
-                            })?;
-                        log.check_output(output, "nsis")?;
+                        let mut command = anodizer_core::tool_detect::command(&cmd_args[0]);
+                        command.args(&cmd_args[1..]);
+                        anodizer_core::run::ToolLimit::new(
+                            "makensis",
+                            format!("nsis[{entry}].timeout (crate '{}')", krate.name),
+                            nsis_cfg.timeout.as_ref(),
+                            anodizer_core::config::NsisConfig::DEFAULT_TIMEOUT,
+                        )
+                        .checked(
+                            &mut command,
+                            &log,
+                            &format!(
+                                "building {} for crate {} target {:?}",
+                                exe_path.display(),
+                                krate.name,
+                                target
+                            ),
+                        )?;
 
                         // Apply mod_timestamp to the output .exe if set (template-rendered)
                         if let Some(ref ts_tmpl) = nsis_cfg.mod_timestamp
@@ -723,6 +730,7 @@ pub fn env_requirements(
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+    use anodizer_core::run::RecordedCommand as _;
     use std::path::PathBuf;
 
     #[test]

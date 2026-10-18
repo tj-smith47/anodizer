@@ -117,6 +117,7 @@ impl FakeToolDir {
             exit: 0,
             script: None,
             creates: Vec::new(),
+            sleep_secs: 0,
         }
     }
 
@@ -265,9 +266,19 @@ pub struct ToolSpec<'a> {
     exit: i32,
     script: Option<String>,
     creates: Vec<(String, String)>,
+    sleep_secs: u32,
 }
 
 impl ToolSpec<'_> {
+    /// Make the stub wait `secs` seconds, in a child process of its own,
+    /// before it writes its output and exits: a tool that outlives a
+    /// timeout. `sleep` under `sh`, `ping` under `cmd.exe`, which has no sleep
+    /// that runs without a console.
+    pub fn sleeps(mut self, secs: u32) -> Self {
+        self.sleep_secs = secs;
+        self
+    }
+
     /// Text the stub writes to stdout.
     pub fn stdout(mut self, s: impl Into<String>) -> Self {
         self.stdout = s.into();
@@ -336,6 +347,9 @@ impl ToolSpec<'_> {
             rec = REC_SEP,
             log = crate::shell::shell_single_quote(&calls.to_string_lossy()),
         ));
+        if self.sleep_secs > 0 {
+            s.push_str(&format!("sleep {}\n", self.sleep_secs));
+        }
         for (rel, contents) in &self.creates {
             // mkdir -p the parent so relative nested outputs work.
             s.push_str(&format!(
@@ -386,6 +400,13 @@ impl ToolSpec<'_> {
             ">>\"{calls}\" echo({WIN_CALL_LINE}\r\nfor %%a in (%*) do >>\"{calls}\" echo({WIN_ARG_PREFIX}%%~a\r\n",
             calls = calls.display()
         ));
+        if self.sleep_secs > 0 {
+            // `ping -n N` waits N - 1 seconds between its N echoes.
+            s.push_str(&format!(
+                "ping -n {} 127.0.0.1 >nul\r\n",
+                self.sleep_secs + 1
+            ));
+        }
         if !self.stdout.is_empty() {
             s.push_str(&format!(
                 "echo|set /p=\"{}\"\r\n",

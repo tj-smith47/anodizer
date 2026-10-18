@@ -12,6 +12,7 @@ pub(crate) fn run(
     config_override: Option<&Path>,
     workspace: Option<&str>,
     publishers: &[String],
+    strict: bool,
     verbose: bool,
     debug: bool,
     quiet: bool,
@@ -34,7 +35,7 @@ pub(crate) fn run(
     // workspace's error (out of this run's scope) never fails it.
     if workspace.is_none() {
         log.status("validating configuration");
-        run_checks(&config, true, &log, Path::new("."))?;
+        run_checks_in(&config, true, strict, &log, Path::new("."))?;
     }
 
     // Resolve the overlaid config ONCE when `--workspace` is given: both the
@@ -80,7 +81,7 @@ pub(crate) fn run(
             "validating resolved config for workspace '{}'",
             ws_name
         ));
-        run_checks(resolved, true, &log, Path::new("."))?;
+        run_checks_in(resolved, true, strict, &log, Path::new("."))?;
     }
 
     Ok(())
@@ -91,9 +92,24 @@ pub(crate) fn run(
 /// workspace membership guard ([`check_workspace_membership`]) reads from;
 /// production callers pass `Path::new(".")`, tests pass a hermetic tempdir
 /// (or a sentinel path with no `Cargo.toml`, which no-ops the guard).
+#[cfg(test)]
 pub fn run_checks(
     config: &Config,
     check_env: bool,
+    log: &StageLogger,
+    base_dir: &Path,
+) -> Result<()> {
+    run_checks_in(config, check_env, false, log, base_dir)
+}
+
+/// The validation behind `check config`. `check_env` runs the env and tool
+/// checks; `base_dir` is the root the Cargo workspace membership guard reads
+/// (`Path::new(".")` in production). Under `strict` (the global `--strict`) a
+/// warning a strict run refuses is an error.
+pub fn run_checks_in(
+    config: &Config,
+    check_env: bool,
+    strict: bool,
     log: &StageLogger,
     base_dir: &Path,
 ) -> Result<()> {
@@ -127,6 +143,7 @@ pub fn run_checks(
     check_blob_configs(config, &mut errors);
     check_target_variant_calls(config, &mut errors);
     check_docker_platforms(config, &mut errors);
+    check_upx_brute(config, strict, &mut warnings, &mut errors);
 
     if check_env {
         check_environment(config, &mut warnings);

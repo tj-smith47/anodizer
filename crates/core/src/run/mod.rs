@@ -53,6 +53,7 @@
 mod exec;
 mod pipe;
 mod process_tree;
+mod tool_limit;
 mod untimed;
 
 #[cfg(test)]
@@ -65,4 +66,5 @@ pub use exec::{
 pub use process_tree::{
     end_children_and_restore_console, exit_ending_children, install_termination_handler,
 };
+pub use tool_limit::ToolLimit;
 pub use untimed::{RecordedChild, RecordedCommand};

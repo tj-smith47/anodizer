@@ -623,6 +623,12 @@ fn collect_config_jobs(
             primary_crate_name: primary.crate_name.clone(),
             amd64_variant: amd64_variant.clone(),
             sde_epoch,
+            limit: anodizer_core::run::ToolLimit::new(
+                "linuxdeploy",
+                format!("appimages[{entry}].timeout"),
+                cfg.timeout.as_ref(),
+                anodizer_core::config::AppImageConfig::DEFAULT_TIMEOUT,
+            ),
         });
     }
 
