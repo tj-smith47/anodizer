@@ -394,12 +394,28 @@ pub fn family_tag_versions_in(
     monorepo_prefix: Option<&str>,
     sibling_templates: &[String],
 ) -> Result<Vec<(String, SemVer)>> {
-    let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
     let listing = git_output_in(cwd, &["tag", "--list"])?;
-    Ok(listing
-        .lines()
-        .map(str::trim)
-        .filter(|t| !is_nightly_tag(t))
+    family_tag_versions_among(
+        listing.lines().map(str::trim),
+        tag_template,
+        monorepo_prefix,
+        sibling_templates,
+    )
+}
+
+/// [`family_tag_versions_in`] over a list of tag names the caller already
+/// holds (a remote's listing, or the local and remote names together), read
+/// by the same membership test and parser.
+pub fn family_tag_versions_among<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    tag_template: &str,
+    monorepo_prefix: Option<&str>,
+    sibling_templates: &[String],
+) -> Result<Vec<(String, SemVer)>> {
+    let matcher = TagTemplateMatcher::new(tag_template, monorepo_prefix)?;
+    Ok(names
+        .into_iter()
+        .filter(|t| !t.is_empty() && !is_nightly_tag(t))
         .filter_map(|t| {
             super::family::family_tag_version_by(
                 &matcher,

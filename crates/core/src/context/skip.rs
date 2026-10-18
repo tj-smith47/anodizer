@@ -321,8 +321,44 @@ impl Context {
     /// for each distinct line: the publish dispatch and the stage that runs
     /// the same publisher outside it (github-release, blob, snapcraft) both
     /// reach a deselected publisher, and one skip is one line.
+    ///
+    /// A name the run's `--skip` holds only through an entry implying it
+    /// ([`SKIP_IMPLICATIONS`]) prints nothing when the config has nothing
+    /// for it to skip ([`Self::implied_entry_configured`]): `--skip=publish`
+    /// on a config with no `announce:` block says nothing about announce.
     pub fn report_deselected(&self, log: &crate::log::StageLogger, name: &str) {
+        if self.skipped_only_by_implication(name) && !self.implied_entry_configured(name) {
+            return;
+        }
         self.report_skip_once(log, &self.deselected_reason(name));
+    }
+
+    /// Whether `name` is in the run's skip set only through an entry that
+    /// implies it: the operator's `--skip` does not name it, no workspace
+    /// skips it, and an entry of [`SKIP_IMPLICATIONS`] covers it.
+    fn skipped_only_by_implication(&self, name: &str) -> bool {
+        let skips = &self.options.skip_stages;
+        !skips.iter().any(|s| s == name)
+            && self.workspace_skipped(name).is_none()
+            && self.options.workspace_run_skip.reason(name).is_none()
+            && skips.iter().any(|s| skip_entry_covers(s, name))
+    }
+
+    /// Whether the config holds anything for an implied entry to skip:
+    /// an `announce:` block, a custom `publishers:` entry, a `milestones:`
+    /// block, a `release:` block. Any other name counts as configured.
+    pub fn implied_entry_configured(&self, name: &str) -> bool {
+        let config = &self.config;
+        match name {
+            "announce" => config.announce.is_some(),
+            CUSTOM_PUBLISHERS => config.publishers.as_ref().is_some_and(|p| !p.is_empty()),
+            MILESTONE_CLOSE => config.milestones.as_ref().is_some_and(|m| !m.is_empty()),
+            "github-release" => {
+                config.release.is_some()
+                    || config.crate_universe().iter().any(|c| c.release.is_some())
+            }
+            _ => true,
+        }
     }
 
     /// Print the skip line `line` on `log` the first time this run reports

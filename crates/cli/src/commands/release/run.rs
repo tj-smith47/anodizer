@@ -232,7 +232,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         enforce_dist_state(&config, &opts, &log)?;
         helpers::setup_env(&mut ctx, &config, &log)?;
         helpers::resolve_git_context(&mut ctx, &config, &log)?;
-        refuse_a_tag_the_inherited_version_does_not_carry(&ctx)?;
+        refuse_a_tag_the_inherited_version_does_not_carry(&mut ctx, &log)?;
 
         // The version this run releases is fixed before anything asks about
         // it: a nightly or snapshot run rewrites `Version`/`Tag` (template
@@ -510,17 +510,39 @@ pub(crate) fn dispatch_release_modes(
 /// builds and publishes the shared version, so the artifacts would carry one
 /// version and the tag another. A tag `anodizer tag` made moved the shared
 /// field with it; this catches a tag made by hand.
-pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -> Result<()> {
+///
+/// A dry run whose family tag is behind HEAD reads that tag too, and records
+/// the conflict as a stop (a warning, repeated in the Summary) where a real
+/// release at that tag would refuse.
+pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(
+    ctx: &mut Context,
+    log: &StageLogger,
+) -> Result<()> {
     let root = ctx.project_dir();
+    let reads_behind_head = ctx.is_dry_run() && !ctx.is_snapshot() && !ctx.is_nightly();
+    let mut stops = Vec::new();
     for crate_cfg in ctx.config.selected_crates(&ctx.options.selected_crates) {
-        let Some(tag) = anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg) else {
-            continue;
+        let family = crate_cfg.tag_family_template();
+        let (tag, at_head) = match anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg) {
+            Some(tag) => (tag, true),
+            None if reads_behind_head => {
+                let Ok(Some(tag)) = git::find_latest_tag_matching_with_prefix_in(
+                    &root,
+                    &family,
+                    ctx.config.git.as_ref(),
+                    Some(ctx.template_vars()),
+                    ctx.config.monorepo_tag_prefix(),
+                ) else {
+                    continue;
+                };
+                (tag, false)
+            }
+            None => continue,
         };
         let crate_dir = root.join(&crate_cfg.path);
         let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) else {
             continue;
         };
-        let family = crate_cfg.tag_family_template();
         let Some(tagged) = git::family_tag_version(
             &tag,
             &family,
@@ -542,7 +564,7 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -
             &[crate_cfg.name.as_str()],
             &crate_dir,
         );
-        anyhow::bail!(
+        let refusal = format!(
             "cannot release crate '{}' at {} from tag {tag}: {}",
             crate_cfg.name,
             tagged.version_string(),
@@ -554,6 +576,14 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -
                 &siblings,
             )
         );
+        if at_head {
+            anyhow::bail!(refusal);
+        }
+        stops.push(format!("{refusal}; a real release would stop here."));
+    }
+    for stop in stops {
+        log.warn(&stop);
+        ctx.release_stops.push(stop);
     }
     Ok(())
 }

@@ -1,49 +1,126 @@
 use super::*;
 
+/// Where `anodizer tag` reads a family's tags: the repository root, its
+/// `git:` block, and the remote's tag names when the remote was listed.
+#[derive(Clone, Copy)]
+pub(crate) struct TagReads<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) git_config: Option<&'a GitConfig>,
+    pub(crate) remote_tags: Option<&'a std::collections::HashSet<String>>,
+}
+
+/// A family's highest version tag, and whether this clone holds it.
+pub(crate) struct NewestTag {
+    pub(crate) tag: String,
+    pub(crate) version: git::SemVer,
+    pub(crate) fetched: bool,
+}
+
+impl TagReads<'_> {
+    /// The tag a bump of `cfg`'s family starts from ([`find_previous_tag`]).
+    pub(crate) fn previous_tag(&self, cfg: &ResolvedConfig) -> Result<Option<String>> {
+        find_previous_tag(self.root, cfg, self.git_config, self.remote_tags)
+    }
+
+    /// The highest version tag of the family `prefix` names, prereleases
+    /// included, read through the family's membership test
+    /// ([`git::family_tag_versions_among`]) whatever `git.tag_sort` and
+    /// `tag_context` say. With the remote's names listed, those are the
+    /// family's tags: a tag that only this clone holds was deleted on the
+    /// remote for a re-cut and does not count, and one only the remote holds
+    /// does. `siblings` are the templates of the other families beside it.
+    pub(crate) fn newest_of_family(
+        &self,
+        prefix: &str,
+        siblings: &[String],
+    ) -> Result<Option<NewestTag>> {
+        let template = git::prefix_tag_template(prefix);
+        let local = git::family_tag_versions_in(self.root, &template, None, siblings)?;
+        let tags = match self.remote_tags {
+            Some(remote) => git::family_tag_versions_among(
+                remote.iter().map(String::as_str),
+                &template,
+                None,
+                siblings,
+            )?,
+            None => local.clone(),
+        };
+        Ok(tags
+            .into_iter()
+            .max_by(|a, b| git::cmp_tag_versions((&a.1, &a.0), (&b.1, &b.0)))
+            .map(|(tag, version)| NewestTag {
+                fetched: local.iter().any(|(t, _)| *t == tag),
+                tag,
+                version,
+            }))
+    }
+}
+
+/// How the run that asks for a shared bump treats `--version`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VersionFlag {
+    /// Not passed; the refusal names it as a remedy.
+    Unset,
+    /// Passed: a hotfix or re-cut the operator asked for by number.
+    Given,
+    /// The shape refuses it (a `workspaces:` group), so no remedy names it.
+    Refused,
+}
+
+/// The templates of every family in `prefixes` but `prefix`.
+fn other_templates(prefixes: &[String], prefix: &str) -> Vec<String> {
+    prefixes
+        .iter()
+        .filter(|p| *p != prefix)
+        .map(|p| git::prefix_tag_template(p))
+        .collect()
+}
+
 /// The tags a lockstep bump cuts: the run's own `new_tag`, then one per
 /// sibling family, each with the previous tag of its family.
 ///
-/// A sibling family whose newest tag already carries `new_version` or a
-/// higher one is refused before any file is written: the shared version
-/// was planned from the first family's tags, and cutting the sibling at
-/// that version would put its newest tag below one it already holds. An
-/// explicit `--version` (`version_forced`) is a hotfix or re-cut the
-/// operator asked for by number and is not refused.
+/// A sibling family whose highest tag ([`TagReads::newest_of_family`])
+/// already carries `new_version` or a higher one is refused before any file
+/// is written: the shared version was planned from the first family's tags,
+/// and cutting the sibling at that version would put its newest tag below
+/// one it already holds. An explicit `--version` ([`VersionFlag::Given`]) is
+/// a hotfix or re-cut the operator asked for by number and is not refused.
 pub(crate) fn lockstep_tags_to_cut(
     new_tag: &str,
     old_tag: &str,
     new_version: &str,
     base: &ResolvedConfig,
     sibling_prefixes: &[String],
-    version_forced: bool,
-    previous_tag_of: impl Fn(&ResolvedConfig) -> Result<Option<String>>,
+    version: VersionFlag,
+    reads: TagReads<'_>,
 ) -> Result<Vec<(String, Option<String>)>> {
     let mut tags = vec![(
         new_tag.to_string(),
         (!old_tag.is_empty()).then(|| old_tag.to_string()),
     )];
     let planned = git::parse_semver(new_version)?;
+    let families: Vec<String> = std::iter::once(base.tag_prefix.clone())
+        .chain(sibling_prefixes.iter().cloned())
+        .collect();
     for prefix in sibling_prefixes {
         let family_cfg = ResolvedConfig {
             tag_prefix: prefix.clone(),
             custom_tag: None,
             ..base.clone()
         };
-        let prev = previous_tag_of(&family_cfg)?;
-        if !version_forced
-            && let Some(newest) = prev.as_deref()
-            && let Some(newest_version) = tag_version(&family_cfg, newest)
-            && newest_version >= planned
+        if version != VersionFlag::Given
+            && let Some(newest) =
+                reads.newest_of_family(prefix, &other_templates(&families, prefix))?
+            && newest.version >= planned
         {
-            return Err(FamilyAhead(family_ahead_message(
-                new_version,
-                prefix,
-                newest,
-                &newest_version,
-            ))
-            .into());
+            return Err(
+                FamilyAhead(family_ahead_message(new_version, prefix, &newest, version)).into(),
+            );
         }
-        tags.push((format!("{prefix}{new_version}"), prev));
+        tags.push((
+            format!("{prefix}{new_version}"),
+            reads.previous_tag(&family_cfg)?,
+        ));
     }
     Ok(tags)
 }
@@ -62,19 +139,39 @@ impl std::fmt::Display for FamilyAhead {
 
 impl std::error::Error for FamilyAhead {}
 
+/// The remedy that moves the shared version past `newest`, naming
+/// `--version` only where the shape honours it.
+fn past_newest_remedy(newest: &git::SemVer, version: VersionFlag) -> String {
+    format!(
+        "set [workspace.package].version above {}{}",
+        newest.normalized_version_string(),
+        if version == VersionFlag::Refused {
+            ""
+        } else {
+            ", or pass --version"
+        }
+    )
+}
+
 /// The refusal for a family whose newest tag is at or above the version a
-/// shared bump planned, with the remedy that moves the shared version past it.
+/// shared bump planned, with the remedy that moves the shared version past
+/// it. A tag only the remote holds is named with the fetch that brings it.
 pub(crate) fn family_ahead_message(
     planned: &str,
     prefix: &str,
-    newest: &str,
-    newest_version: &git::SemVer,
+    newest: &NewestTag,
+    version: VersionFlag,
 ) -> String {
     format!(
-        "cannot tag version {planned}: tag family '{}' already holds {newest}; set \
-         [workspace.package].version above {}, or pass --version",
+        "cannot tag version {planned}: tag family '{}' already holds {}{}; {}",
         git::prefix_tag_template(prefix),
-        newest_version.normalized_version_string(),
+        newest.tag,
+        if newest.fetched {
+            ""
+        } else {
+            " on the remote, which this clone has not fetched (git fetch --tags)"
+        },
+        past_newest_remedy(&newest.version, version),
     )
 }
 
@@ -94,53 +191,59 @@ pub(crate) fn families_ahead_warnings(config: &Config, root: &Path) -> Vec<Strin
         .and_then(|ws| ws.workspace_package_version.as_deref())
         .and_then(|v| git::parse_semver(v).ok());
     let base = ResolvedConfig::from_config(config, &TagOpts::default());
-    let families: Vec<Vec<String>> = match detect_repo_shape(root, Some(config), workspace.as_ref())
-    {
-        RepoShape::Lockstep => vec![lockstep_tag_prefixes(config, &base.tag_prefix)],
-        RepoShape::PerCrate(groups) => groups
-            .iter()
-            .map(|group| {
-                let mut prefixes: Vec<String> = Vec::new();
-                for c in group {
-                    let p = git::per_crate_tag_prefix(&c.name, &c.tag_family_template());
-                    if !prefixes.contains(&p) {
-                        prefixes.push(p);
-                    }
-                }
-                prefixes
-            })
-            .collect(),
-        RepoShape::Single | RepoShape::FlatAggregate(_) => Vec::new(),
-    };
-    let newest_of = |prefix: &str| {
-        let cfg = ResolvedConfig {
-            tag_prefix: prefix.to_string(),
-            custom_tag: None,
-            ..base.clone()
+    let (families, version): (Vec<Vec<String>>, VersionFlag) =
+        match detect_repo_shape(root, Some(config), workspace.as_ref()) {
+            RepoShape::Lockstep => (
+                vec![lockstep_tag_prefixes(config, &base.tag_prefix)],
+                VersionFlag::Unset,
+            ),
+            RepoShape::PerCrate(groups) => (
+                groups
+                    .iter()
+                    .map(|group| {
+                        let mut prefixes: Vec<String> = Vec::new();
+                        for c in group {
+                            let p = git::per_crate_tag_prefix(&c.name, &c.tag_family_template());
+                            if !prefixes.contains(&p) {
+                                prefixes.push(p);
+                            }
+                        }
+                        prefixes
+                    })
+                    .collect(),
+                VersionFlag::Refused,
+            ),
+            RepoShape::Single | RepoShape::FlatAggregate(_) => (Vec::new(), VersionFlag::Unset),
         };
-        find_previous_tag(root, &cfg, config.git.as_ref(), None)
-            .ok()
-            .flatten()
-            .and_then(|tag| tag_version(&cfg, &tag).map(|v| (tag, v)))
+    let reads = TagReads {
+        root,
+        git_config: config.git.as_ref(),
+        remote_tags: None,
     };
     let mut warnings = Vec::new();
     for prefixes in families.iter().filter(|p| p.len() > 1) {
-        let start = [shared.clone(), newest_of(&prefixes[0]).map(|(_, v)| v)]
+        let newest_of = |prefix: &str| {
+            reads
+                .newest_of_family(prefix, &other_templates(prefixes, prefix))
+                .ok()
+                .flatten()
+        };
+        let start = [shared.clone(), newest_of(&prefixes[0]).map(|n| n.version)]
             .into_iter()
             .flatten()
             .max();
         let Some(start) = start else { continue };
         for prefix in &prefixes[1..] {
-            if let Some((tag, version)) = newest_of(prefix)
-                && version > start
+            if let Some(newest) = newest_of(prefix)
+                && newest.version > start
             {
                 warnings.push(format!(
-                    "tag family '{}' already holds {tag}, above the shared version {}: \
-                     `anodizer tag` refuses a shared bump that does not pass it; set \
-                     [workspace.package].version above {}, or pass --version",
+                    "tag family '{}' already holds {}, above the shared version {}: \
+                     `anodizer tag` refuses a shared bump that does not pass it; {}",
                     git::prefix_tag_template(prefix),
+                    newest.tag,
                     start.normalized_version_string(),
-                    version.normalized_version_string(),
+                    past_newest_remedy(&newest.version, version),
                 ));
             }
         }

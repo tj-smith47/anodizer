@@ -109,6 +109,8 @@ A run that releases nothing announces nothing: under `--skip=release`, or when
 every crate's `release.skip` is true, the run prints `skipped announce — no crate was released in this run`
 and sends no announcement, in every config mode (see [Announce](@/docs/announce/_index.md)).
 
+Announce runs from the leg that runs github-release; a leg that deselects github-release announces nothing and verify-release still verifies the release the other leg made.
+
 ## `publish` vs `continue`
 
 Both consume a populated `dist/` and run the release / blob / publish chain. They differ in framing and post-hooks:

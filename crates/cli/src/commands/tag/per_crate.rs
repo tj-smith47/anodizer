@@ -146,8 +146,12 @@ pub(crate) fn compute_per_crate_tags(
             &new_version,
             &group_cfg,
             &sibling_prefixes,
-            false,
-            |c| find_previous_tag(workspace_root, c, git_config, remote_tags),
+            VersionFlag::Refused,
+            TagReads {
+                root: workspace_root,
+                git_config,
+                remote_tags,
+            },
         )?;
 
         // Build per-crate tags and version updates.

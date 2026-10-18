@@ -745,6 +745,7 @@ pub(super) fn check_inherited_versions(
     warnings.extend(crate::commands::tag::families_ahead_warnings(
         config, base_dir,
     ));
+    check_lockstep_latest_owner(config, base_dir, warnings);
     let RepoShape::PerCrate(groups) = detect_repo_shape(base_dir, Some(config), workspace.as_ref())
     else {
         return;
@@ -775,5 +776,64 @@ pub(super) fn check_inherited_versions(
                 )
             ));
         }
+    }
+}
+
+/// Warn when the crate whose tag family holds latest for a lockstep
+/// workspace's shared version turns its own release off, as
+/// [`anodizer_core::crate_scope::release_skipped_by_config`] reads it: a
+/// `release.skip` that renders true, or a `skip:` of its workspace naming
+/// `release` or `github-release`. The release then hands latest to the next crate in
+/// repository order that takes the shared version and releases
+/// ([`anodizer_stage_release::lockstep_latest_owner`]), and the warning
+/// names that crate's family.
+pub(super) fn check_lockstep_latest_owner(
+    config: &Config,
+    base_dir: &Path,
+    warnings: &mut Vec<String>,
+) {
+    let ctx = crate::commands::helpers::command_context(
+        config.clone(),
+        anodizer_core::context::ContextOptions::default(),
+        base_dir,
+    );
+    let skip_reason = |c: &anodizer_core::config::CrateConfig| -> Option<String> {
+        anodizer_core::crate_scope::release_skipped_by_config(&ctx, &c.name)
+            .ok()
+            .flatten()
+    };
+    let universe = config.repository_universe();
+    let mut seen: Vec<String> = Vec::new();
+    for own in &universe {
+        let Some(owner) =
+            anodizer_stage_release::lockstep_latest_owner(&universe, base_dir, own, |_| false)
+        else {
+            continue;
+        };
+        if seen.contains(&owner.name) {
+            continue;
+        }
+        seen.push(owner.name.clone());
+        let Some(why) = skip_reason(owner) else {
+            continue;
+        };
+        let Some(next) =
+            anodizer_stage_release::lockstep_latest_owner(&universe, base_dir, own, |c| {
+                skip_reason(c).is_some()
+            })
+        else {
+            continue;
+        };
+        if next.tag_family_template() == owner.tag_family_template() {
+            continue;
+        }
+        warnings.push(format!(
+            "crate '{}' would hold latest for the shared version under tag family '{}', but \
+             its release is skipped ({why}); latest goes to tag family '{}' of crate '{}'",
+            owner.name,
+            owner.tag_family_template(),
+            next.tag_family_template(),
+            next.name,
+        ));
     }
 }

@@ -31,6 +31,7 @@ mod promote;
 pub use promote::{GithubReleasePromoter, preflight as github_promote_preflight};
 mod dry_run;
 mod flags;
+pub use flags::lockstep_latest_owner;
 mod preflight;
 pub mod publisher;
 mod release_body;

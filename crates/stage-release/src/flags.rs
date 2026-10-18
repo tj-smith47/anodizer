@@ -1,4 +1,4 @@
-use anodizer_core::config::{is_false_spelling, is_true_spelling};
+use anodizer_core::config::{CrateConfig, is_false_spelling, is_true_spelling};
 use anodizer_core::context::Context;
 use anyhow::{Context as _, Result, bail};
 
@@ -282,36 +282,66 @@ pub(crate) fn shared_repository_make_latest(
 }
 
 /// Whether `crate_name` takes `[workspace.package].version` beside the crate
-/// that holds latest for that version, under another tag family. A lockstep
-/// workspace cuts every family at one version from one commit, so latest
-/// belongs to one family: the family of the first crate of the repository,
-/// with a `release:` block naming the same release repository, that takes
-/// the shared version. In a lockstep workspace that crate is the release
-/// owner ([`anodizer_core::config::Config::release_owner_crate_name`]). A
-/// crate that writes its own version releases on its own cadence and is
-/// never outside the family.
+/// that holds latest for that version, under another tag family
+/// ([`lockstep_latest_owner`], with this run's release skips). A crate that
+/// writes its own version releases on its own cadence and is never outside
+/// the family.
 pub(crate) fn outside_the_lockstep_owners_family(ctx: &Context, crate_name: &str) -> bool {
-    let root = ctx.project_dir();
     let universe = ctx.config.repository_universe();
-    let takes_the_shared_version = |c: &anodizer_core::config::CrateConfig| {
+    let Some(own) = universe.iter().copied().find(|c| c.name == crate_name) else {
+        return false;
+    };
+    let skipped = |c: &CrateConfig| release_skipped_in_this_run(ctx, c);
+    lockstep_latest_owner(&universe, &ctx.project_dir(), own, skipped)
+        .is_some_and(|owner| owner.tag_family_template() != own.tag_family_template())
+}
+
+/// Whether this run makes no release for `c`: the release stage recorded
+/// it as skipped, the run's skips or the crate's workspace skip turn it off,
+/// or its own `release.skip` renders true. The crate's release block is read
+/// from the repository's universe, so a crate a workspace overlay left out
+/// of `crates` is read the same.
+fn release_skipped_in_this_run(ctx: &Context, c: &CrateConfig) -> bool {
+    use anodizer_core::crate_scope::{release_gate_skips, release_skip_configured};
+    ctx.stage_outputs
+        .release_skipped_crates
+        .iter()
+        .any(|n| n == &c.name)
+        || release_skip_configured(ctx, &c.name)
+        || c.release
+            .as_ref()
+            .is_some_and(|r| matches!(release_gate_skips(ctx, &c.name, r), Ok(true)))
+}
+
+/// The crate whose tag family takes latest for the shared version of `own`.
+/// A lockstep workspace cuts every family at one version from one commit,
+/// so latest belongs to one family: that of the first crate of `universe`
+/// (repository order, the owner order of the release-owner rule) with a
+/// `release:` block naming `own`'s release repository, that takes
+/// `[workspace.package].version` under `root`, and whose release `skipped`
+/// does not turn off. `None` when `own` writes its own version, or when
+/// every such crate's release is skipped.
+pub fn lockstep_latest_owner<'a>(
+    universe: &[&'a CrateConfig],
+    root: &std::path::Path,
+    own: &CrateConfig,
+    skipped: impl Fn(&CrateConfig) -> bool,
+) -> Option<&'a CrateConfig> {
+    let takes_the_shared_version = |c: &CrateConfig| {
         anodizer_core::config::inherited_package_version(&root.join(&c.path)).is_some()
     };
-    let repo = |c: &anodizer_core::config::CrateConfig| {
+    let repo = |c: &CrateConfig| {
         c.release
             .as_ref()
             .and_then(|r| r.github.as_ref())
             .map(|g| (g.owner.clone(), g.name.clone()))
     };
-    let Some(own) = universe.iter().find(|c| c.name == crate_name) else {
-        return false;
-    };
     if !takes_the_shared_version(own) {
-        return false;
+        return None;
     }
-    universe
-        .iter()
-        .find(|c| c.release.is_some() && repo(c) == repo(own) && takes_the_shared_version(c))
-        .is_some_and(|owner| owner.tag_family_template() != own.tag_family_template())
+    universe.iter().copied().find(|c| {
+        c.release.is_some() && repo(c) == repo(own) && takes_the_shared_version(c) && !skipped(c)
+    })
 }
 
 /// The command reading a tag family's tags, which decides the remedy its

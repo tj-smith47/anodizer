@@ -61,9 +61,26 @@ $ anodizer tag
        Error cannot tag version 0.2.0: tag family 'tools-v{{ Version }}' already holds tools-v0.3.0; set [workspace.package].version above 0.3.0, or pass --version
 ```
 
+A family's newest tag is its highest version tag, a prerelease included,
+whatever `git.tag_sort` says. `anodizer tag` reads it from the remote's tags
+when it lists them, so a clone that has not fetched the newer tag is refused
+too, and the line says where the tag is: `already holds tools-v0.3.0 on the
+remote, which this clone has not fetched (git fetch --tags)`.
+
+A `workspaces:` group whose crates take the one version refuses `--version`,
+so its line names only the version to raise:
+
+```text
+$ anodizer tag
+   • running auto-tag (per-crate)
+       Error cannot tag version 0.2.0: tag family 'tools-v{{ Version }}' already holds tools-v0.3.0; set [workspace.package].version above 0.3.0
+```
+
 `anodizer release` reads the same rule from the tag: a tag made by hand for
 an inheriting crate, whose version is not the `[workspace.package].version`
 its `Cargo.toml` builds, is refused before any stage runs, dry run included.
+A dry run from such a tag behind HEAD goes on: it warns with the same line
+ending in `a real release would stop here.` and repeats it in its Summary.
 The remedy names the tagged version and every other crate that takes the
 shared version, read from the whole config, so `--crate` and `--workspace`
 name the same crates:

@@ -2597,11 +2597,24 @@ fn release_requests_for_track(
 /// `detect`, the run fills the release blocks from the checkout's `origin`
 /// after the overlay, in the order `release` runs them.
 fn release_requests_for_config(
+    config: Config,
+    crate_name: &str,
+    tag: &str,
+    repo: &std::path::Path,
+    detect: bool,
+) -> Vec<(String, String, String)> {
+    release_requests_in_mode(config, crate_name, tag, repo, detect, false)
+}
+
+/// [`release_requests_for_config`], as a `--publish-only` run when
+/// `publish_only` is set.
+fn release_requests_in_mode(
     mut config: Config,
     crate_name: &str,
     tag: &str,
     repo: &std::path::Path,
     detect: bool,
+    publish_only: bool,
 ) -> Vec<(String, String, String)> {
     use anodizer_core::config::{GitHubUrlsConfig, HumanDuration, RetryConfig};
     use anodizer_core::stage::Stage;
@@ -2703,6 +2716,7 @@ fn release_requests_for_config(
     ctx.config = config;
     ctx.config.dist = dist;
     ctx.options.selected_crates = vec![crate_name.to_string()];
+    ctx.options.publish_only = publish_only;
     ctx.options.project_root = Some(repo.to_path_buf());
     ctx.config.github_urls = Some(GitHubUrlsConfig {
         api: Some(base.clone()),
@@ -2889,6 +2903,139 @@ fn a_lockstep_workspace_gives_latest_to_the_owners_family_only() {
         owner,
         "a crate writing its own version tops its own family"
     );
+}
+
+/// The family that holds latest in a lockstep workspace is the first crate,
+/// in repository order, that takes the shared version and whose release this
+/// run makes. In a top-level `crates:` list and in one `workspaces:` group,
+/// run as `--crate tools` and as `--publish-only --crate tools`: with the
+/// owner's release on, `tools` is sent `false` on the create and the publish
+/// (a template rendering `auto` included, which follows the auto rule); with
+/// the owner's `release.skip: true`, `tools` takes latest (`true` on the
+/// publish), and so does the template rendering `auto`. The owner's own
+/// release under that template resolves as on any shared repository.
+#[test]
+fn a_lockstep_owner_whose_release_is_skipped_hands_latest_to_the_next_family() {
+    let block = |name: &str, family: &str, release: &str, indent: &str| {
+        format!(
+            "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"{family}{{{{ Version }}}}\"\n{indent}  release:\n{indent}    github: {{ owner: o, name: r }}\n{indent}    draft: false\n{release}"
+        )
+    };
+    type Shape = fn(String, String) -> String;
+    let shapes: [(&str, Shape); 2] = [
+        ("top-level crates", |core, tools| {
+            format!("project_name: proj\ncrates:\n{core}{tools}")
+        }),
+        ("workspaces group", |core, tools| {
+            format!("project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{core}{tools}")
+        }),
+    ];
+    let sent = |shape: Shape,
+                indent: &str,
+                core_release: &str,
+                tools_release: &str,
+                crate_name: &str,
+                tag: &str,
+                publish_only: bool| {
+        let repo = shared_repository_checkout(&["tools-v0.1.0"]);
+        std::fs::write(
+            repo.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"core\", \"tools\"]\n[workspace.package]\nversion = \"0.2.0\"\n",
+        )
+        .unwrap();
+        for name in ["core", "tools"] {
+            std::fs::create_dir_all(repo.path().join(name)).unwrap();
+            std::fs::write(
+                repo.path().join(name).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
+            )
+            .unwrap();
+        }
+        let pad = |field: &str| {
+            field
+                .lines()
+                .map(|l| format!("{indent}    {l}\n"))
+                .collect::<String>()
+        };
+        let yaml = shape(
+            block("core", "v", &pad(core_release), indent),
+            block("tools", "tools-v", &pad(tools_release), indent),
+        );
+        let config: Config = serde_yaml_ng::from_str(&yaml).expect("lockstep config");
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", tag]);
+        make_latest_sent(&release_requests_in_mode(
+            config,
+            crate_name,
+            tag,
+            repo.path(),
+            false,
+            publish_only,
+        ))
+    };
+    let held_off = [
+        ("POST".to_string(), Some("false".to_string())),
+        ("PATCH".to_string(), Some("false".to_string())),
+    ];
+    let latest = [
+        ("POST".to_string(), None),
+        ("PATCH".to_string(), Some("true".to_string())),
+    ];
+    let template = "make_latest: '{{ \"auto\" }}'";
+    for (name, shape) in shapes {
+        let indent = if name == "workspaces group" {
+            "      "
+        } else {
+            "  "
+        };
+        for publish_only in [false, true] {
+            let mode = if publish_only {
+                "--publish-only --crate tools"
+            } else {
+                "--crate tools"
+            };
+            for tools in ["make_latest: auto", template] {
+                assert_eq!(
+                    sent(
+                        shape,
+                        indent,
+                        "make_latest: auto",
+                        tools,
+                        "tools",
+                        "tools-v0.2.0",
+                        publish_only
+                    ),
+                    held_off,
+                    "{name}, {mode}, {tools}: the owner releases, so tools is held off"
+                );
+                assert_eq!(
+                    sent(
+                        shape,
+                        indent,
+                        "skip: true",
+                        tools,
+                        "tools",
+                        "tools-v0.2.0",
+                        publish_only
+                    ),
+                    latest,
+                    "{name}, {mode}, {tools}: the owner skips its release, so tools takes latest"
+                );
+            }
+        }
+        assert_eq!(
+            sent(
+                shape,
+                indent,
+                template,
+                "make_latest: auto",
+                "core",
+                "v0.2.0",
+                false
+            ),
+            latest,
+            "{name}: a template rendering auto on the owner resolves as auto"
+        );
+    }
 }
 
 /// A track that leaves `github:` to the `origin` remote shares the
@@ -3543,7 +3690,8 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
                 ctx.config.record_repository_crates();
                 ctx.config.crates.retain(|c| c.name == only);
             }
-            run::refuse_a_tag_the_inherited_version_does_not_carry(&ctx)
+            let log = StageLogger::new("test", Verbosity::Quiet);
+            run::refuse_a_tag_the_inherited_version_does_not_carry(&mut ctx, &log)
                 .err()
                 .map(|e| format!("{e:#}"))
         };

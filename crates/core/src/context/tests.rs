@@ -2773,8 +2773,12 @@ fn an_implied_skip_names_the_entry_that_implies_it() {
 #[test]
 fn a_deselected_publisher_two_stages_reach_prints_its_line_once() {
     use crate::log::{LogLevel, StageLogger, Verbosity};
+    let config = Config {
+        release: Some(crate::config::ReleaseConfig::default()),
+        ..Default::default()
+    };
     let ctx = Context::new(
-        Config::default(),
+        config,
         ContextOptions {
             skip_stages: vec!["release".to_string()],
             ..Default::default()
@@ -2792,6 +2796,65 @@ fn a_deselected_publisher_two_stages_reach_prints_its_line_once() {
         vec![
             "skipped github-release — implied by --skip=release".to_string(),
             "skipped announce — not in --publishers allowlist".to_string(),
+        ]
+    );
+}
+
+/// An implied skip prints its line only when the config has the entry it
+/// skips: an `announce:` block, a custom publisher, a `milestones:` block,
+/// a `release:` block. A name the operator's `--skip` holds itself prints
+/// whatever the config holds.
+#[test]
+fn an_implied_skip_of_an_entry_the_config_does_not_have_prints_nothing() {
+    use crate::config::{AnnounceConfig, MilestoneConfig, PublisherConfig, ReleaseConfig};
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let names = [
+        "announce",
+        CUSTOM_PUBLISHERS,
+        MILESTONE_CLOSE,
+        "github-release",
+    ];
+    let printed = |config: Config, skip: &[&str]| {
+        let ctx = Context::new(
+            config,
+            ContextOptions {
+                skip_stages: skip.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        let (log, cap) = StageLogger::with_capture("publish", Verbosity::Normal);
+        for name in names {
+            ctx.report_deselected(&log, name);
+        }
+        cap.printed_messages(LogLevel::Status)
+    };
+    assert!(
+        printed(Config::default(), &["publish", "release"]).is_empty(),
+        "nothing configured, nothing printed"
+    );
+    let configured = Config {
+        announce: Some(AnnounceConfig::default()),
+        publishers: Some(vec![PublisherConfig::default()]),
+        milestones: Some(vec![MilestoneConfig::default()]),
+        release: Some(ReleaseConfig::default()),
+        ..Default::default()
+    };
+    assert_eq!(
+        printed(configured, &["publish", "release"]),
+        [
+            "skipped announce — implied by --skip=publish",
+            "skipped custom publishers — implied by --skip=publish",
+            "skipped milestone close — implied by --skip=publish",
+            "skipped github-release — implied by --skip=release",
+        ]
+    );
+    assert_eq!(
+        printed(Config::default(), &names),
+        [
+            "skipped announce — excluded via --skip",
+            "skipped custom publishers — excluded via --skip",
+            "skipped milestone close — excluded via --skip",
+            "skipped github-release — excluded via --skip",
         ]
     );
 }

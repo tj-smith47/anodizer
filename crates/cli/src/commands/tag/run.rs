@@ -286,13 +286,10 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         } else {
             None
         };
-    let previous_tag_of = |cfg: &ResolvedConfig| {
-        find_previous_tag(
-            &workspace_root_path,
-            cfg,
-            git_config.as_ref(),
-            remote_tag_names.as_ref(),
-        )
+    let reads = TagReads {
+        root: &workspace_root_path,
+        git_config: git_config.as_ref(),
+        remote_tags: remote_tag_names.as_ref(),
     };
 
     // `release_branches` guard, BEFORE shape dispatch so it protects every
@@ -319,7 +316,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             }
             // Non-release branch: produce a hash-postfixed version, don't tag.
             let short_commit = git::get_short_commit_in(&workspace_root_path)?;
-            let prev_tag = previous_tag_of(&cfg)?;
+            let prev_tag = reads.previous_tag(&cfg)?;
             let base_version = match &prev_tag {
                 Some(tag) => {
                     let sv = tag_base_version(&cfg, tag)?;
@@ -613,7 +610,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             format!("{}{}", cfg.tag_prefix, custom)
         };
         log.verbose(&format!("using custom tag {}", new_tag));
-        let prev_for_custom = previous_tag_of(&cfg).ok().flatten();
+        let prev_for_custom = reads.previous_tag(&cfg).ok().flatten();
         create_tags(&[(new_tag.clone(), prev_for_custom)], opts.dry_run)?;
         println!("new_tag={}", new_tag);
         println!("old_tag=");
@@ -626,7 +623,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // branch or the guard was bypassed by --version / custom_tag.
 
     // Find previous tag
-    let prev_tag = previous_tag_of(&cfg)?;
+    let prev_tag = reads.previous_tag(&cfg)?;
 
     log.verbose(&format!(
         "previous tag = {}",
@@ -698,7 +695,10 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         None
     };
 
-    let version_forced = version_override.is_some();
+    let version_flag = match version_override {
+        Some(_) => VersionFlag::Given,
+        None => VersionFlag::Unset,
+    };
     let Some(plan) = planned_version(
         PlanInputs {
             cfg: &cfg,
@@ -734,8 +734,8 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         &new_version,
         &cfg,
         &sibling_prefixes,
-        version_forced,
-        previous_tag_of,
+        version_flag,
+        reads,
     )?;
 
     if let (Some(name), Some(path), Some((inherited, siblings))) = (

@@ -68,6 +68,11 @@ skipped custom publishers — implied by --skip=publish
 skipped milestone close — implied by --skip=publish
 ```
 
+A name the config has nothing for prints no line: `--skip=publish` on a config
+with no `announce:` block says nothing about announce, and the same holds for
+custom publishers with no `publishers:` entry, the milestone close with no
+`milestones:` block, and github-release when no crate has a `release:` block.
+
 ## The valid publisher names
 
 `--publishers` and `--skip` accept these publisher names (the canonical token for each

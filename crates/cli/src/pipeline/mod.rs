@@ -214,7 +214,7 @@ impl Pipeline {
                 if ctx.options.skip_stages.iter().any(|s| s == name) {
                     pending_skips.push((name, false));
                 } else {
-                    ctx.report_skip_once(log, &ctx.deselected_reason(name));
+                    ctx.report_deselected(log, name);
                 }
                 continue;
             }

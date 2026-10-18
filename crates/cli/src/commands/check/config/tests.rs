@@ -2909,7 +2909,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 37;
+const MESSAGE_BUILDING_BODIES: usize = 38;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -3882,18 +3882,19 @@ fn the_membership_errors_quoted_in_the_docs_are_what_the_guard_produces() {
         &mut produced,
     );
 
-    // The page's first three Error lines are `anodizer tag`'s and `anodizer
+    // The page's first four Error lines are `anodizer tag`'s and `anodizer
     // release`'s, held by
     // `a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused`,
     // `a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write`
-    // and `a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release`.
+    // (two lines) and
+    // `a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release`.
     let monorepo = quoted_error_lines("advanced/monorepo.md");
     assert_eq!(
-        monorepo[3..],
+        monorepo[4..],
         produced[..1],
         "the monorepo page's Error lines"
     );
-    assert_eq!(monorepo.len(), 4, "the errors the monorepo page quotes");
+    assert_eq!(monorepo.len(), 5, "the errors the monorepo page quotes");
 
     let resilience = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(
@@ -4230,6 +4231,108 @@ fn a_shared_repository_where_no_track_sends_make_latest_true_warns() {
         ("ws-core", "v{{ Version }}", Some("false")),
     ]);
     assert!(one_family.is_empty(), "{one_family:?}");
+}
+
+/// The warnings `check_lockstep_latest_owner` gives for `yaml` over a
+/// lockstep checkout whose `core` and `tools` take the shared version.
+fn lockstep_latest_owner_warnings(yaml: &str) -> Vec<String> {
+    let tmp = tempdir().unwrap();
+    fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"tools\"]\n[workspace.package]\nversion = \"0.2.0\"\n",
+    )
+    .unwrap();
+    for name in ["core", "tools"] {
+        fs::create_dir_all(tmp.path().join(name)).unwrap();
+        fs::write(
+            tmp.path().join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
+        )
+        .unwrap();
+    }
+    let config: Config = serde_yaml_ng::from_str(yaml).expect("config");
+    let mut warnings = Vec::new();
+    check_lockstep_latest_owner(&config, tmp.path(), &mut warnings);
+    warnings
+}
+
+/// A lockstep workspace's latest family is its first crate's; when that
+/// crate's release is skipped by a `release.skip` that renders true or by its
+/// workspace's `skip:`, `check config` says so and names the family that
+/// takes latest, in a top-level `crates:` list and in a `workspaces:` group.
+/// A templated skip that renders false, an owner that releases and one tag
+/// family are silent.
+#[test]
+fn a_lockstep_owner_whose_release_is_skipped_warns_naming_the_family_that_takes_latest() {
+    let crates = |core_extra: &str, tools_family: &str| {
+        format!(
+            "  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n{core_extra}  - name: tools\n    path: tools\n    tag_template: \"{tools_family}{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n"
+        )
+    };
+    let indented = |text: String| {
+        text.lines()
+            .map(|l| format!("    {l}\n"))
+            .collect::<String>()
+    };
+    let expected = |why: &str| {
+        vec![format!(
+            "crate 'core' would hold latest for the shared version under tag family \
+             'v{{{{ Version }}}}', but its release is skipped ({why}); latest goes to tag \
+             family 'tools-v{{{{ Version }}}}' of crate 'tools'"
+        )]
+    };
+    assert_eq!(
+        lockstep_latest_owner_warnings(&format!(
+            "project_name: p\ncrates:\n{}",
+            crates("      skip: true\n", "tools-v")
+        )),
+        expected("release skipped for crate 'core'"),
+        "top-level crates"
+    );
+    assert_eq!(
+        lockstep_latest_owner_warnings(&format!(
+            "project_name: p\nworkspaces:\n  - name: all\n    crates:\n{}",
+            indented(crates("      skip: true\n", "tools-v"))
+        )),
+        expected("release skipped for crate 'core'"),
+        "a workspaces group"
+    );
+    for token in ["release", "github-release"] {
+        assert_eq!(
+            lockstep_latest_owner_warnings(&format!(
+                "project_name: p\nworkspaces:\n  - name: wcore\n    skip: [{token}]\n    crates:\n      - name: core\n        path: core\n        tag_template: \"v{{{{ Version }}}}\"\n        release:\n          github: {{ owner: o, name: r }}\n  - name: wtools\n    crates:\n      - name: tools\n        path: tools\n        tag_template: \"tools-v{{{{ Version }}}}\"\n        release:\n          github: {{ owner: o, name: r }}\n"
+            )),
+            expected(&format!(
+                "skipped {token} for crate 'core' — workspace 'wcore' skips {token}"
+            )),
+            "a workspace skip of {token}"
+        );
+    }
+    for (what, yaml) in [
+        (
+            "an owner that releases",
+            format!("project_name: p\ncrates:\n{}", crates("", "tools-v")),
+        ),
+        (
+            "a templated skip",
+            format!(
+                "project_name: p\ncrates:\n{}",
+                crates("      skip: \"{{ IsSnapshot }}\"\n", "tools-v")
+            ),
+        ),
+        (
+            "one tag family",
+            format!(
+                "project_name: p\ncrates:\n{}",
+                crates("      skip: true\n", "v")
+            ),
+        ),
+    ] {
+        assert!(
+            lockstep_latest_owner_warnings(&yaml).is_empty(),
+            "{what} is silent"
+        );
+    }
 }
 
 /// A `core` crate that builds a binary of its own.

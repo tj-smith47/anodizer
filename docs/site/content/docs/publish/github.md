@@ -339,14 +339,14 @@ On such a repository anodizer decides `auto` itself, per release:
 | Track's `make_latest` | Stable tag | Prerelease tag |
 |---|---|---|
 | `auto`, or a template that renders `auto` | sent as `true` when the tag is the highest stable version of its own tag family, else `false` | sent as `false` |
-| `true` / `false` / any other template | sent as written | sent as `false` |
+| `true` / `false` / a template rendering anything else | sent as it renders | sent as `false` |
 | unset | not sent (GitHub marks it latest) | sent as `false` |
 
 The highest stable version is read from the checkout's git tags of the track's own family; another family's tags, a tag outside the family's template and the family's prereleases do not count. The release's own tag is there once `anodizer tag` has made it; a checkout holding no tag of the family at all (a clone made without tags) stops the release with an error asking for `git fetch --tags`, since an empty listing cannot tell a first release from missing tags. With `v0.12.0` already tagged, a hotfix `v0.11.5` and a re-publish of `v0.11.0` are both sent as `false`, so latest stays on `v0.12.0`; `v0.12.0` itself, or `v0.13.0`, is sent as `true`.
 
 A repository with one tag family, a single crate or a lockstep workspace under one tag template, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
 
-A lockstep workspace whose crates take `[workspace.package].version` under several tag families (`v0.2.0` for `core`, `tools-v0.2.0` for `tools`) cuts every family at one version from one commit, so latest belongs to one family: the release owner's, the first crate with a `release:` block that takes the shared version. The owner's release follows the table above. Every other family's release is sent `make_latest: false` when its `make_latest` is `auto` or unset (unset would let GitHub mark it latest), and an explicit `true`, `false` or template is sent as written. A crate that writes its own `[package].version` releases on its own cadence and follows the table.
+A lockstep workspace whose crates take `[workspace.package].version` under several tag families (`v0.2.0` for `core`, `tools-v0.2.0` for `tools`) cuts every family at one version from one commit, so latest belongs to one family: the first crate, in config order, with a `release:` block that takes the shared version and whose release the run makes. A crate whose release is skipped (its `release.skip`, its workspace's `skip:`, or the run's `--skip`) is passed over, so with `core`'s `release.skip: true` the `tools` family takes latest, and `anodizer check config` warns which family that is. Selecting a crate with `--crate` does not move latest. The owner's release follows the table above. Every other family's release is sent `make_latest: false` when its `make_latest` is `auto`, a template that renders `auto`, or unset (unset would let GitHub mark it latest); an explicit `true` or `false`, and a template that renders anything else, is sent as it renders. A crate that writes its own `[package].version` releases on its own cadence and follows the table.
 
 ```yaml
 crates:

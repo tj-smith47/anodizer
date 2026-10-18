@@ -17,7 +17,7 @@ pub(crate) const DEFAULT_PUSH_REMOTE: &str = "origin";
 
 pub(crate) use bump_detect::*;
 pub(crate) use crate_info::*;
-pub(crate) use family_ahead::{FamilyAhead, families_ahead_warnings};
+pub(crate) use family_ahead::{FamilyAhead, TagReads, VersionFlag, families_ahead_warnings};
 pub(crate) use per_crate::*;
 pub(crate) use plan::*;
 pub(crate) use repo_shape::*;

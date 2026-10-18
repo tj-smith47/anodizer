@@ -292,8 +292,12 @@ pub(crate) fn plan_next_version(
             &plan.new_version,
             &cfg,
             &sibling_prefixes,
-            false,
-            |c| find_previous_tag(&root, c, config.git.as_ref(), remote_tag_names.as_ref()),
+            VersionFlag::Unset,
+            TagReads {
+                root: &root,
+                git_config: config.git.as_ref(),
+                remote_tags: remote_tag_names.as_ref(),
+            },
         )?;
     }
     // One version for the whole repository: every crate is written to it.

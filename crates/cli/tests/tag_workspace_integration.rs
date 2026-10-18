@@ -1757,7 +1757,7 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
             .collect();
     assert_eq!(
         quoted.len(),
-        4,
+        5,
         "the errors the monorepo page quotes: {quoted:?}"
     );
     let refused = |workspaces: bool, args: &[&str]| -> Vec<String> {
@@ -2105,8 +2105,9 @@ fn check_config_is_silent_for_a_crate_that_alone_takes_the_shared_version() {
 }
 
 /// A lockstep shape: its name, the config, each member with its manifest,
-/// the tags present and the tag the remedy cuts.
-type Shape<'a> = (&'a str, &'a str, Members<'a>, &'a [&'a str], &'a str);
+/// the tag prefix of its first family, and whether the shape is a
+/// `workspaces:` group (which refuses `--version`).
+type Shape<'a> = (&'a str, String, Members<'a>, &'a str, bool);
 
 /// Each member's name and its `Cargo.toml` body.
 type Members<'a> = &'a [(&'a str, &'a str)];
@@ -2123,69 +2124,108 @@ type ReleaseCase<'a> = (
     String,
 );
 
-/// A shared bump never cuts a tag below the newest tag of one of its
-/// families. In a lockstep workspace of two families, of three, and in a
-/// `workspaces:` group whose crates take the one version, a family already
-/// holding a tag above the planned version stops `tag` before any write, in
-/// a dry run and a real one, naming the planned version, the family, its
-/// newest tag and the remedy; `check config` warns the same from the
-/// checkout's tags; and the remedy the line names cuts every family above it.
-#[test]
-fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
+/// The three shapes whose crates share one version under several tag
+/// families: a lockstep workspace of two families, of three, and a
+/// `workspaces:` group, each configured with `git:` (`extra`, empty for
+/// none).
+fn shared_version_shapes(extra: &str) -> [Shape<'static>; 3] {
     let crate_entry = |indent: &str, name: &str, template: &str| {
         format!(
             "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"{template}{{{{ Version }}}}\"\n"
         )
     };
     let two = format!(
-        "project_name: proj\ncrates:\n{}{}",
+        "project_name: proj\n{extra}crates:\n{}{}",
         crate_entry("  ", "core", "v"),
         crate_entry("  ", "tools", "tools-v")
     );
     let three = format!("{two}{}", crate_entry("  ", "app", "app-v"));
     let grouped = format!(
-        "project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{}{}",
+        "project_name: proj\n{extra}workspaces:\n  - name: all\n    crates:\n{}{}",
         crate_entry("      ", "core", "core-v"),
         crate_entry("      ", "tools", "tools-v")
     );
-    let shapes: [Shape<'_>; 3] = [
+    [
         (
             "two families",
-            &two,
+            two,
             &[("core", INHERITS), ("tools", INHERITS)],
-            &["v0.1.0", "tools-v0.3.0"],
-            "v0.4.0",
+            "v",
+            false,
         ),
         (
             "three families",
-            &three,
+            three,
             &[("core", INHERITS), ("tools", INHERITS), ("app", INHERITS)],
-            &["v0.1.0", "tools-v0.3.0", "app-v0.1.0"],
-            "v0.4.0",
+            "v",
+            false,
         ),
         (
             "workspaces group",
-            &grouped,
+            grouped,
             &[("core", INHERITS), ("tools", INHERITS)],
-            &["core-v0.1.0", "tools-v0.3.0"],
-            "core-v0.4.0",
+            "core-v",
+            true,
         ),
-    ];
-    let refusal = "cannot tag version 0.2.0: tag family 'tools-v{{ Version }}' already holds \
-                   tools-v0.3.0; set [workspace.package].version above 0.3.0, or pass --version";
-    let warning = "tag family 'tools-v{{ Version }}' already holds tools-v0.3.0, above the shared \
-                   version 0.1.0: `anodizer tag` refuses a shared bump that does not pass it; set \
-                   [workspace.package].version above 0.3.0, or pass --version";
+    ]
+}
+
+/// The refusal of a shared bump to 0.2.0 below `newest` (version
+/// `newest_version`), `held` naming where the tag is, and the remedy the
+/// shape honours.
+fn family_ahead_refusal(newest: &str, newest_version: &str, held: &str, group: bool) -> String {
+    format!(
+        "cannot tag version 0.2.0: tag family 'tools-v{{{{ Version }}}}' already holds \
+         {newest}{held}; set [workspace.package].version above {newest_version}{}",
+        if group { "" } else { ", or pass --version" }
+    )
+}
+
+/// What a clone that has not fetched the family's newest tag says beside it.
+const ON_THE_REMOTE_ONLY: &str =
+    " on the remote, which this clone has not fetched (git fetch --tags)";
+
+/// A shared bump never cuts a tag below the newest tag of one of its
+/// families. In a lockstep workspace of two families, of three, and in a
+/// `workspaces:` group whose crates take the one version, a family already
+/// holding a tag above the planned version stops `tag` before any write, in
+/// a dry run and a real one, naming the planned version, the family, its
+/// newest tag and the remedy the shape honours (a `workspaces:` group
+/// refuses `--version`, so its line does not name it); `check config` warns
+/// the same from the checkout's tags; and each remedy the line names is run
+/// and lets the next `tag --dry-run` pass, the raised version then cutting
+/// every family above it.
+#[test]
+fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
     let quoted: Vec<String> =
         anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md")
             .lines()
             .filter_map(|l| l.trim_start().strip_prefix("Error cannot tag version "))
             .map(|l| format!("cannot tag version {l}"))
             .collect();
-    assert_eq!(quoted, [refusal], "the line the monorepo page quotes");
-    for (shape, config, members, tags, remedied) in shapes {
-        let tmp = version_source_repo(members, config, tags, "feat: core thing");
+    assert_eq!(
+        quoted,
+        [
+            family_ahead_refusal("tools-v0.3.0", "0.3.0", "", false),
+            family_ahead_refusal("tools-v0.3.0", "0.3.0", "", true)
+        ],
+        "the lines the monorepo page quotes"
+    );
+    for (shape, config, members, first, group) in shared_version_shapes("") {
+        let mut tags = vec![format!("{first}0.1.0"), "tools-v0.3.0".to_string()];
+        if members.len() == 3 {
+            tags.push("app-v0.1.0".to_string());
+        }
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        let tmp = version_source_repo(members, &config, &tags, "feat: core thing");
         let root = tmp.path();
+        let refusal = family_ahead_refusal("tools-v0.3.0", "0.3.0", "", group);
+        let warning = format!(
+            "tag family 'tools-v{{{{ Version }}}}' already holds tools-v0.3.0, above the shared \
+             version 0.1.0: `anodizer tag` refuses a shared bump that does not pass it; set \
+             [workspace.package].version above 0.3.0{}",
+            if group { "" } else { ", or pass --version" }
+        );
         let snapshot = || {
             let (tags, _) = tag_tree_of(root, &[]);
             let manifests: Vec<String> = members
@@ -2201,7 +2241,7 @@ fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
             let (ok, out) = run_anodizer(root, args);
             assert!(!ok, "{shape}: {args:?} must refuse:\n{out}");
             assert!(
-                out.contains(refusal),
+                out.contains(&refusal),
                 "{shape}: {args:?} names the family:\n{out}"
             );
             assert_eq!(snapshot(), before, "{shape}: {args:?} wrote nothing");
@@ -2209,10 +2249,22 @@ fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
         let (ok, out) = run_anodizer(root, &["check", "config"]);
         assert!(ok, "{shape}: check config warns only:\n{out}");
         assert_eq!(
-            out.matches(warning).count(),
+            out.matches(&warning).count(),
             1,
             "{shape}: one warning:\n{out}"
         );
+
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run", "--version", "0.4.0"]);
+        if group {
+            assert!(
+                !ok,
+                "{shape}: --version is refused, so no line names it:\n{out}"
+            );
+        } else {
+            assert!(ok, "{shape}: the --version remedy passes:\n{out}");
+            assert!(out.contains("tools-v0.4.0"), "{shape}: {out}");
+        }
+        assert_eq!(snapshot(), before, "{shape}: the dry runs wrote nothing");
 
         let manifest = root.join("Cargo.toml");
         let text = fs::read_to_string(&manifest).unwrap();
@@ -2222,15 +2274,123 @@ fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
         )
         .unwrap();
         git_add_commit(root, "chore: move the shared version past tools");
+        let (ok, out) = run_anodizer(root, &["tag", "--dry-run"]);
+        assert!(ok, "{shape}: the raised version passes the dry run:\n{out}");
         let (ok, out) = run_anodizer(root, &["tag"]);
         assert!(ok, "{shape}: the remedy tags:\n{out}");
+        let remedied = format!("{first}0.4.0");
         assert!(
-            git_tag_exists(root, remedied),
+            git_tag_exists(root, &remedied),
             "{shape}: {remedied} cut:\n{out}"
         );
         assert!(
             git_tag_exists(root, "tools-v0.4.0"),
             "{shape}: tools-v0.4.0 cut:\n{out}"
+        );
+    }
+}
+
+/// A family's newest tag is its highest version tag, prereleases included,
+/// whatever `git.tag_sort` says. A `tools-v0.3.0-rc.1` above the planned
+/// 0.2.0, beside a `tools-v0.1.0` tagged later, stops `tag` under the
+/// default sort, `smartsemver` (whose bump base skips prereleases) and
+/// `-version:creatordate` (which puts the later tag first), in each shape.
+#[test]
+fn a_familys_highest_tag_is_read_whatever_the_tag_sort() {
+    for sort in ["", "smartsemver", "-version:creatordate"] {
+        let extra = if sort.is_empty() {
+            String::new()
+        } else {
+            format!("git:\n  tag_sort: \"{sort}\"\n")
+        };
+        for (shape, config, members, first, group) in shared_version_shapes(&extra) {
+            let first_tag = format!("{first}0.1.0");
+            let mut tags = vec![first_tag.as_str(), "tools-v0.3.0-rc.1"];
+            if members.len() == 3 {
+                tags.push("app-v0.1.0");
+            }
+            let tmp = version_source_repo(members, &config, &tags, "feat: core thing");
+            let root = tmp.path();
+            let later = anodizer_core::test_helpers::output_with_spawn_retry(
+                || {
+                    let mut cmd = Command::new("git");
+                    cmd.current_dir(root)
+                        .env("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
+                        .args(["tag", "-a", "-m", "later", "tools-v0.1.0"]);
+                    cmd
+                },
+                "git",
+            );
+            assert!(later.status.success(), "{shape}: tag tools-v0.1.0");
+            let refusal = family_ahead_refusal("tools-v0.3.0-rc.1", "0.3.0-rc.1", "", group);
+            for args in [&["tag", "--dry-run"][..], &["tag"][..]] {
+                let (ok, out) = run_anodizer(root, args);
+                assert!(!ok, "{shape}, sort '{sort}': {args:?} must refuse:\n{out}");
+                assert!(
+                    out.contains(&refusal),
+                    "{shape}, sort '{sort}': {args:?}:\n{out}"
+                );
+            }
+        }
+    }
+}
+
+/// A clone fetched without the family's newest tag still refuses the bump:
+/// `tag` lists the remote's tags, and the family's newest is read from that
+/// listing. The line says the tag is on the remote only and names the fetch;
+/// after `git fetch --tags` the same refusal names the tag as fetched, in
+/// each shape.
+#[test]
+fn a_familys_newest_tag_on_the_remote_only_is_refused_and_named() {
+    for (shape, config, members, first, group) in shared_version_shapes("") {
+        let first_tag = format!("{first}0.1.0");
+        let mut tags = vec![first_tag.as_str(), "tools-v0.3.0"];
+        if members.len() == 3 {
+            tags.push("app-v0.1.0");
+        }
+        let origin = version_source_repo(members, &config, &tags, "feat: core thing");
+        let parent = TempDir::new().unwrap();
+        let clone = parent.path().join("clone");
+        run_git(
+            parent.path(),
+            &[
+                "clone",
+                "-q",
+                "--no-tags",
+                origin.path().to_str().unwrap(),
+                "clone",
+            ],
+        );
+        run_git(
+            &clone,
+            &["fetch", "-q", "--no-tags", "origin", "tag", &first_tag],
+        );
+        assert!(
+            !git_tag_exists(&clone, "tools-v0.3.0"),
+            "{shape}: unfetched"
+        );
+        let (ok, out) = run_anodizer(&clone, &["tag", "--dry-run"]);
+        assert!(!ok, "{shape}: the remote's newer tag refuses:\n{out}");
+        assert!(
+            out.contains(&family_ahead_refusal(
+                "tools-v0.3.0",
+                "0.3.0",
+                ON_THE_REMOTE_ONLY,
+                group
+            )),
+            "{shape}: names the remote's tag and the fetch:\n{out}"
+        );
+        assert!(
+            !git_tag_exists(&clone, "tools-v0.2.0"),
+            "{shape}: no tag cut"
+        );
+
+        run_git(&clone, &["fetch", "-q", "--tags"]);
+        let (ok, out) = run_anodizer(&clone, &["tag", "--dry-run"]);
+        assert!(!ok, "{shape}: still refused once fetched:\n{out}");
+        assert!(
+            out.contains(&family_ahead_refusal("tools-v0.3.0", "0.3.0", "", group)),
+            "{shape}: the fetched tag is named as held:\n{out}"
         );
     }
 }
@@ -2261,6 +2421,8 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
     let single = format!(
         "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n{release}"
     );
+    let grouped_lockstep = "project_name: proj\nworkspaces:\n  - name: all\n    crates:\n      - name: core\n        path: core\n        tag_template: \"v{{ Version }}\"\n        release:\n          github: { owner: o, name: proj }\n      - name: app\n        path: app\n        tag_template: \"v{{ Version }}\"\n"
+        .to_string();
     let line = |tag: &str, tagged: &str, moves: &str| {
         format!(
             "cannot release crate 'core' at {tagged} from tag {tag}: tag {tag} does not carry \
@@ -2271,7 +2433,7 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
     };
     let app_too = " (it moves crate 'app''s version too)";
     let skip = "--skip=sign,sbom,preflight,archive,checksum";
-    let cases: [ReleaseCase<'_>; 4] = [
+    let cases: [ReleaseCase<'_>; 5] = [
         (
             "workspaces groups",
             grouped,
@@ -2300,6 +2462,15 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
         (
             "lockstep",
             lockstep,
+            &[("core", INHERITS), ("app", INHERITS)],
+            &["v0.1.0"],
+            "v0.2.0",
+            vec![vec!["release", "--dry-run", skip], vec!["release", skip]],
+            line("v0.2.0", "0.2.0", app_too),
+        ),
+        (
+            "workspaces lockstep",
+            grouped_lockstep,
             &[("core", INHERITS), ("app", INHERITS)],
             &["v0.1.0"],
             "v0.2.0",
@@ -2344,6 +2515,37 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
             assert!(
                 !root.join("dist").join("artifacts.json").exists(),
                 "{shape}: no stage ran"
+            );
+        }
+
+        // The same tag behind HEAD: a dry run goes on, warns with the line
+        // and repeats it in its Summary.
+        fs::write(root.join("NOTES"), "later\n").unwrap();
+        git_add_commit(root, "chore: a commit past the tag");
+        let stop = format!("{expected}; a real release would stop here.");
+        for args in runs.iter().filter(|a| a.contains(&"--dry-run")) {
+            let out = anodizer()
+                .current_dir(root)
+                .env("NO_COLOR", "1")
+                .env("GITHUB_TOKEN", "ghp_test")
+                .args(args)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "{shape}: {args:?} behind HEAD goes on:\n{text}"
+            );
+            let warnings: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("Warning "))
+                .filter(|l| *l == stop)
+                .collect();
+            assert_eq!(
+                warnings.len(),
+                2,
+                "{shape}: {args:?} warns at setup and in the Summary:\n{text}"
             );
         }
     }
