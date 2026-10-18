@@ -62,6 +62,39 @@ impl GateVerdict {
     }
 }
 
+/// The variables a crate's own tag sets: [`TAG_VERSION_VARS`] and the tag
+/// variables beside them. A crate with no release tag has none of its own.
+///
+/// [`TAG_VERSION_VARS`]: crate::context::TAG_VERSION_VARS
+const CRATE_TAG_VARS: &[&str] = &[
+    "PrefixedTag",
+    "PreviousTag",
+    "PrefixedPreviousTag",
+    "ReleaseURL",
+];
+
+/// Whether `template` names a variable a crate's own tag sets (`Version`,
+/// `Tag`, `Major`, `PreviousTag`, …), the variables a crate with no release
+/// tag cannot give. A word in a quoted string counts too, which only ever
+/// takes the untagged reading where it was not needed.
+pub fn template_reads_version(template: &str) -> bool {
+    template.contains('{')
+        && template
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| {
+                crate::context::TAG_VERSION_VARS.contains(&word) || CRATE_TAG_VARS.contains(&word)
+            })
+}
+
+/// [`template_reads_version`] of a `skip` / `skip_upload` / flag value; a
+/// boolean reads nothing.
+pub fn gate_reads_version(gate: &StringOrBool) -> bool {
+    match gate {
+        StringOrBool::Bool(_) => false,
+        StringOrBool::String(t) => template_reads_version(t),
+    }
+}
+
 /// The warning for a gated entry of a crate with no release tag
 /// ([`entry_gate`]).
 pub fn untagged_gate_warning(crate_name: &str) -> String {
@@ -89,10 +122,14 @@ pub fn untagged_gate_warning(crate_name: &str) -> String {
 ///
 /// A separately tagged crate with no release tag
 /// ([`crate_tag_unresolved`](crate::crate_scope::crate_tag_unresolved)) has
-/// no version to read, and the run's scope holds a sibling's, so an entry of
-/// it whose gate is a template counts as active and one warning per crate
-/// names the crate; a literal gate (`skip: true`) reads no version and is
-/// honoured.
+/// no version to read, and the run's scope holds a sibling's. Its literal
+/// gates (`skip: true`, `skip_upload: false`, `if: "false"`) read no version
+/// and are evaluated first, so `skip: true` still turns the entry off, and so
+/// is a template that names no version variable ([`template_reads_version`]),
+/// such as `{{ eq .CrateName "app" }}`. A template that names one (and
+/// `skip_upload: auto`, which reads the prerelease) lets the entry through,
+/// and when no other gate turned it off the entry counts as active with one
+/// warning per crate naming the crate.
 ///
 /// # Errors
 ///
@@ -108,16 +145,18 @@ pub fn entry_gate(
     let owner = crate_name
         .map(str::to_string)
         .or_else(|| crate::crate_scope::publish_pass_crate(ctx));
-    let templated = skip.is_some_and(StringOrBool::is_template)
-        || skip_upload.is_some_and(StringOrBool::is_template)
-        || crate::config::active_if_gate(if_condition).is_some_and(|c| c.contains('{'));
-    if let Some(name) = owner.as_deref()
-        && templated
-        && crate::crate_scope::crate_tag_unresolved(ctx, name)
-    {
-        warn_untagged_once(ctx, name);
-        return Ok(GateVerdict::Active);
-    }
+    let skip_upload_reads_version = |s: &StringOrBool| match s {
+        StringOrBool::Bool(_) => false,
+        StringOrBool::String(t) => gate_reads_version(s) || t.trim().eq_ignore_ascii_case("auto"),
+    };
+    let if_templated =
+        crate::config::active_if_gate(if_condition).is_some_and(template_reads_version);
+    let templated = skip.is_some_and(gate_reads_version)
+        || skip_upload.is_some_and(skip_upload_reads_version)
+        || if_templated;
+    let untagged = owner
+        .as_deref()
+        .filter(|name| templated && crate::crate_scope::crate_tag_unresolved(ctx, name));
     let vars = match owner.as_deref() {
         Some(name) => {
             std::borrow::Cow::Owned(crate::crate_scope::crate_scoped_vars_if_tagged(ctx, name)?)
@@ -125,6 +164,11 @@ pub fn entry_gate(
         None => std::borrow::Cow::Borrowed(ctx.template_vars()),
     };
     let render = |t: &str| crate::template::render(t, &vars);
+    // On an untagged crate a gate that reads the version would read a
+    // sibling's; every other gate (a literal, a `CrateName` test) is read.
+    let skip = skip.filter(|s| untagged.is_none() || !gate_reads_version(s));
+    let skip_upload = skip_upload.filter(|s| untagged.is_none() || !skip_upload_reads_version(s));
+    let if_condition = if_condition.filter(|_| untagged.is_none() || !if_templated);
     if let Some(s) = skip
         && s.try_evaluates_to_true(render)
             .context("render skip template")?
@@ -156,19 +200,31 @@ pub fn entry_gate(
             return Ok(GateVerdict::SkipUpload);
         }
     }
-    if crate::config::evaluate_if_condition(if_condition, "entry", render)? {
-        Ok(GateVerdict::Active)
-    } else {
-        Ok(GateVerdict::IfFalsy)
+    if !crate::config::evaluate_if_condition(if_condition, "entry", render)? {
+        return Ok(GateVerdict::IfFalsy);
     }
+    if let Some(name) = untagged {
+        warn_untagged_once(ctx, name);
+    }
+    Ok(GateVerdict::Active)
 }
 
 /// Print [`untagged_gate_warning`] for `crate_name` once per run.
 pub fn warn_untagged_once(ctx: &Context, crate_name: &str) {
-    if ctx.claim_once(&format!("untagged-gate:{crate_name}")) {
+    if ctx.claim_once(&untagged_claim_key(crate_name)) {
         ctx.logger("publish")
             .warn(&untagged_gate_warning(crate_name));
     }
+}
+
+fn untagged_claim_key(crate_name: &str) -> String {
+    format!("untagged-gate:{crate_name}")
+}
+
+/// Whether [`warn_untagged_once`] has given `crate_name`'s warning on `ctx`.
+/// Asking claims the warning, so it is asked once, after every gate is read.
+pub fn untagged_warning_given(ctx: &Context, crate_name: &str) -> bool {
+    !ctx.claim_once(&untagged_claim_key(crate_name))
 }
 
 /// True when a config entry is inactive for this run ([`entry_gate`] turns
@@ -419,7 +475,7 @@ pub fn artifact_gate(
 ///
 /// The flag's template does not render, or the crate's tag is not a version.
 pub fn artifact_flag(ctx: &Context, crate_name: &str, flag: &StringOrBool) -> Result<bool> {
-    artifact_gate_with(ctx, crate_name, flag.is_template(), true, |render| {
+    artifact_gate_with(ctx, crate_name, gate_reads_version(flag), true, |render| {
         flag.try_evaluates_to_true(render)
     })
 }
@@ -430,9 +486,12 @@ pub fn artifact_flag(ctx: &Context, crate_name: &str, flag: &StringOrBool) -> Re
 /// crate is configured, else of the scope in effect.
 ///
 /// A separately tagged crate with no release tag has no version to read, so
-/// a `templated` gate returns `untagged` (the answer that leaves the entry
-/// on) with the one warning [`entry_gate`] gives, never a read under a
-/// sibling's version.
+/// a gate that reads one (`reads_version`, [`gate_reads_version`] of the
+/// gate) returns `untagged` (the answer that leaves the entry on) with the
+/// one warning [`entry_gate`] gives, never a read under a sibling's version.
+/// `reads_version` describes the one gate `evaluate` reads: a caller with a
+/// literal gate beside a templated one reads the literal one first, in its
+/// own call, as [`entry_gate`] does.
 ///
 /// # Errors
 ///
@@ -440,7 +499,7 @@ pub fn artifact_flag(ctx: &Context, crate_name: &str, flag: &StringOrBool) -> Re
 pub fn artifact_gate_with<T>(
     ctx: &Context,
     crate_name: &str,
-    templated: bool,
+    reads_version: bool,
     untagged: T,
     evaluate: impl FnOnce(&dyn Fn(&str) -> Result<String>) -> Result<T>,
 ) -> Result<T> {
@@ -448,7 +507,7 @@ pub fn artifact_gate_with<T>(
         && ctx.config.find_crate(crate_name).is_some())
     .then_some(crate_name);
     if let Some(name) = owner
-        && templated
+        && reads_version
         && crate::crate_scope::crate_tag_unresolved(ctx, name)
     {
         warn_untagged_once(ctx, name);

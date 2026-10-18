@@ -125,7 +125,7 @@ publishing. After a dry-run split there is no shard to read, and the merge
 stops:
 
 ```text
-       Error merge: no context.json or artifacts.json files found in ./dist. Run `anodizer release --split` without --dry-run first: a dry-run split writes nothing.
+       Error merge: no split context (context.json or artifacts.json) in ./dist; run `anodizer release --split` first (a dry-run split writes nothing)
 ```
 
 ## Artifact handoff

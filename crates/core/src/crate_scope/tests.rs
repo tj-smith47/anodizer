@@ -684,12 +684,6 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
     ),
     ("stage-sbom/src/stage.rs", "", "run_sbom", TOP_LEVEL),
     (
-        "stage-checksum/src/run.rs",
-        "",
-        "load_global_defaults",
-        TOP_LEVEL,
-    ),
-    (
         "stage-announce/src/lib.rs",
         "",
         "env_requirements",
@@ -1089,7 +1083,8 @@ fn scope_extents(
                 let mut ends = vec![format!(r"\bdrop\(\s*{guard}\s*\)")];
                 ends.push(format!(r"(?:[:=]|\bmove)\s*{guard}\s*[,;}}]"));
                 // Passed by value to a call (`consume(guard);`), the guard is
-                // moved into the callee and dropped there.
+                // moved into the callee and dropped there. A format macro
+                // (`format!("{:?}", guard)`) borrows its arguments.
                 ends.push(format!(r"[(,]\s*{guard}\s*[,)]"));
                 if let Some(field) = field {
                     ends.push(format!(r"\b{guard}\s*\.\s*{field}\s*=[^=]"));
@@ -1099,7 +1094,7 @@ fn scope_extents(
                     if let Some(d) = cached_regex(pattern)
                         .find_iter(&body[from..end])
                         .map(|d| from + d.start())
-                        .find(|d| !in_literal[*d])
+                        .find(|d| !in_literal[*d] && !in_format_macro(body, in_literal, *d))
                     {
                         end = end.min(d);
                     }
@@ -1110,6 +1105,36 @@ fn scope_extents(
         extents.push(at..end);
     }
     extents
+}
+
+/// Whether the `(` or `,` at `at` sits directly in the argument list of a
+/// format macro, which borrows its arguments.
+fn in_format_macro(body: &str, in_literal: &[bool], at: usize) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let bytes = body.as_bytes();
+    let open = if bytes[at] == b'(' {
+        Some(at)
+    } else {
+        let mut depth = 0usize;
+        (0..at).rev().find(|&k| {
+            if in_literal[k] {
+                return false;
+            }
+            match bytes[k] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => return true,
+                b'(' | b'[' | b'{' => depth -= 1,
+                _ => {}
+            }
+            false
+        })
+    };
+    open.filter(|&o| bytes[o] == b'(').is_some_and(|o| {
+        cached_regex(
+            r"\b(?:format|format_args|print|println|eprint|eprintln|write|writeln|panic|assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|unreachable|todo|unimplemented|trace|debug|info|warn|error|bail|anyhow|ensure)!\s*$",
+        )
+        .is_match(&body[..o])
+    })
 }
 
 /// The `{` that the `}` at `close` closes.
@@ -2338,6 +2363,19 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     assert_eq!(found(consumed).reading, 1);
     let lent = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    inspect(&scope, 1);\n    let _ = ctx.version();\n    Ok(())\n}\n";
     assert!(found(lent).bare.is_empty(), "{:?}", found(lent).details);
+    // A format macro borrows its arguments, so a guard printed by one stays;
+    // a call nested inside the macro still moves it.
+    let printed = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    log(&format!(\"{:?}\", scope));\n    let _ = ctx.version();\n    Ok(())\n}\n";
+    assert!(
+        found(printed).bare.is_empty(),
+        "{:?}",
+        found(printed).details
+    );
+    let moved_in_macro = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    log(&format!(\"{:?}\", consume(scope)));\n    let _ = ctx.version();\n    Ok(())\n}\n";
+    assert_eq!(
+        found(moved_in_macro).bare,
+        vec![bare("stage-x/src/lib.rs", "top")]
+    );
 
     // A closure stored in a field of a struct a binding holds runs where
     // the field is called: after the guard's block it is bare, inside it

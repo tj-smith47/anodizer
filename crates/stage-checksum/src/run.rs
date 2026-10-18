@@ -19,7 +19,8 @@ use anyhow::{Context as _, Result, bail};
 
 use anodizer_core::artifact::{Artifact, ArtifactKind, matches_id_filter};
 use anodizer_core::config::{
-    ChecksumConfig, ChecksumSplitFormat, CrateConfig, ExtraFileSpec, TemplatedExtraFile,
+    ChecksumConfig, ChecksumSplitFormat, CrateConfig, ExtraFileSpec, StringOrBool,
+    TemplatedExtraFile,
 };
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::own_crate_scope_if_tagged;
@@ -49,6 +50,10 @@ struct GlobalChecksumDefaults {
     ids: Option<Vec<String>>,
     split: Option<bool>,
     split_format: Option<ChecksumSplitFormat>,
+    /// `defaults.checksum.skip` when it is a template and the crates tag
+    /// separately: read per crate, in each crate's scope, since each crate
+    /// has checksums of its own.
+    per_crate_skip: Option<StringOrBool>,
 }
 
 // Extra-files glob resolution
@@ -127,6 +132,21 @@ impl Stage for ChecksumStage {
 
         for crate_cfg in &crates {
             let crate_name = &crate_cfg.name;
+            if let Some(skip) = globals.per_crate_skip.as_ref()
+                && anodizer_core::entry_gate::artifact_gate_with(
+                    ctx,
+                    crate_name,
+                    anodizer_core::entry_gate::gate_reads_version(skip),
+                    false,
+                    |render| skip.try_evaluates_to_true(render),
+                )
+                .with_context(|| {
+                    format!("evaluate skip expression for checksum globally for crate {crate_name}")
+                })?
+            {
+                log.status(&format!("checksum globally for crate {crate_name} skipped"));
+                continue;
+            }
             let mut scope = own_crate_scope_if_tagged(ctx, crate_name)?;
             let ctx: &mut Context = &mut scope;
 
@@ -230,7 +250,10 @@ fn load_global_defaults(
         .as_ref()
         .and_then(|d| d.checksum.as_ref())
         .and_then(|c| c.skip.clone());
-    if ctx.skip_with_log(&global_skip, log, "checksum globally")? {
+    let per_crate_skip = global_skip
+        .clone()
+        .filter(|s| s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx));
+    if per_crate_skip.is_none() && ctx.skip_with_log(&global_skip, log, "checksum globally")? {
         return Ok(None);
     }
 
@@ -253,6 +276,7 @@ fn load_global_defaults(
         ids: global_cksum.and_then(|c| c.ids.clone()),
         split: global_cksum.and_then(|c| c.split),
         split_format: global_cksum.and_then(|c| c.split_format),
+        per_crate_skip,
     }))
 }
 

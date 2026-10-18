@@ -43,6 +43,8 @@ pub struct HomebrewConfig {
     pub caveats: Option<String>,
     /// Skip publishing the formula.  `"true"` always skips; `"auto"` skips
     /// for prerelease versions. Accepts bool or template string.
+    /// A template that does not render fails the publisher, on a strict
+    /// run and a non-strict one alike.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// Custom commit message template. Rendered via Tera with the standard
@@ -476,6 +478,8 @@ pub struct HomebrewCaskConfig {
     // Publishing control
     /// Skip publishing the cask. `"true"` always skips; `"auto"` skips
     /// for prerelease versions. Accepts bool or template string.
+    /// A template that does not render fails the publisher, on a strict
+    /// run and a non-strict one alike.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// When true, force-push the updated cask file to the existing PR branch
@@ -723,6 +727,8 @@ pub struct ScoopConfig {
     pub checkver: Option<String>,
     /// Skip publishing the manifest.  `"true"` always skips; `"auto"` skips
     /// for prerelease versions. Accepts bool or template string.
+    /// A template that does not render fails the publisher, on a strict
+    /// run and a non-strict one alike.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// Custom commit message template.

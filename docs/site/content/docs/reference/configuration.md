@@ -211,7 +211,7 @@ attestations:
 | `artifacts` | list of ("archive" \| "binary" \| "checksum" \| "file" \| "flatpak" \| "install_script" \| "installer" \| "package" \| "sbom" \| "source") | — | Which produced-artifact kinds to attest. Each entry selects a kind; the concrete subjects (file names and sha256) come from the artifacts anodizer produced. The kinds are `archive`, `binary`, `checksum`, `package`, `source`, `sbom`, `installer`, `flatpak`, `install_script` and `file`.<br><br>When omitted, every artifact uploaded to the release is attested except signatures and certificates, which are themselves signatures over other artifacts. That is the same set all ten kinds select together. |
 | `enabled` | bool | `false` | Enable attestation. When false (the default), the stage is a no-op. |
 | `mode` | "emit" \| "subjects" | — | Participation mode: `subjects` (default) writes a manifest for `actions/attest-build-provenance`; `emit` generates and signs an in-toto SLSA provenance statement as a release asset. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip the attestation stage. Accepts a bool or a template string. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip the attestation stage. Accepts a bool or a template string. In a config whose crates tag separately a template is read in each crate's own scope, so `{{ .Version }}` is that crate's version. |
 
 ## `aur_sources` {#aur-sources}
 | Field | Type | Default | Description |
@@ -246,7 +246,7 @@ attestations:
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `url_template` | string | — | Download URL of the source archive (template). Defaults to the release asset URL of the archive the `source:` stage produced; `{{ .ArtifactName }}` is that archive's file name. |
 
 ## `before` {#before}
@@ -277,7 +277,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 | `certificate` | string | — | Certificate file to embed in the signature (Cosign bundle signing). |
 | `cmd` | string | — | Signing command to invoke (default: "cosign" or "gpg"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this sign config. |
+| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its position (`sign[0]`) when `id` is unset, so an id of digits only is refused. |
 | `ids` | list of string | — | Build IDs filter: only sign artifacts from builds whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the signing command. Accepts bool or template string (e.g., "{{ IsSnapshot }}"). |
@@ -301,7 +301,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 | `groups` | list of object | — | Groups for organizing changelog entries by commit message prefix. |
 | `header` | object \| string | — | Text prepended to the changelog. Inline string, `from_file: <path>`, or `from_url: <url>`, the same shapes `release.header` takes, so a header can come from a templated file or a remote endpoint. |
 | `paths` | list of string | — | Optional path filter that NARROWS the per-crate scope by intersection — it never replaces it. Each changelog track already scopes to its own commits (a per-crate track to its crate directory; the aggregate to the union of every crate directory plus the workspace manifests). When set, `paths` further restricts that derived scope to commits whose touched files match these globs; it can only ever drop commits and cannot widen to another track's directory. A `paths` value that is a superset of the derived scope (e.g. `["crates/**", "Cargo.toml", "Cargo.lock"]` over a workspace) is therefore a no-op — and so is the recommended default of leaving `paths` unset, where scoping is fully derived. The same derived scope and intersect drive all three changelog formats (`keep-a-changelog`, `json`, and `release-notes`), so they cannot drift.<br><br>With `use: git` the intersect is precise (commits are filtered by their touched files). With `use: github` only the first path is used for API queries; with `use: gitlab` / `gitea` path filtering is unsupported, so a narrowing `paths` there is coarse and a warning is emitted. Supports template rendering. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip changelog generation. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip).<br><br>Accepts `disable:` as an alias so imported configs (which use `changelog.disable:`) parse cleanly without a rename. Anodizer's broader convention is `skip:` (mirrors `release.skip_upload`, stage-level `skip:` flags), so the canonical key stays `skip:`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip changelog generation. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). In a config whose crates tag separately a template is read in each crate's own scope for that crate's changelog, so `{{ .Version }}` is that crate's version.<br><br>Accepts `disable:` as an alias so imported configs (which use `changelog.disable:`) parse cleanly without a rename. Anodizer's broader convention is `skip:` (mirrors `release.skip_upload`, stage-level `skip:` flags), so the canonical key stays `skip:`. |
 | `snapshot` | bool | — | When `true`, render the changelog in snapshot mode too, for a local preview or a draft. By default a snapshot run skips the changelog. |
 | `sort` | string | — | Sort order for changelog entries: "asc" or "desc" (default: "asc"). |
 | `title` | string | — | Title heading for the changelog. Default: "Changelog". Supports templates. |
@@ -421,7 +421,7 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 | `certificate` | string | — | Certificate file whose PRESENCE selects cosign's bundle verification mode. The path itself never reaches the signing command: `{{ .Certificate }}` in `args:` renders empty on the docker path. |
 | `cmd` | string | — | Signing command to invoke (default: "cosign"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this docker sign config. |
+| `id` | string | — | Unique identifier for this docker sign config. The entry's log lines and skip records name it `docker-sign[<id>]`, or by its position (`docker-sign[0]`) when `id` is unset, so an id of digits only is refused. |
 | `ids` | list of string | — | Docker config IDs filter: only sign images from configs whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this docker sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the docker signing command. |
@@ -539,7 +539,7 @@ Every key is optional in both places.
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `service` | string | — | Path of a macOS Services bundle (for example `MyTool.workflow`) inside the download, written as `service "<path>"`. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `uninstall` | object | — | Structured uninstall stanza configuration. |
 | `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated cask file to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
 | `url` | object | — | Structured download URL configuration (top-level axis). |
@@ -727,7 +727,7 @@ Top-level notarization configuration supporting both cross-platform (`rcodesign`
 |-------|------|---------|-------------|
 | `macos` | list of [object](#notarize-macos) | — | Cross-platform signing/notarization (rcodesign-based, works on any OS). |
 | `macos_native` | list of [object](#notarize-macos-native) | — | Native signing/notarization (codesign + xcrun, macOS only). |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip all notarization. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, notarization runs for every entry that is not skipped on its own. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip all notarization. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, notarization runs for every entry that is not skipped on its own. In a config whose crates tag separately a template is read in each artifact's crate's scope, so `{{ .Version }}` is that crate's version. |
 
 ## `npms` {#npms}
 NPM package registry publisher configuration.
@@ -887,7 +887,7 @@ pypis:
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `true` — a failure here aborts the release. Set to `false` to log failures but continue. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip the release stage. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). Template strings are supported here. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs (the legacy `disable:` spelling). |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip uploading artifacts: true, false, or "auto" (skip for snapshots). Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip uploading artifacts: true, false, or "auto" (skip for snapshots). Accepts bool or template string. A template that does not render fails the release. |
 | `tag` | string | — | Override the release tag (template string). When set, this tag is used as the `tag_name` in the GitHub release API in place of the crate's `tag_template`. Useful in monorepo setups to strip a tag prefix (e.g. `"{{ Tag }}"` to publish `v1.0.0` for the tag `myapp/v1.0.0`). A cross-platform publishing feature provided for free by anodizer. |
 | `target_commitish` | string | — | Target branch or SHA for the release tag. |
 | `templated_extra_files` | list of object | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded.<br><br>Same path-traversal caveat as `extra_files`: `..` segments reach outside the project tree. |
@@ -941,7 +941,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `certificate` | string | — | Certificate file to embed in the signature (Cosign bundle signing). |
 | `cmd` | string | — | Signing command to invoke (default: "cosign" or "gpg"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this sign config. |
+| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its position (`sign[0]`) when `id` is unset, so an id of digits only is refused. |
 | `ids` | list of string | — | Build IDs filter: only sign artifacts from builds whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the signing command. Accepts bool or template string (e.g., "{{ IsSnapshot }}"). |
@@ -1457,7 +1457,7 @@ crates:
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `service` | string | — | Homebrew service block content (alternative to plist). |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the formula.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the formula.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `test` | string | — | Ruby `test` block content for the formula (run by `brew test`). |
 | `url_headers` | list of string | — | HTTP headers to include in download requests (e.g. for private repos). |
 | `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
@@ -1498,7 +1498,7 @@ Every key is optional in both places.
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `service` | string | — | Path of a macOS Services bundle (for example `MyTool.workflow`) inside the download, written as `service "<path>"`. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `uninstall` | object | — | Structured uninstall stanza configuration. |
 | `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated cask file to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
 | `url` | object | — | Structured download URL configuration (top-level axis). |
@@ -1527,7 +1527,7 @@ Every key is optional in both places.
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `shortcuts` | list of list of string | — | Start menu shortcuts as `[executable, label]` pairs. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the manifest.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the manifest.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
 | `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
 
@@ -1615,7 +1615,7 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `short_description` | string | — | Short description (required, max 256 chars). |
 | `silent_switch` | string | — | Silent-install switch string emitted as `InstallerSwitches.Silent` for actual installers (`wix`/`msi`/`exe`/`nsis`). When unset, anodizer derives the switch from the installer type (`/quiet` for msi, `/S` for exe/nsis). Never emitted for `zip`/`portable` artifacts.<br><br>Example: `silent_switch: "/qn"`. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `tags` | list of string | — | Tags for package discovery (lowercased, spaces→hyphens). |
 | `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
 | `upgrade_behavior` | string | — | Installer `UpgradeBehavior` for every installer entry. winget accepts `install`, `uninstallPrevious`, and `deny`. Defaults to `install` — the correct behavior for portable-zip CLI tools (`uninstallPrevious` forces a clobbering reinstall).<br><br>Example: `upgrade_behavior: "uninstallPrevious"`. |
@@ -1662,7 +1662,7 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this AUR config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
 
 ## `crates[].publish.aur_source` {#crates-publish-aur-source}
@@ -1698,7 +1698,7 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `url_template` | string | — | Download URL of the source archive (template). Defaults to the release asset URL of the archive the `source:` stage produced; `{{ .ArtifactName }}` is that archive's file name. |
 
 ## `crates[].publish.krew` {#crates-publish-krew}
@@ -1720,7 +1720,7 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `short_description` | string | — | One-line summary of the kubectl plugin (max 255 chars). |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this Krew config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can opt out of generating the manifest entirely (common when a project is not a kubectl plugin and has no krew channel). |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated plugin manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
 | `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
 
@@ -1750,7 +1750,7 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this Nix config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can model both intents — disable means "don't generate at all", skip_upload means "generate but don't push". Without this field, `nix: { skip: true }` was silently dropped by the serde unknown-field default. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
 | `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
 
 ## `release.preflight` {#release-preflight}

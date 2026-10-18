@@ -925,8 +925,11 @@ mod tests {
             }
             let real = if g.get(1).is_some() { "true" } else { "false" };
             let close = close_of(open);
+            // With only the dry arm written, `_ =>` is the arm a real run
+            // takes.
             let Some(arm) = cached_regex(format!(r"\b{real}\s*=>\s*"))
                 .find(&text[open..close])
+                .or_else(|| cached_regex(r"(?:^|[^A-Za-z0-9_])_\s*=>\s*").find(&text[open..close]))
                 .map(|a| open + a.end())
             else {
                 continue;
@@ -976,7 +979,7 @@ mod tests {
         );
         let call = cached_regex(r"\b([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(");
         let bound_open_options = cached_regex(
-            r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*(?:std::fs::)?(?:fs::)?(?:OpenOptions::new|File::options)\s*\(\s*\)\s*;",
+            r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*(?:OpenOptions::new|File::options)\s*\(\s*\)",
         );
         struct Body {
             path: String,
@@ -1231,6 +1234,9 @@ mod tests {
             "fs::hard_link(a, p)",
             "DirBuilder::new().recursive(true).create(p)",
             "{ let mut o = OpenOptions::new(); o.write(true).create(true); o.open(p) }",
+            "{ let mut o = tokio::fs::OpenOptions::new(); o.write(true); o.open(p).await }",
+            "{ let mut o = OpenOptions::new().read(true).clone(); o.append(true); o.open(p) }",
+            "{ let mut o = std::fs::File::options(); o.create(true); o.open(p) }",
         ] {
             let text = format!("pub fn w(p: &Path) {{\n    let _ = {write};\n}}\n");
             assert_eq!(scan(&text), bare("w"), "{write}");
@@ -1242,6 +1248,8 @@ mod tests {
         // An open for reading writes nothing.
         let read = "pub fn w(p: &Path) {\n    let _ = OpenOptions::new().read(true).open(p);\n}\n";
         assert_eq!(scan(read), none);
+        let bound_read = "pub fn w(p: &Path) {\n    let o = tokio::fs::OpenOptions::new().read(true).clone();\n    let _ = o.open(p);\n}\n";
+        assert_eq!(scan(bound_read), none);
         // A write before the gate is not behind it.
         let late = "pub fn w(ctx: &Context, p: &Path) {\n    let _ = fs::write(p, b);\n    if ctx.is_dry_run() { return; }\n}\n";
         assert_eq!(scan(late), bare("w"));
@@ -1284,6 +1292,10 @@ mod tests {
         assert_eq!(scan(matched_dry), bare("w"));
         let matched_negated = "pub fn w(ctx: &Context, p: &Path) {\n    match !ctx.is_dry_run() {\n        true => { let _ = fs::write(p, b); }\n        false => {}\n    }\n}\n";
         assert_eq!(scan(matched_negated), none);
+        let matched_wildcard = "pub fn w(ctx: &Context, p: &Path) {\n    match ctx.is_dry_run() {\n        true => {}\n        _ => { let _ = fs::write(p, b); }\n    }\n}\n";
+        assert_eq!(scan(matched_wildcard), none);
+        let wildcard_dry = "pub fn w(ctx: &Context, p: &Path) {\n    match ctx.is_dry_run() {\n        false => {}\n        _ => { let _ = fs::write(p, b); }\n    }\n}\n";
+        assert_eq!(scan(wildcard_dry), bare("w"));
         // A caller in another crate reaches the function only when its file
         // names the function's crate.
         let x = "fn leaf(p: &Path) {\n    let _ = fs::write(p, b);\n}\n";

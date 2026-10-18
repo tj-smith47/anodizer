@@ -911,7 +911,7 @@ mod tests {
         (
             "crates/stage-notarize/src/lib.rs",
             "env_requirements",
-            "the notarize stage reads the block's skip once, in the run's scope",
+            "a literal block skip, or a templated one while one version holds, is read once in the run's scope; a templated skip of separately tagged crates counts as active",
         ),
     ];
 

@@ -645,6 +645,68 @@ pub(super) fn check_entry_owners(config: &Config, errors: &mut Vec<String>) {
     errors.extend(anodizer_stage_publish::packed_entries::unownable_entry_errors(config));
 }
 
+/// Warn once per crate with no release tag in the checkout at `base_dir`
+/// whose publisher entries carry a gate template that reads the version:
+/// the release reads such a gate as active and prints the same line
+/// ([`anodizer_core::entry_gate::untagged_gate_warning`]). Each configured
+/// publisher's gates are read as the release reads them, on a quiet context,
+/// and a crate the gate reader claimed the warning for is named.
+pub(super) fn check_untagged_crate_gates(
+    config: &Config,
+    base_dir: &Path,
+    warnings: &mut Vec<String>,
+) {
+    if !config.crates_tag_separately() {
+        return;
+    }
+    let ctx = anodizer_core::context::Context::new(
+        config.clone(),
+        anodizer_core::context::ContextOptions {
+            quiet: true,
+            project_root: Some(base_dir.to_path_buf()),
+            ..Default::default()
+        },
+    );
+    for publisher in anodizer_stage_publish::registry::selected_publishers(&ctx) {
+        let _ = publisher.config_fully_inactive(&ctx);
+    }
+    // A per-artifact `before_publish:` hook reads its `if:` in each
+    // artifact's crate scope, which an untagged crate does not have.
+    let hook_reads_version = config
+        .before_publish
+        .as_ref()
+        .and_then(|c| c.hooks.as_ref())
+        .into_iter()
+        .flatten()
+        .any(|entry| match entry {
+            anodizer_core::config::HookEntry::Structured(h) => {
+                !h.run_once
+                    && anodizer_core::config::active_if_gate(h.if_condition.as_deref())
+                        .is_some_and(anodizer_core::entry_gate::template_reads_version)
+            }
+            anodizer_core::config::HookEntry::Simple(_) => false,
+        });
+    for krate in config.crate_universe() {
+        if hook_reads_version && anodizer_core::crate_scope::crate_tag_unresolved(&ctx, &krate.name)
+        {
+            anodizer_core::entry_gate::warn_untagged_once(&ctx, &krate.name);
+        }
+        if anodizer_core::entry_gate::untagged_warning_given(&ctx, &krate.name) {
+            warnings.push(anodizer_core::entry_gate::untagged_gate_warning(
+                &krate.name,
+            ));
+        }
+    }
+}
+
+/// Warn on a top-level publisher entry whose gate reads `.CrateName` in a
+/// config whose crates share one version, where the gate is read in the
+/// run's scope and `CrateName` is empty
+/// ([`anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings`]).
+pub(super) fn check_crate_name_gates(config: &Config, warnings: &mut Vec<String>) {
+    warnings.extend(anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings(config));
+}
+
 /// Warn on a crate tagged on its own cadence whose manifest inherits
 /// `[workspace.package].version`: `anodizer tag` refuses to bump it, since the
 /// tag would move and the version cargo builds would not.

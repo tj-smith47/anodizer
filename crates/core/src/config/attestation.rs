@@ -49,6 +49,8 @@ pub struct AttestationConfig {
     /// together.
     pub artifacts: Option<Vec<AttestationArtifactKind>>,
     /// Skip the attestation stage. Accepts a bool or a template string.
+    /// In a config whose crates tag separately a template is read in each
+    /// crate's own scope, so `{{ .Version }}` is that crate's version.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip: Option<StringOrBool>,
 }

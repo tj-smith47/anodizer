@@ -1132,3 +1132,57 @@ fn dry_run_registers_manifest_without_writing_file() {
         "dry-run must still register the manifest artifact for the plan"
     );
 }
+
+/// `attestations.skip` written as a template is read in each crate's own
+/// scope when the crates tag separately, so `eq .Version "1.0.0"` skips core
+/// (1.0.0) and keeps app (2.0.0); a single or lockstep run has one version and
+/// one verdict for the whole block.
+#[test]
+fn a_templated_attestation_skip_reads_each_crates_version_in_every_config_mode() {
+    use anodizer_core::config::StringOrBool;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = dist.clone();
+        let mut attest = attest_config(
+            AttestationMode::Subjects,
+            Some(vec![AttestationArtifactKind::Archive]),
+        );
+        attest.skip = Some(StringOrBool::String(
+            r#"{{ eq .Version "1.0.0" }}"#.to_string(),
+        ));
+        config.attestations = Some(attest);
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        for krate in &crates {
+            add_artifact(
+                &mut ctx,
+                &dist,
+                ArtifactKind::Archive,
+                &format!("{krate}.tar.gz"),
+                krate,
+                krate.as_bytes(),
+            );
+        }
+        AttestStage.run(&mut ctx).unwrap();
+        let mut written: Vec<String> = fs::read_dir(&dist)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(AttestationConfig::SUBJECTS_MANIFEST_NAME))
+            .collect();
+        written.sort();
+        let want: Vec<String> = if mode == "per-crate" {
+            vec![format!("app.{}", AttestationConfig::SUBJECTS_MANIFEST_NAME)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(written, want, "{mode}");
+    }
+}

@@ -57,8 +57,14 @@ impl Stage for NotarizeStage {
 
         // Respect top-level skip flag. Use try_evaluates_to_true so a malformed
         // skip: template returns Err; evaluating it to false would run
-        // notarization the user thought was suppressed.
-        if let Some(ref d) = notarize_config.skip
+        // notarization the user thought was suppressed. A templated skip of a
+        // workspace whose crates tag separately is read per artifact's crate
+        // by each entry, beside the entry's own skip.
+        let block_skip = notarize_config.skip.as_ref().filter(|s| {
+            s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        });
+        if block_skip.is_none()
+            && let Some(ref d) = notarize_config.skip
             && d.try_evaluates_to_true(|s| ctx.render_template(s))
                 .with_context(|| "notarize: evaluate top-level skip expression")?
         {
@@ -95,14 +101,14 @@ impl Stage for NotarizeStage {
         // Cross-platform signing/notarization (rcodesign)
         if let Some(ref macos_configs) = notarize_config.macos {
             for (idx, cfg) in macos_configs.iter().enumerate() {
-                run_cross_platform(ctx, cfg, idx, dry_run, &log)?;
+                run_cross_platform(ctx, cfg, idx, block_skip, dry_run, &log)?;
             }
         }
 
         // Native signing/notarization (codesign + xcrun notarytool)
         if let Some(ref native_configs) = notarize_config.macos_native {
             for (idx, cfg) in native_configs.iter().enumerate() {
-                run_native(ctx, cfg, idx, dry_run, &log)?;
+                run_native(ctx, cfg, idx, block_skip, dry_run, &log)?;
             }
         }
 
@@ -133,7 +139,13 @@ pub fn env_requirements(
     let Some(cfg) = ctx.config.notarize.as_ref() else {
         return Vec::new();
     };
-    if anodizer_core::env_preflight::entry_inactive(ctx, None, cfg.skip.as_ref(), None, None) {
+    // A templated block `skip` of a workspace whose crates tag separately is
+    // read per artifact's crate at run time, so it counts as active here.
+    let block_per_crate = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        && cfg.skip.as_ref().is_some_and(|s| s.is_template());
+    if !block_per_crate
+        && anodizer_core::env_preflight::entry_inactive(ctx, None, cfg.skip.as_ref(), None, None)
+    {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1728,67 +1740,105 @@ crates: []
         }
     }
 
+    /// The binaries a dry run signs in `mode` with `block_skip` on the
+    /// `notarize:` block and `entry_skip` on its one `macos:` entry, over an
+    /// `app` and a `core` darwin binary.
+    fn signed_in_mode(
+        mode: &str,
+        block_skip: Option<&str>,
+        entry_skip: Option<&str>,
+    ) -> Vec<String> {
+        use anodizer_core::test_helpers::tag_families::{
+            scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.notarize = Some(NotarizeConfig {
+            skip: block_skip.map(|s| StringOrBool::String(s.to_string())),
+            macos: Some(vec![MacOSSignNotarizeConfig {
+                skip: entry_skip.map(|s| StringOrBool::String(s.to_string())),
+                ids: Some(vec!["app".to_string(), "core".to_string()]),
+                sign: Some(MacOSSignConfig {
+                    certificate: Some("cert.p12".to_string()),
+                    password: Some("pass".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            macos_native: None,
+        });
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
+        for krate in ["app", "core"] {
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Binary,
+                name: krate.to_string(),
+                path: PathBuf::from(format!("dist/{krate}")),
+                target: Some("aarch64-apple-darwin".to_string()),
+                crate_name: krate.to_string(),
+                metadata: [("id".to_string(), krate.to_string())].into(),
+                size: None,
+            });
+        }
+        NotarizeStage.run(&mut ctx).expect("notarize stage");
+        cap.all_messages()
+            .into_iter()
+            .filter_map(|(_, m)| {
+                m.strip_prefix("signing ")
+                    .and_then(|r| r.strip_suffix(" with rcodesign"))
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    /// Per crate only `app` (2.0.0) is admitted; in single-crate and lockstep
+    /// modes every binary shares 1.0.0 and the skip turns the entry off.
+    fn expected_app_only(mode: &str) -> Vec<String> {
+        if mode == "per-crate" {
+            vec!["app".to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
     #[test]
     fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
-        use anodizer_core::test_helpers::tag_families::{
-            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
-        };
-        for mode in SCOPE_MODES {
-            let repo = two_family_repo();
-            let mut config = scope_mode_config(mode, |_| {});
-            config.notarize = Some(NotarizeConfig {
-                skip: None,
-                macos: Some(vec![MacOSSignNotarizeConfig {
-                    skip: Some(StringOrBool::String(
-                        r#"{{ ne .Version "2.0.0" }}"#.to_string(),
-                    )),
-                    ids: Some(vec!["app".to_string(), "core".to_string()]),
-                    sign: Some(MacOSSignConfig {
-                        certificate: Some("cert.p12".to_string()),
-                        password: Some("pass".to_string()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }]),
-                macos_native: None,
-            });
-            let mut ctx = scope_mode_ctx(
-                repo.path(),
-                config,
-                ContextOptions {
-                    dry_run: true,
-                    ..Default::default()
-                },
+        for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+            assert_eq!(
+                signed_in_mode(mode, None, Some(r#"{{ ne .Version "2.0.0" }}"#)),
+                expected_app_only(mode),
+                "{mode}"
             );
-            let cap = anodizer_core::log::LogCapture::new();
-            ctx.with_log_capture(cap.clone());
-            for krate in ["app", "core"] {
-                ctx.artifacts.add(Artifact {
-                    kind: ArtifactKind::Binary,
-                    name: krate.to_string(),
-                    path: PathBuf::from(format!("dist/{krate}")),
-                    target: Some("aarch64-apple-darwin".to_string()),
-                    crate_name: krate.to_string(),
-                    metadata: [("id".to_string(), krate.to_string())].into(),
-                    size: None,
-                });
-            }
-            NotarizeStage.run(&mut ctx).expect("notarize stage");
-            let signed: Vec<String> = cap
-                .all_messages()
-                .into_iter()
-                .filter_map(|(_, m)| {
-                    m.strip_prefix("signing ")
-                        .and_then(|r| r.strip_suffix(" with rcodesign"))
-                        .map(str::to_string)
-                })
-                .collect();
-            let expected: Vec<String> = if mode == "per-crate" {
-                vec!["app".to_string()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(signed, expected, "{mode}");
+        }
+    }
+
+    /// The block's `skip:` is read per binary's crate too, so a per-crate
+    /// workspace notarizes the crate the gate admits and leaves the other.
+    #[test]
+    fn the_blocks_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
+        for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+            assert_eq!(
+                signed_in_mode(mode, Some(r#"{{ ne .Version "2.0.0" }}"#), None),
+                expected_app_only(mode),
+                "{mode}"
+            );
+            assert_eq!(
+                signed_in_mode(
+                    mode,
+                    Some(r#"{{ ne .Version "2.0.0" }}"#),
+                    Some(r#"{{ eq .CrateName "app" }}"#)
+                ),
+                Vec::<String>::new(),
+                "{mode}: the block admits app, the entry skips it"
+            );
         }
     }
 }

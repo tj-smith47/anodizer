@@ -104,7 +104,7 @@ pub(crate) fn render_image_signs(
         // signing by tag.
         if digest_val.is_empty() {
             log.warn(&format!(
-                "docker-sign [{}]: no digest recorded for image '{}' — \
+                "{}: no digest recorded for image '{}' — \
                  signing by tag, which can certify a moved image. Ensure \
                  the docker build stage captured the image digest.",
                 sign_id, image_str
@@ -126,7 +126,7 @@ pub(crate) fn render_image_signs(
             .iter()
             .map(|arg| {
                 ctx.render_template(arg)
-                    .with_context(|| format!("docker-sign [{}]: render arg '{}'", sign_id, arg))
+                    .with_context(|| format!("{}: render arg '{}'", sign_id, arg))
             })
             // `{{ .Artifact }}` already resolves to the pinned ref; an args
             // template that ALSO appends `@{{ .Digest }}` (the historical

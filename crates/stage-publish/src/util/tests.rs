@@ -1243,3 +1243,28 @@ fn url_target_seeds_arm_from_the_triple_under_a_bare_arm_token() {
     );
     assert_eq!(render("arm64", "aarch64-unknown-linux-gnu"), "arm64v|_gnu");
 }
+
+/// A `skip_upload` template that does not render (an unknown variable) is an
+/// error on a non-strict run as on a strict one, as an entry's `skip:` and
+/// `if:` are: the publisher fails instead of warning and publishing.
+#[test]
+fn a_skip_upload_template_that_does_not_render_fails_the_publisher_instead_of_warning() {
+    use anodizer_core::config::{Config, StringOrBool};
+    use anodizer_core::context::{Context, ContextOptions};
+    for strict in [false, true] {
+        let ctx = Context::new(
+            Config::default(),
+            ContextOptions {
+                strict,
+                ..Default::default()
+            },
+        );
+        let val = StringOrBool::String("{{ .Nope }}".to_string());
+        let err = should_skip_upload(Some(&val), &ctx, &test_log(), Some("homebrew"))
+            .expect_err("an unrenderable skip_upload is an error");
+        assert!(
+            format!("{err:#}").contains("read the skip_upload gate"),
+            "strict={strict}: {err:#}"
+        );
+    }
+}

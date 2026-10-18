@@ -173,6 +173,11 @@ means depends on the field:
 | `if:` (and a hook's `if:`) | any other render | `false`, `0`, `no`, empty | true | true |
 | notarize `enabled` | `true`, `1`, `yes`, any other render | `false`, `0`, `no`, a template that renders empty | true | true |
 
+A publisher's `skip_upload` or `release.skip_upload` template that does not
+render (an unknown variable, a syntax error) fails the publisher or the
+release, on a strict run and a non-strict one alike, as an entry's `skip:`
+and `if:` do.
+
 For `if:`, true means the entry runs. An absent, empty or blank `if:` sets no
 gate at all, so the entry always runs; the falsy set applies to what a
 non-blank `if:` renders. Notarize's `enabled` reads the same way: a literal

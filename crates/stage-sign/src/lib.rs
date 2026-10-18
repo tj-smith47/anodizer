@@ -322,11 +322,20 @@ impl Stage for DockerSignStage {
                     if !seen_docker.insert(id.to_string()) {
                         anyhow::bail!("found 2 docker_signs with the ID '{}'", id);
                     }
+                    crate::helpers::refuse_positional_id(
+                        cfg.id.as_deref(),
+                        "docker-sign",
+                        "docker_signs",
+                    )?;
                 }
             }
 
             for (sign_index, docker_sign_cfg) in docker_signs.iter().enumerate() {
-                let sign_id = docker_sign_cfg.resolved_id();
+                let sign_id = &crate::helpers::entry_label(
+                    "docker-sign",
+                    sign_index,
+                    docker_sign_cfg.id.as_deref(),
+                );
 
                 // Evaluate the `if` conditional template for docker signs.
                 // Hard-fail on render error: silent skip would ship unsigned
@@ -392,7 +401,7 @@ impl Stage for DockerSignStage {
                     }
                     other => bail!(
                         "docker_signs[{}]: unknown artifacts filter {:?} (expected one of: {})",
-                        sign_id,
+                        sign_index,
                         other,
                         anodizer_core::config::DockerSignConfig::artifact_filters_phrase()
                     ),
@@ -577,16 +586,14 @@ impl Stage for DockerSignStage {
                         continue;
                     }
 
-                    log.verbose(
-                        &job_log.redact(&format!("docker-sign [{}] {}", sign_id, signed_ref)),
-                    );
+                    log.verbose(&job_log.redact(&format!("{} {}", sign_id, signed_ref)));
 
                     // Prepare stdin piping for docker signs. Render `stdin`
                     // through the template engine (mirroring the args path
                     // above) so `{{ Env.GPG_PASSPHRASE }}` reaches the signer
                     // as its value; `stdin_file` is a path read raw.
                     let rendered_stdin = ctx.render_secret_opt(
-                        &format!("docker_signs[{sign_id}].stdin"),
+                        &format!("docker_signs[{sign_index}].stdin"),
                         docker_sign_cfg.stdin.as_deref(),
                     )?;
                     let (stdin_cfg, stdin_data) = prepare_stdin_from(

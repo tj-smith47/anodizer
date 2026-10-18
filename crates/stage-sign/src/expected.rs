@@ -80,10 +80,7 @@ pub fn expected_signature_assets(
             // Must mirror process_sign_configs' sub_label derivation exactly,
             // or a recorded skip would fail to match and resurrect
             // expectations the run already waived.
-            let sub_label = cfg
-                .id
-                .clone()
-                .unwrap_or_else(|| format!("{stage}[{sign_idx}]"));
+            let sub_label = crate::helpers::entry_label(stage, sign_idx, cfg.id.as_deref());
             if skips
                 .iter()
                 .any(|e| e.stage == stage && e.label == sub_label)
@@ -465,7 +462,7 @@ mod tests {
             .build();
         ctx.artifacts
             .add(artifact(ArtifactKind::Checksum, "sums.txt", "app", None));
-        ctx.remember_skip("sign", "default", "`if` condition evaluated falsy");
+        ctx.remember_skip("sign", "sign[default]", "`if` condition evaluated falsy");
         let expected = expected_signature_assets(&ctx, "app", None).expect("derivation");
         assert!(expected.is_empty());
     }
@@ -963,41 +960,93 @@ mod subject_provenance_tests {
     }
 
     #[test]
-    fn explicit_id_matching_fallback_label_rejected() {
+    fn a_digits_only_id_is_refused_in_every_sign_list() {
         use anodizer_core::stage::Stage;
-        let cfg = SignConfig {
-            id: Some("sign[0]".to_string()),
+        let digits = |id: &str| SignConfig {
+            id: Some(id.to_string()),
             ..archive_sign()
         };
-        let mut ctx = TestContextBuilder::new().signs(vec![cfg]).build();
-        let err = crate::SignStage
+        let mut ctx = TestContextBuilder::new().signs(vec![digits("0")]).build();
+        let err = crate::SignStage.run(&mut ctx).expect_err("signs");
+        assert_eq!(
+            format!("{err:#}"),
+            "signs config id '0' is digits only, which reads as the position label \
+             'sign[0]' of a config without an id; choose a different id"
+        );
+        let mut ctx = TestContextBuilder::new()
+            .binary_signs(vec![digits("2")])
+            .build();
+        let err = crate::BinarySignStage
             .run(&mut ctx)
-            .expect_err("reserved positional id must be rejected");
+            .expect_err("binary_signs");
         assert!(
-            format!("{err:#}").contains("reserved positional label pattern"),
-            "error explains the collision: {err:#}"
+            format!("{err:#}").contains("position label 'binary-sign[2]'"),
+            "{err:#}"
+        );
+        let mut ctx = TestContextBuilder::new().build();
+        ctx.config.docker_signs = Some(vec![anodizer_core::config::DockerSignConfig {
+            id: Some("1".to_string()),
+            ..Default::default()
+        }]);
+        let err = crate::DockerSignStage
+            .run(&mut ctx)
+            .expect_err("docker_signs");
+        assert!(
+            format!("{err:#}").contains("position label 'docker-sign[1]'"),
+            "{err:#}"
         );
     }
 
     #[test]
-    fn binary_signs_explicit_fallback_id_rejected() {
-        use anodizer_core::stage::Stage;
-        let cfg = SignConfig {
-            id: Some("binary-sign[2]".to_string()),
-            ..archive_sign()
-        };
-        let mut ctx = TestContextBuilder::new().binary_signs(vec![cfg]).build();
-        let err = crate::BinarySignStage
-            .run(&mut ctx)
-            .expect_err("reserved positional id must be rejected");
-        assert!(format!("{err:#}").contains("reserved positional label pattern"));
+    fn a_sign_entry_is_named_by_one_label_in_its_skip_signing_and_summary_lines() {
+        for (id, label) in [(None, "sign[0]"), (Some("gpg"), "sign[gpg]")] {
+            let entry = |artifacts: &str| SignConfig {
+                id: id.map(str::to_string),
+                artifacts: Some(artifacts.to_string()),
+                ..archive_sign()
+            };
+            let run = |cfg: SignConfig| {
+                let mut ctx = TestContextBuilder::new().signs(vec![cfg]).build();
+                ctx.artifacts.add(id_archive("app.tar.gz", "real-id"));
+                let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+                    "sign",
+                    anodizer_core::log::Verbosity::Verbose,
+                );
+                let cfgs = ctx.config.signs.clone();
+                process_sign_configs(&cfgs, &mut ctx, &log, ArtifactFilter::FromConfig, "sign")
+                    .expect("sign run");
+                let lines: Vec<String> =
+                    capture.all_messages().into_iter().map(|(_, m)| m).collect();
+                (lines, ctx.skip_memento.drain())
+            };
+
+            let (signed, _) = run(entry("archive"));
+            assert!(
+                signed
+                    .iter()
+                    .any(|m| m.starts_with("signing ") && m.ends_with(&format!("({label})"))),
+                "{signed:?}"
+            );
+            let (skipped, events) = run(entry("none"));
+            assert!(
+                skipped
+                    .iter()
+                    .any(|m| m == &format!("skipped sign config '{label}' — `artifacts: none`")),
+                "{skipped:?}"
+            );
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(
+                (events[0].stage.as_str(), events[0].label.as_str()),
+                ("sign", label)
+            );
+        }
     }
 
     #[test]
     fn normal_explicit_ids_accepted_and_cross_label_ids_allowed() {
         use anodizer_core::stage::Stage;
-        // "binary-sign[0]" in the SIGNS list is not that list's fallback
-        // shape ("sign[N]"), so it does not alias any signs skip record.
+        // An id that only looks like a label is printed inside the list's
+        // own label (`sign[binary-sign[0]]`), so it aliases no other entry.
         let cfgs = vec![
             SignConfig {
                 id: Some("gpg-checksums".to_string()),

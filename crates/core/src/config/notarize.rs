@@ -16,6 +16,8 @@ pub struct NotarizeConfig {
     /// Skip all notarization. Accepts a bool or a template string; a
     /// template skips when it renders `true` or `1`. When absent,
     /// notarization runs for every entry that is not skipped on its own.
+    /// In a config whose crates tag separately a template is read in each
+    /// artifact's crate's scope, so `{{ .Version }}` is that crate's version.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip: Option<StringOrBool>,
     /// Cross-platform signing/notarization (rcodesign-based, works on any OS).

@@ -248,6 +248,12 @@ pub fn dispatch(
     let run_selection = ctx.options.selected_crates.clone();
     'outer: for group in group_order {
         for p in publishers.iter().filter(|p| p.group() == group) {
+            // A dry-run "would publish" mark and the entry skips an earlier
+            // run of this publisher left (a run that returned an error before
+            // reading them, an earlier crate's pass) belong to that run only.
+            ctx.take_dry_run_publish(p.name());
+            ctx.skip_memento
+                .start_run(|e| crate::publisher_helpers::skip_label_belongs_to(&e.stage, p.name()));
             ctx.options.selected_crates = run_selection.clone();
             // One-way-door gate, re-checked per publisher. It covers BOTH
             // the Manager and Submitter groups — every publisher that
@@ -623,6 +629,9 @@ pub fn dispatch(
                 // outcome or evidence forward.
                 let _ = ctx.take_pending_outcome();
                 let _ = ctx.take_pending_evidence();
+                // A dry-run "would publish" mark and the entry skips an
+                // earlier run of this publisher left (one that returned an
+                // error before reading them) belong to that run only.
                 // Attribute any retry backoff this publisher incurs to its name
                 // so the run summary can name the flaky remote, and anchor the
                 // one wall-clock retry budget every point inside `run` observes.
@@ -3040,6 +3049,80 @@ mod tests {
         assert!(
             rollback > publish,
             "rollback must anchor its own budget, got {rollback:?} <= {publish:?}"
+        );
+    }
+
+    /// A homebrew run that marks a dry-run publish and records an entry
+    /// skip, then fails before reading either (a later crate's cask errors),
+    /// leaves nothing for its next run: the next pass reads no mark, so a
+    /// run that publishes nothing is NothingLanded, and no stale skip reason.
+    #[test]
+    fn a_failed_run_leaves_no_dry_run_mark_or_entry_skip_for_the_next_run() {
+        use std::sync::{Arc, Mutex};
+        /// Per run: the dry-run mark it found, and its entry skip reasons.
+        type Seen = Vec<(bool, Vec<String>)>;
+        struct MarksThenFails {
+            calls: Arc<Mutex<Seen>>,
+        }
+        impl Publisher for MarksThenFails {
+            fn name(&self) -> &str {
+                "homebrew"
+            }
+            fn group(&self) -> PublisherGroup {
+                PublisherGroup::Assets
+            }
+            fn required(&self) -> bool {
+                false
+            }
+            fn skips_on_nightly(&self) -> bool {
+                false
+            }
+            fn reconcile(&self, _ctx: &mut Context) -> anyhow::Result<ReconcileState> {
+                Ok(ReconcileState::Absent)
+            }
+            fn run(&self, ctx: &mut Context) -> anyhow::Result<anodizer_core::PublishEvidence> {
+                let mut calls = self.calls.lock().unwrap();
+                if calls.is_empty() {
+                    calls.push((false, Vec::new()));
+                    ctx.note_dry_run_publish("homebrew");
+                    ctx.remember_skip("homebrew", "homebrew_casks[1]", "stale reason");
+                    anyhow::bail!("cask for crate 'core' failed");
+                }
+                let reasons = crate::publisher_helpers::entry_skip_reasons(ctx, "homebrew");
+                calls.push((ctx.take_dry_run_publish("homebrew"), reasons));
+                Ok(anodizer_core::PublishEvidence::new("homebrew"))
+            }
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let p: Box<dyn Publisher> = Box::new(MarksThenFails {
+            calls: calls.clone(),
+        });
+        let mut ctx = Context::test_fixture();
+        let first = dispatch(
+            std::slice::from_ref(&p),
+            &mut ctx,
+            &DispatchOptions::default(),
+        )
+        .expect("Ok");
+        assert!(matches!(
+            first.results[0].outcome,
+            PublisherOutcome::Failed(_)
+        ));
+        dispatch(
+            std::slice::from_ref(&p),
+            &mut ctx,
+            &DispatchOptions::default(),
+        )
+        .expect("Ok");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], (false, Vec::new()), "the second run starts clean");
+        assert!(
+            ctx.skip_memento
+                .snapshot()
+                .iter()
+                .any(|e| e.reason == "stale reason"),
+            "the whole-run summary keeps the first run's skip"
         );
     }
 }

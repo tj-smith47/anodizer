@@ -2819,3 +2819,60 @@ fn a_dry_run_writes_no_templated_extra_file_into_dist_in_every_config_mode() {
         }
     }
 }
+
+/// `defaults.checksum.skip` is read per crate when the crates tag
+/// separately: `core` (1.0.0) is skipped and `app` (2.0.0) keeps its file.
+/// With one tag for the run the one verdict skips the stage.
+#[test]
+fn a_templated_global_checksum_skip_reads_each_crates_version_in_every_config_mode() {
+    use anodizer_core::config::{ChecksumConfig, Defaults, StringOrBool};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = repo.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = dist.clone();
+        config.defaults = Some(Defaults {
+            checksum: Some(ChecksumConfig {
+                skip: Some(StringOrBool::String(
+                    r#"{{ eq .Version "1.0.0" }}"#.to_string(),
+                )),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let crates: Vec<String> = ctx.config.crates.iter().map(|c| c.name.clone()).collect();
+        for krate in &crates {
+            let archive = dist.join(format!("{krate}.tar.gz"));
+            fs::write(&archive, krate.as_bytes()).unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: String::new(),
+                path: archive,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        ChecksumStage.run(&mut ctx).unwrap();
+        let mut written: Vec<String> = fs::read_dir(&dist)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with("_checksums.txt"))
+            .collect();
+        written.sort();
+        let want: Vec<String> = if mode == "per-crate" {
+            vec!["app_2.0.0_checksums.txt".to_string()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(written, want, "{mode}");
+    }
+}

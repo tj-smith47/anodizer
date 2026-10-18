@@ -32,13 +32,26 @@ use serde::Serialize;
 pub struct ReconcileRow {
     /// Publisher name as it appears in config and logs (`cargo`, `winget`, …).
     pub publisher: String,
-    /// What the probe concluded, or the error that prevented a conclusion.
-    /// A probe that returns `Err` is rendered — and treated — exactly as
-    /// [`ReconcileState::Unknown`]: reported, never blocking.
-    pub state: ReconcileState,
+    /// What the probe concluded, or that the publisher was not probed because
+    /// every entry is gated off.
+    pub state: RowState,
     /// [`Publisher::required`], carried so a divergence blocks exactly when
     /// the release itself would abort on it.
     pub required: bool,
+}
+
+/// A row's verdict.
+#[derive(Debug, Clone)]
+pub enum RowState {
+    /// What the probe concluded, or the error that prevented a conclusion.
+    /// A probe that returns `Err` is rendered — and treated — exactly as
+    /// [`ReconcileState::Unknown`]: reported, never blocking.
+    Probed(ReconcileState),
+    /// Every configured entry is gated off by its `skip` / `if`
+    /// ([`Publisher::config_fully_inactive`], the reader the publish pass
+    /// asks), so the publish pass skips the publisher and the sweep does not
+    /// probe it.
+    Inactive,
 }
 
 /// Serializable projection of a [`ReconcileRow`] for `--json` consumers.
@@ -48,10 +61,11 @@ pub struct ReconcileRowJson {
     /// sweep emits.
     pub publisher: String,
     /// Lowercase state discriminant: `absent`, `complete`, `diverged`,
-    /// `unknown`, or `skipped` (the whole-sweep marker).
+    /// `unknown`, `inactive` (every entry gated off), or `skipped` (the
+    /// whole-sweep marker).
     pub state: &'static str,
     /// The state's payload (`note` / `detail` / `reason`); absent for
-    /// `Absent`, which carries none.
+    /// `Absent` and `Inactive`, which carry none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Whether this row alone makes the command exit non-zero.
@@ -113,18 +127,25 @@ impl ReconcileReport {
             }
             // A crate its workspace's `skip:` leaves out of the publisher is
             // not probed, and a publisher that leaves out every crate has no
-            // row, as the publish stage does not run it.
-            let Some(probed) =
+            // row, as the publish stage does not run it. A publisher whose
+            // every entry its gates turn off is asked the same question the
+            // publish pass asks before it reconciles, so the plan never says
+            // "will publish" for a publisher the pass skips.
+            let Some(state) =
                 anodizer_core::crate_scope::with_selection_for_publisher(ctx, p.name(), |ctx| {
+                    if p.config_fully_inactive(ctx) {
+                        return RowState::Inactive;
+                    }
                     let _scope = anodizer_core::retry::PublisherRetryScope::enter(p.name());
-                    p.reconcile(ctx)
+                    RowState::Probed(p.reconcile(ctx).unwrap_or_else(|err| {
+                        ReconcileState::Unknown {
+                            reason: format!("probe failed: {err:#}"),
+                        }
+                    }))
                 })
             else {
                 continue;
             };
-            let state = probed.unwrap_or_else(|err| ReconcileState::Unknown {
-                reason: format!("probe failed: {err:#}"),
-            });
             rows.push(ReconcileRow {
                 publisher: p.name().to_string(),
                 required: p.required(),
@@ -142,7 +163,7 @@ impl ReconcileReport {
     pub fn diverged(&self) -> Vec<&ReconcileRow> {
         self.rows
             .iter()
-            .filter(|r| matches!(r.state, ReconcileState::Diverged { .. }))
+            .filter(|r| matches!(r.state, RowState::Probed(ReconcileState::Diverged { .. })))
             .collect()
     }
 
@@ -232,7 +253,8 @@ impl ReconcileReport {
                 publisher: row.publisher.clone(),
                 state: state_tag(&row.state),
                 detail: state_detail(&row.state),
-                blocking: row.required && matches!(row.state, ReconcileState::Diverged { .. }),
+                blocking: row.required
+                    && matches!(row.state, RowState::Probed(ReconcileState::Diverged { .. })),
             })
             .collect()
     }
@@ -242,39 +264,39 @@ impl ReconcileReport {
 /// sole positive confirmation that the target is already live upstream.
 /// `Diverged` gets `•` here because its blocking message is emitted
 /// separately through the logger's `Error` label.
-fn row_kind(state: &ReconcileState) -> RowKind {
+fn row_kind(state: &RowState) -> RowKind {
     match state {
-        ReconcileState::Complete { .. } => RowKind::Ok,
-        ReconcileState::Absent
-        | ReconcileState::Diverged { .. }
-        | ReconcileState::Unknown { .. } => RowKind::Info,
+        RowState::Probed(ReconcileState::Complete { .. }) => RowKind::Ok,
+        RowState::Probed(_) | RowState::Inactive => RowKind::Info,
     }
 }
 
-fn row_summary(state: &ReconcileState) -> String {
+fn row_summary(state: &RowState) -> String {
     match state {
-        ReconcileState::Absent => "absent — will publish".to_string(),
-        ReconcileState::Complete { note } => format!("complete — {note}"),
-        ReconcileState::Diverged { detail } => format!("diverged — {detail}"),
-        ReconcileState::Unknown { reason } => format!("unknown — {reason}"),
+        RowState::Inactive => "inactive — skipped by its gates".to_string(),
+        RowState::Probed(ReconcileState::Absent) => "absent — will publish".to_string(),
+        RowState::Probed(ReconcileState::Complete { note }) => format!("complete — {note}"),
+        RowState::Probed(ReconcileState::Diverged { detail }) => format!("diverged — {detail}"),
+        RowState::Probed(ReconcileState::Unknown { reason }) => format!("unknown — {reason}"),
     }
 }
 
-fn state_tag(state: &ReconcileState) -> &'static str {
+fn state_tag(state: &RowState) -> &'static str {
     match state {
-        ReconcileState::Absent => "absent",
-        ReconcileState::Complete { .. } => "complete",
-        ReconcileState::Diverged { .. } => "diverged",
-        ReconcileState::Unknown { .. } => "unknown",
+        RowState::Inactive => "inactive",
+        RowState::Probed(ReconcileState::Absent) => "absent",
+        RowState::Probed(ReconcileState::Complete { .. }) => "complete",
+        RowState::Probed(ReconcileState::Diverged { .. }) => "diverged",
+        RowState::Probed(ReconcileState::Unknown { .. }) => "unknown",
     }
 }
 
-fn state_detail(state: &ReconcileState) -> Option<String> {
+fn state_detail(state: &RowState) -> Option<String> {
     match state {
-        ReconcileState::Absent => None,
-        ReconcileState::Complete { note } => Some(note.clone()),
-        ReconcileState::Diverged { detail } => Some(detail.clone()),
-        ReconcileState::Unknown { reason } => Some(reason.clone()),
+        RowState::Inactive | RowState::Probed(ReconcileState::Absent) => None,
+        RowState::Probed(ReconcileState::Complete { note }) => Some(note.clone()),
+        RowState::Probed(ReconcileState::Diverged { detail }) => Some(detail.clone()),
+        RowState::Probed(ReconcileState::Unknown { reason }) => Some(reason.clone()),
     }
 }
 

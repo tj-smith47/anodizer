@@ -25,6 +25,8 @@ pub struct AurSourceConfig {
     /// SPDX license identifier.
     pub license: Option<String>,
     /// Skip publishing. `"true"` always skips; `"auto"` skips for prereleases.
+    /// A template that does not render fails the publisher, on a strict
+    /// run and a non-strict one alike.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// Download URL of the source archive (template). Defaults to the release

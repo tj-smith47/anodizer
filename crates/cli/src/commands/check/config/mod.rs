@@ -139,6 +139,8 @@ pub fn run_checks_in(
     check_shared_repository_latest(config, &mut warnings);
     check_inherited_versions(config, base_dir, &mut warnings);
     check_entry_owners(config, &mut errors);
+    check_crate_name_gates(config, &mut warnings);
+    check_untagged_crate_gates(config, base_dir, &mut warnings);
     check_source_format(config, &mut errors);
     check_sbom_configs(config, &mut errors);
     check_blob_configs(config, &mut errors);

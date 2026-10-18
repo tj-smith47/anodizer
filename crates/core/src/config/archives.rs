@@ -608,6 +608,8 @@ pub struct ChecksumConfig {
     /// unrecognized value is rejected when the checksum stage starts.
     pub algorithm: Option<String>,
     /// Disable checksums. Accepts bool or template string.
+    /// In a config whose crates tag separately a template is read in each
+    /// crate's own scope, so `{{ .Version }}` is that crate's version.
     /// Accepts the legacy `disable:` spelling via serde alias for back-compat.
     #[serde(
         alias = "disable",

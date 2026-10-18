@@ -23,6 +23,8 @@ pub struct ChangelogConfig {
     pub footer: Option<ContentSource>,
     /// Skip changelog generation. Accepts bool or template string
     /// (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip).
+    /// In a config whose crates tag separately a template is read in each
+    /// crate's own scope for that crate's changelog, so `{{ .Version }}` is that crate's version.
     ///
     /// Accepts `disable:` as an alias so imported configs (which use
     /// `changelog.disable:`) parse cleanly without a rename. Anodizer's

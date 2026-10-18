@@ -145,7 +145,7 @@ aur_sources:
 | `git_ssh_command` | string | none | Custom `GIT_SSH_COMMAND` |
 | `private_key` | string | none | SSH private key content (the PEM / OpenSSH text itself), templated, usually `"{{ Env.AUR_SSH_KEY }}"`; written to a temporary file with mode 0600. `git_ssh_command` takes precedence when both are set |
 | `directory` | string | repo root | Subdirectory in the git repo |
-| `skip_upload` | string/bool | none | Skip git push: `true` or `1` always skips, `auto` skips for prereleases, `false`, `0` or empty publishes; a template is rendered and read the same way, in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)) |
+| `skip_upload` | string/bool | none | Skip git push: `true` or `1` always skips, `auto` skips for prereleases, `false`, `0` or empty publishes; a template is rendered and read the same way, in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)); a template that does not render fails the publisher, on a strict run and a non-strict one alike |
 | `commit_author` | object | none | Git commit author (`name`, `email`) |
 | `commit_msg_template` | string | none | Custom commit message (template) |
 | `arches` | list | from the Linux build targets | Pacman `arch=()` list |

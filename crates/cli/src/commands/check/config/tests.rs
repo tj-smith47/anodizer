@@ -4571,3 +4571,104 @@ fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
     );
     assert!(lockstep.is_empty(), "{lockstep:?}");
 }
+
+/// `check config` names a top-level publisher entry whose gate reads
+/// `.CrateName` in a single-crate or lockstep config, where the gate is read
+/// in the run's scope and `CrateName` is empty; a per-crate config reads it
+/// in each crate's pass and is not named.
+#[test]
+fn a_crate_name_gate_on_a_top_level_entry_is_named_outside_a_per_crate_config() {
+    use anodizer_core::config::ArtifactoryConfig;
+    use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        config.artifactories = Some(vec![ArtifactoryConfig {
+            name: Some("art".to_string()),
+            ids: Some(vec!["app".to_string(), "core".to_string()]),
+            if_condition: Some(r#"{{ eq .CrateName "app" }}"#.to_string()),
+            ..Default::default()
+        }]);
+        let mut warnings = Vec::new();
+        check_crate_name_gates(&config, &mut warnings);
+        let want: Vec<String> = if mode == "per-crate" {
+            Vec::new()
+        } else {
+            vec![
+                "top-level artifactories[0]: its if gate reads .CrateName, which is empty \
+                 outside a per-crate config, so the gate never matches"
+                    .to_string(),
+            ]
+        };
+        assert_eq!(warnings, want, "{mode}");
+    }
+}
+
+/// `check config` gives the release's untagged-crate line once for a crate
+/// with no release tag in the checkout whose entries carry a version gate,
+/// and none for a tagged crate or a gate that reads no version.
+#[test]
+fn check_config_names_each_untagged_crate_whose_entry_gate_reads_the_version_once() {
+    use anodizer_core::config::{ArtifactoryConfig, UploadConfig};
+    use anodizer_core::test_helpers::spawn::git_test_ok;
+    use anodizer_core::test_helpers::tag_families::{scope_mode_config, two_family_repo};
+    let repo = two_family_repo();
+    git_test_ok(repo.path(), &["tag", "-d", "core-v1.0.0", "core-v0.9.0"]);
+    let gated = |gate: &str| {
+        let mut config = scope_mode_config("per-crate", |_| {});
+        config.artifactories = Some(vec![ArtifactoryConfig {
+            name: Some("art".to_string()),
+            ids: Some(vec!["app".to_string(), "core".to_string()]),
+            if_condition: Some(gate.to_string()),
+            ..Default::default()
+        }]);
+        config.uploads = Some(vec![UploadConfig {
+            ids: Some(vec!["core".to_string()]),
+            if_condition: Some(gate.to_string()),
+            ..Default::default()
+        }]);
+        config
+    };
+    let mut warnings = Vec::new();
+    check_untagged_crate_gates(
+        &gated(r#"{{ eq .Version "9.9.9" }}"#),
+        repo.path(),
+        &mut warnings,
+    );
+    assert_eq!(
+        warnings,
+        vec![
+            "crate 'core' has no release tag, so a skip or if template on its entries is read \
+             as active rather than under another crate's version"
+                .to_string()
+        ]
+    );
+    let mut warnings = Vec::new();
+    check_untagged_crate_gates(
+        &gated(r#"{{ eq .CrateName "app" }}"#),
+        repo.path(),
+        &mut warnings,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // A per-artifact before_publish hook whose `if` reads the version names
+    // the untagged crate too; a run_once hook reads the owner's scope.
+    for (run_once, named) in [(false, 1), (true, 0)] {
+        let mut config = scope_mode_config("per-crate", |_| {});
+        config.before_publish = Some(anodizer_core::config::HooksConfig {
+            hooks: Some(vec![anodizer_core::config::HookEntry::Structured(
+                anodizer_core::config::StructuredHook {
+                    cmd: "echo hook".to_string(),
+                    if_condition: Some(r#"{{ eq .Version "9.9.9" }}"#.to_string()),
+                    run_once,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        let mut warnings = Vec::new();
+        check_untagged_crate_gates(&config, repo.path(), &mut warnings);
+        assert_eq!(warnings.len(), named, "run_once {run_once}: {warnings:?}");
+        if named == 1 {
+            assert!(warnings[0].starts_with("crate 'core' has no release tag"));
+        }
+    }
+}

@@ -233,6 +233,7 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
     ("stage-announce/src/helpers.rs", "is_enabled", CRATE_SCOPE),
     ("stage-announce/src/lib.rs", "env_requirements", CRATE_SCOPE),
     ("stage-appbundle/src/lib.rs", "run", CRATE_SCOPE),
+    ("stage-attest/src/lib.rs", "run", RUN_SCOPE_UNLESS_PER_CRATE),
     (
         "stage-appimage/src/lib.rs",
         "collect_config_jobs",
@@ -247,7 +248,17 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
     ),
     ("stage-blob/src/run.rs", "run_report", CRATE_SCOPE),
     ("stage-build/src/run.rs", "plan_build_jobs", NOT_A_GATE),
-    ("stage-changelog/src/run.rs", "run", BLOCK_LEVEL),
+    (
+        "stage-changelog/src/run.rs",
+        "run",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    (
+        "stage-checksum/src/run.rs",
+        "load_global_defaults",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    ("stage-checksum/src/run.rs", "run", CRATE_SCOPE),
     ("stage-dmg/src/lib.rs", "run", CRATE_SCOPE),
     (
         "stage-docker/src/command.rs",
@@ -298,7 +309,16 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
         CRATE_SCOPE,
     ),
     ("stage-notarize/src/lib.rs", "env_requirements", REQUIREMENT),
-    ("stage-notarize/src/lib.rs", "run", BLOCK_LEVEL),
+    (
+        "stage-notarize/src/lib.rs",
+        "run",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    (
+        "stage-notarize/src/run.rs",
+        "block_skip_truthy",
+        CRATE_SCOPE,
+    ),
     (
         "stage-notarize/src/run.rs",
         "run_cross_platform",
@@ -370,8 +390,6 @@ const RUN_SCOPE_UNLESS_PER_CRATE: &str = "read once in the run's scope when one 
      gate is literal; a templated gate of separately tagged crates goes through artifact_gate per artifact";
 const REQUIREMENT: &str = "a requirement reader: a templated gate of separately tagged crates counts as \
      active, so the requirement over-collects instead of reading the root's version";
-const BLOCK_LEVEL: &str = "the gate of one block over the whole run (changelog.skip, notarize.skip), \
-     read in the run's scope";
 const NOT_A_GATE: &str = "an `output:` or `no_unique_dist_dir` flag, which selects no artifact";
 const ROOT_COMMAND: &str =
     "the promote command, which runs outside a release and has no crate scope";
@@ -380,6 +398,7 @@ const GATE_PRIMITIVES: &[&str] = &[
     "evaluate_if_condition(",
     "try_evaluates_to_true(",
     "evaluates_to_true(",
+    "skip_with_log(",
 ];
 
 fn body_fn_name(body: &str) -> String {
@@ -475,4 +494,174 @@ fn partition_by_crate_asks_each_crate_once_and_names_each_left_out_crate_once() 
     assert_eq!(asked, vec!["app", "core", "cli"]);
     let err = partition_by_crate(vec![("app", 1)], |i| i.0, |_| anyhow::bail!("boom")).unwrap_err();
     assert_eq!(format!("{err:#}"), "boom");
+}
+
+/// A per-crate workspace whose `app` has no release tag (its template
+/// matches none of the repository's tags), with its log captured.
+fn untagged_app_ctx() -> (tempfile::TempDir, Context, crate::log::LogCapture) {
+    let repo = two_family_repo();
+    let config = scope_mode_config("per-crate", |c| {
+        if c.name == "app" {
+            c.tag_template = Some("never-v{{ .Version }}".to_string());
+        }
+    });
+    let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    let capture = crate::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    (repo, ctx, capture)
+}
+
+fn untagged_warnings(capture: &crate::log::LogCapture) -> Vec<String> {
+    capture
+        .warn_messages()
+        .into_iter()
+        .filter(|m| m.contains("no release tag"))
+        .collect()
+}
+
+/// On a crate with no release tag the literal gates are read first: a
+/// templated `if` beside `skip: true` does not turn the literal off, and no
+/// warning is given since the template decides nothing.
+#[test]
+fn a_literal_skip_on_an_untagged_crate_is_honoured_beside_a_templated_gate() {
+    let (_repo, ctx, capture) = untagged_app_ctx();
+    let gate = r#"{{ eq .Version "9.9.9" }}"#;
+    let yes = StringOrBool::Bool(true);
+    assert_eq!(
+        entry_gate(&ctx, Some("app"), Some(&yes), None, Some(gate), None).unwrap(),
+        GateVerdict::Skip
+    );
+    let literal_upload = StringOrBool::String("true".to_string());
+    assert_eq!(
+        entry_gate(
+            &ctx,
+            Some("app"),
+            None,
+            Some(&literal_upload),
+            Some(gate),
+            None
+        )
+        .unwrap(),
+        GateVerdict::SkipUpload
+    );
+    assert_eq!(
+        entry_gate(
+            &ctx,
+            Some("app"),
+            Some(&StringOrBool::String(gate.to_string())),
+            None,
+            Some("false"),
+            None
+        )
+        .unwrap(),
+        GateVerdict::IfFalsy
+    );
+    assert!(untagged_warnings(&capture).is_empty());
+}
+
+/// `skip: false` beside a templated `if` on a crate with no release tag
+/// leaves the entry on, with the one warning naming the crate.
+#[test]
+fn a_templated_gate_on_an_untagged_crate_reads_active_with_its_warning() {
+    let (_repo, ctx, capture) = untagged_app_ctx();
+    let no = StringOrBool::Bool(false);
+    for _ in 0..2 {
+        assert_eq!(
+            entry_gate(
+                &ctx,
+                Some("app"),
+                Some(&no),
+                None,
+                Some(r#"{{ eq .Version "9.9.9" }}"#),
+                None
+            )
+            .unwrap(),
+            GateVerdict::Active
+        );
+    }
+    assert_eq!(
+        untagged_warnings(&capture),
+        vec![untagged_gate_warning("app")]
+    );
+    let auto = StringOrBool::String("auto".to_string());
+    assert_eq!(
+        entry_gate(&ctx, Some("app"), None, Some(&auto), None, None).unwrap(),
+        GateVerdict::Active,
+        "skip_upload: auto reads the prerelease, which the untagged crate does not have"
+    );
+}
+
+/// [`artifact_flag`] reads a literal flag on an untagged crate as written:
+/// only a templated flag takes the untagged answer.
+#[test]
+fn a_literal_flag_on_an_untagged_crate_is_read_as_written() {
+    let (_repo, ctx, capture) = untagged_app_ctx();
+    assert!(!artifact_flag(&ctx, "app", &StringOrBool::Bool(false)).unwrap());
+    assert!(untagged_warnings(&capture).is_empty());
+    assert!(
+        artifact_flag(
+            &ctx,
+            "app",
+            &StringOrBool::String(r#"{{ eq .Version "9.9.9" }}"#.to_string())
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        untagged_warnings(&capture),
+        vec![untagged_gate_warning("app")]
+    );
+}
+
+/// A gate that names no version variable is read on a crate with no release
+/// tag: `CrateName` is the crate's own whatever its tag.
+#[test]
+fn a_crate_name_gate_on_an_untagged_crate_is_read_in_its_own_name() {
+    let (_repo, ctx, capture) = untagged_app_ctx();
+    assert_eq!(
+        entry_gate(
+            &ctx,
+            Some("app"),
+            None,
+            None,
+            Some(r#"{{ eq .CrateName "core" }}"#),
+            None
+        )
+        .unwrap(),
+        GateVerdict::IfFalsy
+    );
+    assert_eq!(
+        entry_gate(
+            &ctx,
+            Some("app"),
+            None,
+            None,
+            Some(r#"{{ eq .CrateName "app" }}"#),
+            None
+        )
+        .unwrap(),
+        GateVerdict::Active
+    );
+    assert!(untagged_warnings(&capture).is_empty());
+}
+
+#[test]
+fn a_template_reads_the_version_when_it_names_a_tag_variable() {
+    for t in [
+        r#"{{ eq .Version "1.0.0" }}"#,
+        "{{ .Tag }}",
+        "{{ if .Prerelease }}true{{ end }}",
+        "{{ .PreviousTag }}",
+        "{{ gt .Major 1 }}",
+    ] {
+        assert!(template_reads_version(t), "{t}");
+    }
+    for t in [
+        r#"{{ eq .CrateName "app" }}"#,
+        "{{ .Env.VERSION_PIN }}",
+        "{{ IsSnapshot }}",
+        "Version",
+        "",
+    ] {
+        assert!(!template_reads_version(t), "{t}");
+    }
 }

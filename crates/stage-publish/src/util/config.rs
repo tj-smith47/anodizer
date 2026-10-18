@@ -177,6 +177,12 @@ pub(crate) fn resolve_repo_owner_name(
 /// - `false` with one warning per value if the value is an unrecognized
 ///   string.
 ///
+/// # Errors
+///
+/// A template that does not render (an unknown variable, a syntax error) is
+/// an error on a strict run and a non-strict one alike, as an entry's
+/// `skip:` and `if:` are.
+///
 /// When the decision is `true` and `label` is `Some`, this emits
 /// [`skip_upload_line`] (the same phrasing [`should_skip_publisher_with_if`]
 /// uses). Callers pass `None` on render and validation paths, which

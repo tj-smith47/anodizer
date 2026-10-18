@@ -147,10 +147,7 @@ pub fn verify_signature_assets(
     let skips = ctx.skip_memento.snapshot();
 
     for (sign_idx, cfg) in ctx.config.signs.iter().enumerate() {
-        let sub_label = cfg
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("sign[{sign_idx}]"));
+        let sub_label = crate::helpers::entry_label("sign", sign_idx, cfg.id.as_deref());
         let skip_config = |reason: &str| {
             log.verbose(&format!(
                 "signature re-verification skipped for sign config '{sub_label}' — {reason}"

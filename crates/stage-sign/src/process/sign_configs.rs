@@ -40,10 +40,7 @@ pub(crate) fn process_sign_configs(
     let mut claimed_names = BinarySignAssetNames::default();
 
     'configs: for (sign_idx, sign_cfg) in sign_configs.iter().enumerate() {
-        let sub_label = sign_cfg
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("{}[{}]", label, sign_idx));
+        let sub_label = crate::helpers::entry_label(label, sign_idx, sign_cfg.id.as_deref());
         let timeout_key = format!(
             "{}[{sign_idx}].timeout",
             if label == "binary-sign" {
@@ -578,7 +575,7 @@ pub(crate) fn process_sign_configs(
                     anodizer_core::config::render_env_entries(env_list, |v, so_far| {
                         ctx.render_template_with_env(v, so_far)
                     })
-                    .with_context(|| format!("sign[{label}]: render env entries"))
+                    .with_context(|| format!("{sub_label}: render env entries"))
                 })
                 .transpose()?
                 .unwrap_or_default();
@@ -623,8 +620,7 @@ pub(crate) fn process_sign_configs(
                 args: fully_resolved,
                 stdin_data,
                 env: rendered_env,
-                label: label.to_string(),
-                id_label: sign_cfg.resolved_id().to_string(),
+                entry_label: sub_label.clone(),
                 artifact_display: artifact_str.to_string(),
                 signature_display: signature_str.clone(),
                 certificate_display: certificate_str.clone(),

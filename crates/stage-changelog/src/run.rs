@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anodizer_core::config::{ChangelogConfig, ChangelogGroup, ContentSource};
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::own_crate_scope_if_tagged;
-use anodizer_core::git::find_latest_tag_matching_with_prefix;
+use anodizer_core::git::find_latest_tag_matching_with_prefix_in;
 use anodizer_core::log::StageLogger;
 use anodizer_core::stage::Stage;
 use anyhow::{Context as _, Result};
@@ -72,8 +72,19 @@ impl Stage for super::ChangelogStage {
             return Ok(());
         }
 
-        // If skipped, skip the stage entirely (supports template-conditional skip).
-        if let Some(d) = changelog_cfg.as_ref().and_then(|c| c.skip.as_ref()) {
+        // If skipped, skip the stage entirely (supports template-conditional
+        // skip). A templated skip of a workspace whose crates tag separately
+        // is read per crate below, in each crate's scope, since each crate
+        // has a changelog of its own.
+        let per_crate_skip = changelog_cfg
+            .as_ref()
+            .and_then(|c| c.skip.clone())
+            .filter(|s| {
+                s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx)
+            });
+        if per_crate_skip.is_none()
+            && let Some(d) = changelog_cfg.as_ref().and_then(|c| c.skip.as_ref())
+        {
             let off = d
                 .try_evaluates_to_true(|s| ctx.render_template(s))
                 .with_context(|| "changelog: render skip template")?;
@@ -167,7 +178,30 @@ impl Stage for super::ChangelogStage {
         let mut enricher = build_login_enricher(ctx, &use_source);
 
         let mut combined_markdown = String::new();
+        let mut rendered_any = false;
         for crate_cfg in &crates {
+            if let Some(skip) = per_crate_skip.as_ref()
+                && anodizer_core::entry_gate::artifact_gate_with(
+                    ctx,
+                    &crate_cfg.name,
+                    anodizer_core::entry_gate::gate_reads_version(skip),
+                    false,
+                    |render| skip.try_evaluates_to_true(render),
+                )
+                .with_context(|| {
+                    format!(
+                        "changelog: render skip template for crate '{}'",
+                        crate_cfg.name
+                    )
+                })?
+            {
+                log.status(&format!(
+                    "skipped changelog for crate '{}' — `skip` condition evaluated truthy",
+                    crate_cfg.name
+                ));
+                continue;
+            }
+            rendered_any = true;
             let mut scope = own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
             let ctx: &mut Context = &mut scope;
             let crate_opts = render_crate_opts(ctx, &log, changelog_cfg.as_ref(), &opts)?;
@@ -201,6 +235,12 @@ impl Stage for super::ChangelogStage {
                 .first()
                 .and_then(|c| ctx.stage_outputs.changelog_ranges.get(&c.name))
                 .cloned();
+        }
+
+        // Every crate's skip held: nothing is written, as with a skip of the
+        // whole run.
+        if per_crate_skip.is_some() && !rendered_any {
+            return Ok(());
         }
 
         let final_markdown = wrap_with_header_footer(
@@ -425,7 +465,11 @@ pub(crate) fn resolve_prev_tag(
             })?;
             Some(from.to_string())
         }
-        _ => find_latest_tag_matching_with_prefix(
+        _ => find_latest_tag_matching_with_prefix_in(
+            &ctx.options
+                .project_root
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from(".")),
             &crate_cfg.tag_family_template(),
             ctx.config.git.as_ref(),
             Some(ctx.template_vars()),

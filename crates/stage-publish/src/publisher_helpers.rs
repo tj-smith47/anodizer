@@ -266,14 +266,14 @@ pub(crate) fn skip_label_belongs_to(stage: &str, publisher: &str) -> bool {
 }
 
 /// Every reason an entry of `publisher` recorded when it disqualified
-/// itself this run, in first-seen order — the labels
+/// itself in this run of the publisher, in first-seen order — the labels
 /// [`skip_label_belongs_to`] pairs with it.
 pub(crate) fn entry_skip_reasons(
     ctx: &anodizer_core::context::Context,
     publisher: &str,
 ) -> Vec<String> {
     ctx.skip_memento
-        .snapshot()
+        .current_run()
         .into_iter()
         .filter(|e| skip_label_belongs_to(&e.stage, publisher))
         .map(|e| e.reason)

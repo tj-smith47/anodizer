@@ -604,8 +604,8 @@ pub fn load_split_contexts_into(
         let artifact_files = find_split_artifacts(dist)?;
         if artifact_files.is_empty() {
             anyhow::bail!(
-                "merge: no context.json or artifacts.json files found in {}. \
-                 Run `anodizer release --split` without --dry-run first: a dry-run split writes nothing.",
+                "merge: no split context (context.json or artifacts.json) in {}; \
+                 run `anodizer release --split` first (a dry-run split writes nothing)",
                 dist.display()
             );
         }
@@ -2194,11 +2194,13 @@ mod tests {
         let mut ctx = make_bare_context();
         let err = load_split_contexts_into(&mut ctx, tmp.path(), &null_logger())
             .expect_err("empty dist must error directing the user to --split");
-        assert!(
-            err.to_string()
-                .contains("no context.json or artifacts.json"),
-            "got: {}",
-            err
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "merge: no split context (context.json or artifacts.json) in {}; \
+                 run `anodizer release --split` first (a dry-run split writes nothing)",
+                tmp.path().display()
+            )
         );
     }
 

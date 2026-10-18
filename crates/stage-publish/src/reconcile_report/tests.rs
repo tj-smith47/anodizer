@@ -168,7 +168,7 @@ fn probe_error_becomes_unknown_and_does_not_abort_the_sweep() {
     assert_eq!(report.rows.len(), 2);
     assert!(report.diverged().is_empty());
     match &report.rows[0].state {
-        ReconcileState::Unknown { reason } => {
+        RowState::Probed(ReconcileState::Unknown { reason }) => {
             assert!(
                 reason.contains("registry unreachable"),
                 "probe error must survive into the reason: {reason}"
@@ -349,4 +349,52 @@ fn json_rows_serialize_without_the_absent_detail_key() {
         "an Absent row must not emit a null detail key: {json}"
     );
     assert!(json.contains("\"state\":\"absent\""));
+}
+
+/// A publisher whose gates turn off every entry, counting its probes.
+struct GatedOffPublisher {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Publisher for GatedOffPublisher {
+    fn name(&self) -> &str {
+        "gated"
+    }
+    fn group(&self) -> PublisherGroup {
+        PublisherGroup::Assets
+    }
+    fn required(&self) -> bool {
+        false
+    }
+    fn skips_on_nightly(&self) -> bool {
+        false
+    }
+    fn config_fully_inactive(&self, _ctx: &Context) -> bool {
+        true
+    }
+    fn reconcile(&self, _ctx: &mut Context) -> anyhow::Result<ReconcileState> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ReconcileState::Absent)
+    }
+    fn run(&self, _ctx: &mut Context) -> anyhow::Result<PublishEvidence> {
+        Ok(PublishEvidence::new("gated"))
+    }
+}
+
+#[test]
+fn a_publisher_its_gates_turn_off_is_never_probed_and_reads_inactive() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let publishers: Vec<Box<dyn Publisher>> = vec![Box::new(GatedOffPublisher {
+        calls: calls.clone(),
+    })];
+    let mut ctx = ctx();
+    let report = ReconcileReport::probe_selected(&publishers, &mut ctx);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the sweep never probes it");
+    assert_eq!(
+        report.entry_rows(),
+        vec![(
+            RowKind::Info,
+            "gated  inactive — skipped by its gates".to_string()
+        )]
+    );
 }

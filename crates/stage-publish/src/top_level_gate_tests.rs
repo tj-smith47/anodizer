@@ -229,6 +229,75 @@ fn a_crate_with_no_release_tag_reads_its_gates_as_active_with_one_warning_in_eve
     }
 }
 
+/// A top-level entry gated on `.CrateName` outside a per-crate config is
+/// read in the run's scope, where `CrateName` is empty, by the publishers
+/// under `RUN_SCOPE_ENTRY_KEYS`: each reads it as inactive and `check
+/// config` names the gate. The publishers under `OWNER_SCOPE_ENTRY_KEYS`
+/// read it in the release owner's scope, where it matches, and are not
+/// named. A per-crate config reads it in app's pass and gets no warning.
+/// Each member's config key is in exactly one list, so a new top-level
+/// publisher key fails here until it is placed.
+#[test]
+fn a_crate_name_gate_on_a_top_level_entry_is_named_by_check_config_outside_a_per_crate_config() {
+    use crate::crate_name_gates::{
+        OWNER_SCOPE_ENTRY_KEYS, RUN_SCOPE_ENTRY_KEYS, crate_name_gate_warnings,
+    };
+    let repo = two_family_repo();
+    let gate = r#"{{ eq .CrateName "app" }}"#;
+    let default_keys = serde_json::to_value(owner_app_config("single")).unwrap();
+    for mode in SCOPE_MODES {
+        for (publisher, configure) in population() {
+            let mut config = owner_app_config(mode);
+            configure(&mut config, gate);
+            let warnings = crate_name_gate_warnings(&config);
+            let json = serde_json::to_value(&config).unwrap();
+            let changed: Vec<&String> = json
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, v)| *k != "crates" && default_keys.get(k.as_str()) != Some(*v))
+                .map(|(k, _)| k)
+                .collect();
+            let [key] = changed[..] else {
+                panic!("{}: one key changes, not {changed:?}", publisher.name());
+            };
+            let run_scope = RUN_SCOPE_ENTRY_KEYS.contains(&key.as_str());
+            assert!(
+                run_scope != OWNER_SCOPE_ENTRY_KEYS.contains(&key.as_str()),
+                "{}: '{key}' must be in exactly one of RUN_SCOPE_ENTRY_KEYS and \
+                 OWNER_SCOPE_ENTRY_KEYS",
+                publisher.name()
+            );
+            let ctx: Context = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            let inactive = publisher.config_fully_inactive(&ctx);
+            if mode == "per-crate" || !run_scope {
+                assert!(!inactive, "{mode}: {} '{key}'", publisher.name());
+                assert!(warnings.is_empty(), "{mode}: {warnings:?}");
+                continue;
+            }
+            assert!(
+                inactive,
+                "{mode}: {} matched an empty CrateName",
+                publisher.name()
+            );
+            let path = if json[key.as_str()].is_array() {
+                format!("{key}[0]")
+            } else {
+                key.to_string()
+            };
+            assert_eq!(
+                warnings,
+                vec![format!(
+                    "top-level {path}: its if gate reads .CrateName, which is empty outside a \
+                     per-crate config, so the gate never matches"
+                )],
+                "{mode}: {}",
+                publisher.name()
+            );
+        }
+    }
+}
+
 /// Every publisher whose top-level entry can select several crates, beside a
 /// function that gives it one entry with no `ids:` gated on `gate`.
 fn several_crate_population() -> Vec<Member> {

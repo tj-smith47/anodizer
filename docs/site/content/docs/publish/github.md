@@ -138,7 +138,7 @@ $ anodizer check config
 | `footer` | string | `Released with [anodizer](…) 🦀` | Text appended to release body. REPLACES the default attribution line; set to `""` for no footer |
 | `full_changelog_link` | bool | `true` | Append a derived `**Full Changelog**: …/compare/<prev>...<tag>` line below the changelog and above the footer |
 | `extra_files` | list | none | Additional files to upload (glob patterns) |
-| `skip_upload` | bool or template | `false` | Create release without uploading assets: `true` or `1` skips, `auto` skips on a snapshot, `false`, `0` or empty uploads, any other render is an error; read in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)) |
+| `skip_upload` | bool or template | `false` | Create release without uploading assets: `true` or `1` skips, `auto` skips on a snapshot, `false`, `0` or empty uploads, any other render is an error; read in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)); a template that does not render fails the release |
 | `replace_existing_draft` | bool | `false` | Replace existing draft release. See [Recovery flags](../advanced/recovery-flags.md#release-replace-existing-draft). |
 | `use_existing_draft` | bool | `false` | Reuse an existing draft release whose title matches the rendered `name_template` and update it in place. See [Reusing a draft](#draft-reuse). |
 | `replace_existing_artifacts` | bool | `false` | Overwrite existing assets. See [Recovery flags](../advanced/recovery-flags.md#release-replace-existing-artifacts). |

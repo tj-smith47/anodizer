@@ -28,6 +28,7 @@ enum Shape {
 /// What one run left: the PUT paths the server saw, each row as
 /// `(crate, outcome)`, and every captured line.
 struct Ran {
+    plan: Vec<String>,
     puts: Vec<String>,
     rows: Vec<(Option<String>, PublisherOutcome)>,
     lines: Vec<String>,
@@ -43,6 +44,13 @@ fn route(method: &'static str, path: &'static str, status: &'static str) -> Scri
 }
 
 fn run(mode: &str, shape: Shape) -> Ran {
+    run_with(mode, shape, r#"{{ eq .Version "2.0.0" }}"#, false)
+}
+
+/// [`run`] under the entry gate `gate`; with `plan`, the reconcile sweep
+/// runs first and its rows are kept, as `release` prints them before the
+/// publish pass.
+fn run_with(mode: &str, shape: Shape, gate: &str, plan: bool) -> Ran {
     const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
     const CREATED: &str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n";
     let (addr, recorded) = spawn_scripted_responder(vec![
@@ -70,7 +78,7 @@ fn run(mode: &str, shape: Shape) -> Ran {
     config.artifactories = Some(vec![ArtifactoryConfig {
         name: Some("art".to_string()),
         ids: Some(vec!["app".to_string(), "core".to_string()]),
-        if_condition: Some(r#"{{ eq .Version "2.0.0" }}"#.to_string()),
+        if_condition: Some(gate.to_string()),
         target: Some(format!("http://{addr}/art/")),
         username: Some("deployer".to_string()),
         password: Some("hunter2".to_string()),
@@ -108,6 +116,15 @@ fn run(mode: &str, shape: Shape) -> Ran {
     }
     let publishers: Vec<Box<dyn Publisher>> =
         vec![Box::new(crate::artifactory::ArtifactoryPublisher::new())];
+    let plan = if plan {
+        crate::reconcile_report::ReconcileReport::probe_selected(&publishers, &mut ctx)
+            .entry_rows()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let log = ctx.logger("publish-test");
     let _ = PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers);
     let rows = ctx
@@ -127,7 +144,12 @@ fn run(mode: &str, shape: Shape) -> Ran {
         .map(|e| e.path.clone())
         .collect();
     let lines = capture.all_messages().into_iter().map(|(_, m)| m).collect();
-    Ran { puts, rows, lines }
+    Ran {
+        plan,
+        puts,
+        rows,
+        lines,
+    }
 }
 
 fn config_skipped() -> PublisherOutcome {
@@ -220,4 +242,56 @@ fn a_top_level_entry_uploads_only_the_artifacts_of_the_crates_its_gate_admits_in
             }
         }
     }
+}
+
+/// A publisher whose every entry its gates turn off for the selected crate
+/// is not probed by the reconcile sweep: its plan row reads `inactive`, in
+/// the same column as a probed row, and the publish pass skips it on the same
+/// answer. `--crate core` of a per-crate workspace and `--crate app` of a
+/// lockstep one (where `CrateName` is empty) both leave the
+/// `eq .CrateName "app"` entry off; `--crate app` of a per-crate workspace
+/// probes and uploads it.
+#[test]
+fn a_publisher_its_gates_turn_off_is_planned_inactive_and_not_probed() {
+    let gate = r#"{{ eq .CrateName "app" }}"#;
+    for (mode, shape) in [("per-crate", Shape::Core), ("lockstep", Shape::App)] {
+        let ran = run_with(mode, shape, gate, true);
+        assert_eq!(
+            ran.plan,
+            vec!["artifactory  inactive — skipped by its gates".to_string()],
+            "{mode} {shape:?}"
+        );
+        assert!(ran.puts.is_empty(), "{mode} {shape:?}: {:?}", ran.puts);
+        assert!(
+            !ran.rows.is_empty() && ran.rows.iter().all(|(_, o)| *o == config_skipped()),
+            "{mode} {shape:?}: {:?}",
+            ran.rows
+        );
+    }
+    let ran = run_with("per-crate", Shape::App, gate, true);
+    assert_eq!(
+        ran.plan,
+        vec!["artifactory  absent — will publish".to_string()]
+    );
+    assert_eq!(ran.puts, vec!["/art/app.tar.gz".to_string()]);
+}
+
+/// The preflight page quotes the inactive plan row the sweep prints for the
+/// `--crate core` run above, byte for byte.
+#[test]
+fn the_inactive_reconcile_row_quoted_in_the_preflight_docs_is_what_the_sweep_prints() {
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("general/preflight.md");
+    let quoted: Vec<&str> = page
+        .lines()
+        .filter_map(|l| l.strip_prefix("   • "))
+        .filter(|l| l.contains("inactive — "))
+        .collect();
+    let ran = run_with(
+        "per-crate",
+        Shape::Core,
+        r#"{{ eq .CrateName "app" }}"#,
+        true,
+    );
+    let printed: Vec<&str> = ran.plan.iter().map(String::as_str).collect();
+    assert_eq!(quoted, printed);
 }

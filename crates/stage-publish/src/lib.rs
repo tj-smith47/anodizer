@@ -21,6 +21,7 @@ pub mod aur_source;
 pub mod cargo;
 pub mod chocolatey;
 pub mod cloudsmith;
+pub mod crate_name_gates;
 pub mod dispatch;
 pub mod dockerhub;
 pub(crate) mod failure_hooks;

@@ -59,6 +59,8 @@ pub struct WingetConfig {
     pub ids: Option<Vec<String>>,
     /// Skip publishing. `"true"` always skips; `"auto"` skips for prereleases.
     /// Accepts bool or template string.
+    /// A template that does not render fails the publisher, on a strict
+    /// run and a non-strict one alike.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// Custom commit message template.

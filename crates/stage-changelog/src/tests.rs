@@ -6318,3 +6318,66 @@ fn a_crates_changelog_options_render_under_its_own_version_in_every_config_mode(
         assert_eq!(scoped.groups[0].title, format!("group {v}"), "{mode}");
     }
 }
+
+/// `changelog.skip` is read per crate when the crates tag separately, since
+/// each crate has a changelog of its own: `core` (1.0.0) is skipped and
+/// `app` (2.0.0) keeps its changelog. With one tag for the run the one
+/// verdict skips the stage.
+#[test]
+fn a_templated_changelog_skip_reads_each_crates_version_in_every_config_mode() {
+    use anodizer_core::config::{ChangelogConfig, StringOrBool};
+    use anodizer_core::stage::Stage;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = repo.path().join(format!("dist-{mode}"));
+        config.changelog = Some(ChangelogConfig {
+            skip: Some(StringOrBool::String(
+                r#"{{ eq .Version "1.0.0" }}"#.to_string(),
+            )),
+            ..Default::default()
+        });
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            anodizer_core::context::ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
+        crate::ChangelogStage.run(&mut ctx).expect(mode);
+        let mut rendered: Vec<&str> = ctx
+            .stage_outputs
+            .changelogs
+            .keys()
+            .map(String::as_str)
+            .collect();
+        rendered.sort_unstable();
+        let lines: Vec<String> = cap
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.starts_with("skipped changelog"))
+            .collect();
+        if mode == "per-crate" {
+            assert_eq!(rendered, vec!["app"], "{mode}");
+            assert_eq!(
+                lines,
+                vec!["skipped changelog for crate 'core' — `skip` condition evaluated truthy"],
+                "{mode}"
+            );
+        } else {
+            assert!(rendered.is_empty(), "{mode}: {rendered:?}");
+            assert_eq!(
+                lines,
+                vec!["skipped changelog — `skip` condition evaluated truthy"],
+                "{mode}"
+            );
+        }
+    }
+}

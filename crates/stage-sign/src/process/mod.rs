@@ -74,10 +74,9 @@ struct SignJob {
     /// argv (`-pass`/`/p`) and never as an inherited env var a misbehaving
     /// tool could dump. Empty for every other job.
     env_remove: Vec<String>,
-    /// Human-readable label for log messages (e.g., "sign", "binary-sign").
-    label: String,
-    /// The sign config's `id` field for log messages.
-    id_label: String,
+    /// The entry's label for log messages: `sign[<id>]`, or `sign[<index>]`
+    /// for a config with no `id` (`helpers::entry_label`).
+    entry_label: String,
     /// Display string for the artifact being signed (used in log messages).
     artifact_display: String,
     /// Display string for the signature output path (used in log messages).
@@ -142,7 +141,7 @@ fn run_at_the_terminal(
             return Err(e).with_context(|| {
                 log.redact(&format!(
                     "{}: failed to spawn '{}' for {}",
-                    job.label, job.cmd, job.artifact_display
+                    job.entry_label, job.cmd, job.artifact_display
                 ))
             });
         }
@@ -159,7 +158,7 @@ fn run_at_the_terminal(
                 return Err(e).with_context(|| {
                     log.redact(&format!(
                         "{}: failed to write stdin for {}",
-                        job.label, job.artifact_display
+                        job.entry_label, job.artifact_display
                     ))
                 });
             }
@@ -171,7 +170,7 @@ fn run_at_the_terminal(
             anyhow::bail!(log.redact(&format!(
                 "{}: stdin data was provided but the child process stdin is \
                  unavailable for {} — refusing to sign without it",
-                job.label, job.artifact_display
+                job.entry_label, job.artifact_display
             )));
         }
     }
@@ -183,7 +182,7 @@ fn run_at_the_terminal(
             Err(e).with_context(|| {
                 log.redact(&format!(
                     "{}: failed to wait for '{}' for {}",
-                    job.label, job.cmd, job.artifact_display
+                    job.entry_label, job.cmd, job.artifact_display
                 ))
             })
         }
@@ -200,8 +199,8 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     // exist yet.
     let job_log = log.with_job_env(job.env.clone().unwrap_or_default());
     log.verbose(&job_log.redact(&format!(
-        "signing {} → {} ({}[{}])",
-        job.artifact_display, job.signature_display, job.label, job.id_label
+        "signing {} → {} ({})",
+        job.artifact_display, job.signature_display, job.entry_label
     )));
 
     let stdin_cfg = if job.stdin_data.is_some() {
@@ -223,7 +222,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
             std::fs::create_dir_all(parent).with_context(|| {
                 job_log.redact(&format!(
                     "{}: create output directory {} for {}",
-                    job.label,
+                    job.entry_label,
                     parent.display(),
                     job.artifact_display
                 ))
@@ -302,10 +301,18 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     // via `check_output` below.
     if job.output_flag {
         if !stdout_str.is_empty() {
-            log.verbose(&format!("[{} stdout] {}", job.label, stdout_str.trim()));
+            log.verbose(&format!(
+                "[{} stdout] {}",
+                job.entry_label,
+                stdout_str.trim()
+            ));
         }
         if !stderr_str.is_empty() {
-            log.verbose(&format!("[{} stderr] {}", job.label, stderr_str.trim()));
+            log.verbose(&format!(
+                "[{} stderr] {}",
+                job.entry_label,
+                stderr_str.trim()
+            ));
         }
     }
 
@@ -334,7 +341,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
         return Err(e).with_context(|| {
             format!(
                 "{}: failed to move signed temp {} over {}",
-                job.label,
+                job.entry_label,
                 from.display(),
                 to.display()
             )
@@ -349,9 +356,8 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
     for produced in &job.new_artifacts {
         if matches!(std::fs::exists(&produced.path), Ok(false)) {
             log.warn(&format!(
-                "{}[{}]: the signer exited 0 but did not write {}",
-                job.label,
-                job.id_label,
+                "{}: the signer exited 0 but did not write {}",
+                job.entry_label,
                 produced.path.display()
             ));
         }

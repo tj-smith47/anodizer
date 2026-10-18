@@ -48,7 +48,7 @@ pub(crate) fn process_authenticode_config(
         Some(tmpl) => {
             let rendered = ctx
                 .render_template(tmpl)
-                .with_context(|| format!("sign[{sub_label}]: render authenticode cert_file"))?;
+                .with_context(|| format!("{sub_label}: render authenticode cert_file"))?;
             let trimmed = rendered.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         }
@@ -121,7 +121,7 @@ pub(crate) fn process_authenticode_config(
             Some(tmpl) => {
                 let rendered = ctx
                     .render_template(tmpl)
-                    .with_context(|| format!("sign[{sub_label}]: render authenticode name"))?;
+                    .with_context(|| format!("{sub_label}: render authenticode name"))?;
                 (!rendered.trim().is_empty()).then_some(rendered)
             }
             None => {
@@ -250,8 +250,7 @@ pub(crate) fn process_authenticode_config(
             stdin_data: None,
             env: None,
             redact_extra,
-            label: label.to_string(),
-            id_label: sign_cfg.resolved_id().to_string(),
+            entry_label: sub_label.to_string(),
             artifact_display: artifact_str.clone(),
             signature_display: artifact_str.clone(),
             certificate_display: None,

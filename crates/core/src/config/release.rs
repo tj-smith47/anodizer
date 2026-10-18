@@ -87,6 +87,7 @@ pub struct ReleaseConfig {
     pub templated_extra_files: Option<Vec<TemplatedExtraFile>>,
     /// Skip uploading artifacts: true, false, or "auto" (skip for snapshots).
     /// Accepts bool or template string.
+    /// A template that does not render fails the release.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]
     pub skip_upload: Option<StringOrBool>,
     /// When true, replace an existing draft release. When false, an existing draft fails the release.

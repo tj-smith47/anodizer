@@ -5,7 +5,7 @@
 use anyhow::{Context as _, Result, bail};
 
 use anodizer_core::artifact::{Artifact, ArtifactKind};
-use anodizer_core::config::{MacOSNativeSignNotarizeConfig, MacOSSignNotarizeConfig};
+use anodizer_core::config::{MacOSNativeSignNotarizeConfig, MacOSSignNotarizeConfig, StringOrBool};
 use anodizer_core::context::Context;
 
 use super::retry::{
@@ -17,12 +17,14 @@ pub(super) fn run_cross_platform(
     ctx: &Context,
     cfg: &MacOSSignNotarizeConfig,
     idx: usize,
+    block_skip: Option<&StringOrBool>,
     dry_run: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     // A templated `skip` of a workspace whose crates tag separately is read
     // per artifact below, in the artifact's crate scope; anywhere else every
-    // crate shares the run's version and one read decides.
+    // crate shares the run's version and one read decides. `block_skip` is
+    // the block's own templated `skip`, read per artifact beside it.
     let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
         && cfg.skip.as_ref().is_some_and(|s| s.is_template());
     if !per_crate_skip
@@ -172,14 +174,18 @@ pub(super) fn run_cross_platform(
                 && matches_ids(a, &ids)
         })
         .collect();
-    let skip_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
-    let (darwin_artifacts, gated) = retain_unskipped(
-        ctx,
-        darwin_artifacts,
-        per_crate_skip.then_some(&skip_gate as SkipGate<'_>),
-        &format!("macos[{idx}]"),
-        log,
-    )?;
+    let block_gate =
+        |render: &dyn Fn(&str) -> Result<String>| block_skip_truthy(block_skip, render);
+    let entry_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
+    let gates = per_artifact_gates(
+        block_skip,
+        &block_gate,
+        per_crate_skip,
+        cfg.skip.as_ref(),
+        &entry_gate,
+    );
+    let (darwin_artifacts, gated) =
+        retain_unskipped(ctx, darwin_artifacts, &gates, &format!("macos[{idx}]"), log)?;
     if darwin_artifacts.is_empty() && gated {
         return Ok(());
     }
@@ -303,35 +309,83 @@ pub(super) fn run_cross_platform(
     Ok(())
 }
 
+/// Whether the block's templated `skip` is truthy under `render` (an
+/// artifact's crate scope); `false` with no such skip.
+fn block_skip_truthy(
+    block_skip: Option<&StringOrBool>,
+    render: &dyn Fn(&str) -> Result<String>,
+) -> Result<bool> {
+    block_skip.map_or(Ok(false), |b| {
+        b.try_evaluates_to_true(render)
+            .context("evaluate top-level skip expression")
+    })
+}
+
+/// The skips an entry reads per artifact's crate, each beside whether it
+/// reads the version ([`gate_reads_version`]): the block's templated
+/// `skip`, then the entry's own when it is read per crate
+/// (`entry_per_crate`; a literal or run-scope entry skip was read once before
+/// the artifacts were gathered). Each is read on its own, so on a crate with
+/// no release tag a gate that names no version still decides.
+///
+/// [`gate_reads_version`]: anodizer_core::entry_gate::gate_reads_version
+fn per_artifact_gates<'a>(
+    block_skip: Option<&StringOrBool>,
+    block_gate: SkipGate<'a>,
+    entry_per_crate: bool,
+    entry_skip: Option<&StringOrBool>,
+    entry_gate: SkipGate<'a>,
+) -> Vec<(SkipGate<'a>, bool)> {
+    use anodizer_core::entry_gate::gate_reads_version;
+    let mut gates = Vec::new();
+    if let Some(block) = block_skip {
+        gates.push((block_gate, gate_reads_version(block)));
+    }
+    if entry_per_crate {
+        gates.push((entry_gate, entry_skip.is_some_and(gate_reads_version)));
+    }
+    gates
+}
+
 /// An entry's `skip` read with a given renderer (`should_skip` of a notarize
 /// config), handed to [`retain_unskipped`].
 type SkipGate<'a> = &'a dyn Fn(&dyn Fn(&str) -> Result<String>) -> Result<bool>;
 
-/// Leave out the artifacts whose own crate's scope reads the entry's `skip`
-/// truthy. `gate` is `Some` only for a templated `skip` in a workspace whose
-/// crates tag separately; otherwise the entry was gated once for the run
-/// and every artifact is kept. The second value is whether `skip` left any
-/// artifact out, so the caller tells a gated entry from one that matched
-/// nothing.
+/// Leave out the artifacts whose own crate's scope reads one of `gates`
+/// ([`per_artifact_gates`]) truthy. `gates` is empty when every skip was
+/// read once for the run, and every artifact is kept. The second value is
+/// whether a skip left any artifact out, so the caller tells a gated entry
+/// from one that matched nothing.
 fn retain_unskipped<'a>(
     ctx: &Context,
     artifacts: Vec<&'a Artifact>,
-    gate: Option<SkipGate<'_>>,
+    gates: &[(SkipGate<'_>, bool)],
     label: &str,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<(Vec<&'a Artifact>, bool)> {
-    let Some(gate) = gate else {
+    if gates.is_empty() {
         return Ok((artifacts, false));
-    };
+    }
     let (kept, skipped) = anodizer_core::entry_gate::partition_by_crate(
         artifacts,
         |a| &a.crate_name,
         |krate| {
-            anodizer_core::entry_gate::artifact_gate_with(ctx, krate, true, false, gate)
-                .map(|skip| !skip)
+            for (gate, reads_version) in gates {
+                let skip = anodizer_core::entry_gate::artifact_gate_with(
+                    ctx,
+                    krate,
+                    *reads_version,
+                    false,
+                    gate,
+                )
                 .with_context(|| {
                     format!("notarize: {label} evaluate skip expression for crate '{krate}'")
-                })
+                })?;
+                if skip {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         },
     )?;
     for crate_name in &skipped {
@@ -357,19 +411,21 @@ struct NativeSignParams<'a> {
     sign_timeout: Option<&'a anodizer_core::config::HumanDuration>,
     staple_timeout: Option<&'a anodizer_core::config::HumanDuration>,
     ids: &'a Option<Vec<String>>,
-    skip_gate: Option<SkipGate<'a>>,
+    skip_gates: &'a [(SkipGate<'a>, bool)],
 }
 
 pub(super) fn run_native(
     ctx: &Context,
     cfg: &MacOSNativeSignNotarizeConfig,
     idx: usize,
+    block_skip: Option<&StringOrBool>,
     dry_run: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
     // A templated `skip` of a workspace whose crates tag separately is read
     // per artifact below, in the artifact's crate scope; anywhere else every
-    // crate shares the run's version and one read decides.
+    // crate shares the run's version and one read decides. `block_skip` is
+    // the block's own templated `skip`, read per artifact beside it.
     let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
         && cfg.skip.as_ref().is_some_and(|s| s.is_template());
     if !per_crate_skip
@@ -441,7 +497,16 @@ pub(super) fn run_native(
         ));
     }
 
-    let skip_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
+    let block_gate =
+        |render: &dyn Fn(&str) -> Result<String>| block_skip_truthy(block_skip, render);
+    let entry_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
+    let gates = per_artifact_gates(
+        block_skip,
+        &block_gate,
+        per_crate_skip,
+        cfg.skip.as_ref(),
+        &entry_gate,
+    );
     let params = NativeSignParams {
         idx,
         identity: &identity,
@@ -454,7 +519,7 @@ pub(super) fn run_native(
         sign_timeout: sign.timeout.as_ref(),
         staple_timeout: notarize.timeout.as_ref(),
         ids: &ids,
-        skip_gate: per_crate_skip.then_some(&skip_gate as SkipGate<'_>),
+        skip_gates: &gates,
     };
 
     match artifact_type {
@@ -507,7 +572,7 @@ fn run_native_dmg(
         .collect();
     let label = format!("macos_native[{idx}]");
     let (app_bundles, bundles_gated) =
-        retain_unskipped(ctx, app_bundles, params.skip_gate, &label, log)?;
+        retain_unskipped(ctx, app_bundles, params.skip_gates, &label, log)?;
 
     // Sign each app bundle with codesign
     for bundle in &app_bundles {
@@ -569,7 +634,7 @@ fn run_native_dmg(
         })
         .collect();
     let (dmg_artifacts, dmgs_gated) =
-        retain_unskipped(ctx, dmg_artifacts, params.skip_gate, &label, log)?;
+        retain_unskipped(ctx, dmg_artifacts, params.skip_gates, &label, log)?;
     if app_bundles.is_empty() && dmg_artifacts.is_empty() && (bundles_gated || dmgs_gated) {
         return Ok(());
     }
@@ -691,7 +756,7 @@ fn run_native_pkg(
     let (pkg_artifacts, gated) = retain_unskipped(
         ctx,
         pkg_artifacts,
-        params.skip_gate,
+        params.skip_gates,
         &format!("macos_native[{idx}]"),
         log,
     )?;

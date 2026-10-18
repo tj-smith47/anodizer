@@ -1828,7 +1828,7 @@
           ]
         },
         "skip": {
-          "description": "Skip the attestation stage. Accepts a bool or a template string.",
+          "description": "Skip the attestation stage. Accepts a bool or a template string. In a config whose crates tag separately a template is read in each crate's own scope, so `{{ .Version }}` is that crate's version.",
           "default": null,
           "anyOf": [
             {
@@ -2115,7 +2115,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string.",
+          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -2422,7 +2422,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases.",
+          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -3616,7 +3616,7 @@
           }
         },
         "skip": {
-          "description": "Skip changelog generation. Accepts bool or template string (e.g. `\"{{ if IsSnapshot }}true{{ endif }}\"` for conditional skip).\n\nAccepts `disable:` as an alias so imported configs (which use `changelog.disable:`) parse cleanly without a rename. Anodizer's broader convention is `skip:` (mirrors `release.skip_upload`, stage-level `skip:` flags), so the canonical key stays `skip:`.",
+          "description": "Skip changelog generation. Accepts bool or template string (e.g. `\"{{ if IsSnapshot }}true{{ endif }}\"` for conditional skip). In a config whose crates tag separately a template is read in each crate's own scope for that crate's changelog, so `{{ .Version }}` is that crate's version.\n\nAccepts `disable:` as an alias so imported configs (which use `changelog.disable:`) parse cleanly without a rename. Anodizer's broader convention is `skip:` (mirrors `release.skip_upload`, stage-level `skip:` flags), so the canonical key stays `skip:`.",
           "default": null,
           "anyOf": [
             {
@@ -3807,7 +3807,7 @@
           ]
         },
         "skip": {
-          "description": "Disable checksums. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat.",
+          "description": "Disable checksums. Accepts bool or template string. In a config whose crates tag separately a template is read in each crate's own scope, so `{{ .Version }}` is that crate's version. Accepts the legacy `disable:` spelling via serde alias for back-compat.",
           "default": null,
           "anyOf": [
             {
@@ -5887,7 +5887,7 @@
           }
         },
         "id": {
-          "description": "Unique identifier for this docker sign config.",
+          "description": "Unique identifier for this docker sign config. The entry's log lines and skip records name it `docker-sign[<id>]`, or by its position (`docker-sign[0]`) when `id` is unset, so an id of digits only is refused.",
           "default": null,
           "type": [
             "string",
@@ -7229,7 +7229,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing the cask. `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string.",
+          "description": "Skip publishing the cask. `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -7895,7 +7895,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing the formula.  `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string.",
+          "description": "Skip publishing the formula.  `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -8827,7 +8827,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string.",
+          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -11983,7 +11983,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string.",
+          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -12052,7 +12052,7 @@
           }
         },
         "skip": {
-          "description": "Skip all notarization. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, notarization runs for every entry that is not skipped on its own.",
+          "description": "Skip all notarization. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, notarization runs for every entry that is not skipped on its own. In a config whose crates tag separately a template is read in each artifact's crate's scope, so `{{ .Version }}` is that crate's version.",
           "default": null,
           "anyOf": [
             {
@@ -14010,7 +14010,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip uploading artifacts: true, false, or \"auto\" (skip for snapshots). Accepts bool or template string.",
+          "description": "Skip uploading artifacts: true, false, or \"auto\" (skip for snapshots). Accepts bool or template string. A template that does not render fails the release.",
           "default": null,
           "anyOf": [
             {
@@ -14754,7 +14754,7 @@
           }
         },
         "skip_upload": {
-          "description": "Skip publishing the manifest.  `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string.",
+          "description": "Skip publishing the manifest.  `\"true\"` always skips; `\"auto\"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {
@@ -14854,7 +14854,7 @@
           }
         },
         "id": {
-          "description": "Unique identifier for this sign config.",
+          "description": "Unique identifier for this sign config. The entry's log lines and skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its position (`sign[0]`) when `id` is unset, so an id of digits only is refused.",
           "default": null,
           "type": [
             "string",
@@ -17615,7 +17615,7 @@
           ]
         },
         "skip_upload": {
-          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string.",
+          "description": "Skip publishing. `\"true\"` always skips; `\"auto\"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike.",
           "default": null,
           "anyOf": [
             {

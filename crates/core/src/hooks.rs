@@ -768,7 +768,7 @@ fn run_before_publish_entry_scoped(
             HookEntry::Structured(h)
                 if scopes.untagged.contains(&artifact.crate_name)
                     && config::active_if_gate(h.if_condition.as_deref())
-                        .is_some_and(|c| c.contains('{')) =>
+                        .is_some_and(crate::entry_gate::template_reads_version) =>
             {
                 (scopes.warn_untagged)(&artifact.crate_name);
                 let mut h = h.clone();

@@ -335,8 +335,14 @@ impl Stage for AttestStage {
             return Ok(());
         }
 
+        // A templated skip of a workspace whose crates tag separately is read
+        // per crate below, in each crate's scope, since each crate is
+        // attested on its own.
         let skip = cfg.skip.clone();
-        if ctx.skip_with_log(&skip, &log, "attest")? {
+        let per_crate_skip = skip.clone().filter(|s| {
+            s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        });
+        if per_crate_skip.is_none() && ctx.skip_with_log(&skip, &log, "attest")? {
             return Ok(());
         }
 
@@ -370,6 +376,21 @@ impl Stage for AttestStage {
         let mut new_artifacts: Vec<Artifact> = Vec::new();
 
         for crate_name in &crates {
+            if let Some(skip) = per_crate_skip.as_ref()
+                && anodizer_core::entry_gate::artifact_gate_with(
+                    ctx,
+                    crate_name,
+                    anodizer_core::entry_gate::gate_reads_version(skip),
+                    false,
+                    |render| skip.try_evaluates_to_true(render),
+                )
+                .with_context(|| {
+                    format!("evaluate skip expression for attest for crate {crate_name}")
+                })?
+            {
+                log.status(&format!("attest for crate {crate_name} skipped"));
+                continue;
+            }
             let mut scope = own_crate_scope(ctx, crate_name)?;
             let ctx: &mut Context = &mut scope;
             let tag = ctx.template_vars().get("Tag").cloned().unwrap_or_default();

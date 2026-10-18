@@ -37,6 +37,10 @@ pub struct SkipEvent {
 #[derive(Debug, Clone, Default)]
 pub struct SkipMemento {
     inner: Arc<Mutex<Vec<SkipEvent>>>,
+    /// The skips recorded since the run of the publisher that owns them
+    /// started ([`SkipMemento::start_run`]), so one publish pass never reads
+    /// a skip an earlier pass of the same publisher recorded.
+    current: Arc<Mutex<Vec<SkipEvent>>>,
 }
 
 impl SkipMemento {
@@ -51,13 +55,30 @@ impl SkipMemento {
             label: label.to_string(),
             reason: reason.to_string(),
         };
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !guard.iter().any(|e| e == &event) {
-            guard.push(event);
+        for list in [&self.inner, &self.current] {
+            let mut guard = match list.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !guard.iter().any(|e| e == &event) {
+                guard.push(event.clone());
+            }
         }
+    }
+
+    /// Forget the skips of the current run that `belongs` claims, as a
+    /// publisher's run starts. The whole-run record [`SkipMemento::drain`]
+    /// reads keeps them.
+    pub fn start_run(&self, belongs: impl Fn(&SkipEvent) -> bool) {
+        if let Ok(mut g) = self.current.lock() {
+            g.retain(|e| !belongs(e));
+        }
+    }
+
+    /// The skips recorded since the last [`SkipMemento::start_run`] that
+    /// cleared them, in first-seen order.
+    pub fn current_run(&self) -> Vec<SkipEvent> {
+        self.current.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Current number of recorded skips. Useful for tests and the summary
@@ -77,6 +98,9 @@ impl SkipMemento {
 
     /// Drain all recorded skips, leaving the memento empty.
     pub fn drain(&self) -> Vec<SkipEvent> {
+        if let Ok(mut g) = self.current.lock() {
+            g.clear();
+        }
         self.inner
             .lock()
             .map(|mut g| std::mem::take(&mut *g))

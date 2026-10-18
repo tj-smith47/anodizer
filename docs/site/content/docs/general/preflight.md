@@ -193,6 +193,17 @@ code, and the standalone command and the release cannot answer differently:
 | `complete` | This exact version **and content** is already upstream (live, in moderation, or an open PR); the publisher skips | no |
 | `diverged` | The version is upstream but the local artifact bytes differ | **yes, if the publisher is required** |
 | `unknown` | The probe was inconclusive (network error, unparseable feed) | no |
+| `inactive` | Every entry of the publisher is turned off by its `skip:` / `if:` gates for this run; it is not probed and the publish pass skips it | no |
+
+A publisher whose gates turn off every entry is asked the same question the
+publish pass asks before it reconciles, so it is never probed and its row
+says so in the same column. A top-level artifactory entry gated
+`if: '{{ eq .CrateName "app" }}'`, released with `--crate core`:
+
+```text
+   • Reconcile state
+   • artifactory  inactive — skipped by its gates
+```
 
 The sweep asks the real hosts: the PR-mode publishers (nix, homebrew,
 homebrew-core, krew, scoop, winget) search the upstream index repository's
@@ -330,7 +341,8 @@ array with one object per publisher:
   },
   "reconcile": [
     { "publisher": "cargo", "state": "complete", "detail": "1.2.3 live with matching cksum", "blocking": false },
-    { "publisher": "npm", "state": "absent", "blocking": false }
+    { "publisher": "npm", "state": "absent", "blocking": false },
+    { "publisher": "artifactory", "state": "inactive", "blocking": false }
   ]
 }
 ```
