@@ -282,7 +282,7 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             "artifactory rollback deleted {}, {} already absent, {}",
             count_noun(tally.deleted, "artifact", "artifacts"),
             count_noun(tally.already_absent, "artifact", "artifacts"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

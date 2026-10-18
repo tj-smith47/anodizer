@@ -5883,16 +5883,26 @@ fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
 }
 
 /// A whole-package `E404` is an absence only when the token is a logged-in
-/// user's and, for a scoped package, reads the scope: npm answers `E404` to
-/// an anonymous or outside reader of a private scoped package as well.
+/// user's and, for a scoped package, the scope is that user's own and does
+/// not list the package: npm answers `E404` to an anonymous reader, and to a
+/// user outside a private scoped package's access (token B reading user A's
+/// restricted `@acme/demo`), as well.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(npm_counter, path_env)]
 fn a_package_e404_is_absent_only_for_a_token_that_could_see_the_package() {
     let refuse = "printf '%s\\n' 'npm error code E401' >&2; exit 1";
+    let user = |name: &str| format!("printf '%s\\n' '{name}'; exit 0");
+    let lists = |json: &str| format!("printf '%s\\n' '{json}'; exit 0");
+    let none = lists("{}");
+    let acme = user("acme");
+    let user_b = user("userb");
+    let lists_demo = lists(r#"{"@acme/demo":"read-write"}"#);
     for (package, whoami, access, absent, reason) in [
         ("demo", "exit 0", refuse, true, ""),
-        ("@acme/demo", "exit 0", "exit 0", true, ""),
+        ("demo", acme.as_str(), none.as_str(), true, ""),
+        ("@acme/demo", acme.as_str(), none.as_str(), true, ""),
+        ("@acme/demo", acme.as_str(), "exit 0", true, ""),
         (
             "demo",
             refuse,
@@ -5910,9 +5920,30 @@ fn a_package_e404_is_absent_only_for_a_token_that_could_see_the_package() {
         (
             "@acme/demo",
             "exit 0",
+            none.as_str(),
+            false,
+            "`npm whoami` printed no user name",
+        ),
+        (
+            "@acme/demo",
+            acme.as_str(),
             refuse,
             false,
             "`npm access list packages @acme --json` with the same token on https://registry.npmjs.org answered: npm error code E401",
+        ),
+        (
+            "@acme/demo",
+            user_b.as_str(),
+            none.as_str(),
+            false,
+            "npm user 'userb' does not own the scope @acme: an org's member reads only the packages its teams are granted",
+        ),
+        (
+            "@acme/demo",
+            acme.as_str(),
+            lists_demo.as_str(),
+            false,
+            "`npm access list packages @acme --json` still lists @acme/demo",
         ),
     ] {
         let (res, msgs, calls) = npm_rollback_of(
@@ -5940,13 +5971,13 @@ fn a_package_e404_is_absent_only_for_a_token_that_could_see_the_package() {
             assert!(
                 msgs.iter().any(|m| m.starts_with(&format!("could not show '{package}@1.2.3' unpublished: npm: `npm unpublish {package}@1.2.3` answered E404 (npm error code E404) and so did `npm view {package}`; cannot tell an absent target from one this credential cannot see: "))
                     && m.contains(reason)),
-                "{package}: {msgs:#?}"
+                "{package}/{whoami}/{access}: {msgs:#?}"
             );
         }
         assert!(calls.contains("whoami"), "{calls}");
         assert_eq!(
             calls.contains("access list packages @acme --json"),
-            package.starts_with('@') && whoami == "exit 0",
+            package.starts_with('@') && whoami != refuse && whoami != "exit 0",
             "{calls}"
         );
     }

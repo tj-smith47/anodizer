@@ -309,6 +309,7 @@ pub(crate) fn record_blob_result(
         outcome,
         evidence,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name,
     });
 }
@@ -338,6 +339,7 @@ pub(crate) fn record_blob_gated(ctx: &mut Context) {
         outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name,
     });
 }
@@ -371,6 +373,7 @@ pub(crate) fn record_blob_deselected(
         outcome: PublisherOutcome::Skipped(reason),
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name,
     });
 }

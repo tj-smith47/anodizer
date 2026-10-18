@@ -265,7 +265,6 @@ pub(crate) fn pass_for_crates(
             RollbackDisposition::RolledBack => rolled_back += 1,
             RollbackDisposition::Failed => failed += 1,
             RollbackDisposition::Unproven => {
-                failed += 1;
                 unproven.push(format!("'{label}' (absence unproven)"));
             }
             RollbackDisposition::LeftByDesign => by_design += 1,
@@ -278,7 +277,13 @@ pub(crate) fn pass_for_crates(
         report.results[i].outcome = outcome;
     }
 
-    log.status(&closing_line(rolled_back, failed, by_design, not_found));
+    log.status(&closing_line(
+        rolled_back,
+        failed,
+        unproven.len(),
+        by_design,
+        not_found,
+    ));
 
     report.carried_forward = report.results.split_off(own_rows);
 
@@ -311,11 +316,19 @@ pub(crate) fn pass_for_crates(
 
 /// The line a pass closes with, one count per disposition the operator acts
 /// on. A row whose credential is unset counts as failed: its rollback could
-/// not be attempted and is retried by the next run.
-fn closing_line(rolled_back: usize, failed: usize, by_design: usize, not_found: usize) -> String {
+/// not be attempted and is retried by the next run. A row whose target may
+/// be gone but cannot be shown gone (absence unproven) is counted apart,
+/// since the operator checks it by hand where a failed one is retried.
+fn closing_line(
+    rolled_back: usize,
+    failed: usize,
+    unproven: usize,
+    by_design: usize,
+    not_found: usize,
+) -> String {
     format!(
-        "rollback complete — {rolled_back} rolled back, {failed} failed, {by_design} left in \
-         place by design, {not_found} not found"
+        "rollback complete — {rolled_back} rolled back, {failed} failed, {unproven} unproven, \
+         {by_design} left in place by design, {not_found} not found"
     )
 }
 
@@ -870,6 +883,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(PublishEvidence::new(name)),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }
@@ -883,6 +897,7 @@ mod tests {
             outcome: PublisherOutcome::Failed(msg.into()),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }
@@ -1025,6 +1040,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -1263,6 +1279,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -1339,6 +1356,7 @@ mod tests {
             outcome: PublisherOutcome::RollbackFailed("transient failure".into()),
             evidence: Some(PublishEvidence::new("mgr1")),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -2055,6 +2073,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("arm64 upload refused".into()),
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -2104,6 +2123,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("second push refused".into()),
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -2135,6 +2155,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("upload refused".into()),
             evidence: Some(PublishEvidence::new("snapcraft")),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         write_fixture_report(&ctx, "fixt", &report);
@@ -2186,8 +2207,9 @@ mod tests {
     #[test]
     fn the_closing_line_counts_each_disposition() {
         assert_eq!(
-            closing_line(2, 1, 3, 0),
-            "rollback complete — 2 rolled back, 1 failed, 3 left in place by design, 0 not found"
+            closing_line(2, 1, 4, 3, 0),
+            "rollback complete — 2 rolled back, 1 failed, 4 unproven, 3 left in place by design, \
+             0 not found"
         );
     }
 
@@ -2315,6 +2337,7 @@ mod tests {
             outcome: PublisherOutcome::Skipped(SkipReason::AlreadyPublished),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         report

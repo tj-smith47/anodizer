@@ -202,7 +202,7 @@ fn delete_recorded_targets(
         "gemfury rollback complete — {} deleted, {} already absent, {}",
         count_noun(deleted, "version", "versions"),
         count_noun(absent, "version", "versions"),
-        count_noun(left.len() + unproven.len(), "failure", "failures")
+        anodizer_core::failure_tally(left.len(), unproven.len())
     ));
     left.into_iter()
         .map(|t| (t, false))

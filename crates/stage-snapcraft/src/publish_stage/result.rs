@@ -65,6 +65,7 @@ pub(crate) fn record_snapcraft_result(
         outcome,
         evidence,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name,
     });
 }

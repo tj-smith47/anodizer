@@ -20,16 +20,22 @@ pub const DEFAULT_TAG: &str = "latest";
 /// Hosts that name Docker Hub besides [`DEFAULT_REGISTRY`].
 const DOCKER_HUB_ALIASES: &[&str] = &["index.docker.io", "registry-1.docker.io"];
 
-/// A docker image reference split into registry, repository and tag/digest.
+/// A docker image reference split into registry, repository, tag and digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageRef {
-    /// The registry (`ghcr.io`, `docker.io`); every Docker Hub host is
-    /// `docker.io`.
+    /// The registry (`ghcr.io`, `docker.io`), folded to lowercase; every
+    /// Docker Hub host is `docker.io`.
     pub registry: String,
     /// The repository path (`owner/app`, `library/alpine`).
     pub repository: String,
-    /// The tag or digest the reference names.
+    /// The manifest the reference names: its digest when it has one, else
+    /// its tag, else [`DEFAULT_TAG`].
     pub reference: String,
+    /// The tag as written (`v1` of `app:v1@sha256:…`), `None` when it has
+    /// none.
+    pub tag: Option<String>,
+    /// The digest as written (`sha256:…`), `None` when it has none.
+    pub digest: Option<String>,
 }
 
 impl ImageRef {
@@ -48,57 +54,79 @@ impl ImageRef {
     }
 }
 
-/// Split a docker image reference into registry, repository and tag/digest.
+/// Split a docker image reference (`[host/]path[:tag][@digest]`) into
+/// registry, repository, tag and digest.
 ///
-/// The grammar is the one docker applies: the first path component is the
-/// registry only when it looks like a host (it holds a `.` or a `:`, or is
-/// `localhost`); otherwise the reference belongs to Docker Hub, where a name
-/// with no namespace lives under `library/`. A `:` after the last `/` starts
-/// the tag, so a registry port (`registry:5000/app`) stays in the registry.
+/// The grammar is the one docker applies (`splitDockerDomain` in
+/// distribution's `reference` package): the digest is everything after the
+/// `@`; the first path component is the registry when it looks like a host
+/// (it holds a `.` or a `:`, is `localhost`, or holds an uppercase letter,
+/// which a repository path never does), and the host is folded to
+/// lowercase, as DNS reads it; otherwise the reference belongs to Docker
+/// Hub, where a name with no namespace lives under `library/`. A `:` after
+/// the last `/` starts the tag, so a registry port (`registry:5000/app`)
+/// stays in the registry. A first component holding a template expression
+/// (`{{ .Env.REGISTRY }}/app`) is a host whose name is known only once
+/// rendered, so it is kept as written: two spellings of the same
+/// unrendered template still compare equal.
 ///
 /// # Errors
 ///
-/// The reference is empty, or names no repository or no tag.
+/// The reference is empty, or names no repository, an empty tag or an
+/// empty digest.
 pub fn parse_image_ref(image: &str) -> Result<ImageRef> {
     let image = image.trim();
     anyhow::ensure!(!image.is_empty(), "empty image reference");
-    let (registry, path) = match image.split_once('/') {
-        Some((first, rest))
-            if first.contains('.') || first.contains(':') || first == "localhost" =>
-        {
-            let registry = if DOCKER_HUB_ALIASES.contains(&first) {
-                DEFAULT_REGISTRY
-            } else {
-                first
-            };
-            (registry.to_string(), rest.to_string())
-        }
-        Some(_) => (DEFAULT_REGISTRY.to_string(), image.to_string()),
-        None => (DEFAULT_REGISTRY.to_string(), image.to_string()),
+    let (name, digest) = match image.split_once('@') {
+        Some((name, digest)) => (name, Some(digest.to_string())),
+        None => (image, None),
     };
-    let (repository, reference) = if let Some((repo, digest)) = path.split_once('@') {
-        (repo.to_string(), digest.to_string())
-    } else {
-        match path.rfind(':') {
-            Some(idx) if !path[idx..].contains('/') => {
-                (path[..idx].to_string(), path[idx + 1..].to_string())
-            }
-            _ => (path.clone(), DEFAULT_TAG.to_string()),
+    let (registry, path) = match name.split_once('/') {
+        Some((first, rest)) if first.contains("{{") => (first.to_string(), rest),
+        Some((first, rest))
+            if first.contains('.')
+                || first.contains(':')
+                || first == "localhost"
+                || first.chars().any(|c| c.is_ascii_uppercase()) =>
+        {
+            let host = first.to_ascii_lowercase();
+            let registry = if DOCKER_HUB_ALIASES.contains(&host.as_str()) {
+                DEFAULT_REGISTRY.to_string()
+            } else {
+                host
+            };
+            (registry, rest)
         }
+        _ => (DEFAULT_REGISTRY.to_string(), name),
+    };
+    let (repository, tag) = match path.rfind(':') {
+        Some(idx) if !path[idx..].contains('/') => {
+            (&path[..idx], Some(path[idx + 1..].to_string()))
+        }
+        _ => (path, None),
     };
     let repository = if registry == DEFAULT_REGISTRY && !repository.contains('/') {
         format!("{DOCKER_HUB_DEFAULT_NAMESPACE}/{repository}")
     } else {
-        repository
+        repository.to_string()
     };
     anyhow::ensure!(
-        !repository.is_empty() && !reference.is_empty(),
+        !repository.is_empty()
+            && !repository.ends_with('/')
+            && tag.as_deref() != Some("")
+            && digest.as_deref() != Some(""),
         "unparseable image reference '{image}'"
     );
+    let reference = digest
+        .clone()
+        .or_else(|| tag.clone())
+        .unwrap_or_else(|| DEFAULT_TAG.to_string());
     Ok(ImageRef {
         registry,
         repository,
         reference,
+        tag,
+        digest,
     })
 }
 
@@ -111,6 +139,139 @@ pub fn canonical_repository(image: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every spelling a review named, and the cases the parser before this
+    /// one read, as (reference, registry, repository, tag, digest).
+    #[test]
+    fn each_spelling_splits_into_registry_repository_tag_and_digest() {
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let rows: &[Row] = &[
+            (
+                "ghcr.io/o/x:tag@sha256:d1",
+                "ghcr.io",
+                "o/x",
+                Some("tag"),
+                Some("sha256:d1"),
+            ),
+            (
+                "ghcr.io/o/x@sha256:d1",
+                "ghcr.io",
+                "o/x",
+                None,
+                Some("sha256:d1"),
+            ),
+            ("ghcr.io/o/x:tag", "ghcr.io", "o/x", Some("tag"), None),
+            ("ghcr.io/o/x", "ghcr.io", "o/x", None, None),
+            (
+                "o/x:tag@sha256:d1",
+                "docker.io",
+                "o/x",
+                Some("tag"),
+                Some("sha256:d1"),
+            ),
+            (
+                "alpine:3.20@sha256:d1",
+                "docker.io",
+                "library/alpine",
+                Some("3.20"),
+                Some("sha256:d1"),
+            ),
+            ("Docker.IO/o/x", "docker.io", "o/x", None, None),
+            ("GHCR.io/o/x:v1", "ghcr.io", "o/x", Some("v1"), None),
+            (
+                "Index.Docker.IO/library/alpine",
+                "docker.io",
+                "library/alpine",
+                None,
+                None,
+            ),
+            ("MyRegistry/o/x", "myregistry", "o/x", None, None),
+            (
+                "registry:5000/o/x:v1@sha256:d1",
+                "registry:5000",
+                "o/x",
+                Some("v1"),
+                Some("sha256:d1"),
+            ),
+            ("registry:5000/o/x", "registry:5000", "o/x", None, None),
+            ("localhost:5000/app", "localhost:5000", "app", None, None),
+            ("localhost/app:1", "localhost", "app", Some("1"), None),
+            (
+                "[::1]:5000/app:1.0.0",
+                "[::1]:5000",
+                "app",
+                Some("1.0.0"),
+                None,
+            ),
+            ("alpine", "docker.io", "library/alpine", None, None),
+            (
+                "library/alpine:latest",
+                "docker.io",
+                "library/alpine",
+                Some("latest"),
+                None,
+            ),
+            (
+                "index.docker.io/library/alpine@sha256:ab12",
+                "docker.io",
+                "library/alpine",
+                None,
+                Some("sha256:ab12"),
+            ),
+            (
+                "registry-1.docker.io/acme/app",
+                "docker.io",
+                "acme/app",
+                None,
+                None,
+            ),
+            (
+                "acme/app:{{ .Version }}",
+                "docker.io",
+                "acme/app",
+                Some("{{ .Version }}"),
+                None,
+            ),
+            (
+                "{{ .Env.REGISTRY }}/acme/app:v1",
+                "{{ .Env.REGISTRY }}",
+                "acme/app",
+                Some("v1"),
+                None,
+            ),
+            (
+                "{{ .Env.REGISTRY }}/acme/app@sha256:d1",
+                "{{ .Env.REGISTRY }}",
+                "acme/app",
+                None,
+                Some("sha256:d1"),
+            ),
+        ];
+        for (image, registry, repository, tag, digest) in rows {
+            let parsed = parse_image_ref(image).unwrap_or_else(|e| panic!("{image}: {e:#}"));
+            assert_eq!(
+                (
+                    parsed.registry.as_str(),
+                    parsed.repository.as_str(),
+                    parsed.tag.as_deref(),
+                    parsed.digest.as_deref(),
+                ),
+                (*registry, *repository, *tag, *digest),
+                "{image}"
+            );
+            let want_reference = digest.or(*tag).unwrap_or(DEFAULT_TAG);
+            assert_eq!(parsed.reference, want_reference, "{image}");
+        }
+        for bad in ["", "  ", "o/x:", "o/x@", "ghcr.io/", "ghcr.io/o/"] {
+            assert!(parse_image_ref(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn every_spelling_of_one_repository_reads_the_same() {
@@ -134,6 +295,8 @@ mod tests {
                 "ghcr.io/acme/app",
                 "ghcr.io/acme/app:{{ .Version }}",
                 "ghcr.io/acme/app@sha256:ef",
+                "ghcr.io/acme/app:v1@sha256:ef",
+                "GHCR.IO/acme/app",
             ],
             &["registry:5000/acme/app", "registry:5000/acme/app:latest"],
             &["localhost/app", "localhost/app:1"],

@@ -419,6 +419,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("boom".to_string()),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }

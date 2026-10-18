@@ -122,11 +122,19 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
 /// repository answers that the credential gh holds can push: a 404 is then
 /// read as absent only when the release is on no page.
 ///
-/// GitHub's repository schema marks `permissions` optional. When it is
-/// absent the credential's own login is read (`GET /user`) and its access
-/// asked of `GET /repos/{owner}/{repo}/collaborators/{login}/permission`;
-/// an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`) has no
-/// login there, so its listing is never taken as proof.
+/// GitHub's repository schema marks `permissions` optional and describes
+/// none of its fields, and its releases docs say only that "users with push
+/// access" are listed draft releases; neither says whether a fine-grained
+/// personal access token's own Contents grant narrows what its user's role
+/// allows. So a credential with a user login (`GET /user`: an OAuth token,
+/// a classic or a fine-grained personal access token, which gh does not
+/// tell apart) is taken to see the drafts only when `permissions.push` is
+/// not `false` and `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
+/// gives the login `admin`, `maintain` or `write`, the role GitHub
+/// calculates from every grant. An installation token (a GitHub App's, or
+/// Actions' `GITHUB_TOKEN`) has no login (`GET /user` answers 403), so for
+/// it `permissions.push = true` is the proof, and a repository answer with
+/// no `permissions` proves nothing.
 ///
 /// # Errors
 ///
@@ -139,7 +147,7 @@ pub fn gh_list_releases_with_binary(
 ) -> Result<Vec<(u64, String)>> {
     let repository = format!("/repos/{owner}/{repo}");
     let info = gh_api_get_with_binary(gh_binary, &repository, None)?;
-    match info.get("permissions").filter(|p| !p.is_null()) {
+    let pushes = match info.get("permissions").filter(|p| !p.is_null()) {
         Some(permissions) => {
             let can_push = permissions.get("push").and_then(serde_json::Value::as_bool);
             if can_push != Some(true) {
@@ -150,9 +158,11 @@ pub fn gh_list_releases_with_binary(
                     can_push.map_or_else(|| "absent".to_string(), |b| b.to_string())
                 );
             }
+            true
         }
-        None => collaborator_can_push(gh_binary, owner, repo)?,
-    }
+        None => false,
+    };
+    collaborator_can_push(gh_binary, owner, repo, pushes)?;
     let endpoint = format!("{repository}/releases?per_page=100");
     let items = gh_api_get_paginated_with_binary(gh_binary, &endpoint, None)?;
     items
@@ -169,13 +179,20 @@ pub fn gh_list_releases_with_binary(
         .collect()
 }
 
-/// Proof, for a repository answer with no `permissions`, that the
-/// credential gh holds can push: its login's collaborator permission on the
-/// repository is `admin`, `maintain` or `write`.
-fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str) -> Result<()> {
+/// Proof that the credential gh holds can push: its login's collaborator
+/// permission on the repository is `admin`, `maintain` or `write`. A
+/// credential with no login (`GET /user` answers 403, an installation
+/// token) passes when the repository answered `permissions.push = true`
+/// (`pushes`).
+fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str, pushes: bool) -> Result<()> {
     let cannot_tell = |why: String| {
+        let answered = if pushes {
+            "permissions.push = true"
+        } else {
+            "no permissions"
+        };
         anyhow::anyhow!(
-            "GET /repos/{owner}/{repo} answered no permissions, and {why}, so the listing \
+            "GET /repos/{owner}/{repo} answered {answered}, and {why}, so the listing \
              cannot be shown to hold draft releases"
         )
     };
@@ -185,6 +202,7 @@ fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str) -> Result<()
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| cannot_tell("GET /user answered no login".to_string()))?,
+        Err(e) if pushes && github_http_status(&e) == Some(403) => return Ok(()),
         Err(e) => {
             return Err(cannot_tell(format!(
                 "the credential has no user login (an installation token has none): {e:#}"
@@ -1076,7 +1094,13 @@ mod tests {
         push: &str,
         pages: &str,
     ) {
-        release_listing_gh_with(dir, push, pages, "printf '%s' '{\"login\":\"octo\"}'", "{}");
+        release_listing_gh_with(
+            dir,
+            push,
+            pages,
+            "printf '%s' '{\"login\":\"octo\"}'",
+            r#"{"permission":"write","role_name":"write"}"#,
+        );
     }
 
     /// [`release_listing_gh`] whose repository answer may carry no
@@ -1138,6 +1162,11 @@ esac"#,
             calls,
             vec![
                 vec!["api".to_string(), "/repos/acme/widget".to_string()],
+                vec!["api".to_string(), "/user".to_string()],
+                vec![
+                    "api".to_string(),
+                    "/repos/acme/widget/collaborators/octo/permission".to_string()
+                ],
                 vec![
                     "api".to_string(),
                     "--paginate".to_string(),
@@ -1234,5 +1263,64 @@ esac"#,
                 .any(|c| c.iter().any(|a| a.contains("releases"))),
             "no listing is read for an unproven credential"
         );
+    }
+
+    /// `permissions.push = true` from a credential with a user login (a
+    /// fine-grained personal access token among them, which gh does not tell
+    /// apart) is proof only beside a collaborator role that can push; for an
+    /// installation token, whose `GET /user` answers 403, it is the proof.
+    #[cfg(unix)]
+    #[test]
+    fn a_push_permission_is_proof_only_beside_the_logins_role_or_for_an_installation_token() {
+        let user = "printf '%s' '{\"login\":\"octo\"}'";
+        let installation =
+            "printf '%s\\n' 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1";
+        for (user_answer, collaborator, listed, said) in [
+            (
+                user,
+                r#"{"permission":"write","role_name":"write"}"#,
+                true,
+                "",
+            ),
+            (
+                user,
+                r#"{"permission":"read","role_name":"read"}"#,
+                false,
+                "the credential gh holds cannot push to acme/widget (GET \
+                 /repos/acme/widget/collaborators/octo/permission answered read), so its listing \
+                 would leave out draft releases",
+            ),
+            (installation, "{}", true, ""),
+            (
+                "printf '%s\\n' 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
+                "{}",
+                false,
+                "GET /repos/acme/widget answered permissions.push = true, and the credential has \
+                 no user login (an installation token has none): ",
+            ),
+        ] {
+            let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+            let gh = dir.tool_path("gh");
+            release_listing_gh_with(
+                &dir,
+                r#"{"push":true}"#,
+                &paginated_releases(2),
+                user_answer,
+                collaborator,
+            );
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget");
+            if listed {
+                assert_eq!(got.expect(user_answer).len(), 2, "{user_answer}");
+            } else {
+                let err = format!("{:#}", got.unwrap_err());
+                assert!(err.starts_with(said), "{user_answer}: {err}");
+                assert!(
+                    !dir.calls("gh")
+                        .iter()
+                        .any(|c| c.iter().any(|a| a.contains("releases"))),
+                    "no listing is read for an unproven credential"
+                );
+            }
+        }
     }
 }

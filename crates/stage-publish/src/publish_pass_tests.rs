@@ -1168,6 +1168,108 @@ fn every_top_level_config_field_is_classified_by_its_publish_pass() {
     assert_eq!(sorted.len(), classified.len(), "a field is in two lists");
 }
 
+/// Where each repository-level field is held to its owner's pass: a
+/// publisher's `repository_level_owners` impl, which the dispatch reads, or
+/// a body that asks `publishes_owned_entry` before it publishes (the
+/// top-level casks and AUR sources run outside the publisher dispatch).
+const REPOSITORY_LEVEL_GATES: &[(&str, &str, &str)] = &[
+    (
+        "mcp",
+        "crates/stage-publish/src/mcp/publisher.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "schemastore",
+        "crates/stage-publish/src/schemastore/mod.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "dockerhub",
+        "crates/stage-publish/src/dockerhub/mod.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "npms",
+        "crates/stage-publish/src/npm/publisher.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "pypis",
+        "crates/stage-publish/src/pypi/publisher.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "homebrew_cores",
+        "crates/stage-publish/src/homebrew_core/publisher.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "iru",
+        "crates/stage-publish/src/iru/publisher.rs",
+        "fn repository_level_owners",
+    ),
+    (
+        "aur_sources",
+        "crates/stage-publish/src/aur_source/publish.rs",
+        "publishes_owned_entry(",
+    ),
+    (
+        "homebrew_casks",
+        "crates/stage-publish/src/homebrew/publish_top.rs",
+        "publishes_owned_entry(",
+    ),
+];
+
+/// Every repository-level field names the place its owner gate is read,
+/// that place still holds the gate, and every production
+/// `repository_level_owners` impl belongs to one of the fields, so a new
+/// repository-level publisher, or a gate moved or dropped, fails here.
+#[test]
+fn every_repository_level_field_maps_to_an_owner_impl_or_a_named_gate() {
+    let fields: Vec<&str> = REPOSITORY_LEVEL_FIELDS.iter().map(|(f, _)| *f).collect();
+    let gated: Vec<&str> = REPOSITORY_LEVEL_GATES.iter().map(|(f, _, _)| *f).collect();
+    let mut a = fields.clone();
+    let mut b = gated.clone();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(
+        a, b,
+        "REPOSITORY_LEVEL_GATES must name each repository-level field once"
+    );
+    let corpus = anodizer_core::test_helpers::test_sources::production_corpus();
+    let file = |suffix: &str| {
+        corpus
+            .iter()
+            .find(|s| s.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("{suffix} is in the corpus"))
+    };
+    for (field, path, needle) in REPOSITORY_LEVEL_GATES {
+        assert!(
+            file(path).bodies.iter().any(|b| b.contains(needle)),
+            "{field}: no body of {path} holds `{needle}`"
+        );
+    }
+    let impls: Vec<String> = corpus
+        .iter()
+        .filter(|s| {
+            s.bodies
+                .iter()
+                .any(|b| b.contains("fn repository_level_owners"))
+        })
+        // The trait's own default, which answers `None`.
+        .filter(|s| !s.path.ends_with("crates/core/src/publisher.rs"))
+        .map(|s| s.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    for path in &impls {
+        assert!(
+            REPOSITORY_LEVEL_GATES
+                .iter()
+                .any(|(_, p, n)| path.ends_with(p) && *n == "fn repository_level_owners"),
+            "{path} implements repository_level_owners for no field in REPOSITORY_LEVEL_GATES"
+        );
+    }
+}
+
 /// A top-level cask is one remote file, published in the pass of the crate
 /// whose macOS downloads it packs: the crate its `ids` name, else the crate
 /// that built a darwin download. The entry here has no `repository`, so the
@@ -1297,5 +1399,56 @@ fn an_entry_without_ids_is_owned_by_the_crate_whose_artifacts_it_packs_in_every_
         } else {
             assert_eq!(seen, vec![(None, all())], "{mode}");
         }
+    }
+}
+
+/// Each `npm` row records the crate the run made the owner of its entry,
+/// in the report and in the summary: `core` builds only a bare binary, so
+/// the entry packs `app`'s archive in every config mode.
+#[test]
+fn every_packed_entry_row_records_the_owner_the_run_chose_in_every_config_mode() {
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let dist = tempfile::tempdir().expect("dist");
+        let mut config = scope_mode_config(mode, |c| {
+            if c.name == "core" {
+                c.archives = anodizer_core::config::ArchivesConfig::Configs(
+                    serde_yaml_ng::from_str("- formats: [binary]").expect("archives"),
+                );
+            }
+        });
+        config.dist = dist.path().to_path_buf();
+        config.npms = serde_yaml_ng::from_str("- name: demo-cli").expect("npms");
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        if mode != "single" {
+            let mut core = artifact("core", "core");
+            core.kind = ArtifactKind::Binary;
+            ctx.artifacts.add(core);
+        }
+        ctx.artifacts.add(artifact("app", "app.tar.gz"));
+        let publishers = vec![fake(
+            "npm",
+            PublisherGroup::Submitter,
+            true,
+            FakeOutcome::Succeed,
+        )];
+        let log = ctx.logger("publish-test");
+        PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let want: std::collections::BTreeMap<String, String> =
+            [("npms[0]".to_string(), "app".to_string())].into();
+        let report = ctx.publish_report().expect("report");
+        assert!(!report.results.is_empty(), "{mode}");
+        for row in &report.results {
+            assert_eq!(row.entry_owners, want, "{mode}: {row:?}");
+        }
+        let run_dir = crate::run_dir(&ctx, &crate::derive_run_id(&ctx));
+        let summary = std::fs::read_to_string(run_dir.join("summary.json")).expect("summary.json");
+        let summary = crate::run_summary::parse_run_summary_lenient(&summary).expect("summary");
+        assert_eq!(
+            summary.recorded_entry_owners("npm", "npms[0]"),
+            vec!["app".to_string()],
+            "{mode}"
+        );
     }
 }

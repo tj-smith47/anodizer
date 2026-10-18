@@ -2646,3 +2646,58 @@ fn the_dry_run_lists_distributions_in_format_order() {
     let messages: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(messages.iter().any(|m| m == line), "{messages:?}");
 }
+
+/// Cloudsmith's answer for a page past the last of a list.
+const INVALID_PAGE_404: &str = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 26\r\n\r\n{\"detail\":\"Invalid page.\"}";
+
+/// A list of exactly one page of 100 ends at the 404 Cloudsmith sends for
+/// page 2, so the precheck, the absence proof and the prune (all three read
+/// the list through `list_packages_paged`) see the 100 entries; a 404 on
+/// page 1 is still an error.
+#[test]
+fn a_list_of_exactly_one_full_page_ends_at_the_404_for_the_next_page() {
+    let page_1: &'static str =
+        Box::leak(http_json(&a_full_page_of_other_packages()).into_boxed_str());
+    for (first, want) in [(page_1, Some(PACKAGES_PAGE_SIZE)), (INVALID_PAGE_404, None)] {
+        let (addr, log) = spawn_scripted_responder_with(move |_| {
+            vec![
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: "/packages/o/r/?query=filename%3Ax&page=1&page_size=100",
+                    response: first,
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: "/packages/o/r/?query=filename%3Ax&page=2&page_size=100",
+                    response: INVALID_PAGE_404,
+                    times: None,
+                },
+            ]
+        });
+        let client = anodizer_core::http::UPLOAD_POLICY
+            .blocking_builder(anodizer_core::http::request_limit::CLOUDSMITH)
+            .build()
+            .expect("client");
+        let listed = list_packages_paged(
+            &client,
+            &format!("http://{addr}/packages/o/r/"),
+            "filename:x",
+            "k",
+            "packages/list",
+            "x",
+            &anodizer_core::retry::RetryPolicy::PREFLIGHT,
+            None,
+            &StageLogger::new("test", Verbosity::Quiet),
+        );
+        match want {
+            Some(n) => assert_eq!(listed.expect("the list ends at the 404").len(), n),
+            None => {
+                let e = listed.expect_err("a 404 on page 1 is no list");
+                assert_eq!(anodizer_core::retry::http_status(&e), 404, "{e:#}");
+            }
+        }
+        let gets = log.lock().expect("log").len();
+        assert_eq!(gets, if want.is_some() { 2 } else { 1 });
+    }
+}

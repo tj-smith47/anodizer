@@ -249,6 +249,7 @@ pub fn run(opts: PreflightOpts) -> Result<()> {
         ctx_opts,
         &log,
     )?;
+    anodizer_stage_publish::packed_entries::refuse_unownable_entries(&ctx.config)?;
     seed_planned_version(&mut ctx, opts.config_override.as_deref(), &log)?;
 
     let scope = if opts.publish_only {

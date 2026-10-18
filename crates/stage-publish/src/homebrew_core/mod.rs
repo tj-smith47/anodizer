@@ -26,6 +26,7 @@ pub(crate) mod formula;
 mod locate;
 pub(crate) mod publish;
 pub mod publisher;
+pub use resolve::PACKS;
 pub(crate) mod resolve;
 
 #[cfg(test)]

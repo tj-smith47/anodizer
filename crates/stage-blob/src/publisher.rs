@@ -448,7 +448,7 @@ fn rollback_via_object_store(
         anodizer_core::text::count_noun(deleted, "object", "objects"),
         anodizer_core::text::count_noun(already_absent, "object", "objects"),
         anodizer_core::text::count_noun(outcome.by_design_count(), "object", "objects"),
-        anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
+        outcome.failure_tally()
     ));
     outcome.into_result()
 }

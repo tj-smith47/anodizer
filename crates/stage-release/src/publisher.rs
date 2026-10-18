@@ -624,7 +624,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
             Self::PUBLISHER_NAME,
             anodizer_core::text::count_noun(release_deleted, "release", "releases"),
             anodizer_core::text::count_noun(release_already_absent, "release", "releases"),
-            anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures"),
+            outcome.failure_tally(),
         ));
         outcome.into_result()
     }

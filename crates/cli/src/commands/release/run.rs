@@ -102,6 +102,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
     helpers::auto_detect_github(&mut config, &log, opts.snapshot)?;
 
     apply_release_meta_overrides(&mut config, &opts)?;
+    anodizer_stage_publish::packed_entries::refuse_unownable_entries(&config)?;
 
     let all_known_crates: Vec<CrateConfig> = config.crate_universe().into_iter().cloned().collect();
     let selected_sorted = recover_crate_selection(

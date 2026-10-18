@@ -774,7 +774,7 @@ impl anodizer_core::Publisher for UploadsPublisher {
             "uploads rollback deleted {}, {} already absent, {}",
             count_noun(deleted, "artifact", "artifacts"),
             count_noun(already_absent, "artifact", "artifacts"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

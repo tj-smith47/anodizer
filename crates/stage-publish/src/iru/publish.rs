@@ -188,16 +188,22 @@ pub(crate) fn resolve(ctx: &Context, cfg: &IruConfig) -> Result<Resolved> {
     })
 }
 
-/// The artifacts the block selects: Custom App kinds, filtered by `ids`,
-/// built for macOS. `Err` carries the skip when none is left.
+/// What an `iru:` block that updates one library item packs: the run's
+/// Custom App kinds built for macOS.
+pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
+    artifact: |a| KINDS.contains(&a.kind) && a.goos().as_deref() == Some("darwin"),
+    output: anodizer_core::crate_scope::PackedOutput::MacosDownloads,
+};
+
 /// The crate the `iru:` block belongs to: the crate whose macOS downloads it
-/// uploads ([`anodizer_core::crate_scope::packing_entry_owner`]).
+/// uploads ([`anodizer_core::crate_scope::packing_entry_owner`] over
+/// [`PACKS`]).
 pub(crate) fn entry_owner(ctx: &Context, cfg: &IruConfig) -> String {
-    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
-        KINDS.contains(&a.kind) && a.goos().as_deref() == Some("darwin")
-    })
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), &PACKS)
 }
 
+/// The artifacts the block selects: Custom App kinds, filtered by `ids`,
+/// built for macOS. `Err` carries the skip when none is left.
 pub(crate) fn select(ctx: &Context, cfg: &IruConfig) -> std::result::Result<Vec<Artifact>, Skip> {
     // A crate the gate turns off keeps its artifacts out; a gate that does
     // not render was reported by `gate` before this runs.

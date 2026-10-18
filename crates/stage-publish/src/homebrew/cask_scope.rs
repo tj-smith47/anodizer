@@ -604,8 +604,15 @@ pub(super) fn is_macos_cask_download(art: &Artifact) -> bool {
 /// remote file whatever the crate, so in a repository whose crates tag
 /// separately it is published once, in this crate's pass.
 pub(crate) fn top_level_cask_owner(ctx: &Context, ids: Option<&[String]>) -> String {
-    anodizer_core::crate_scope::packing_entry_owner(ctx, ids, is_macos_cask_download)
+    anodizer_core::crate_scope::packing_entry_owner(ctx, ids, &PACKS)
 }
+
+/// What a top-level `homebrew_casks:` entry packs: the run's macOS cask
+/// downloads ([`is_macos_cask_download`]).
+pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
+    artifact: is_macos_cask_download,
+    output: anodizer_core::crate_scope::PackedOutput::MacosDownloads,
+};
 
 /// True when the release has a macOS cask download for the top-level
 /// `homebrew_casks:` publisher, across every crate, narrowed by the optional

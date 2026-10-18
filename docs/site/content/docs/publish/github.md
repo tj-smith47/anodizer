@@ -415,6 +415,26 @@ release:
   draft: true
 ```
 
+### A release a rollback finds absent
+
+GitHub answers 404 for a release the credential cannot see as well as for
+one that does not exist, and lists draft releases only to "users with push
+access". So `anodizer tag rollback` reads a 404 for the release at a tag as
+absent only when the same credential lists every page of the repository's
+releases and the tag is on none of them, and only after it shows that the
+credential can push:
+
+| Credential | Proof that it can push |
+|---|---|
+| a user's token (OAuth, classic or fine-grained personal access token) | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
+| an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`; `GET /user` answers 403) | `GET /repos/{owner}/{repo}` answers `permissions.push = true` |
+
+GitHub's docs do not say whether a fine-grained token's own Contents grant
+narrows the drafts its user's role would list: both answers above report
+the user's role. A fine-grained token with Contents read-only, held by a
+user who can push, is read as able to see the drafts. Without that proof
+the row is `rollback-failed` (absence unproven) and the tag is kept.
+
 ### Draft reuse
 
 `use_existing_draft: true` looks for a draft release whose title is the rendered `name_template` and updates it in place, composing its body per `mode`. A draft whose title is only the tag is passed over when `name_template` renders something else. `replace_existing_draft: true` deletes such a draft before the new release is created.

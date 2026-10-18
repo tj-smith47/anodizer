@@ -474,7 +474,7 @@ impl anodizer_core::Publisher for CargoPublisher {
         log.status(&format!(
             "cargo rollback yanked {}, {}",
             count_noun(yanked, "crate", "crates"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
 
         // An issued OIDC token was kept live so this yank could run; revoke it

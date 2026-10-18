@@ -2668,3 +2668,112 @@ fn the_release_url_fallback_quoted_in_the_docs_renders_where_release_url_is_not_
         "core core-v1.0.0 https://example.com/core"
     );
 }
+
+/// The resilience page states the owner order as [`PACKING_OWNER_ORDER`]
+/// holds it, and each step decides the owner in that order.
+#[test]
+fn the_packing_owner_order_is_the_one_the_resilience_page_states_and_the_one_read() {
+    let page = crate::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    let (_, rest) = page
+        .split_once("<!-- packing-owner-order -->\n")
+        .expect("the page marks the order");
+    let (list, _) = rest
+        .split_once("<!-- /packing-owner-order -->")
+        .expect("the marked order ends");
+    let want: Vec<String> = PACKING_OWNER_ORDER
+        .iter()
+        .enumerate()
+        .map(|(i, step)| format!("{}. {step}", i + 1))
+        .collect();
+    assert_eq!(list.lines().collect::<Vec<_>>(), want);
+
+    fn archive(a: &crate::artifact::Artifact) -> bool {
+        a.kind == crate::artifact::ArtifactKind::Archive
+    }
+    let packs = EntryPacks {
+        artifact: archive,
+        output: PackedOutput::Archives,
+    };
+    let repo = two_family_repo();
+    let built = |name: &str| crate::artifact::Artifact {
+        kind: crate::artifact::ArtifactKind::Archive,
+        path: std::path::PathBuf::from(format!("dist/{name}.tar.gz")),
+        name: format!("{name}.tar.gz"),
+        target: None,
+        crate_name: name.to_string(),
+        metadata: Default::default(),
+        size: None,
+    };
+    let binaries = |c: &mut crate::config::CrateConfig| {
+        c.builds = Some(vec![crate::config::BuildConfig {
+            binary: Some(c.name.clone()),
+            ..Default::default()
+        }]);
+    };
+    let ctx_of = |config| scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    // Step 2 before step 3: app built the archive, core only could.
+    let mut ctx = ctx_of(scope_mode_config("per-crate", binaries));
+    ctx.artifacts.add(built("app"));
+    assert_eq!(packing_entry_owner(&ctx, None, &packs), "app");
+    // Step 1: the ids name the candidates and their order.
+    let ids = ["app".to_string(), "core".to_string()];
+    let ctx = ctx_of(scope_mode_config("per-crate", binaries));
+    assert_eq!(packing_entry_owner(&ctx, Some(&ids), &packs), "app");
+    // Step 3: no artifact yet, so the first crate whose config packs one.
+    assert_eq!(packing_entry_owner(&ctx, None, &packs), "core");
+    // Step 3 passes over a crate that builds only a bare binary, and a named
+    // crate whose build is skipped.
+    let ctx = ctx_of(scope_mode_config("per-crate", |c| {
+        binaries(c);
+        if c.name == "core" {
+            c.archives = crate::config::ArchivesConfig::Configs(
+                serde_yaml_ng::from_str("- formats: [binary]").expect("archives"),
+            );
+        }
+    }));
+    assert_eq!(packing_entry_owner(&ctx, None, &packs), "app");
+    let skipped_core = |c: &mut crate::config::CrateConfig| {
+        binaries(c);
+        if c.name == "core" {
+            c.builds = serde_yaml_ng::from_str("- skip: true").expect("builds");
+        }
+    };
+    let core_app = ["core".to_string(), "app".to_string()];
+    let ctx = ctx_of(scope_mode_config("per-crate", skipped_core));
+    assert_eq!(packing_entry_owner(&ctx, Some(&core_app), &packs), "app");
+    // Step 4: the named crate packs nothing, and is still the one named.
+    let core = ["core".to_string()];
+    assert_eq!(packing_entry_owner(&ctx, Some(&core), &packs), "core");
+    let macos = EntryPacks {
+        artifact: archive,
+        output: PackedOutput::MacosDownloads,
+    };
+    // Step 5: no crate builds a darwin target for a macOS download, while a
+    // darwin target makes the crate a packer.
+    let built_for = |target: &'static str| {
+        move |c: &mut crate::config::CrateConfig| {
+            c.builds = Some(vec![crate::config::BuildConfig {
+                binary: Some(c.name.clone()),
+                targets: Some(vec![target.to_string()]),
+                ..Default::default()
+            }]);
+        }
+    };
+    let ctx = ctx_of(scope_mode_config(
+        "per-crate",
+        built_for("aarch64-apple-darwin"),
+    ));
+    assert_eq!(packing_entry_owners(&ctx, None, &macos), ["core", "app"]);
+    let ctx = ctx_of(scope_mode_config(
+        "per-crate",
+        built_for("x86_64-unknown-linux-gnu"),
+    ));
+    assert_eq!(
+        packing_entry_owners(&ctx, None, &macos),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        packing_entry_owner(&ctx, None, &macos),
+        ctx.config.release_owner_crate_name()
+    );
+}

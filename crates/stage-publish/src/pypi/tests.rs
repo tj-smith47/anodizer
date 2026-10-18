@@ -2262,45 +2262,55 @@ fn static_repository_defaults_and_rejects_template() {
 }
 
 #[test]
-fn static_entry_crate_name_is_the_crate_the_entry_packs() {
-    use super::publisher::static_entry_crate_name;
+fn the_static_candidates_are_the_crates_the_entry_could_pack() {
+    use super::publisher::static_entry_crate_candidates;
     let mut config = Config {
         project_name: "proj".into(),
         ..Default::default()
     };
-    config.crates = vec![
-        CrateConfig {
-            name: "primary".into(),
+    let building = |name: &str| CrateConfig {
+        name: name.into(),
+        builds: Some(vec![anodizer_core::config::BuildConfig {
+            binary: Some(name.into()),
             ..Default::default()
-        },
-        CrateConfig {
-            name: "chosen".into(),
-            ..Default::default()
-        },
-    ];
+        }]),
+        ..Default::default()
+    };
+    config.crates = vec![building("primary"), building("chosen")];
     let with_ids = |ids: &[&str]| PypiConfig {
         ids: Some(ids.iter().map(|s| s.to_string()).collect()),
         ..Default::default()
     };
-    // `ids` naming a crate of the repository wins.
+    // `ids` naming a crate of the repository narrow the candidates to it.
     assert_eq!(
-        static_entry_crate_name(&config, &with_ids(&["chosen"])),
-        "chosen"
+        static_entry_crate_candidates(&config, &with_ids(&["chosen"])),
+        ["chosen"]
     );
-    // `ids` naming no crate fall back to the first crate that builds.
+    // `ids` naming no crate and no build leave every crate that builds.
     assert_eq!(
-        static_entry_crate_name(&config, &with_ids(&["other"])),
-        "primary"
+        static_entry_crate_candidates(&config, &with_ids(&["other"])),
+        ["primary", "chosen"]
     );
     assert_eq!(
-        static_entry_crate_name(&config, &PypiConfig::default()),
-        "primary"
+        static_entry_crate_candidates(&config, &PypiConfig::default()),
+        ["primary", "chosen"]
+    );
+    // A named crate whose build is skipped is passed over for one that
+    // builds, and is still the owner when it is the only one named.
+    config.crates[0].builds = serde_yaml_ng::from_str("- skip: true").expect("builds");
+    assert_eq!(
+        static_entry_crate_candidates(&config, &with_ids(&["primary", "chosen"])),
+        ["chosen"]
+    );
+    assert_eq!(
+        static_entry_crate_candidates(&config, &with_ids(&["primary"])),
+        ["primary"]
     );
     // Else the release owner, the project name when there are no crates.
     config.crates.clear();
     assert_eq!(
-        static_entry_crate_name(&config, &PypiConfig::default()),
-        "proj"
+        static_entry_crate_candidates(&config, &PypiConfig::default()),
+        ["proj"]
     );
 }
 

@@ -260,6 +260,30 @@ pub(super) enum ImmutableProbe {
     },
 }
 
+/// The owners the run records covering `tag` gave the entry `key` of
+/// `publisher`, or `None` when no record names one, so the caller probes
+/// every crate the config could make the owner. A record is the run's own
+/// answer: the owner it chose from the artifacts it built, which the config
+/// alone cannot always tell.
+fn entry_owners_for_tag(
+    summaries: &[anodizer_stage_publish::run_summary::RunSummary],
+    tag: &str,
+    publisher: &str,
+    key: &str,
+) -> Option<Vec<String>> {
+    let mut owners: Vec<String> = Vec::new();
+    for owner in summaries
+        .iter()
+        .filter(|s| s.covers_tag(tag))
+        .flat_map(|s| s.recorded_entry_owners(publisher, key))
+    {
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    (!owners.is_empty()).then_some(owners)
+}
+
 /// Layer 2 (alongside [`check_not_burned_on_crates_io`]): refuse rollback when
 /// any tag's configured npm package or PyPI project@version is already live on
 /// its registry — both are true immutable one-way doors (a published npm
@@ -272,6 +296,12 @@ pub(super) enum ImmutableProbe {
 /// immutable-door verification race (the version reached the registry but was
 /// recorded as failed — a read timeout after the 201). The live probe is
 /// exactly what closes that race, so it must run for summarized tags too.
+///
+/// An entry is probed at the version of the crate a run recorded as its
+/// owner (`entry_owners` in the run summary covering the tag), and with no
+/// record at the version of every crate the config could make its owner, so
+/// a package an entry published under another crate's version is still
+/// found.
 ///
 /// - version live on the registry → REFUSE (burned; fix forward).
 /// - registry unreachable → REFUSE (fail closed: publication state
@@ -291,6 +321,7 @@ pub(super) enum ImmutableProbe {
 pub(super) fn check_not_burned_on_npm_pypi(
     tags: &[String],
     config: &anodizer_core::config::Config,
+    summaries: &[anodizer_stage_publish::run_summary::RunSummary],
     probes: &BurnProbes<'_>,
     log: &StageLogger,
 ) -> Result<()> {
@@ -314,37 +345,47 @@ pub(super) fn check_not_burned_on_npm_pypi(
                 .into_iter()
                 .map(|(c, v)| (c.name.as_str(), v))
                 .collect();
-        for cfg in npm_entries {
-            let crate_name = anodizer_stage_publish::npm::static_entry_crate_name(config, cfg);
-            let Some(version) = versioned.get(crate_name.as_str()) else {
-                continue;
-            };
-            match (
-                anodizer_stage_publish::npm::static_registry(cfg),
-                anodizer_stage_publish::npm::static_published_name(&crate_name, cfg),
-            ) {
-                (Some(registry), Some(package)) => {
-                    if probed.insert(("npm", format!("{registry}#{package}"), version.clone())) {
-                        pending.push(ImmutableProbe::Npm {
-                            tag: tag.clone(),
-                            registry,
-                            package,
-                            version: version.clone(),
-                        });
+        for (i, cfg) in npm_entries.iter().enumerate() {
+            let owners = entry_owners_for_tag(summaries, tag, "npm", &format!("npms[{i}]"))
+                .unwrap_or_else(|| {
+                    anodizer_stage_publish::npm::static_entry_crate_candidates(config, cfg)
+                });
+            for crate_name in owners {
+                let Some(version) = versioned.get(crate_name.as_str()) else {
+                    continue;
+                };
+                match (
+                    anodizer_stage_publish::npm::static_registry(cfg),
+                    anodizer_stage_publish::npm::static_published_name(&crate_name, cfg),
+                ) {
+                    (Some(registry), Some(package)) => {
+                        if probed.insert(("npm", format!("{registry}#{package}"), version.clone()))
+                        {
+                            pending.push(ImmutableProbe::Npm {
+                                tag: tag.clone(),
+                                registry,
+                                package,
+                                version: version.clone(),
+                            });
+                        }
                     }
-                }
-                _ => unresolvable.push(format!(
-                    "  {tag}: npm package for crate '{crate_name}' — its name or registry is a \
+                    _ => unresolvable.push(format!(
+                        "  {tag}: npm package for crate '{crate_name}' — its name or registry is a \
                      template expression that cannot be resolved outside a release run"
-                )),
+                    )),
+                }
             }
         }
-        for cfg in pypi_entries {
-            let crate_name = anodizer_stage_publish::pypi::static_entry_crate_name(config, cfg);
-            let Some(version) = versioned.get(crate_name.as_str()) else {
-                continue;
-            };
-            match (
+        for (i, cfg) in pypi_entries.iter().enumerate() {
+            let owners = entry_owners_for_tag(summaries, tag, "pypi", &format!("pypis[{i}]"))
+                .unwrap_or_else(|| {
+                    anodizer_stage_publish::pypi::static_entry_crate_candidates(config, cfg)
+                });
+            for crate_name in owners {
+                let Some(version) = versioned.get(crate_name.as_str()) else {
+                    continue;
+                };
+                match (
                 anodizer_stage_publish::pypi::static_repository(cfg),
                 anodizer_stage_publish::pypi::static_project_name(&crate_name, cfg),
             ) {
@@ -362,6 +403,7 @@ pub(super) fn check_not_burned_on_npm_pypi(
                     "  {tag}: pypi project for crate '{crate_name}' — its name or repository is a \
                      template expression that cannot be resolved outside a release run"
                 )),
+            }
             }
         }
     }

@@ -834,7 +834,7 @@ impl anodizer_core::Publisher for WingetPublisher {
             count_noun(closed, "pull request", "pull requests"),
             count_noun(already_closed, "pull request", "pull requests"),
             count_noun(outcome.by_design_count(), "pull request", "pull requests"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

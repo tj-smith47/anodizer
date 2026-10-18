@@ -325,9 +325,11 @@ impl anodizer_core::Publisher for IruPublisher {
                         }
                         Err(e) => {
                             log.warn(&format!(
-                                "the delete of {item} from Iru {shown} answered 404, and listing \
-                                 the library failed ({e:#}), so an absent item cannot be told \
-                                 from one this token cannot see; check it by hand"
+                                "{}; check it by hand",
+                                anodizer_core::CannotShowAbsent::new(
+                                    format!("the delete of {item} from Iru {shown} answered 404"),
+                                    format!("listing the library failed ({e:#})"),
+                                )
                             ));
                             outcome.absence_unproven(item.clone());
                         }
@@ -381,7 +383,7 @@ impl anodizer_core::Publisher for IruPublisher {
             "iru rollback complete: {} undone, {} left in place by design, {}",
             count_noun(undone, "Custom App", "Custom Apps"),
             count_noun(outcome.by_design_count(), "Custom App", "Custom Apps"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

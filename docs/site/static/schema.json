@@ -1663,7 +1663,7 @@
           ]
         },
         "overwrite": {
-          "description": "Re-upload an artifact even when an identical one already exists at the target path (default: `false`).\n\nWith the default, a re-run that finds the same version's artifact already uploaded with a matching SHA-256 records an idempotent SKIP and does not PUT it again, so re-running a partially-failed release is safe. A path that already holds a *different* artifact for the same version still hard-errors (immutable-version drift) unless `overwrite` is set. With `overwrite: true`, every artifact is PUT unconditionally (Artifactory replaces the stored copy), restoring blind-overwrite behaviour for repos configured to allow it.",
+          "description": "Re-upload an artifact even when an identical one already exists at the target path (default: `false`).\n\nWith the default, a re-run that finds the same version's artifact already uploaded with a matching SHA-256 records an idempotent SKIP and does not PUT it again, so re-running a partially-failed release is safe. A path that already holds a *different* artifact for the same version still hard-errors (immutable-version drift) unless `overwrite` is set. The check is a HEAD of the path that sends the same credentials, `custom_headers` and client certificate as the upload. With `overwrite: true`, every artifact is PUT unconditionally (Artifactory replaces the stored copy), restoring blind-overwrite behaviour for repos configured to allow it.",
           "default": null,
           "type": [
             "boolean",
@@ -8016,7 +8016,7 @@
           ]
         },
         "ids": {
-          "description": "Crate scoping: when set, the formula `name` default is derived from the first crate named here. Unset, it comes from the workspace's primary crate. The workspace per-crate pattern — one `homebrew_cores[]` entry per crate, each scoped by `ids:`.",
+          "description": "Crate scoping: the crates (or build ids) whose binaries the formula builds. The entry's owner is the first of them that built a binary in the run, else the first whose config builds one, else the first crate named here; unset, every crate of the repository is a candidate in that order, then the release owner. The owner names the formula by default, and the entry is published in its pass under its version. The workspace per-crate pattern — one `homebrew_cores[]` entry per crate, each scoped by `ids:`.",
           "default": null,
           "type": [
             "array",
@@ -8035,7 +8035,7 @@
           ]
         },
         "name": {
-          "description": "Formula name (templated). Defaults to the scoped crate name (see `ids:`), then the workspace's primary crate name, then the project name.",
+          "description": "Formula name (templated). Defaults to the name of the entry's owner crate (see `ids:`).",
           "default": null,
           "type": [
             "string",
@@ -16913,7 +16913,7 @@
           ]
         },
         "overwrite": {
-          "description": "Re-upload an artifact even when an identical one already exists at the target path (default: `false`).\n\nWith the default, a re-run that finds the same version's artifact already uploaded with a matching SHA-256 records an idempotent SKIP and does not PUT it again, so re-running a partially-failed release is safe. A path that already holds a *different* artifact for the same version still hard-errors (immutable-version drift) unless `overwrite` is set. With `overwrite: true`, every artifact is PUT unconditionally.",
+          "description": "Re-upload an artifact even when an identical one already exists at the target path (default: `false`).\n\nWith the default, a re-run that finds the same version's artifact already uploaded with a matching SHA-256 records an idempotent SKIP and does not PUT it again, so re-running a partially-failed release is safe. A path that already holds a *different* artifact for the same version still hard-errors (immutable-version drift) unless `overwrite` is set. The check is a HEAD of the path that sends the same credentials, `custom_headers` and client certificate as the upload. With `overwrite: true`, every artifact is PUT unconditionally.",
           "default": null,
           "type": [
             "boolean",

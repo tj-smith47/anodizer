@@ -33,6 +33,7 @@ pub mod krew;
 pub mod mcp;
 pub mod nix;
 pub mod npm;
+pub mod packed_entries;
 pub mod post_publish;
 pub mod preflight;
 pub mod pypi;
@@ -1946,6 +1947,7 @@ mod tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence: None,
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             });
             r
@@ -2137,6 +2139,7 @@ mod tests {
                 outcome: PublisherOutcome::Failed("tap push rejected".to_string()),
                 evidence: None,
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             });
             ctx.set_publish_report(report);

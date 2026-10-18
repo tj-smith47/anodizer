@@ -740,10 +740,14 @@ impl anodizer_core::Publisher for DockerhubPublisher {
                 Ok(RestoreOutcome::Unproven(why)) => {
                     outcome.absence_unproven(t.target.clone());
                     log.warn(&format!(
-                        "the rollback PATCH of dockerhub repository '{}' answered 404, but {why}, \
-                         so a deleted repository cannot be told from one this token cannot see; \
-                         check it by hand",
-                        t.target
+                        "{}; check it by hand",
+                        anodizer_core::CannotShowAbsent::new(
+                            format!(
+                                "the rollback PATCH of dockerhub repository '{}' answered 404",
+                                t.target
+                            ),
+                            why,
+                        )
                     ));
                 }
                 Ok(RestoreOutcome::Unrecorded) => {
@@ -769,7 +773,7 @@ impl anodizer_core::Publisher for DockerhubPublisher {
             count_noun(restored, "description", "descriptions"),
             count_noun(absent, "repository", "repositories"),
             count_noun(outcome.by_design_count(), "description", "descriptions"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

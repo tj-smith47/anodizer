@@ -84,8 +84,9 @@ pub(crate) fn parse_packages_page(body: &str) -> Result<Option<Vec<serde_json::V
 }
 
 /// Read every page of the packages-list endpoint for `query`, 100 entries a
-/// page (`page=1`, `page=2`, …), until a short page or a body that is not an
-/// array, and return the entries of all of them. A package past the first
+/// page (`page=1`, `page=2`, …), until a short page, a 404 past the first
+/// page (Cloudsmith's answer for a page past the last), or a body that is
+/// not an array, and return the entries of all of them. A package past the first
 /// page is still found. Retries 5xx/429/transport through the shared retry
 /// helper; 4xx fast-fails.
 ///
@@ -109,7 +110,7 @@ pub(crate) fn list_packages_paged(
     let mut out = Vec::new();
     for page in 1..=MAX_PACKAGES_PAGES {
         let page_str = page.to_string();
-        let (_status, body) = retry_request(label, subject, policy, deadline, log, || {
+        let answer = retry_request(label, subject, policy, deadline, log, || {
             client
                 .get(list_url)
                 .query(&[
@@ -120,7 +121,17 @@ pub(crate) fn list_packages_paged(
                 .header("Authorization", format!("token {}", token))
                 .header("Accept", "application/json")
                 .send()
-        })?;
+        });
+        // Cloudsmith answers a page past the last with 404 `{"detail":
+        // "Invalid page."}`, so a list whose length is a multiple of the
+        // page size ends at a 404. On page 1 a 404 is a missing repository.
+        let body = match answer {
+            Ok((_status, body)) => body,
+            Err(e) if page > 1 && anodizer_core::retry::http_status(&e) == 404 => {
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        };
         let Some(entries) = parse_packages_page(&body)
             .with_context(|| format!("cloudsmith: packages-list page {page}"))?
         else {

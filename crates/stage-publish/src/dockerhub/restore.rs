@@ -131,6 +131,14 @@ pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?S
 /// the login user's own, or an organization the same token lists the user
 /// in as an `Owner` or `Editor` ([`org_role_sees_every_repository`]). A GET
 /// that finds the repository is an error.
+///
+/// Both checks read the user, not the token: Docker Hub's API reports no
+/// scope for a personal access token, so a token whose scope reads only
+/// public repositories, held by the namespace's user or by an `Owner` or
+/// `Editor`, still counts as seeing every repository, and a private
+/// repository it cannot see reads as deleted. Restore with a token scoped
+/// to read private repositories (Read & Write, or the password) when the
+/// namespace holds private repositories.
 fn repository_absence(
     client: &reqwest::blocking::Client,
     policy: &RetryPolicy,

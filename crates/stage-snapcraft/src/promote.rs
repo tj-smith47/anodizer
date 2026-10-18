@@ -585,6 +585,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
 
@@ -957,6 +958,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         let selector = PromoteSelector::FromRun {
@@ -1021,6 +1023,7 @@ Rev    Uploaded              Arches  Version  Channels
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         let selector = PromoteSelector::FromRun {

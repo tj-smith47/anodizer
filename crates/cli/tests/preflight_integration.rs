@@ -3048,3 +3048,53 @@ fn an_env_file_token_line_is_never_a_second_forge_token() {
         assert!(out.status.success(), "{body:?} {env:?}: {stderr}");
     }
 }
+
+/// A cask in a repository whose crates tag separately and build no macOS
+/// target has nothing to pack, so no pass of a release publishes it.
+/// `check config`, `preflight` and `release` each refuse it with the same
+/// line, `release` before any stage runs.
+#[test]
+fn an_entry_no_crate_can_own_is_refused_by_check_config_preflight_and_release_alike() {
+    if !tool_on_path("git") {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    bootstrap_minimal_cargo_repo(tmp.path(), FIXTURE_CRATE_NAME);
+    std::fs::write(
+        tmp.path().join(".anodizer.yaml"),
+        "project_name: demo\ncrates:\n  - name: core\n    path: .\n    tag_template: \"core-v{{ .Version }}\"\n    builds:\n      - binary: core\n        targets: [x86_64-unknown-linux-gnu]\n  - name: app\n    path: .\n    tag_template: \"app-v{{ .Version }}\"\n    builds:\n      - binary: app\n        targets: [x86_64-unknown-linux-gnu]\nhomebrew_casks:\n  - name: demo\n",
+    )
+    .unwrap();
+    let line = "homebrew_casks[0] (demo) packs no crate's macOS downloads: no crate of the repository has a build that produces them, so no pass of a release publishes it; set its ids: to the crate whose macOS downloads it packs";
+    let page =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    assert!(
+        anodizer_core::test_helpers::docs_pages::fenced_blocks(&page)
+            .iter()
+            .any(|b| b.language() == "text" && b.body.lines().any(|l| l == line)),
+        "release-resilience.md quotes the refusal the binary prints: {line}"
+    );
+    for args in [
+        &["check", "config"][..],
+        &["preflight"][..],
+        &["release", "--dry-run", "--all"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+            .current_dir(tmp.path())
+            .args(args)
+            .output()
+            .expect("spawn anodizer");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{args:?}: {combined}");
+        assert!(combined.contains(line), "{args:?}: {combined}");
+        if args[0] == "release" {
+            assert!(!combined.contains("building"), "{args:?}: {combined}");
+            assert!(!tmp.path().join("dist").exists(), "{args:?}");
+        }
+    }
+}

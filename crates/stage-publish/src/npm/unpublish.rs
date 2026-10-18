@@ -146,17 +146,25 @@ fn confirm_absent(
 }
 
 /// `Ok` when an `E404` for the whole of `package` comes from a registry that
-/// would have shown it to this token: `npm whoami` names a user, and the
-/// package is unscoped or `npm access list packages <scope>` reads its
-/// scope. npm answers `E404` to an anonymous or an outside reader of a
-/// private scoped package as well, so either failure is the reason returned.
+/// would have shown it to this token. npm answers `E404` to an anonymous
+/// reader, and to a logged-in user outside a private scoped package's
+/// access, so the check asks:
+///
+/// - `npm whoami` names a user; an unscoped package is public, so that is
+///   enough for one;
+/// - for `@scope/name`, `npm access list packages @scope --json` does not
+///   list the package (a listed package is not absent), and the scope is
+///   the user's own (`@<user>`): only that user publishes there, so every
+///   package of it is visible to them. In an org's scope a member reads
+///   only what its teams are granted, so an `E404` there proves nothing and
+///   that answer is the reason returned.
 fn package_visible_to_token(
     package: &str,
     cfg_dir: &Path,
     registry: &RenderedUrl,
     log: &StageLogger,
 ) -> std::result::Result<(), String> {
-    let run = |args: &[&str]| -> std::result::Result<(), String> {
+    let run = |args: &[&str]| -> std::result::Result<String, String> {
         let mut cmd = npm_command(cfg_dir, registry.as_str());
         cmd.args(args);
         let shown = format!("`npm {}`", args.join(" "));
@@ -164,7 +172,7 @@ fn package_visible_to_token(
             .recorded_output()
             .map_err(|e| format!("{shown} could not be run: {e:#}"))?;
         if out.status.success() {
-            return Ok(());
+            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
         Err(format!(
             "{shown} with the same token on {} answered: {}",
@@ -172,11 +180,29 @@ fn package_visible_to_token(
             shown_npm_stderr(log, registry, &String::from_utf8_lossy(&out.stderr))
         ))
     };
-    run(&["whoami"])?;
-    if let Some((scope, _)) = package.split_once('/').filter(|_| package.starts_with('@')) {
-        run(&["access", "list", "packages", scope, "--json"])?;
+    let user = run(&["whoami"])?;
+    let Some((scope, _)) = package.split_once('/').filter(|_| package.starts_with('@')) else {
+        return Ok(());
+    };
+    if user.is_empty() {
+        return Err("`npm whoami` printed no user name".to_string());
     }
-    Ok(())
+    let listed = run(&["access", "list", "packages", scope, "--json"])?;
+    let listed: serde_json::Value =
+        serde_json::from_str(if listed.is_empty() { "{}" } else { &listed }).map_err(|_| {
+            format!("`npm access list packages {scope} --json` printed no package list: {listed}")
+        })?;
+    if listed.get(package).is_some() {
+        return Err(format!(
+            "`npm access list packages {scope} --json` still lists {package}"
+        ));
+    }
+    if scope[1..] == *user {
+        return Ok(());
+    }
+    Err(format!(
+        "npm user '{user}' does not own the scope {scope}: an org's member reads only the packages its teams are granted, and npm's role table gives no role read access to every package of the org, so a package outside that access answers E404 too"
+    ))
 }
 
 /// npm's stderr with the registry and any bearer token masked.

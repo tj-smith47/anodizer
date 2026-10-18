@@ -1441,7 +1441,13 @@ fn rollback_reads_a_404_as_gone_only_when_the_library_listing_leaves_it_out() {
     assert!(
         messages(&capture)
             .iter()
-            .any(|m| m.contains("cannot be told from one this token cannot see")),
+            .any(|m| m.contains("answered 404; cannot tell an absent target from one this credential cannot see: listing the library failed")),
+        "{:?}",
+        messages(&capture)
+    );
+    assert!(
+        messages(&capture).iter().any(|m| m
+            == "iru rollback complete: 1 Custom App undone, 0 Custom Apps left in place by design, 0 failures, 1 unproven"),
         "{:?}",
         messages(&capture)
     );
@@ -1906,6 +1912,7 @@ fn the_lines_quoted_in_the_iru_docs_are_what_the_publisher_prints() {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }],
         ..Default::default()

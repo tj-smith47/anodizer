@@ -161,6 +161,44 @@ pub fn fenced_blocks(page: &str) -> Vec<FencedBlock> {
     blocks
 }
 
+/// The fence problems of `page`, one line each: a line inside a block that
+/// is a closing fence with text after it (CommonMark reads it as body
+/// text, so the block runs on past where its writer ended it), and a block
+/// still open at the end of the page.
+pub fn fence_problems(page: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut open: Option<(char, usize, usize)> = None;
+    for (at, line) in page.lines().enumerate() {
+        let text = line.trim_start();
+        let Some(c) = text.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            continue;
+        };
+        let len = text.len() - text.trim_start_matches(c).len();
+        if len < 3 {
+            continue;
+        }
+        let rest = text[len..].trim();
+        match open {
+            Some((oc, olen, _)) if c == oc && len >= olen => {
+                if rest.is_empty() {
+                    open = None;
+                } else {
+                    problems.push(format!(
+                        "line {}: a closing fence followed by text ({line:?})",
+                        at + 1
+                    ));
+                }
+            }
+            Some(_) => {}
+            None => open = Some((c, len, at + 1)),
+        }
+    }
+    if let Some((_, _, from)) = open {
+        problems.push(format!("line {from}: a fence that never closes"));
+    }
+    problems
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +218,42 @@ mod tests {
                 (5, "text", vec![], "```\n"),
                 (8, "dockerfile", vec![], "FROM x\n"),
             ]
+        );
+    }
+
+    /// Every fenced block of every page of the site and every README opens
+    /// and closes on a line of its own, so no prose renders as code.
+    #[test]
+    fn every_fence_of_every_page_opens_and_closes() {
+        let root = repo_root();
+        let pages = docs_pages()
+            .into_iter()
+            .map(|p| docs_dir().join(p))
+            .chain(other_site_pages().into_iter().map(|p| root.join(p)))
+            .chain(readme_pages().into_iter().map(|p| root.join(p)));
+        let mut problems = Vec::new();
+        for page in pages {
+            let text = std::fs::read_to_string(&page).expect("page");
+            for problem in fence_problems(&text) {
+                problems.push(format!("{}: {problem}", page.display()));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn a_fence_with_text_after_it_or_left_open_is_reported() {
+        assert!(fence_problems("```text\na\n```\nprose\n````\n```\n````\n").is_empty());
+        assert_eq!(
+            fence_problems("```text\na\n``` Every other\nprose\n"),
+            [
+                "line 3: a closing fence followed by text (\"``` Every other\")",
+                "line 1: a fence that never closes",
+            ]
+        );
+        assert_eq!(
+            fence_problems("~~~\nx\n```\n"),
+            ["line 1: a fence that never closes"]
         );
     }
 

@@ -28,6 +28,7 @@ mod unpublish;
 #[cfg(test)]
 mod tests;
 
+pub use manifest::PACKS;
 pub use promote::{NpmPromoter, preflight as npm_promote_preflight};
 pub use publish::{NpmTarget, publish_to_npm};
 pub use publisher::NpmPublisher;
@@ -67,18 +68,18 @@ pub fn version_visible_on_registry(
     )
 }
 
-/// Context-free entry crate name for one `npms:` entry: the crate whose
-/// archives it packs, read from the config alone
-/// ([`anodizer_core::crate_scope::config_packing_owner`]: its `ids`, else
-/// the first crate with a build, else the release owner), the crate the
-/// publisher names and versions the package after. Used by `tag rollback`'s
-/// burn probe to map a tag's version onto the npm package outside a release
-/// run.
-pub fn static_entry_crate_name(
+/// Every crate a release run could make the owner of one `npms:` entry,
+/// read from the config alone
+/// ([`anodizer_core::crate_scope::config_packing_owners`] over [`PACKS`],
+/// else the release owner): the crates the publisher may name and version
+/// the package after. `tag rollback`'s burn probe reads a tag no run record
+/// covers through it and probes the package of every one, since the owner a
+/// run chose is known only from its record.
+pub fn static_entry_crate_candidates(
     config: &anodizer_core::config::Config,
     cfg: &anodizer_core::config::NpmConfig,
-) -> String {
-    anodizer_core::crate_scope::config_packing_owner(config, cfg.ids.as_deref())
+) -> Vec<String> {
+    anodizer_core::crate_scope::config_packing_candidates(config, cfg.ids.as_deref(), &PACKS)
 }
 
 /// Static (context-free) published package name for the rollback burn probe:
@@ -254,15 +255,26 @@ mod version_visible_tests {
     }
 
     #[test]
-    fn static_entry_crate_name_is_the_crate_whose_build_the_entry_packs() {
-        use anodizer_core::config::{BuildConfig, Config, CrateConfig, NpmConfig, StringOrBool};
+    fn the_static_candidates_are_the_crates_whose_config_packs_archives() {
+        use anodizer_core::config::{
+            ArchiveConfig, ArchivesConfig, BuildConfig, Config, CrateConfig, NpmConfig,
+            StringOrBool,
+        };
+        let bin = |name: &str| CrateConfig {
+            name: name.into(),
+            builds: Some(vec![BuildConfig {
+                binary: Some(name.into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
         let mut config = Config {
             project_name: "proj".into(),
             ..Default::default()
         };
         config.crates = vec![
             CrateConfig {
-                name: "core".into(),
+                name: "lib".into(),
                 builds: Some(vec![BuildConfig {
                     skip: Some(StringOrBool::Bool(true)),
                     ..Default::default()
@@ -270,27 +282,34 @@ mod version_visible_tests {
                 ..Default::default()
             },
             CrateConfig {
-                name: "app".into(),
-                builds: Some(vec![BuildConfig {
-                    binary: Some("app".into()),
+                archives: ArchivesConfig::Configs(vec![ArchiveConfig {
+                    formats: Some(vec!["binary".into()]),
                     ..Default::default()
                 }]),
-                ..Default::default()
+                ..bin("bare")
             },
+            bin("app"),
         ];
         let entry = NpmConfig::default();
         assert_eq!(
-            super::static_entry_crate_name(&config, &entry),
-            "app",
-            "a library listed first does not own the binary crate's package"
+            super::static_entry_crate_candidates(&config, &entry),
+            ["app"],
+            "a library and a crate that writes no archive pack no npm package"
         );
         let named = NpmConfig {
-            ids: Some(vec!["core".into()]),
+            ids: Some(vec!["lib".into(), "app".into()]),
             ..Default::default()
         };
-        assert_eq!(super::static_entry_crate_name(&config, &named), "core");
+        assert_eq!(
+            super::static_entry_crate_candidates(&config, &named),
+            ["app"],
+            "a named crate that packs nothing is passed over"
+        );
         config.crates.clear();
-        assert_eq!(super::static_entry_crate_name(&config, &entry), "proj");
+        assert_eq!(
+            super::static_entry_crate_candidates(&config, &entry),
+            ["proj"]
+        );
     }
 
     #[test]

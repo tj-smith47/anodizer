@@ -2108,6 +2108,48 @@ fn publish_skips_when_identical_artifact_already_present() {
     assert_eq!(entries[0].method, "HEAD");
 }
 
+/// The presence probe carries the upload's credential set: the HEAD sends
+/// the same basic auth and rendered `custom_headers` as the PUT that
+/// follows it, so a server that authenticates by a header answers the
+/// probe for the caller and a drift check is not read from an anonymous 404.
+#[test]
+fn the_presence_probe_sends_the_same_credentials_and_headers_as_the_upload() {
+    let (addr, log_recorder) = spawn_scripted_responder(vec![
+        ScriptedRoute {
+            method: "HEAD",
+            path_pattern: "/repo/idem-app.tar.gz",
+            response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "PUT",
+            path_pattern: "/repo/idem-app.tar.gz",
+            response: "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+            times: None,
+        },
+    ]);
+    let (mut ctx, _checksum) = live_publish_ctx(addr, None);
+    ctx.config.artifactories.as_mut().unwrap()[0].custom_headers = Some(HashMap::from([(
+        "X-JFrog-Art-Api".to_string(),
+        "{{ ArtifactName }}-key".to_string(),
+    )]));
+    let log = ctx.logger("artifactory");
+    publish_to_artifactory(&ctx, &log).expect("live publish succeeds");
+
+    let entries = log_recorder.lock().unwrap();
+    assert_eq!(entries.len(), 2, "HEAD probe + PUT upload: {entries:?}");
+    let (head, put) = (&entries[0], &entries[1]);
+    assert_eq!((head.method.as_str(), put.method.as_str()), ("HEAD", "PUT"));
+    for name in ["authorization", "x-jfrog-art-api"] {
+        assert!(
+            head.header(name).is_some(),
+            "the HEAD sends {name}: {head:?}"
+        );
+        assert_eq!(head.header(name), put.header(name), "{name}");
+    }
+    assert_eq!(head.header("x-jfrog-art-api"), Some("idem-app.tar.gz-key"));
+}
+
 /// A path already holding a *different* artifact for the same version is
 /// immutable-version drift: the publish must hard-error, with no silent
 /// overwrite, when `overwrite` is unset.

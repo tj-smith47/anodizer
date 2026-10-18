@@ -48,6 +48,26 @@ enum ArtifactPresence {
     Unknown,
 }
 
+/// `req` with the entry's credentials and rendered `custom_headers`, the
+/// ones every request to the path carries. The presence probe and the
+/// upload both go through it: a server that authenticates by a custom
+/// header (an API key, a token header) answers a bare HEAD with 401 or 404,
+/// and a 404 there would be read as an absent path.
+fn authorized(
+    mut req: reqwest::blocking::RequestBuilder,
+    auth: &UploadAuth<'_>,
+    rendered_headers: &[(String, String)],
+) -> reqwest::blocking::RequestBuilder {
+    let UploadAuth { username, password } = *auth;
+    if !username.is_empty() && !password.is_empty() {
+        req = req.basic_auth(username, Some(password));
+    }
+    for (k, v) in rendered_headers {
+        req = req.header(k.as_str(), v);
+    }
+    req
+}
+
 /// Probe whether `url` already holds this artifact by issuing a HEAD and
 /// reading Artifactory's `X-Checksum-Sha256` response header.
 ///
@@ -63,13 +83,10 @@ fn probe_artifact_presence(
     client: &reqwest::blocking::Client,
     url: &str,
     auth: &UploadAuth<'_>,
+    rendered_headers: &[(String, String)],
     local_checksum: &str,
 ) -> ArtifactPresence {
-    let UploadAuth { username, password } = *auth;
-    let mut req = client.head(url);
-    if !username.is_empty() && !password.is_empty() {
-        req = req.basic_auth(username, Some(password));
-    }
+    let req = authorized(client.head(url), auth, rendered_headers);
     let resp = match req.send() {
         Ok(r) => r,
         Err(_) => return ArtifactPresence::Unknown,
@@ -219,7 +236,6 @@ pub(crate) fn upload_single_artifact_prepared(
     } = *headers;
     let shown = url.display();
     let url = url.as_str();
-    let UploadAuth { username, password } = *auth;
     let path = &artifact.path;
     if !path.exists() {
         bail!("{publisher}: artifact file not found: {}", path.display());
@@ -237,7 +253,7 @@ pub(crate) fn upload_single_artifact_prepared(
     // Idempotency gate: skip when an identical artifact is already at the
     // path; bail on content drift. `overwrite: true` opts out and always PUTs.
     if !overwrite {
-        match probe_artifact_presence(client, url, auth, &checksum) {
+        match probe_artifact_presence(client, url, auth, rendered_headers, &checksum) {
             ArtifactPresence::PresentMatching => {
                 // Per-artifact skip detail is verbose-only; the entry summary
                 // (default verbosity) reports the aggregate already-present
@@ -304,14 +320,9 @@ pub(crate) fn upload_single_artifact_prepared(
                 // Validated above; the only other accepted value.
                 _ => client.post(url),
             };
-            if !username.is_empty() && !password.is_empty() {
-                req = req.basic_auth(username, Some(password));
-            }
+            req = authorized(req, auth, rendered_headers);
             if !checksum_header.is_empty() {
                 req = req.header(checksum_header, &checksum);
-            }
-            for (k, v) in rendered_headers {
-                req = req.header(k.as_str(), v);
             }
             req = req.header("Content-Length", body.len().to_string());
             req.timeout(client.deadline_for(body.len() as u64))

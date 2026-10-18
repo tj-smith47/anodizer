@@ -808,6 +808,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
 
@@ -1106,6 +1107,7 @@ mod tests {
                 outcome: PublisherOutcome::Succeeded,
                 evidence,
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             }
         }
@@ -1622,6 +1624,7 @@ mod tests {
             outcome: PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
 

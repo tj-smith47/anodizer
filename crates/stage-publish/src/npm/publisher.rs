@@ -593,7 +593,7 @@ impl anodizer_core::Publisher for NpmPublisher {
             count_noun(succeeded, "package", "packages"),
             count_noun(absent, "package", "packages"),
             count_noun(outcome.by_design_count(), "package", "packages"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

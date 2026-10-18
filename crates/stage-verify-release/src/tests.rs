@@ -2823,6 +2823,7 @@ fn npm_report(registry: &str) -> anodizer_core::publish_report::PublishReport {
             outcome: anodizer_core::publish_report::PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }],
         ..Default::default()

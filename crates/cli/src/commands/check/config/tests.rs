@@ -2909,7 +2909,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 37;
+const MESSAGE_BUILDING_BODIES: usize = 36;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -4009,6 +4009,8 @@ crates:
   - name: app
     path: "."
     tag_template: "v{{ Version }}"
+    builds:
+      - binary: app
     publish:
       homebrew:
         cask:
@@ -4016,6 +4018,8 @@ crates:
   - name: tool
     path: "."
     tag_template: "tool-v{{ Version }}"
+    builds:
+      - binary: tool
     publish:
       homebrew_cask:
         depends_on_macos: true
@@ -4251,80 +4255,76 @@ fn entry_owner_config(mode: &str, core_builds: &str, rest: &str) -> String {
 }
 
 #[test]
-fn an_entry_that_packs_crates_tagged_separately_is_refused_until_its_ids_name_one() {
+fn an_entry_no_crate_can_own_is_refused_and_one_a_crate_packs_is_not() {
+    let msg = |label: &str, what: &str, whose: &str| {
+        format!(
+            "{label} packs no crate's {what}: no crate {whose} has a build that produces them, so no pass of a release publishes it; set its ids: to the crate whose {what} it packs"
+        )
+    };
     let entries = "npms:\n  - name: demo-cli\npypis:\n  - name: demo\nhomebrew_cores:\n  - name: demo\nhomebrew_casks:\n  - name: demo\n";
+    // Two crates tagged separately that both build: each entry has an
+    // owner (the crate whose artifacts the run packs), so nothing is refused.
     let both_build = entry_owner_config("per-crate", BUILDS_CORE, entries);
-    assert_eq!(
-        entry_owner_errors(&both_build),
-        [
-            "npms[0] (demo-cli)",
-            "pypis[0] (demo)",
-            "homebrew_cores[0] (demo)",
-            "homebrew_casks[0] (demo)",
-        ]
-        .iter()
-        .map(|label| format!(
-            "{label} packs crates that are tagged separately ('core', 'app'); set its ids: to the one crate it publishes"
-        ))
-        .collect::<Vec<_>>()
-    );
-    let page =
-        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
-    let quoted = &entry_owner_errors(&both_build)[0];
     assert!(
-        anodizer_core::test_helpers::docs_pages::fenced_blocks(&page)
-            .iter()
-            .any(|b| b.language() == "text" && b.body.lines().any(|l| l == quoted)),
-        "release-resilience.md must quote the refusal as check config prints it: {quoted}"
-    );
-    let named = entry_owner_config(
-        "per-crate",
-        BUILDS_CORE,
-        "npms:\n  - name: demo-cli\n    ids: [app]\npypis:\n  - name: demo\n    ids: [core, app]\n",
-    );
-    assert_eq!(
-        entry_owner_errors(&named),
-        vec![
-            "pypis[0] (demo) packs crates that are tagged separately ('core', 'app'); set its ids: to the one crate it publishes"
-                .to_string()
-        ]
-    );
-    let iru = entry_owner_config(
-        "per-crate",
-        BUILDS_CORE,
-        "iru:\n  url: https://iru.example.com\n  library_item_id: item-1\n",
-    );
-    assert_eq!(
-        entry_owner_errors(&iru).len(),
-        1,
+        entry_owner_errors(&both_build).is_empty(),
         "{:?}",
-        entry_owner_errors(&iru)
+        entry_owner_errors(&both_build)
     );
-    let iru_creating = entry_owner_config(
+    // A core whose only archive is a bare binary packs no npm archive, and
+    // app does: the npm entry is app's, so it is not refused.
+    let binary_core = entry_owner_config(
         "per-crate",
-        BUILDS_CORE,
-        "iru:\n  url: https://iru.example.com\n",
+        "    builds:\n      - binary: core\n    archives:\n      - formats: [binary]\n",
+        "npms:\n  - name: demo-cli\n",
     );
-    assert!(entry_owner_errors(&iru_creating).is_empty());
-    // A library crate whose build is skipped packs nothing, so the entry
-    // has one crate to follow; a single crate and a lockstep workspace have
-    // one tag family.
-    for mode in ["single", "lockstep", "per-crate"] {
-        let lib_first = entry_owner_config(mode, "    builds:\n      - skip: true\n", entries);
-        assert!(entry_owner_errors(&lib_first).is_empty(), "{mode}");
-        if mode != "per-crate" {
-            let both = entry_owner_config(mode, BUILDS_CORE, entries);
-            assert!(entry_owner_errors(&both).is_empty(), "{mode}");
-        }
+    assert!(
+        entry_owner_errors(&binary_core).is_empty(),
+        "{:?}",
+        entry_owner_errors(&binary_core)
+    );
+    // An entry whose ids name only a crate that builds nothing has no owner.
+    let named_lib = entry_owner_config(
+        "per-crate",
+        "    builds:\n      - skip: true\n",
+        "npms:\n  - name: demo-cli\n    ids: [core]\npypis:\n  - name: demo\n    ids: [core, app]\n",
+    );
+    let refused = entry_owner_errors(&named_lib);
+    assert_eq!(
+        refused,
+        vec![msg("npms[0] (demo-cli)", "archives", "of its ids: (core)")]
+    );
+    // No crate of the repository builds a darwin target: a cask and an Iru
+    // library item have nothing to pack.
+    let linux_only = |rest: &str| {
+        let yaml = format!(
+            "project_name: demo\ncrates:\n  - name: core\n    path: .\n    tag_template: \"core-v{{{{ Version }}}}\"\n    builds:\n      - binary: core\n        targets: [x86_64-unknown-linux-gnu]\n  - name: app\n    path: .\n    tag_template: \"app-v{{{{ Version }}}}\"\n    builds:\n      - binary: app\n        targets: [x86_64-unknown-linux-gnu]\n{rest}"
+        );
+        entry_owner_errors(&yaml)
+    };
+    assert_eq!(
+        linux_only("homebrew_casks:\n  - name: demo\n"),
+        vec![msg(
+            "homebrew_casks[0] (demo)",
+            "macOS downloads",
+            "of the repository"
+        )]
+    );
+    assert_eq!(
+        linux_only("iru:\n  url: https://iru.example.com\n  library_item_id: item-1\n"),
+        vec![msg("iru", "macOS downloads", "of the repository")]
+    );
+    // An Iru entry that creates its item is not a packed entry.
+    assert!(linux_only("iru:\n  url: https://iru.example.com\n").is_empty());
+    // A single crate and a lockstep workspace have one tag family: the run's
+    // one pass publishes every entry, so none is refused.
+    for mode in ["single", "lockstep"] {
+        let yaml = entry_owner_config(
+            mode,
+            "    builds:\n      - skip: true\n",
+            "npms:\n  - name: demo-cli\n    ids: [core]\n",
+        );
+        assert!(entry_owner_errors(&yaml).is_empty(), "{mode}");
     }
-    // A cask packs macOS downloads only: a crate that builds no darwin
-    // target is not one of its crates.
-    let linux_core = entry_owner_config(
-        "per-crate",
-        "    builds:\n      - binary: core\n        targets: [x86_64-unknown-linux-gnu]\n",
-        "homebrew_casks:\n  - name: demo\n",
-    );
-    assert!(entry_owner_errors(&linux_core).is_empty());
 }
 
 /// Run the whole check on `yaml` with a capturing logger and return what an

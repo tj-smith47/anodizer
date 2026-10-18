@@ -167,6 +167,10 @@ pub struct RunSummaryResult {
     /// [`anodizer_core::publish_report::PublisherResult::crate_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crate_name: Option<String>,
+    /// The owner the run gave each repository-level entry the publisher
+    /// packs ([`anodizer_core::publish_report::PublisherResult::entry_owners`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entry_owners: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,6 +237,7 @@ impl RunSummary {
                         status: outcome_to_status_string(&res.outcome),
                         evidence: res.evidence.clone(),
                         entry_skips: res.entry_skips.clone(),
+                        entry_owners: res.entry_owners.clone(),
                         crate_name: res.crate_name.clone(),
                     })
                     .collect()
@@ -340,6 +345,25 @@ impl RunSummary {
     /// per-crate [`tags`](Self::tags).
     pub fn covers_tag(&self, tag: &str) -> bool {
         self.tag == tag || self.tags.iter().any(|t| t == tag)
+    }
+
+    /// The owner each of `publisher`'s rows recorded for the entry `key`
+    /// (`npms[0]`), in row order and without repeats; empty when no row
+    /// recorded one (a summary written before the record existed, or a run
+    /// that never reached the publisher).
+    pub fn recorded_entry_owners(&self, publisher: &str, key: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for owner in self
+            .results
+            .iter()
+            .filter(|r| r.name == publisher)
+            .filter_map(|r| r.entry_owners.get(key))
+        {
+            if !out.contains(owner) {
+                out.push(owner.clone());
+            }
+        }
+        out
     }
 
     /// Names of Submitter-group publishers whose publish action published —
@@ -916,6 +940,7 @@ mod tests {
                         extra: anodizer_core::PublishEvidenceExtra::Empty,
                     }),
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
                 RunSummaryResult {
@@ -925,6 +950,7 @@ mod tests {
                     status: "skipped-submitter-gated".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
             ],
@@ -1250,6 +1276,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: vec![],
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
                 RunSummaryResult {
@@ -1259,6 +1286,7 @@ mod tests {
                     status: "failed".to_string(),
                     evidence: None,
                     entry_skips: vec!["one".to_string(), "two".to_string()],
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
                 RunSummaryResult {
@@ -1268,6 +1296,7 @@ mod tests {
                     status: "skipped-submitter-gated".to_string(),
                     evidence: None,
                     entry_skips: vec![],
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
             ],
@@ -1386,6 +1415,7 @@ mod tests {
             outcome,
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }
@@ -1518,6 +1548,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: vec!["entry is missing required 'target' URL".to_string()],
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
                 RunSummaryResult {
@@ -1527,6 +1558,7 @@ mod tests {
                     status: "skipped-entries-skipped".to_string(),
                     evidence: None,
                     entry_skips: vec!["repository.name is not set".to_string()],
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
             ],
@@ -1694,6 +1726,7 @@ mod tests {
                 outcome: PublisherOutcome::Failed("boom".to_string()),
                 evidence: None,
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             }],
         };
@@ -2097,6 +2130,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
                 RunSummaryResult {
@@ -2106,6 +2140,7 @@ mod tests {
                     status: "succeeded".to_string(),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: None,
                 },
             ],
@@ -2153,6 +2188,7 @@ mod tests {
                 status: "succeeded".to_string(),
                 evidence: None,
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             }],
             determinism_allowlist: DeterminismAllowlist::default(),

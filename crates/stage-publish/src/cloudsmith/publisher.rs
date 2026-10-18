@@ -393,10 +393,14 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
                         Ok(PackageAbsence::Unproven(why)) => {
                             outcome.absence_unproven(target.filename.clone());
                             log.warn(&format!(
-                                "DELETE {url} failed ({err:#}) and {}/{} does not list {}, but \
-                                 {why}, so an absent package cannot be told from one this key \
-                                 cannot see",
-                                target.org, target.repo, target.filename
+                                "{}; manual cleanup may be required",
+                                anodizer_core::CannotShowAbsent::new(
+                                    format!(
+                                        "DELETE {url} failed ({err:#}) and {}/{} does not list {}",
+                                        target.org, target.repo, target.filename
+                                    ),
+                                    why,
+                                )
                             ));
                         }
                         Err(why) => {
@@ -429,7 +433,7 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
             anodizer_core::text::count_noun(deleted, "package", "packages"),
             anodizer_core::text::count_noun(already_absent, "package", "packages"),
             anodizer_core::text::count_noun(outcome.by_design_count(), "package", "packages"),
-            anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

@@ -411,6 +411,12 @@ registry). So an `E404` counts as already unpublished only when `npm view
 <name> versions --json`, run with the same token and registry, lists the
 package without that version, or answers `E404` for the whole package, which
 is what the registry answers once a package's last version is unpublished.
+A whole-package `E404` counts only when the token could have seen the
+package: `npm whoami` names a user, and for a scoped `@scope/name` the scope
+is that user's own and `npm access list packages @scope --json` does not
+list it. In an org's scope a member reads only the packages its teams are
+granted, and npm's role table gives no role read access to every package,
+so there the row fails as unproven and names the user and the scope.
 When that read fails another way, the row fails with `cannot tell an absent
 target from one this credential cannot see` and the tags are kept.
 See [Release resilience — Recovering a poisoned

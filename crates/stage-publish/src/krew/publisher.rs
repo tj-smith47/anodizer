@@ -636,7 +636,7 @@ impl anodizer_core::Publisher for KrewPublisher {
                 "pull request",
                 "pull requests"
             ),
-            crate::publisher_helpers::count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

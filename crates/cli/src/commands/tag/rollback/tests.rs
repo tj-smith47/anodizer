@@ -1160,7 +1160,10 @@ fn write_lookup_404_gh_stub_with(
             "echo \"$@\" >> {record}\n\
                  case \"$*\" in *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
                  *releases\\?per_page*) {listing};; \
-                 'api /repos/o/r') echo '{{\"permissions\": {permissions}}}';; *) exit 0;; esac",
+                 'api /repos/o/r') echo '{{\"permissions\": {permissions}}}';; \
+                 'api /user') echo '{{\"login\": \"octo\"}}';; \
+                 *collaborators/octo/permission*) echo '{{\"role_name\": \"write\"}}';; \
+                 *) exit 0;; esac",
             record = record.display()
         ),
     )
@@ -1415,6 +1418,7 @@ fn summary_result(
         status: status.to_string(),
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name: None,
     }
 }
@@ -2984,6 +2988,7 @@ fn write_uploads_report(repo: &Path, rel: &str, url: &str) {
             outcome: anodizer_core::PublisherOutcome::Succeeded,
             evidence: Some(evidence),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }],
         ..Default::default()

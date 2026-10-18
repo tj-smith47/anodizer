@@ -281,6 +281,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::SubmitterGated),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 report.submitter_gated = true;
@@ -314,6 +315,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(ctx.deselected_skip_reason(p.name())),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: ctx.deselected_crate(p.name()),
                 });
                 snapshot(ctx, &report);
@@ -341,6 +343,7 @@ pub fn dispatch(
                         outcome: PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped),
                         evidence: None,
                         entry_skips: Vec::new(),
+                        entry_owners: Default::default(),
                         crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                     });
                     snapshot(ctx, &report);
@@ -370,6 +373,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::NotApplicable),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
@@ -399,6 +403,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::ConfigSkipped),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
@@ -423,6 +428,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::Nightly),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
@@ -484,6 +490,7 @@ pub fn dispatch(
                             outcome: PublisherOutcome::Skipped(SkipReason::AlreadyPublished),
                             evidence: None,
                             entry_skips: Vec::new(),
+                            entry_owners: Default::default(),
                             crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                         });
                         snapshot(ctx, &report);
@@ -519,6 +526,7 @@ pub fn dispatch(
                             outcome: PublisherOutcome::Failed(msg),
                             evidence: None,
                             entry_skips: Vec::new(),
+                            entry_owners: Default::default(),
                             crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                         });
                         snapshot(ctx, &report);
@@ -591,6 +599,7 @@ pub fn dispatch(
                     outcome: PublisherOutcome::Skipped(SkipReason::VerifyGateBlocked),
                     evidence: None,
                     entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
                     crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
                 });
                 snapshot(ctx, &report);
@@ -656,6 +665,7 @@ pub fn dispatch(
                 // publisher that published part of its entries keeps the
                 // outcome of what was published.
                 entry_skips: crate::publisher_helpers::entry_skip_reasons(ctx, p.name()),
+                entry_owners: crate::packed_entries::entry_owner_record(ctx, p.name()),
                 name: p.name().into(),
                 group,
                 required: p.required(),
@@ -1208,6 +1218,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("minio upload refused: connection reset".into()),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         ctx.publish_report = Some(seeded);
@@ -1285,6 +1296,7 @@ mod tests {
             outcome: PublisherOutcome::Failed("minio upload refused: connection reset".into()),
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         });
         ctx.publish_report = Some(seeded);
@@ -2589,6 +2601,7 @@ mod tests {
                 status: status.to_string(),
                 evidence: Some(evidence),
                 entry_skips: Vec::new(),
+                entry_owners: Default::default(),
                 crate_name: None,
             }],
             determinism_allowlist: crate::run_summary::DeterminismAllowlist::default(),
@@ -2656,6 +2669,7 @@ mod tests {
             outcome,
             evidence: None,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         };
         let rollback_report = |rows| anodizer_core::publish_report::PublishReport {

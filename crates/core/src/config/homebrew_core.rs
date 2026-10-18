@@ -28,15 +28,18 @@ pub struct HomebrewCoreConfig {
     /// Unique identifier for selecting this entry from the CLI (`--id=...`).
     pub id: Option<String>,
 
-    /// Crate scoping: when set, the formula `name` default is derived from
-    /// the first crate named here. Unset, it comes from the workspace's primary crate.
+    /// Crate scoping: the crates (or build ids) whose binaries the formula
+    /// builds. The entry's owner is the first of them that built a binary in
+    /// the run, else the first whose config builds one, else the first crate
+    /// named here; unset, every crate of the repository is a candidate in
+    /// that order, then the release owner. The owner names the formula by
+    /// default, and the entry is published in its pass under its version.
     /// The workspace per-crate pattern — one `homebrew_cores[]` entry per
     /// crate, each scoped by `ids:`.
     pub ids: Option<Vec<String>>,
 
-    /// Formula name (templated). Defaults to the scoped crate name (see
-    /// `ids:`), then the workspace's primary crate name, then the project
-    /// name.
+    /// Formula name (templated). Defaults to the name of the entry's owner
+    /// crate (see `ids:`).
     pub name: Option<String>,
 
     /// Target formula repository. Defaults to `Homebrew/homebrew-core`.

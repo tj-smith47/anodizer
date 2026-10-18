@@ -370,11 +370,16 @@ impl anodizer_core::Publisher for McpPublisher {
                 Ok(RollbackOutcome::Unproven(why)) => {
                     outcome.absence_unproven(format!("{}@{}", t.server_name, t.version));
                     log.warn(&format!(
-                        "the status PATCH of mcp '{}@{}' on {} answered 404, but {why}; \
-                         check it by hand",
-                        t.server_name,
-                        t.version,
-                        t.shown_registry()
+                        "{}; check it by hand",
+                        anodizer_core::CannotShowAbsent::new(
+                            format!(
+                                "the status PATCH of mcp '{}@{}' on {} answered 404",
+                                t.server_name,
+                                t.version,
+                                t.shown_registry()
+                            ),
+                            why,
+                        )
                     ));
                 }
                 Ok(RollbackOutcome::Unsupported) => {
@@ -406,7 +411,7 @@ impl anodizer_core::Publisher for McpPublisher {
             count_noun(deleted, "version", "versions"),
             count_noun(absent, "version", "versions"),
             count_noun(outcome.by_design_count(), "version", "versions"),
-            count_noun(outcome.failed_count(), "failure", "failures")
+            outcome.failure_tally()
         ));
         outcome.into_result()
     }

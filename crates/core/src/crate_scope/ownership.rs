@@ -3,53 +3,104 @@
 
 use super::*;
 
+/// What a repository-level entry packs, read from a crate's config before
+/// its builds run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackedOutput {
+    /// Archives: a build this run produces, and an archive entry whose
+    /// formats (or a `format_overrides` row) hold a format other than
+    /// `binary` or `none` (an `npms:` entry).
+    Archives,
+    /// Binaries: a build this run produces (a `pypis:` or `homebrew_cores:`
+    /// entry).
+    Binaries,
+    /// macOS downloads: a build this run produces for an `apple-darwin`
+    /// target (a top-level `homebrew_casks:` entry, an `iru:` block).
+    MacosDownloads,
+    /// Any artifact: a build this run produces (the crates an entry's `ids:`
+    /// select for its gates).
+    Anything,
+}
+
+/// What one kind of repository-level entry packs: the run artifacts it
+/// takes, and the same set read from the config before the builds ran.
+/// Each publisher declares one, and every reader of the entry's owner (the
+/// publisher, `check config`, the release's early check, `tag rollback`)
+/// passes it, so all of them read one rule.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryPacks {
+    /// Whether a run artifact is one the entry packs.
+    pub artifact: fn(&crate::artifact::Artifact) -> bool,
+    /// The same set, read from a crate's config.
+    pub output: PackedOutput,
+}
+
+impl EntryPacks {
+    /// An entry over every artifact kind ([`PackedOutput::Anything`]).
+    pub const ANYTHING: EntryPacks = EntryPacks {
+        artifact: |_| true,
+        output: PackedOutput::Anything,
+    };
+}
+
+/// The order [`packing_entry_owner`] reads, as the resilience page states
+/// it (`advanced/release-resilience.md`, between its `packing-owner-order`
+/// markers); a test holds the page's list to these lines.
+pub const PACKING_OWNER_ORDER: [&str; 5] = [
+    "The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.",
+    "Of those, the first that built an artifact the entry packs in this run.",
+    "Else, the first whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`.",
+    "Else, the first crate the entry's `ids` names, when it names one.",
+    "Else, the release owner.",
+];
+
 /// The crate a repository-level entry that packs the run's artifacts (one
 /// npm package, one PyPI project, one homebrew-core formula, one top-level
-/// cask) belongs to: the crate whose artifacts it packs.
-///
-/// - The first of `ids` naming a crate of the repository.
-/// - Else the first crate of the repository, in repository order, owning a
-///   run artifact that `packs` accepts and `ids` matches
-///   ([`crate::artifact::matches_id_filter`]). Inside a publish pass the
-///   run's artifacts are the ones the pass set aside as well as its own.
-/// - Else, before the builds ran, the first crate with a build this run
-///   produces ([`config_packing_owner`]).
-/// - Else the release owner.
-///
-/// A library crate listed before the binary crate therefore never owns a
-/// package of the binary crate's archives.
-pub fn packing_entry_owner(
-    ctx: &Context,
-    ids: Option<&[String]>,
-    packs: impl Fn(&crate::artifact::Artifact) -> bool,
-) -> String {
+/// cask, one Iru library item) belongs to: the first of
+/// [`packing_entry_owners`], else the release owner.
+pub fn packing_entry_owner(ctx: &Context, ids: Option<&[String]>, packs: &EntryPacks) -> String {
     packing_entry_owners(ctx, ids, packs)
         .into_iter()
         .next()
         .unwrap_or_else(|| ctx.config.release_owner_crate_name().to_string())
 }
 
-/// Every crate of the repository, in repository order, whose artifacts an
-/// entry packs, read as [`packing_entry_owner`] reads its first: the crates
-/// `ids` names, else the crates owning a packed run artifact, else the
-/// crates with a build this run produces. Empty when none is found.
+/// Every crate whose artifacts an entry packs, in order. The candidates are
+/// the crates of the repository `ids` names, in the order of `ids`, else
+/// every crate of the repository, in repository order. Of those:
+///
+/// - the ones owning a run artifact the entry packs and `ids` matches
+///   ([`crate::artifact::matches_id_filter`]; inside a publish pass the
+///   run's artifacts are the ones the pass set aside as well as its own);
+/// - else, before the builds ran, the ones whose config packs such an
+///   artifact ([`config_packing_owners`]), under the run's build `skip:`
+///   values;
+/// - else the crates `ids` names.
+///
+/// Empty when `ids` names no crate and no candidate packs anything. A crate
+/// `ids` names that packs nothing (a library listed before the binary
+/// crate) is passed over when another named crate packs, so it never owns a
+/// package of another crate's archives.
 pub fn packing_entry_owners(
     ctx: &Context,
     ids: Option<&[String]>,
-    packs: impl Fn(&crate::artifact::Artifact) -> bool,
+    packs: &EntryPacks,
 ) -> Vec<String> {
     let repository = ctx.config.repository_universe();
-    let named = crates_named_by(&repository, ids);
-    if !named.is_empty() {
-        return named;
+    let candidates = OwnerCandidates::of(&repository, ids);
+    if packs.output == PackedOutput::Anything && candidates.named {
+        return candidates.names();
     }
-    let ids = ids.filter(|ids| !ids.is_empty());
     let artifacts = run_artifacts(ctx);
-    let packed: Vec<String> = repository
+    let packed: Vec<String> = candidates
+        .crates
         .iter()
         .filter(|c| {
             artifacts.iter().any(|a| {
-                a.crate_name == c.name && packs(a) && crate::artifact::matches_id_filter(a, ids)
+                a.crate_name == c.name
+                    && (packs.artifact)(a)
+                    && (candidates.named
+                        || crate::artifact::matches_id_filter(a, candidates.build_ids))
             })
         })
         .map(|c| c.name.clone())
@@ -57,65 +108,195 @@ pub fn packing_entry_owners(
     if !packed.is_empty() {
         return packed;
     }
-    producing_crates(&repository, ids, |krate, build| {
-        crate::build_plan::skipped_in(ctx, krate)(build)
-    })
+    candidates.or_named(
+        candidates.config_owners(&ctx.config, packs.output, |krate, build| {
+            crate::build_plan::skipped_in(ctx, krate)(build)
+        }),
+    )
 }
 
-/// [`packing_entry_owner`] from the config alone, for a reader outside a
-/// release run (`tag rollback`'s registry probe): the first of
-/// [`config_packing_owners`] for any target, else the release owner.
-pub fn config_packing_owner(config: &crate::config::Config, ids: Option<&[String]>) -> String {
-    config_packing_owners(config, ids, |_| true)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| config.release_owner_crate_name().to_string())
-}
-
-/// The crates an entry packs, read from the config alone: the crates of
-/// the repository `ids` names, else the crates with a build whose `skip:` is
-/// not literally true and that compiles a target `packs_target` takes (a
-/// build without `targets:` compiles the config's default targets),
-/// narrowed to the ones whose build id `ids` names when any does.
+/// [`packing_entry_owners`] from the config alone, for a reader with no run
+/// artifacts (`check config`, the release's early owner check, `tag
+/// rollback` reading a tag no run record covers): the candidates whose
+/// config packs what the entry packs, with a build `skip:` read literally.
+///
+/// This is the set of crates a run could make the owner, so a reader of a
+/// published state probes every one of them; the owner one run chose is
+/// the one its run record names
+/// ([`crate::publish_report::PublisherResult::entry_owners`]).
 pub fn config_packing_owners(
     config: &crate::config::Config,
     ids: Option<&[String]>,
-    packs_target: impl Fn(&str) -> bool,
+    packs: &EntryPacks,
 ) -> Vec<String> {
     let repository = config.repository_universe();
-    let named = crates_named_by(&repository, ids);
-    if !named.is_empty() {
-        return named;
+    let candidates = OwnerCandidates::of(&repository, ids);
+    candidates.or_named(config_packers(&candidates, config, packs))
+}
+
+/// The candidates whose config packs what the entry packs, with no fallback
+/// to the crates `ids` names.
+fn config_packers(
+    candidates: &OwnerCandidates<'_, '_>,
+    config: &crate::config::Config,
+    packs: &EntryPacks,
+) -> Vec<String> {
+    if packs.output == PackedOutput::Anything && candidates.named {
+        return candidates.names();
     }
-    let defaults = config.effective_default_targets();
-    let packing: Vec<&crate::config::CrateConfig> = repository
-        .iter()
-        .copied()
-        .filter(|c| {
-            crate::build_plan::crate_target_list(c, &defaults, |b| {
-                crate::build_plan::build_is_skipped(b, |t| Ok(t.to_string()))
-            })
-            .iter()
-            .any(|t| packs_target(t))
-        })
-        .collect();
-    producing_crates(&packing, ids.filter(|ids| !ids.is_empty()), |_, build| {
+    candidates.config_owners(config, packs.output, |_, build| {
         crate::build_plan::build_is_skipped(build, |t| Ok(t.to_string()))
     })
 }
 
-/// The crates of `repository` that `ids` names, in the order of `ids`.
-fn crates_named_by(
-    repository: &[&crate::config::CrateConfig],
+/// [`config_packing_owners`], else the release owner (the owner a run
+/// falls back to when no crate packs the entry): every crate a release run
+/// could make the entry's owner.
+pub fn config_packing_candidates(
+    config: &crate::config::Config,
     ids: Option<&[String]>,
+    packs: &EntryPacks,
 ) -> Vec<String> {
-    let mut named: Vec<String> = Vec::new();
-    for id in ids.into_iter().flatten() {
-        if repository.iter().any(|c| &c.name == id) && !named.contains(id) {
-            named.push(id.clone());
+    let owners = config_packing_owners(config, ids, packs);
+    if owners.is_empty() {
+        vec![config.release_owner_crate_name().to_string()]
+    } else {
+        owners
+    }
+}
+
+/// The refusal for an entry no run can own: in a repository whose crates
+/// tag separately, no candidate crate's config packs what the entry packs,
+/// so no pass publishes it. `None` when some crate packs it, or when the
+/// crates share one version (the entry then runs in the one pass).
+pub fn unownable_entry_error(
+    config: &crate::config::Config,
+    label: &str,
+    ids: Option<&[String]>,
+    packs: &EntryPacks,
+) -> Option<String> {
+    let repository = config.repository_universe();
+    if !config.crates_tag_separately()
+        || !config_packers(&OwnerCandidates::of(&repository, ids), config, packs).is_empty()
+    {
+        return None;
+    }
+    let what = match packs.output {
+        PackedOutput::Archives => "archives",
+        PackedOutput::Binaries => "binaries",
+        PackedOutput::MacosDownloads => "macOS downloads",
+        PackedOutput::Anything => "artifacts",
+    };
+    let whose = match ids.filter(|ids| !ids.is_empty()) {
+        Some(ids) => format!("of its ids: ({})", ids.join(", ")),
+        None => "of the repository".to_string(),
+    };
+    Some(format!(
+        "{label} packs no crate's {what}: no crate {whose} has a build that produces them, so no pass of a release publishes it; set its ids: to the crate whose {what} it packs"
+    ))
+}
+
+/// The crates an entry could be owned by: the crates of the repository its
+/// `ids` name, in the order of `ids`, else every crate of the repository,
+/// with `ids` then read as build ids.
+struct OwnerCandidates<'a, 'i> {
+    crates: Vec<&'a crate::config::CrateConfig>,
+    named: bool,
+    build_ids: Option<&'i [String]>,
+}
+
+impl<'a, 'i> OwnerCandidates<'a, 'i> {
+    fn of(repository: &[&'a crate::config::CrateConfig], ids: Option<&'i [String]>) -> Self {
+        let mut crates: Vec<&crate::config::CrateConfig> = Vec::new();
+        for id in ids.into_iter().flatten() {
+            if let Some(c) = repository.iter().copied().find(|c| &c.name == id)
+                && !crates.iter().any(|k| k.name == c.name)
+            {
+                crates.push(c);
+            }
+        }
+        if crates.is_empty() {
+            OwnerCandidates {
+                crates: repository.to_vec(),
+                named: false,
+                build_ids: ids.filter(|ids| !ids.is_empty()),
+            }
+        } else {
+            OwnerCandidates {
+                crates,
+                named: true,
+                build_ids: None,
+            }
         }
     }
-    named
+
+    fn names(&self) -> Vec<String> {
+        self.crates.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// `owners`, else the crates `ids` names when it names any: a crate the
+    /// entry names whose config shows no build (a build the config cannot
+    /// read before the run) is still the one it asked for.
+    fn or_named(&self, owners: Vec<String>) -> Vec<String> {
+        if owners.is_empty() && self.named {
+            self.names()
+        } else {
+            owners
+        }
+    }
+
+    /// The candidates whose config packs `output`, narrowed to the ones
+    /// whose build id the entry's `ids` names when any does.
+    fn config_owners(
+        &self,
+        config: &crate::config::Config,
+        output: PackedOutput,
+        skipped: impl Fn(&crate::config::CrateConfig, &crate::config::BuildConfig) -> bool,
+    ) -> Vec<String> {
+        let defaults = config.effective_default_targets();
+        let packing: Vec<&crate::config::CrateConfig> = self
+            .crates
+            .iter()
+            .copied()
+            .filter(|c| crate_config_packs(c, &defaults, output, |b| skipped(c, b)))
+            .collect();
+        producing_crates(&packing, self.build_ids, skipped)
+    }
+}
+
+/// Whether a crate's config produces what an entry packs: a build this run
+/// produces, for an `apple-darwin` target when the entry takes macOS
+/// downloads, and an archive in a format other than `binary` or `none`
+/// when it takes archives.
+fn crate_config_packs(
+    krate: &crate::config::CrateConfig,
+    default_targets: &[String],
+    output: PackedOutput,
+    skipped: impl Fn(&crate::config::BuildConfig) -> bool,
+) -> bool {
+    let targets = crate::build_plan::crate_target_list(krate, default_targets, &skipped);
+    let builds = !crate::build_plan::crate_build_target_entries(krate, &[], &skipped).is_empty();
+    match output {
+        PackedOutput::Anything | PackedOutput::Binaries => builds,
+        PackedOutput::MacosDownloads => targets.iter().any(|t| t.contains("apple-darwin")),
+        PackedOutput::Archives => builds && produces_archives(krate),
+    }
+}
+
+/// Whether one of a crate's archive entries writes an archive file: a
+/// format, or a `format_overrides` format, other than `binary` (the bare
+/// executable) or `none`. An entry with no `formats:` writes `tar.gz`.
+fn produces_archives(krate: &crate::config::CrateConfig) -> bool {
+    let archive = |f: &String| f != "binary" && f != "none";
+    crate::archive_selection::effective_archive_configs(krate)
+        .iter()
+        .any(|a| {
+            a.formats.as_ref().is_none_or(|f| f.iter().any(archive))
+                || a.format_overrides
+                    .iter()
+                    .flatten()
+                    .any(|o| o.formats.iter().flatten().any(archive))
+        })
 }
 
 /// The crates of `repository` with a build this run produces, narrowed to
@@ -195,9 +376,10 @@ pub fn owned_entry_crate<'a>(ctx: &'a Context, owner: &'a str) -> &'a str {
 /// The crates whose scopes a top-level entry's `skip:` and `if:` gates are
 /// read under outside a publish pass, when the crates tag separately: every
 /// selected crate when the entry sets no `ids:`, else the selected crates
-/// among the ones the entry selects ([`packing_entry_owners`]: the crates
-/// its `ids:` name, else the crates owning a run artifact its `ids:` match,
-/// else the crates with a build this run produces). Empty when the gates
+/// among the ones the entry's `ids:` select ([`entry_selects_crates`]: the
+/// crates its `ids:` name, else the crates owning a run artifact whose
+/// build id it names, else the crates whose config has a build of that id
+/// this run does not skip). Empty when the gates
 /// read the run's own scope (the crates share one version, or a publish
 /// pass already scopes the run), and empty too when the entry's `ids:`
 /// select no crate of the run: such an entry runs for none.
@@ -223,7 +405,7 @@ pub fn top_level_entry_crates(ctx: &Context, ids: Option<&[String]>) -> Vec<Stri
 /// select, read as [`packing_entry_owners`] reads them over every artifact
 /// kind.
 pub fn entry_selects_crates(ctx: &Context, ids: &[String]) -> Vec<String> {
-    packing_entry_owners(ctx, Some(ids), |_| true)
+    packing_entry_owners(ctx, Some(ids), &EntryPacks::ANYTHING)
 }
 
 /// Whether `crate_name` is a separately tagged crate with no release tag

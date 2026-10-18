@@ -92,7 +92,8 @@ pub struct UploadConfig {
     /// and does not PUT it again, so re-running a partially-failed release is
     /// safe. A path that already holds a *different* artifact for the same
     /// version still hard-errors (immutable-version drift) unless `overwrite`
-    /// is set. With `overwrite: true`, every artifact is PUT unconditionally.
+    /// is set. The check is a HEAD of the path that sends the same
+    /// credentials, `custom_headers` and client certificate as the upload. With `overwrite: true`, every artifact is PUT unconditionally.
     pub overwrite: Option<bool>,
     /// Override whether this upload failing should fail the overall release.
     ///

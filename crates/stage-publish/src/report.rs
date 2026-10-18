@@ -504,6 +504,7 @@ mod tests {
             outcome,
             evidence,
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }

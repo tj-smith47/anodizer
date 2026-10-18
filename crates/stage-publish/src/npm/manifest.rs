@@ -261,20 +261,18 @@ pub(crate) fn token_env_var(_cfg: &NpmConfig) -> &'static str {
     "NPM_TOKEN"
 }
 
-/// Collect the platform-binary download set for one `npms[]` entry
-/// (postinstall mode).
-///
-/// Scans `ctx.artifacts` for `Archive` entries (filtered by `ids:` when set),
-/// derives npm os/cpu via [`npm_triple`], and resolves the download URL (via
-/// `url_template` or the artifact's `url` metadata).
+/// What an `npms:` entry packs: the run's archives.
+pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
+    artifact: |a| matches!(a.kind, ArtifactKind::Archive),
+    output: anodizer_core::crate_scope::PackedOutput::Archives,
+};
+
 /// The crate an `npms:` entry belongs to: the crate whose archives it packs
 /// ([`anodizer_core::crate_scope::packing_entry_owner`]). The package is
 /// named after it when the entry sets no `name:`, versioned by it, and
 /// published in its pass.
 pub(crate) fn entry_owner(ctx: &Context, cfg: &NpmConfig) -> String {
-    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
-        matches!(a.kind, ArtifactKind::Archive)
-    })
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), &PACKS)
 }
 
 /// The crates whose archives an `npms:` entry packs (its `ids`, else every
@@ -297,6 +295,12 @@ pub(crate) fn entry_crates(ctx: &Context, cfg: &NpmConfig) -> Vec<String> {
     crates
 }
 
+/// Collect the platform-binary download set for one `npms[]` entry
+/// (postinstall mode).
+///
+/// Scans `ctx.artifacts` for `Archive` entries (filtered by `ids:` when set),
+/// derives npm os/cpu via [`npm_triple`], and resolves the download URL (via
+/// `url_template` or the artifact's `url` metadata).
 pub(crate) fn collect_platform_binaries(
     ctx: &Context,
     cfg: &NpmConfig,

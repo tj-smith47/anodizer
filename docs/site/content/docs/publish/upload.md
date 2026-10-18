@@ -15,7 +15,7 @@ The generic upload publisher lets you upload artifacts to any HTTP server. It wo
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or when the DELETE sends the credential the upload sent: the user it recorded, the same `custom_headers` (an `Authorization` bearer header included) and the same client certificate; otherwise the row is `rollback-failed` (absence unproven)) | `UPLOAD_{NAME}_SECRET` or basic auth |
+| Assets | false | HTTP DELETE per recorded upload URL (a 404/410 counts as already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload whose DELETE authenticates as the user the record names and also sends every `custom_headers` name the upload sent and the same client certificate. An upload that authenticated by a custom header (an `Authorization` bearer header included) or a client certificate alone records no user a 404 can be checked against, so its DELETE sends the same headers and certificate and a 404 leaves the row `rollback-failed` (absence unproven), as does any other mismatch) | `UPLOAD_{NAME}_SECRET` or basic auth |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

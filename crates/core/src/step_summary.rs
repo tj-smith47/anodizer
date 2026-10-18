@@ -451,6 +451,7 @@ mod tests {
             outcome,
             evidence: Some(evidence(extra)),
             entry_skips: Vec::new(),
+            entry_owners: Default::default(),
             crate_name: None,
         }
     }

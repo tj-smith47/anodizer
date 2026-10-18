@@ -76,8 +76,8 @@ homebrew_cores:
 | Field | Templated | Default | Purpose |
 |---|---|---|---|
 | `id` | — | — | CLI selector for `--id=...` |
-| `ids` | — | primary crate | Crate scoping: names the formula default and picks the source repo for the default `download_url` |
-| `name` | **yes** | scoped crate → primary crate → project name | Formula name |
+| `ids` | — | every crate | Crate scoping: the candidates for the entry's owner crate, the crate whose binaries the formula builds ([owner order](@/docs/advanced/release-resilience.md#rolling-back-some-of-a-run-s-tags)); the owner names the formula default and picks the source repo for the default `download_url` |
+| `name` | **yes** | the owner crate's name | Formula name |
 | `repository` | — | `Homebrew/homebrew-core` | Target formula repository |
 | `repository.branch` | — | repo's default branch | Base branch the PR targets |
 | `repository.token` | **yes** | token ladder (below) | Auth token override |

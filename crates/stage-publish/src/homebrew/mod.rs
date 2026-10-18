@@ -41,6 +41,7 @@ mod tests;
 pub use cask::{
     CaskArchEntry, CaskParams, CaskPlatformBlock, generate_cask, render_generate_completions,
 };
+pub use cask_scope::PACKS as TOP_LEVEL_CASK_PACKS;
 pub(crate) use cask_scope::{
     CaskGenResult, cask_render_key, crate_has_macos_cask_artifact, formula_render_key,
 };

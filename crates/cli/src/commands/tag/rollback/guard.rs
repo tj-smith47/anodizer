@@ -382,7 +382,7 @@ pub(super) fn check_not_irreversibly_published(
         .into());
     }
     check_not_burned_on_crates_io(tags, &unsummarized, repo_config, probes.crates_io, log)?;
-    check_not_burned_on_npm_pypi(tags, repo_config, probes, log)?;
+    check_not_burned_on_npm_pypi(tags, repo_config, &summaries, probes, log)?;
     check_not_burned_on_moderated_registries(tags, repo_config, probes, log)?;
     if unsummarized.is_empty() {
         return Ok(unsummarized);

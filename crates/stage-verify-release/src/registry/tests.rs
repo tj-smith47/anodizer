@@ -29,6 +29,8 @@ fn probe_local(
         registry: addr.to_string(),
         repository: repository.to_string(),
         reference: reference.to_string(),
+        tag: Some(reference.to_string()),
+        digest: None,
     };
     manifest_digest_with(&client, &parsed, &NO_WAIT, None, &probe_logger())
 }
@@ -41,6 +43,8 @@ fn a_host_qualified_reference_splits_into_registry_repository_and_tag() {
             registry: "ghcr.io".into(),
             repository: "owner/app".into(),
             reference: "1.0.0".into(),
+            tag: Some("1.0.0".into()),
+            digest: None,
         }
     );
 }
@@ -53,6 +57,8 @@ fn a_bare_name_belongs_to_docker_hubs_library_namespace() {
             registry: "docker.io".into(),
             repository: "library/alpine".into(),
             reference: "latest".into(),
+            tag: None,
+            digest: None,
         }
     );
     assert_eq!(
@@ -61,6 +67,8 @@ fn a_bare_name_belongs_to_docker_hubs_library_namespace() {
             registry: "docker.io".into(),
             repository: "owner/app".into(),
             reference: "latest".into(),
+            tag: None,
+            digest: None,
         }
     );
 }
@@ -75,6 +83,8 @@ fn a_registry_port_and_a_digest_suffix_are_read_correctly() {
             registry: "localhost:5000".into(),
             repository: "app".into(),
             reference: "latest".into(),
+            tag: None,
+            digest: None,
         }
     );
     assert_eq!(
@@ -83,6 +93,8 @@ fn a_registry_port_and_a_digest_suffix_are_read_correctly() {
             registry: "ghcr.io".into(),
             repository: "owner/app".into(),
             reference: "sha256:abc".into(),
+            tag: None,
+            digest: Some("sha256:abc".into()),
         }
     );
 }

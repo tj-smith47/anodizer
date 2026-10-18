@@ -237,7 +237,7 @@ pub(crate) fn rollback_publish(
         anodizer_core::text::count_noun(closed, "pull request", "pull requests"),
         anodizer_core::text::count_noun(already_closed, "pull request", "pull requests"),
         anodizer_core::text::count_noun(outcome.by_design_count(), "pull request", "pull requests"),
-        anodizer_core::text::count_noun(outcome.failed_count(), "failure", "failures")
+        outcome.failure_tally()
     ));
     outcome.into_result()
 }

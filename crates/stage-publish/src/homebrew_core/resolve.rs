@@ -86,24 +86,29 @@ pub(crate) fn resolve_pr_token(
     }
 }
 
-/// Resolve the formula name: `cfg.name` (templated), else the entry's crate
-/// ([`entry_crate_name`]).
-/// The crate a `homebrew_cores:` entry bumps: the crate whose binary the
-/// formula builds ([`anodizer_core::crate_scope::packing_entry_owner`]: its
-/// first `ids` crate, else the crate owning the run's binaries, else the
-/// first crate with a build, else the release owner), the crate its default
-/// formula name comes from. The entry renders under that crate's own
-/// version and tag and is published in that crate's pass.
-pub(crate) fn entry_crate_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> String {
-    use anodizer_core::artifact::ArtifactKind;
-    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
+/// What a `homebrew_cores:` entry packs: the run's binaries.
+pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
+    artifact: |a| {
+        use anodizer_core::artifact::ArtifactKind;
         matches!(
             a.kind,
             ArtifactKind::Binary | ArtifactKind::UploadableBinary | ArtifactKind::UniversalBinary
         )
-    })
+    },
+    output: anodizer_core::crate_scope::PackedOutput::Binaries,
+};
+
+/// The crate a `homebrew_cores:` entry bumps: the crate whose binary the
+/// formula builds ([`anodizer_core::crate_scope::packing_entry_owner`] over
+/// [`PACKS`]), the crate its default formula name comes from. The entry
+/// renders under that crate's own version and tag and is published in that
+/// crate's pass.
+pub(crate) fn entry_crate_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> String {
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), &PACKS)
 }
 
+/// Resolve the formula name: `cfg.name` (templated), else the entry's crate
+/// ([`entry_crate_name`]).
 pub(crate) fn resolve_formula_name(ctx: &Context, cfg: &HomebrewCoreConfig) -> Result<String> {
     if let Some(raw) = cfg.name.as_deref().filter(|n| !n.is_empty()) {
         return ctx

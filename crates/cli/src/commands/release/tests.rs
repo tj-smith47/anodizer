@@ -1088,6 +1088,7 @@ fn ctx_with_report(
         outcome,
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name: None,
     });
     ctx.set_publish_report(report);
@@ -1128,6 +1129,7 @@ fn release_exits_zero_when_no_required_failures() {
         outcome: PublisherOutcome::Succeeded,
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name: None,
     });
     // A *non*-required publisher that failed must NOT trip the gate.
@@ -1138,6 +1140,7 @@ fn release_exits_zero_when_no_required_failures() {
         outcome: PublisherOutcome::Failed("network".to_string()),
         evidence: None,
         entry_skips: Vec::new(),
+        entry_owners: Default::default(),
         crate_name: None,
     });
     ctx.set_publish_report(report);

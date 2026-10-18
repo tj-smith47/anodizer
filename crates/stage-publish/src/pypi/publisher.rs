@@ -34,8 +34,10 @@ use super::pep::{normalize_project_name, semver_to_pep440, validate_project_name
 use super::upload::{FileType, UploadOutcome, upload_file};
 use super::wheel::{WheelSpec, build_wheel, inspect_binary, platform_tag};
 
+pub use super::names::{
+    PACKS, static_entry_crate_candidates, static_project_name, static_repository,
+};
 pub(crate) use super::names::{entry_crate_name, resolve_name, resolve_repository};
-pub use super::names::{static_entry_crate_name, static_project_name, static_repository};
 #[cfg(test)]
 pub(crate) use super::preflight::body_lists_version;
 pub use super::preflight::pypi_version_live;

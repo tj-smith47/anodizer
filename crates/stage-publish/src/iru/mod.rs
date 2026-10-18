@@ -12,4 +12,5 @@ pub mod publisher;
 #[cfg(test)]
 mod tests;
 
+pub use publish::PACKS;
 pub use publisher::IruPublisher;

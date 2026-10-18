@@ -111,7 +111,8 @@ pub use publish_report::{
 };
 pub use publisher::{
     AbsenceUnproven, CannotShowAbsent, LeftInPlaceByDesign, PreflightCheck, Publisher,
-    ReconcileState, RollbackOutcome, rollback_empty_warning_msg, rollback_scope_label_available,
+    ReconcileState, RollbackOutcome, failure_tally, rollback_empty_warning_msg,
+    rollback_scope_label_available,
 };
 pub use publisher_kind::PublisherKind;
 pub use verify_release_summary::VerifyReleaseSummary;

@@ -410,10 +410,22 @@ impl RollbackOutcome {
     }
 
     /// How many targets were left in place so far for a reason a later run
-    /// can remove ([`RollbackOutcome::left_in_place`]) or could not be shown
-    /// absent ([`RollbackOutcome::absence_unproven`]).
+    /// can remove ([`RollbackOutcome::left_in_place`]).
     pub fn failed_count(&self) -> usize {
-        self.left_in_place.len() + self.unproven.len()
+        self.left_in_place.len()
+    }
+
+    /// How many targets could not be shown absent so far
+    /// ([`RollbackOutcome::absence_unproven`]).
+    pub fn unproven_count(&self) -> usize {
+        self.unproven.len()
+    }
+
+    /// The end of a rollback's closing line: `1 failure`, or with a target
+    /// that could not be shown absent `0 failures, 1 unproven`, so the
+    /// operator tells a target to retry from one to check by hand.
+    pub fn failure_tally(&self) -> String {
+        failure_tally(self.failed_count(), self.unproven_count())
     }
 
     /// How many targets were left in place so far by design
@@ -509,6 +521,17 @@ impl std::fmt::Display for LeftInPlaceByDesign {
 }
 
 impl std::error::Error for LeftInPlaceByDesign {}
+
+/// [`RollbackOutcome::failure_tally`] for a rollback that keeps its own
+/// counts: `failed` targets to retry, `unproven` ones to check by hand.
+pub fn failure_tally(failed: usize, unproven: usize) -> String {
+    let failures = crate::text::count_noun(failed, "failure", "failures");
+    if unproven == 0 {
+        failures
+    } else {
+        format!("{failures}, {unproven} unproven")
+    }
+}
 
 /// The error a rollback step returns for a target the server answered
 /// absent when nothing shows that the credential could have seen it. Its
@@ -647,6 +670,21 @@ pub fn rollback_empty_warning_msg(ctx: &Context, publisher: &str, target_label: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rollback's tally counts a target to retry apart from one that could
+    /// not be shown absent, and names the second only when there is one.
+    #[test]
+    fn the_failure_tally_counts_an_unproven_target_apart_from_a_failure() {
+        let mut outcome = RollbackOutcome::new("p");
+        assert_eq!(outcome.failure_tally(), "0 failures");
+        outcome.absence_unproven("a");
+        assert_eq!(outcome.failure_tally(), "0 failures, 1 unproven");
+        outcome.left_in_place("b");
+        outcome.left_by_design("c");
+        assert_eq!(outcome.failure_tally(), "1 failure, 1 unproven");
+        assert_eq!((outcome.failed_count(), outcome.unproven_count()), (1, 1));
+        assert_eq!(failure_tally(2, 0), "2 failures");
+    }
 
     struct MinimalPublisher;
     impl Publisher for MinimalPublisher {

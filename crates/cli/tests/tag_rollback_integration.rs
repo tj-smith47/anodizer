@@ -335,3 +335,280 @@ fn tag_rollback_works_on_identity_less_host() {
         String::from_utf8_lossy(&cfg.stdout)
     );
 }
+
+/// The partial-rollback transcript on release-resilience.md is what
+/// `anodizer tag rollback` prints: a per-crate workspace whose release run
+/// cut `app-v2.0.0` and `core-v1.0.0`, with only `core-v1.0.0` at HEAD.
+/// core's blob, artifactory and uploads rows are rolled back against a
+/// loopback store and server, app's rows and tag stay, the run exits 0 and
+/// every `•` line of the quoted block is a line the binary printed, in
+/// order.
+#[test]
+fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_binary_prints() {
+    use anodizer_core::publish_evidence::{
+        ArtifactoryExtra, ArtifactoryTargetSnapshot, BlobExtra, BlobTargetSnapshot,
+    };
+    use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder_with,
+    };
+    use anodizer_core::{PublishEvidence, PublishEvidenceExtra, PublisherGroup};
+    use anodizer_stage_publish::run_summary::{RunSummary, RunSummaryResult, write_summary_json};
+
+    const KEYS: [&str; 3] = [
+        "releases/core-v1.0.0/core.tar.gz",
+        "releases/core-v1.0.0/core.zip",
+        "releases/core-v1.0.0/checksums.txt",
+    ];
+    const DELETED: &str = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+    let delete_result: &'static str = Box::leak(
+        {
+            let body = format!(
+                "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{}</DeleteResult>",
+                KEYS.iter()
+                    .map(|k| format!("<Deleted><Key>{k}</Key></Deleted>"))
+                    .collect::<String>()
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        .into_boxed_str(),
+    );
+    let (addr, requests) = spawn_scripted_responder_with(move |_| {
+        let mut routes = vec![ScriptedRoute {
+            method: "POST",
+            path_pattern: "/my-release-bucket?delete",
+            response: delete_result,
+            times: None,
+        }];
+        for path in [
+            "/artifactory/core-1.0.0.tar.gz",
+            "/artifactory/core-1.0.0.zip",
+            "/uploads/core-1.0.0.tar.gz",
+            "/uploads/core-1.0.0.zip",
+        ] {
+            routes.push(ScriptedRoute {
+                method: "DELETE",
+                path_pattern: path,
+                response: DELETED,
+                times: None,
+            });
+        }
+        routes
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    git_init(dir);
+    let mut yaml = String::from("project_name: demo\ncrates:\n");
+    for (name, version) in [("core", "1.0.0"), ("app", "2.0.0")] {
+        fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/src/main.rs")),
+            "fn main() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        yaml.push_str(&format!(
+            "  - name: {name}\n    path: crates/{name}\n    tag_template: \"{name}-v{{{{ .Version }}}}\"\n    blobs:\n      - provider: s3\n        bucket: my-release-bucket\n"
+        ));
+    }
+    yaml.push_str(&format!(
+        "artifactories:\n  - name: production\n    target: \"http://{addr}/artifactory/\"\nuploads:\n  - name: production\n    target: \"http://{addr}/uploads/\"\n"
+    ));
+    fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/core\", \"crates/app\"]\n",
+    )
+    .unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", "initial"]);
+    run_git(dir, &["tag", "app-v2.0.0"]);
+    fs::write(dir.join("README.md"), "core 1.0.0\n").unwrap();
+    run_git(dir, &["add", "-A"]);
+    run_git(
+        dir,
+        &["commit", "-q", "-m", "chore(release): bump core to 1.0.0"],
+    );
+    run_git(dir, &["tag", "core-v1.0.0"]);
+    add_non_github_origin(dir);
+
+    let blob = |crate_name: &str| {
+        let mut evidence = PublishEvidence::new("blob");
+        evidence.extra = PublishEvidenceExtra::Blob(BlobExtra {
+            blob_targets: KEYS
+                .iter()
+                .map(|key| BlobTargetSnapshot {
+                    provider: "s3".to_string(),
+                    bucket: "my-release-bucket".to_string(),
+                    key: key.replace("core", crate_name),
+                    region: Some("us-east-1".to_string()),
+                    endpoint: Some(format!("http://{addr}")),
+                    endpoint_carries_secret: false,
+                    overwrote: false,
+                })
+                .collect(),
+        });
+        evidence
+    };
+    let http = |publisher: &str, crate_name: &str| {
+        let urls: Vec<String> = ["tar.gz", "zip"]
+            .iter()
+            .map(|ext| format!("http://{addr}/{publisher}/{crate_name}-1.0.0.{ext}"))
+            .collect();
+        let mut evidence = PublishEvidence::new(publisher);
+        evidence.artifact_paths = urls.iter().map(std::path::PathBuf::from).collect();
+        evidence.extra = PublishEvidenceExtra::Artifactory(ArtifactoryExtra {
+            artifactory_targets: urls
+                .iter()
+                .map(|url| ArtifactoryTargetSnapshot {
+                    entry: "production".to_string(),
+                    url: url.clone(),
+                    url_carries_secret: false,
+                    auth_used: Some(false),
+                    ..Default::default()
+                })
+                .collect(),
+        });
+        evidence
+    };
+    let rows: Vec<PublisherResult> = ["app", "core"]
+        .into_iter()
+        .flat_map(|c| {
+            [blob(c), http("artifactory", c), http("uploads", c)]
+                .into_iter()
+                .map(move |evidence| PublisherResult {
+                    name: evidence.publisher.clone(),
+                    group: PublisherGroup::Assets,
+                    required: false,
+                    outcome: PublisherOutcome::Succeeded,
+                    evidence: Some(evidence),
+                    entry_skips: Vec::new(),
+                    entry_owners: Default::default(),
+                    crate_name: Some(c.to_string()),
+                })
+        })
+        .collect();
+    let run_dir = dir.join("dist/run-core-v1.0.0");
+    fs::create_dir_all(&run_dir).unwrap();
+    let report = PublishReport {
+        results: rows.clone(),
+        ..Default::default()
+    };
+    fs::write(
+        run_dir.join("report.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    let summary = RunSummary {
+        schema_version: RunSummary::CURRENT_SCHEMA_VERSION,
+        anodizer_version: "0.0.0-test".to_string(),
+        tag: "core-v1.0.0".to_string(),
+        tags: vec!["app-v2.0.0".to_string(), "core-v1.0.0".to_string()],
+        submitter_gated: false,
+        announce_gated: false,
+        publishers_succeeded: rows.len() as u32,
+        publishers_failed: 0,
+        irreversibly_published: false,
+        verify_release: None,
+        retry_backoff_secs: 0.0,
+        retry_by_scope: vec![],
+        results: rows
+            .iter()
+            .map(|r| RunSummaryResult {
+                name: r.name.clone(),
+                group: r.group,
+                required: r.required,
+                status: "succeeded".to_string(),
+                evidence: r.evidence.clone(),
+                entry_skips: Vec::new(),
+                entry_owners: Default::default(),
+                crate_name: r.crate_name.clone(),
+            })
+            .collect(),
+        determinism_allowlist: Default::default(),
+    };
+    write_summary_json(&summary, &run_dir.join("summary.json")).unwrap();
+
+    let (mut cmd, _scratch) = anodizer();
+    let out = cmd
+        .current_dir(dir)
+        .args(["tag", "rollback", "--no-push"])
+        .env("AWS_SKIP_SIGNATURE", "true")
+        .env_remove("AWS_ENDPOINT")
+        .env_remove("AWS_ENDPOINT_URL")
+        .output()
+        .expect("anodizer tag rollback should spawn");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "exit {:?}:\n{text}",
+        out.status.code()
+    );
+    let shown_run_dir = run_dir.display().to_string();
+    let printed: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("• "))
+        .map(|m| m.replace(&shown_run_dir, "/src/proj/dist/run-core-v1.0.0"))
+        .collect();
+    let page =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
+    let (_, after) = page
+        .split_once("$ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD\n")
+        .expect("the page quotes the partial rollback");
+    let quoted: Vec<String> = after
+        .lines()
+        .take_while(|l| !l.starts_with("```"))
+        .filter_map(|l| l.trim_start().strip_prefix("• "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(quoted.len(), 14, "{quoted:#?}");
+    assert!(
+        printed
+            .windows(quoted.len())
+            .any(|w| w == quoted.as_slice()),
+        "the quoted lines are not printed in order:\nquoted: {quoted:#?}\nprinted: {printed:#?}"
+    );
+    assert!(
+        !git_tag_exists(dir, "core-v1.0.0"),
+        "core's tag is rolled back"
+    );
+    assert!(git_tag_exists(dir, "app-v2.0.0"), "app's tag stays");
+    let rollback: PublishReport =
+        serde_json::from_str(&fs::read_to_string(run_dir.join("rollback.json")).unwrap()).unwrap();
+    let touched: Vec<(String, Option<String>, bool)> = rollback
+        .results
+        .iter()
+        .map(|r| {
+            (
+                r.name.clone(),
+                r.crate_name.clone(),
+                r.outcome != PublisherOutcome::Succeeded,
+            )
+        })
+        .collect();
+    for (name, crate_name, changed) in &touched {
+        assert_eq!(
+            *changed,
+            crate_name.as_deref() == Some("core"),
+            "{name} of {crate_name:?}: {touched:?}"
+        );
+    }
+    let seen = requests.lock().unwrap();
+    assert!(
+        seen.iter().all(|r| !r.path.contains("app")),
+        "no request touches app's work: {seen:?}"
+    );
+}

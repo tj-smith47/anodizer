@@ -149,9 +149,9 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | Publisher | Group | required (default) | Rollback action | Token scope |
 |---|---|---|---|---|
 | github-release | Assets | **true** | delete the release and its uploaded assets (tag refs untouched — `tag rollback` owns them) | `GITHUB_TOKEN contents:write` |
-| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the namespace is the login user's own, otherwise absence unproven; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
-| artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or when the DELETE sends the user the upload recorded; otherwise absence unproven) | `ARTIFACTORY_TOKEN delete` |
-| uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or when the DELETE sends the user the upload recorded; otherwise absence unproven), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
+| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the namespace is the login user's own or an organization that names the user an `Owner` or `Editor`, otherwise absence unproven; the check reads the user's role, not the token's scope; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
+| artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch) | `ARTIFACTORY_TOKEN delete` |
+| uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
 | cloudsmith | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` (404/410 already absent when the repository's package list, read with the same key, does not list the file and the key authenticates as the user the upload recorded, otherwise absence unproven); with no API key the row fails with a manual checklist, and a target with no slug is left in place by design | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`) |
 | blob (s3/gcs/azure) | Assets (own stage) | false | delete each object actually written; an object the release overwrote is left in place by design | provider creds (`AWS_*` / `GOOGLE_APPLICATION_CREDENTIALS` / `AZURE_STORAGE_*`); no single env gate |
 | homebrew (tap + casks) | Manager | false | re-clone, `git revert HEAD --no-edit`, push | `GITHUB_TOKEN contents:write` |
@@ -174,7 +174,9 @@ where it stopped; withdrawing it is always an explicit operator command (see
 
 Custom `publishers:` entries are not in this table: they run after the
 pipeline stages, outside group dispatch, so they carry no group, no
-`required` gate, and no unwind.
+`required` gate, and no unwind. In a repository whose crates tag
+separately, each one runs once in every crate's pass, over that crate's
+artifacts.
 
 `required: true` means the release pipeline treats this publisher's failure as
 fatal for downstream gating. The defaults reflect operator intent — the
@@ -926,8 +928,8 @@ published before failing (see
 ```
 github-release  delete release + delete uploaded assets (tag refs untouched)
 dockerhub       PATCH the repo description back to the pre-publish snapshot
-artifactory     parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or when the DELETE sends the user the upload recorded; otherwise absence unproven)
-uploads         HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or when the DELETE sends the user the upload recorded; otherwise absence unproven)
+artifactory     parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch)
+uploads         HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch)
 cloudsmith      DELETE per package slug; with no API key (the entry's publish token, else CLOUDSMITH_API_KEY) each package is left in place and the row fails; no slug: left in place by design
 blob            delete each object actually written (post-upload evidence snapshot); an overwritten object is left in place by design
 homebrew/scoop/nix/aur  re-clone, git revert HEAD --no-edit, git push
@@ -1029,15 +1031,39 @@ workspace publish these entries as before.
 | `aur_sources` (top level) | the source package | the release owner |
 
 The release owner is the first crate with a `release:` block, else the
-first crate. An entry that selects no artifact (a build that has not run, a
-filter that matches nothing) is owned by the release owner. An entry without
-`ids` whose artifacts come from more than one separately tagged crate has no
-one owner, and `anodizer check config` refuses it:
+first crate. An entry that packs the run's artifacts (`npms`, `pypis`,
+`homebrew_cores`, a top-level `homebrew_casks` entry, `iru` with
+`library_item_id`) takes its owner in this order:
+
+<!-- packing-owner-order -->
+1. The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.
+2. Of those, the first that built an artifact the entry packs in this run.
+3. Else, the first whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`.
+4. Else, the first crate the entry's `ids` names, when it names one.
+5. Else, the release owner.
+<!-- /packing-owner-order -->
+
+The run records the owner it chose for each entry in the entry's row
+(`entry_owners` in `report.json` and `summary.json`, keyed by the entry,
+`npms[0]`), and `anodizer tag rollback` reads that record to know which
+crate's version the entry published. With no record (the run dir is gone),
+the rollback asks the registry about the version of every crate steps 3
+to 5 could pick, so a package published under another crate's version is still
+found.
+
+In a repository whose crates tag separately, an entry that no crate's config
+can feed has no pass to publish in. `anodizer check config` refuses it, and
+`anodizer preflight` and `anodizer release` refuse it with the same line
+before any stage runs:
 
 ```text
-npms[0] (demo-cli) packs crates that are tagged separately ('core', 'app'); set its ids: to the one crate it publishes
-``` Every other publisher follows the pass's artifacts or the
-crate's own block, so each crate's row holds that crate's work only.
+homebrew_casks[0] (demo) packs no crate's macOS downloads: no crate of the repository has a build that produces them, so no pass of a release publishes it; set its ids: to the crate whose macOS downloads it packs
+```
+
+Every other publisher follows the pass's artifacts or the crate's own
+block, so each crate's row holds that crate's work only. A custom
+`publishers` entry is one of them: it runs once in every crate's pass, with
+that pass's artifacts and version.
 
 A rollback of some of the tags the run cut unwinds only the rows of those
 tags' crates and deletes only those tags. An entry in the table above is
@@ -1059,7 +1085,7 @@ $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • artifactory rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
    • invoking rollback for 'uploads'
    • uploads rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
-   • rollback complete — 3 rolled back, 0 failed, 0 left in place by design, 0 not found
+   • rollback complete — 3 rolled back, 0 failed, 0 unproven, 0 left in place by design, 0 not found
    • wrote /src/proj/dist/run-core-v1.0.0/rollback.json
 ```
 
@@ -1113,7 +1139,7 @@ cannot find, or a client that could not be built. For that publisher:
 - its row in `rollback.json` is `rollback-failed`, with the targets left in
   place named in the message;
 - the closing line counts it under `failed`
-  (`rollback complete — 2 rolled back, 1 failed, 0 left in place by design, 0 not found`);
+  (`rollback complete — 2 rolled back, 1 failed, 0 unproven, 0 left in place by design, 0 not found`);
 - its [`on_rollback` hook](#on-rollback-hooks) sees
   `ANODIZER_ROLLBACK_FAILED=true` and `ANODIZER_ROLLBACK_STATUS=rollback-failed`;
 - `tag rollback` exits non-zero and keeps the tags and the bump commit, with
@@ -1123,7 +1149,7 @@ Every other publisher is still unwound first. The refusal names each row
 left in place:
 
 ```text
-   • rollback complete — 0 rolled back, 1 failed, 0 left in place by design, 0 not found
+   • rollback complete — 0 rolled back, 1 failed, 0 unproven, 0 left in place by design, 0 not found
        Error refusing to delete the tags — the publisher unwind left published work in place: 'uploads' (rollback failed) for v1.0.0. The tags, the bump commit and each run's rollback.json are kept, so once the cause each warning above names is removed (a variable exported, a server answering again), `anodizer tag rollback` retries only these rows. To leave a publisher's work where it is and roll back the rest, set `retain_on_rollback: true` on that publisher.
 ```
 
@@ -1146,7 +1172,7 @@ removed only with proof that the same credential would see the target:
 |---|---|
 | artifactory, uploads | the upload was anonymous and so is the DELETE, or the DELETE authenticates as the user the upload recorded |
 | cloudsmith | the repository's package list, read with the same key, does not list the file, and `GET /user/self/` names the uploading user |
-| dockerhub | a GET of the repository with the same token answers 404, and its namespace is the login user's own |
+| dockerhub | a GET of the repository with the same token answers 404, and its namespace is the login user's own or an organization whose member list names the user an `Owner` or `Editor` (the user's role; a token scoped to public repositories is not told apart) |
 | iru | the same token lists the library and the item is not in it |
 | mcp | the registry's public read of the version answers 404 or lists it as `deleted` |
 | npm | `npm view` of the package with the same token and registry answers `E404` |
@@ -1157,9 +1183,12 @@ For github-release and homebrew-core a proof that fails (a token without
 push access, a tap the token cannot read) fails the row like any other
 refusal, so a run with a credential that can see the repository removes the
 target. For the other publishers above, a record written before anodizer
-recorded the uploading user, a different user, or a proof read that fails
-leaves the target **absence unproven**. The row is `rollback-failed`, named `'<publisher>' (absence unproven)`, and the
-tags are kept with this refusal:
+recorded the uploading user, a different user, an upload that authenticated
+by a custom header or a client certificate alone (it records no user to
+check a 404 against), or a proof read that fails leaves the target
+**absence unproven**. The row is `rollback-failed`, named `'<publisher>' (absence unproven)`, the
+closing line counts it under `unproven` (apart from `failed`, whose rows a
+second run retries), and the tags are kept with this refusal:
 
 ```text
 refusing to delete the tags — the publisher unwind could not show every target absent: 'uploads' (absence unproven) for v1.0.0. The server answered that each one does not exist, which it also answers to a credential that cannot see it. Check each target the warnings above name by hand; once it is gone, run `anodizer tag rollback --force`.

@@ -15,7 +15,7 @@ Anodizer can sync short and full descriptions to your Docker Hub repositories. T
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | PATCH the description recorded before the release back; a repository deleted since counts as restored when a GET with the same token answers 404 and the repository's namespace is the login user's own (otherwise absence unproven), and one recorded with no earlier description is `left-in-place-by-design` | `DOCKER_TOKEN write` |
+| Assets | false | PATCH the description recorded before the release back; a repository deleted since counts as restored when a GET with the same token answers 404 and the login user sees every repository of the namespace: the namespace is the user's own, or an organization whose member list, read with the same token, names the user as an `Owner` or `Editor` (otherwise absence unproven). The check reads the user's role, not the token's scope, which Docker Hub's API does not report: a personal access token scoped to public repositories reads a private repository as absent, so restore with a token that reads private repositories, and one recorded with no earlier description is `left-in-place-by-design` | `DOCKER_TOKEN write` |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

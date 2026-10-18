@@ -8,9 +8,7 @@ use anyhow::{Context as _, Result};
 use super::upload::DEFAULT_REPOSITORY;
 
 /// The crate this entry belongs to: the crate whose binaries it packs
-/// ([`anodizer_core::crate_scope::packing_entry_owner`]: its first `ids`
-/// crate, else the crate owning the binaries, else the first crate with a
-/// build, else the release owner).
+/// ([`anodizer_core::crate_scope::packing_entry_owner`] over [`PACKS`]).
 ///
 /// Every per-entry identity — the PyPI project name fallback and the
 /// summary/license/homepage METADATA fallbacks, the version, the pass that
@@ -19,24 +17,32 @@ use super::upload::DEFAULT_REPOSITORY;
 /// metadata, and an entry with no `ids` in a repository whose first crate is
 /// a library publishes the binary crate's wheels under the binary crate.
 pub(crate) fn entry_crate_name(ctx: &Context, cfg: &PypiConfig) -> String {
-    use anodizer_core::artifact::ArtifactKind;
-    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), |a| {
+    anodizer_core::crate_scope::packing_entry_owner(ctx, cfg.ids.as_deref(), &PACKS)
+}
+
+/// What a `pypis:` entry packs: the run's binaries.
+pub const PACKS: anodizer_core::crate_scope::EntryPacks = anodizer_core::crate_scope::EntryPacks {
+    artifact: |a| {
+        use anodizer_core::artifact::ArtifactKind;
         matches!(
             a.kind,
             ArtifactKind::UploadableBinary | ArtifactKind::Binary | ArtifactKind::UniversalBinary
         )
-    })
-}
+    },
+    output: anodizer_core::crate_scope::PackedOutput::Binaries,
+};
 
-/// Context-free form of `entry_crate_name` for failure-recovery tooling
-/// (`tag rollback`'s burn probe): resolve the crate a `pypis:` entry versions
-/// from the config alone
-/// ([`anodizer_core::crate_scope::config_packing_owner`]: its `ids`, else
-/// the first crate with a build, else the release owner). No render context
-/// is consulted, so it works outside a release run where the guard maps a
-/// tag's version onto the pypi project.
-pub fn static_entry_crate_name(config: &anodizer_core::config::Config, cfg: &PypiConfig) -> String {
-    anodizer_core::crate_scope::config_packing_owner(config, cfg.ids.as_deref())
+/// Every crate a release run could make the owner of one `pypis:` entry,
+/// read from the config alone
+/// ([`anodizer_core::crate_scope::config_packing_owners`] over [`PACKS`],
+/// else the release owner). `tag rollback`'s burn probe reads a tag no run
+/// record covers through it and probes the project of every one, since the
+/// owner a run chose is known only from its record.
+pub fn static_entry_crate_candidates(
+    config: &anodizer_core::config::Config,
+    cfg: &PypiConfig,
+) -> Vec<String> {
+    anodizer_core::crate_scope::config_packing_candidates(config, cfg.ids.as_deref(), &PACKS)
 }
 
 /// Static (context-free) PyPI project name for the rollback burn probe:

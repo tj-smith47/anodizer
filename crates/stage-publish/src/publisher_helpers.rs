@@ -2626,7 +2626,9 @@ mod tests {
     /// credential cannot see is built by `CannotShowAbsent::new`, and each
     /// body that builds one hands it to a body that records the target as
     /// absence unproven (or, for the tag's own release, keeps the tag until
-    /// `--force`).
+    /// `--force`). The other way round, every body that records a target as
+    /// absence unproven is a listed recorder, so its message is built by the
+    /// same constructor whatever its wording.
     #[test]
     fn every_cannot_tell_answer_is_recorded_as_absence_unproven() {
         use anodizer_core::test_helpers::test_sources::{
@@ -2685,6 +2687,27 @@ mod tests {
                 "absence_unproven(",
             ),
             (
+                "crates/stage-publish/src/dockerhub/mod.rs",
+                "rollback",
+                "crates/stage-publish/src/dockerhub/mod.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/iru/publisher.rs",
+                "rollback",
+                "crates/stage-publish/src/iru/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
+                "crates/stage-publish/src/mcp/publisher.rs",
+                "rollback",
+                "crates/stage-publish/src/mcp/publisher.rs",
+                "rollback",
+                "absence_unproven(",
+            ),
+            (
                 "crates/cli/src/commands/tag/rollback/deletion.rs",
                 "delete_release_at_tag",
                 "crates/cli/src/commands/tag/rollback/deletion.rs",
@@ -2699,6 +2722,13 @@ mod tests {
             "delete_recorded_targets",
             "returns the unproven flag per target to `rollback`",
         )];
+        // Bodies that record a target as absence unproven with no cannot-tell
+        // answer behind it, each with its reason.
+        const UNPROVEN_WITHOUT_ANSWER: &[(&str, &str, &str)] = &[(
+            "crates/stage-publish/src/testing.rs",
+            "rollback",
+            "the fake publisher the rollback tests script to answer unproven",
+        )];
         let fn_name = cached_regex(r"\bfn\s+(\w+)");
         let name_of = |body: &str| {
             fn_name
@@ -2709,6 +2739,7 @@ mod tests {
         let mut recorded = Vec::new();
         let mut unrecorded_reads = Vec::new();
         let mut phrase_outside = Vec::new();
+        let mut unlisted_records = Vec::new();
         for source in production_corpus() {
             let path = source.path.to_string_lossy().replace('\\', "/");
             let Some(at) = path.find("crates/") else {
@@ -2731,6 +2762,17 @@ mod tests {
                     if path == *rec_path && name == *rec_fn && code.contains(call) {
                         recorded.push((path.to_string(), name.clone()));
                     }
+                }
+                if code.contains(".absence_unproven(")
+                    && path != "crates/core/src/publisher.rs"
+                    && !SITES
+                        .iter()
+                        .any(|(_, _, rp, rf, _)| *rp == path && *rf == name)
+                    && !UNPROVEN_WITHOUT_ANSWER
+                        .iter()
+                        .any(|(p, f, _)| *p == path && *f == name)
+                {
+                    unlisted_records.push(format!("{path}: {name}"));
                 }
                 if code.contains("downcast_ref::<anodizer_core::CannotShowAbsent>")
                     && !code.contains("absence_unproven(")
@@ -2761,6 +2803,12 @@ mod tests {
                  recorded as absence unproven"
             );
         }
+        assert!(
+            unlisted_records.is_empty(),
+            "these record a target as absence unproven, and SITES names no CannotShowAbsent \
+             answer behind it; build the message with anodizer_core::CannotShowAbsent::new and \
+             list the body: {unlisted_records:?}"
+        );
         assert!(
             unrecorded_reads.is_empty(),
             "these read a CannotShowAbsent without recording absence_unproven: {unrecorded_reads:?}"
