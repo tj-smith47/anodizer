@@ -696,28 +696,92 @@ impl SectionAnchors {
     }
 }
 
-/// Every section the reference will emit, keyed by the definition it
-/// documents.
-///
-/// Resolved in its own pass before any field is rendered: a field's Default cell
-/// links to the section for its type, and sections are themselves built from
-/// fields, so the mapping cannot be a by-product of building them. Mirrors the
-/// two section passes in `generate_config_reference` exactly — auto-discovered
-/// top-level sections first, then [`SECOND_LEVEL_SECTIONS`] — so every anchor
-/// recorded is one a heading gets.
-fn collect_section_anchors(
+/// The definition a field's sections document: the struct a `$ref`, an
+/// option, a list or a union names, or the value struct of a map
+/// (`additionalProperties`), read through a union definition to the struct it
+/// holds. `None` for a field with no struct type.
+fn field_struct(defs: &Map<String, Value>, schema: &Value) -> Option<String> {
+    let name = resolve_ref_type_name(schema).or_else(|| {
+        let mut values = vec![schema];
+        for key in ["anyOf", "oneOf", "allOf"] {
+            if let Some(Value::Array(variants)) = schema.get(key) {
+                values.extend(variants.iter());
+            }
+        }
+        values.into_iter().find_map(|v| {
+            v.get("additionalProperties")
+                .and_then(resolve_ref_type_name)
+        })
+    })?;
+    Some(through_union(defs, name))
+}
+
+/// Whether a field holds a list (`crates`, `archives: false | list`), so the
+/// sections of its struct's fields read `crates[].archives`.
+fn holds_a_list(schema: &Value) -> bool {
+    let is_array = |v: &Value| match v.get("type") {
+        Some(Value::String(t)) => t == "array",
+        Some(Value::Array(types)) => types.iter().any(|t| t.as_str() == Some("array")),
+        _ => false,
+    };
+    is_array(schema)
+        || ["anyOf", "oneOf"].iter().any(|key| {
+            schema
+                .get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(|variants| variants.iter().any(is_array))
+        })
+}
+
+/// Whether a field holds a map of its struct (`overrides: {<target>: …}`), so
+/// the struct's section reads `binstall.overrides.<key>`.
+fn holds_a_map(schema: &Value) -> bool {
+    resolve_ref_type_name(schema).is_none()
+}
+
+/// The fields of a definition: its own properties, or for a union of inline
+/// objects (`IncludeSpec`) the properties of every variant.
+fn struct_fields<'a>(defs: &'a Map<String, Value>, def_name: &str) -> Vec<(&'a String, &'a Value)> {
+    let Some(def) = defs.get(def_name) else {
+        return Vec::new();
+    };
+    if let Some(props) = def.get("properties").and_then(Value::as_object) {
+        return props.iter().collect();
+    }
+    ["anyOf", "oneOf"]
+        .iter()
+        .filter_map(|key| def.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|variant| variant.get("properties").and_then(Value::as_object))
+        .flat_map(|props| props.iter())
+        .collect()
+}
+
+/// A definition that has fields of its own to document.
+fn documentable(defs: &Map<String, Value>, def_name: &str) -> bool {
+    defs.get(def_name)
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("properties"))
+        .and_then(Value::as_object)
+        .is_some_and(|p| !p.is_empty())
+}
+
+/// Every section the reference emits, in order, as `(section name,
+/// definition)`: a section per top-level field holding a struct, then
+/// [`SECOND_LEVEL_SECTIONS`], then a section for every other struct reachable
+/// from `Config`, at the first path a breadth-first read of the schema meets
+/// it (`crates[].publish.homebrew_cask.url`). A struct documented by an
+/// earlier section gets no second one, so every struct a config can hold has
+/// exactly the sections the first two passes give it, or one.
+fn section_plan(
     root_props: &Map<String, Value>,
     defs: &Map<String, Value>,
-) -> SectionAnchors {
-    let mut anchors = SectionAnchors::default();
-
-    let documentable = |def_name: &str| {
-        defs.get(def_name)
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("properties"))
-            .and_then(Value::as_object)
-            .is_some_and(|p| !p.is_empty())
-    };
+) -> Vec<(String, String)> {
+    let mut plan: Vec<(String, String)> = Vec::new();
+    // Each section's name and whether its field holds a list, so a field of
+    // its struct is named `<section>[].<field>`.
+    let mut queue: std::collections::VecDeque<(String, String, bool)> =
+        std::collections::VecDeque::new();
 
     let mut sorted_props: Vec<(&String, &Value)> = root_props.iter().collect();
     sorted_props.sort_by(|a, b| a.0.cmp(b.0));
@@ -725,32 +789,100 @@ fn collect_section_anchors(
         if schema.as_bool().is_some() {
             continue;
         }
-        let Some(def_name) = resolve_ref_type_name(schema).map(|name| through_union(defs, name))
-        else {
+        let Some(def_name) = field_struct(defs, schema) else {
             continue;
         };
-        if documentable(&def_name) {
-            anchors.push(def_name, field_name);
+        if documentable(defs, &def_name) {
+            plan.push((field_name.clone(), def_name.clone()));
         }
+        queue.push_back((field_name.clone(), def_name, holds_a_list(schema)));
     }
 
     for (section_name, parent_def, field_name) in SECOND_LEVEL_SECTIONS {
-        let Some(def_name) = defs
+        let Some(field) = defs
             .get(*parent_def)
             .and_then(Value::as_object)
             .and_then(|o| o.get("properties"))
             .and_then(Value::as_object)
             .and_then(|p| p.get(*field_name))
-            .and_then(resolve_ref_type_name)
-            .map(|name| through_union(defs, name))
         else {
             continue;
         };
-        if documentable(&def_name) {
-            anchors.push(def_name, section_name);
+        let Some(def_name) = field_struct(defs, field) else {
+            continue;
+        };
+        if documentable(defs, &def_name) {
+            plan.push((section_name.to_string(), def_name.clone()));
+            queue.push_back((section_name.to_string(), def_name, holds_a_list(field)));
         }
     }
 
+    let mut documented: std::collections::HashSet<String> =
+        plan.iter().map(|(_, def)| def.clone()).collect();
+    let mut read: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some((section, def_name, list)) = queue.pop_front() {
+        if !read.insert(def_name.clone()) {
+            continue;
+        }
+        let mut fields = struct_fields(defs, &def_name);
+        fields.sort_by(|a, b| a.0.cmp(b.0));
+        for (field_name, schema) in fields {
+            let Some(child) = field_struct(defs, schema) else {
+                continue;
+            };
+            if !documentable(defs, &child) {
+                // A union of inline objects (`includes`: a path, a
+                // `from_file:` or a `from_url:`) has no section of its own,
+                // and the structs its variants hold are documented under it.
+                if !struct_fields(defs, &child).is_empty() {
+                    let parent = if list && !section.ends_with("[]") {
+                        format!("{section}[]")
+                    } else {
+                        section.clone()
+                    };
+                    queue.push_back((
+                        format!("{parent}.{field_name}"),
+                        child,
+                        holds_a_list(schema),
+                    ));
+                }
+                continue;
+            }
+            let parent = if list && !section.ends_with("[]") {
+                format!("{section}[]")
+            } else {
+                section.clone()
+            };
+            let name = if holds_a_map(schema) {
+                format!("{parent}.{field_name}.<key>")
+            } else {
+                format!("{parent}.{field_name}")
+            };
+            if documented.insert(child.clone()) {
+                plan.push((name.clone(), child.clone()));
+            }
+            queue.push_back((name, child, holds_a_list(schema)));
+        }
+    }
+    plan
+}
+
+/// Every section the reference will emit, keyed by the definition it
+/// documents.
+///
+/// Resolved in its own pass before any field is rendered: a field's Default cell
+/// links to the section for its type, and sections are themselves built from
+/// fields, so the mapping cannot be a by-product of building them. Read from
+/// the same [`section_plan`] `generate_config_reference` builds its sections
+/// from, so every anchor recorded is one a heading gets.
+fn collect_section_anchors(
+    root_props: &Map<String, Value>,
+    defs: &Map<String, Value>,
+) -> SectionAnchors {
+    let mut anchors = SectionAnchors::default();
+    for (section_name, def_name) in section_plan(root_props, defs) {
+        anchors.push(def_name, &section_name);
+    }
     anchors
 }
 
@@ -782,51 +914,15 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
     // Build top-level field list
     let top_level_fields = extract_fields(root_props, defs, &section_anchors, None);
 
-    // Build nested sections: for every top-level field that references a
-    // definition, expand that definition's properties into a section. Iterate
-    // the root properties in sorted key order so the emitted sections are
-    // alphabetical (schemars emits `properties` in struct-declaration order; the
-    // reference orders auto-discovered sections by field name).
-    let mut nested_sections: Vec<NestedSection> = Vec::new();
-
-    let mut sorted_props: Vec<(&String, &Value)> = root_props.iter().collect();
-    sorted_props.sort_by(|a, b| a.0.cmp(b.0));
-
-    for (field_name, schema) in sorted_props {
-        if schema.as_bool().is_some() {
-            continue;
-        }
-        let Some(def_name) = resolve_ref_type_name(schema).map(|name| through_union(defs, name))
-        else {
-            continue;
-        };
-        if let Some(section) = build_nested_section(defs, &def_name, field_name, &section_anchors) {
-            nested_sections.push(section);
-        }
-    }
-
-    // Append second-level sections (per-crate / per-publisher sub-structs).
-    for (section_name, parent_def, field_name) in SECOND_LEVEL_SECTIONS {
-        let Some(parent_props) = defs
-            .get(*parent_def)
-            .and_then(|s| s.as_object())
-            .and_then(|o| o.get("properties"))
-            .and_then(Value::as_object)
-        else {
-            continue;
-        };
-        let Some(field_obj) = parent_props.get(*field_name) else {
-            continue;
-        };
-        let Some(def_name) = resolve_ref_type_name(field_obj).map(|name| through_union(defs, name))
-        else {
-            continue;
-        };
-        if let Some(section) = build_nested_section(defs, &def_name, section_name, &section_anchors)
-        {
-            nested_sections.push(section);
-        }
-    }
+    // One section per entry of the plan the anchors were read from: the
+    // top-level fields in sorted key order, the second-level list, then every
+    // other reachable struct.
+    let nested_sections: Vec<NestedSection> = section_plan(root_props, defs)
+        .into_iter()
+        .filter_map(|(section_name, def_name)| {
+            build_nested_section(defs, &def_name, &section_name, &section_anchors)
+        })
+        .collect();
 
     let mut ctx = Context::new();
     ctx.insert("top_level_fields", &top_level_fields);
@@ -1164,6 +1260,12 @@ mod tests {
         "WinGet",
         "WiX",
         "WixUIExtension",
+        "AppStream",
+        "BotFather",
+        "EasyCLA",
+        "MarkdownV2",
+        "MinIO",
+        "SaaS",
         // Keys and names in the formats other tools read: winget manifests,
         // the Chocolatey feed, a Homebrew download strategy class, a
         // PowerShell option.
@@ -1177,6 +1279,14 @@ mod tests {
         "PackageLocale",
         "PackageStatus",
         "UpgradeBehavior",
+        // An Info.plist key, an RPM header tag, an MSIX entry point, winget
+        // manifest keys and an MCP registry schema type.
+        "LSMinimumSystemVersion",
+        "BuildHost",
+        "FullTrustApplication",
+        "DocumentLabel",
+        "DocumentUrl",
+        "KeyValueInput",
         // Template variables.
         "AllLogins",
         "AuthorEmail",
@@ -1192,8 +1302,10 @@ mod tests {
         "PrefixedTag",
         "ProjectName",
         "RawVersion",
+        "ReleaseURL",
         "ShortSHA",
         // Example file names.
+        "CommonRuntime",
         "MyApp",
         "MyTool",
     ];
@@ -1432,6 +1544,120 @@ mod tests {
                 "HookEntry",
                 "VersionFileEntry"
             ]
+        );
+    }
+
+    /// Every definition named anywhere under `$ref` in `schema`.
+    fn referenced_definitions(schema: &Value, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(o) => {
+                for (key, value) in o {
+                    match (key.as_str(), value.as_str()) {
+                        ("$ref", Some(r)) => {
+                            out.push(r.rsplit('/').next().unwrap_or(r).to_string());
+                        }
+                        _ => referenced_definitions(value, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| referenced_definitions(v, out)),
+            _ => {}
+        }
+    }
+
+    /// Every struct a config can hold has a section in the published
+    /// reference, with one row per field: read from the published
+    /// `schema.json`, every definition a `$ref` reaches from `Config`'s
+    /// properties, at any depth and through any keyword, that has fields of
+    /// its own. A new nested struct fails here until the reference is
+    /// regenerated with a section for it.
+    #[test]
+    fn every_struct_a_config_can_hold_has_a_section_with_a_row_per_field() {
+        let root = anodizer_core::test_helpers::docs_pages::repo_root();
+        let schema: Value = serde_json::from_str(
+            &fs::read_to_string(root.join("docs/site/static/schema.json")).expect("schema.json"),
+        )
+        .expect("schema.json parses");
+        let defs = schema["definitions"].as_object().expect("definitions");
+        let root_props = object_properties(&schema, "schema.json").unwrap();
+
+        let mut reachable: std::collections::BTreeSet<String> = Default::default();
+        let mut pending = Vec::new();
+        referenced_definitions(&Value::Object(root_props.clone()), &mut pending);
+        while let Some(name) = pending.pop() {
+            if reachable.insert(name.clone()) {
+                referenced_definitions(&defs[&name], &mut pending);
+            }
+        }
+        let structs: Vec<&String> = reachable
+            .iter()
+            .filter(|name| documentable(defs, name))
+            .collect();
+
+        let md =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("reference/configuration.md");
+        let mut sections: HashMap<String, Vec<String>> = HashMap::new();
+        let mut current: Option<String> = None;
+        let mut in_table = false;
+        for line in md.lines() {
+            if let Some(heading) = line.strip_prefix("## `") {
+                current = heading.split('`').next().map(str::to_string);
+                in_table = false;
+                if let Some(name) = &current {
+                    sections.entry(name.clone()).or_default();
+                }
+            } else if line.starts_with("| Field | Type | Default | Description |") {
+                in_table = true;
+            } else if !line.starts_with('|') {
+                in_table = false;
+            } else if let (true, Some(name), Some(row)) =
+                (in_table, &current, line.strip_prefix("| `"))
+            {
+                let field = row.split('`').next().unwrap_or_default().to_string();
+                sections.get_mut(name).expect("section").push(field);
+            }
+        }
+
+        let plan = section_plan(root_props, defs);
+        let mut missing = Vec::new();
+        for name in &structs {
+            let mut want: Vec<String> = defs[name.as_str()]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            want.sort();
+            let titles: Vec<&String> = plan
+                .iter()
+                .filter(|(_, def)| def == *name)
+                .map(|(section, _)| section)
+                .collect();
+            if titles.is_empty() {
+                missing.push(format!("{name}: no section"));
+            }
+            for title in titles {
+                match sections.get(title) {
+                    Some(rows) => {
+                        let mut rows = rows.clone();
+                        rows.sort();
+                        if rows != want {
+                            missing.push(format!(
+                                "{name} (`{title}`): rows {rows:?}, fields {want:?}"
+                            ));
+                        }
+                    }
+                    None => missing.push(format!(
+                        "{name} (`{title}`): no heading in configuration.md"
+                    )),
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+        assert!(
+            structs.len() > 150,
+            "the schema reads as {} structs",
+            structs.len()
         );
     }
 

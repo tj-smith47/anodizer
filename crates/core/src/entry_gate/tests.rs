@@ -331,11 +331,6 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
     ),
     ("stage-nsis/src/lib.rs", "run", CRATE_SCOPE),
     ("stage-pkg/src/stage.rs", "run", CRATE_SCOPE),
-    (
-        "stage-release/src/run.rs",
-        "should_skip_release",
-        CRATE_SCOPE,
-    ),
     ("stage-sbom/src/stage.rs", "env_requirements", REQUIREMENT),
     (
         "stage-sign/src/helpers.rs",

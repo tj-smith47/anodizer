@@ -317,6 +317,24 @@ impl Context {
     pub fn any_publisher_selected(&self, names: &[&str]) -> bool {
         names.iter().any(|n| !self.publisher_deselected(n))
     }
+    /// Print [`Self::deselected_reason`] for `name` on `log`, once per run
+    /// for each distinct line: the publish dispatch and the stage that runs
+    /// the same publisher outside it (github-release, blob, snapcraft) both
+    /// reach a deselected publisher, and one skip is one line.
+    pub fn report_deselected(&self, log: &crate::log::StageLogger, name: &str) {
+        self.report_skip_once(log, &self.deselected_reason(name));
+    }
+
+    /// Print the skip line `line` on `log` the first time this run reports
+    /// it. Several steps reach one skip (preflight and the milestone close,
+    /// the announce render check and the announce stage, the publish
+    /// dispatch and a stage running the same publisher), and one skip is one
+    /// line.
+    pub fn report_skip_once(&self, log: &crate::log::StageLogger, line: &str) {
+        if self.claim_once(&format!("skip-line:{line}")) {
+            log.status(line);
+        }
+    }
 
     /// A distinguished, operator-facing summary line for a deselected
     /// publisher, naming WHICH selector excluded it so the operator can fix
@@ -326,7 +344,10 @@ impl Context {
     /// Shared by the dispatch chokepoint and the out-of-dispatch publish
     /// stages (blob / snapcraft-publish / docker / docker-sign / announce) so the
     /// "skipped X — excluded via --skip" / "… — not in --publishers allowlist"
-    /// wording is identical everywhere a publisher is deselected. A publisher
+    /// wording is identical everywhere a publisher is deselected. A name the
+    /// run's `--skip` holds only through an entry implying it
+    /// ([`SKIP_IMPLICATIONS`]) names that entry: `skipped github-release —
+    /// implied by --skip=release`. A publisher
     /// the workspace of the crate in scope lists in its `skip:` names that
     /// workspace instead ([`Self::workspace_skipped`]), and so does one a
     /// workspace's list put in the run's `--skip` set
@@ -338,6 +359,15 @@ impl Context {
             .or_else(|| self.options.workspace_run_skip.reason(name))
         {
             return reason;
+        }
+        if !self.options.skip_stages.iter().any(|s| s == name)
+            && let Some(entry) = self
+                .options
+                .skip_stages
+                .iter()
+                .find(|s| skip_entry_covers(s, name))
+        {
+            return format!("skipped {name} — implied by --skip={entry}");
         }
         let reason = if self.should_skip(name) {
             "excluded via --skip"

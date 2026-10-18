@@ -156,6 +156,46 @@ pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
     )
 }
 
+/// Why a crate that inherits `[workspace.package].version` cannot be tagged
+/// apart from the other released crates that inherit it: the bump moves the
+/// shared field, so their version would change with no tag of theirs.
+///
+/// `siblings` names those crates, `together` says how to tag them as one
+/// (`run \`anodizer tag\` without --crate`).
+///
+/// ```
+/// use anodizer_core::config::inherited_version_shared_conflict;
+/// assert_eq!(
+///     inherited_version_shared_conflict("core/Cargo.toml", "0.1.0", &["app"], "run `anodizer tag` without --crate"),
+///     "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through \
+///      `version.workspace = true`, and so does crate 'app', so this bump would move its \
+///      version with no tag; run `anodizer tag` without --crate to bump them together, or \
+///      write the crate's own `version = \"0.1.0\"` in core/Cargo.toml"
+/// );
+/// ```
+pub fn inherited_version_shared_conflict<S: AsRef<str>>(
+    manifest: &str,
+    inherited: &str,
+    siblings: &[S],
+    together: &str,
+) -> String {
+    let names: Vec<String> = siblings
+        .iter()
+        .map(|s| format!("'{}'", s.as_ref()))
+        .collect();
+    let (subject, their) = match names.as_slice() {
+        [one] => (format!("crate {one}"), "its"),
+        [init @ .., last] => (format!("crates {} and {last}", init.join(", ")), "their"),
+        [] => (String::from("no other crate"), "its"),
+    };
+    format!(
+        "{manifest} takes its version from [workspace.package].version ({inherited}) \
+         through `version.workspace = true`, and so does {subject}, so this bump would \
+         move {their} version with no tag; {together} to bump them together, or write the \
+         crate's own `version = \"{inherited}\"` in {manifest}"
+    )
+}
+
 /// The workspace root's `[workspace.package]` table, resolved once so
 /// `{ workspace = true }` field inheritance can be honoured.
 struct WorkspacePackage {

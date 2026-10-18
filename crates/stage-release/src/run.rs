@@ -45,7 +45,7 @@ impl Stage for super::ReleaseStage {
         // already reports the deselected publisher, so this stage need only
         // short-circuit and announce the skip.
         if ctx.publisher_deselected("github-release") {
-            log.status(&ctx.deselected_reason("github-release"));
+            ctx.report_deselected(&log, "github-release");
             return Ok(());
         }
 
@@ -77,33 +77,16 @@ impl Stage for super::ReleaseStage {
             let Some(release_cfg) = crate_cfg.release.as_ref() else {
                 continue;
             };
-            if let Some(reason) = ["release", "github-release"]
-                .iter()
-                .find_map(|stage| ctx.workspace_skip_reason(&crate_cfg.name, stage))
+            if let Some(reason) =
+                anodizer_core::crate_scope::release_skipped_by_config(ctx, &crate_cfg.name)?
             {
                 log.status(&reason);
                 record_release_skip(ctx, &crate_cfg.name);
                 continue;
             }
-            // The skip template renders under the crate's own tag, so the tag
-            // is resolved first; a crate whose tag cannot be resolved is
-            // still allowed to skip on what the run-wide values say.
-            let tag = match resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref()) {
-                Ok(tag) => tag,
-                Err(e) => {
-                    if should_skip_release(ctx, release_cfg, &crate_cfg.name, &log)? {
-                        record_release_skip(ctx, &crate_cfg.name);
-                        continue;
-                    }
-                    return Err(e);
-                }
-            };
+            let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
             let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &log);
             let ctx: &mut Context = &mut scope;
-            if should_skip_release(ctx, release_cfg, &crate_cfg.name, &log)? {
-                record_release_skip(ctx, &crate_cfg.name);
-                continue;
-            }
             validate_release_flags(release_cfg, &crate_cfg.name)?;
             let crate_token = crate::repository_token(ctx, release_cfg, ctx.token_type)?;
             release_one_crate(ctx, &log, &rt, &crate_token, crate_cfg, release_cfg, &tag)?;
@@ -135,70 +118,6 @@ fn restore_root_release_url(ctx: &mut Context, first_released: Option<&str>) {
     {
         ctx.set_release_url(&url);
     }
-}
-
-/// Check whether a crate's release should be skipped: evaluates the `skip`
-/// template and honours `nightly.publish_release: false` on nightly runs.
-fn should_skip_release(
-    ctx: &Context,
-    release_cfg: &anodizer_core::config::ReleaseConfig,
-    crate_name: &str,
-    log: &anodizer_core::log::StageLogger,
-) -> Result<bool> {
-    if let Some(ref d) = release_cfg.skip {
-        let off = d
-            .try_evaluates_to_true(|s| ctx.render_template(s))
-            .with_context(|| format!("release: render skip template for crate '{}'", crate_name))?;
-        if off {
-            log.status(&format!("release skipped for crate '{}'", crate_name));
-            return Ok(true);
-        }
-    }
-    if ctx.is_nightly()
-        && ctx.config.nightly.as_ref().and_then(|n| n.publish_release) == Some(false)
-    {
-        log.status(&format!(
-            "release skipped for crate '{}' (nightly.publish_release: false)",
-            crate_name
-        ));
-        return Ok(true);
-    }
-    if ctx.is_nightly()
-        && ctx
-            .config
-            .nightly
-            .as_ref()
-            .and_then(|n| n.skip_if_no_changes)
-            == Some(true)
-        && let Some(range) = nightly_changelog_range(ctx, crate_name)
-        && range.notable_entries == 0
-        // A repo with no prior tag in this family has never published
-        // anything, so "no changes since the last release" is not a statement
-        // it can make: everything in its history is unreleased. Only a range
-        // bounded by a real previous tag can be empty in the sense this knob
-        // means, so the first nightly always cuts.
-        && let Some(previous_tag) = range.previous_tag.as_deref()
-    {
-        log.status(&format!(
-            "skipping nightly release for crate '{crate_name}': no notable changes since {previous_tag}"
-        ));
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-/// The changelog range this crate's nightly release would describe: the
-/// single-track aggregate when the changelog stage produced one, else the
-/// crate's own slice. `None` when the changelog stage did not run — an
-/// absent signal is never a reason to skip.
-fn nightly_changelog_range<'a>(
-    ctx: &'a Context,
-    crate_name: &str,
-) -> Option<&'a anodizer_core::context::ChangelogRangeSummary> {
-    ctx.stage_outputs
-        .release_body_range
-        .as_ref()
-        .or_else(|| ctx.stage_outputs.changelog_ranges.get(crate_name))
 }
 
 /// Execute the full release pipeline for a single crate: resolve tag, build
@@ -417,8 +336,6 @@ pub fn derive_release_urls(ctx: &mut Context) -> Result<()> {
         .filter(|c| anodizer_core::config::crate_is_selected(&selected, &c.name))
         .cloned()
         .collect();
-    // The release stage prints its own skip lines when it runs; a quiet logger
-    // keeps this earlier pass from printing them a second time.
     let quiet =
         anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
     let mut first: Option<String> = None;
@@ -426,20 +343,12 @@ pub fn derive_release_urls(ctx: &mut Context) -> Result<()> {
         let Some(release_cfg) = crate_cfg.release.as_ref() else {
             continue;
         };
-        let tag = match resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref()) {
-            Ok(tag) => tag,
-            Err(e) => {
-                if should_skip_release(ctx, release_cfg, &crate_cfg.name, &quiet)? {
-                    continue;
-                }
-                return Err(e);
-            }
-        };
-        let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
-        let ctx: &mut Context = &mut scope;
-        if should_skip_release(ctx, release_cfg, &crate_cfg.name, &quiet)? {
+        if anodizer_core::crate_scope::release_skipped_by_config(ctx, &crate_cfg.name)?.is_some() {
             continue;
         }
+        let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
+        let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
+        let ctx: &mut Context = &mut scope;
         ensure_release_url(ctx, release_cfg, &tag, &crate_cfg.name)?;
         anodizer_core::download_url::seed_missing_download_urls_for_crate(ctx, crate_cfg)?;
         first.get_or_insert_with(|| crate_cfg.name.clone());
@@ -1173,17 +1082,14 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_release_returns_true_when_nightly_and_publish_release_false() {
+    fn the_release_skip_reads_true_when_nightly_and_publish_release_false() {
         let mut ctx = TestContextBuilder::new().tag("v0.0.0-test").build();
         ctx.options.nightly = true;
         ctx.config.nightly = Some(NightlyConfig {
             publish_release: Some(false),
             ..Default::default()
         });
-        let release_cfg = ReleaseConfig::default();
-        let log = quiet_log();
-        let result = should_skip_release(&ctx, &release_cfg, "demo", &log)
-            .expect("should_skip_release returns Ok");
+        let result = release_skipped(&mut ctx, "demo");
         assert!(
             result,
             "publish_release: false must cause skip on nightly run"
@@ -1191,17 +1097,14 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_release_returns_false_when_not_nightly_even_with_publish_release_false() {
+    fn the_release_skip_reads_false_when_not_nightly_even_with_publish_release_false() {
         let mut ctx = TestContextBuilder::new().tag("v0.0.0-test").build();
         // options.nightly defaults to false
         ctx.config.nightly = Some(NightlyConfig {
             publish_release: Some(false),
             ..Default::default()
         });
-        let release_cfg = ReleaseConfig::default();
-        let log = quiet_log();
-        let result = should_skip_release(&ctx, &release_cfg, "demo", &log)
-            .expect("should_skip_release returns Ok");
+        let result = release_skipped(&mut ctx, "demo");
         assert!(
             !result,
             "publish_release: false must only skip on nightly; non-nightly must run"
@@ -1209,15 +1112,12 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_release_returns_false_when_nightly_and_publish_release_default() {
+    fn the_release_skip_reads_false_when_nightly_and_publish_release_default() {
         let mut ctx = TestContextBuilder::new().tag("v0.0.0-test").build();
         ctx.options.nightly = true;
         // config.nightly absent — default is publish_release: true
         ctx.config.nightly = None;
-        let release_cfg = ReleaseConfig::default();
-        let log = quiet_log();
-        let result = should_skip_release(&ctx, &release_cfg, "demo", &log)
-            .expect("should_skip_release returns Ok");
+        let result = release_skipped(&mut ctx, "demo");
         assert!(
             !result,
             "absent nightly.publish_release must default to run (not skip)"
@@ -1543,6 +1443,21 @@ mod tests {
         validate_nightly_config(&ctx, &quiet_log());
     }
 
+    /// Whether the one reader of the release skip skips `name`, with `name`
+    /// added as a crate holding a `release:` block when the fixture has none.
+    fn release_skipped(ctx: &mut anodizer_core::context::Context, name: &str) -> bool {
+        if !ctx.config.crates.iter().any(|c| c.name == name) {
+            ctx.config.crates.push(anodizer_core::config::CrateConfig {
+                name: name.to_string(),
+                release: Some(ReleaseConfig::default()),
+                ..Default::default()
+            });
+        }
+        anodizer_core::crate_scope::release_skipped_by_config(ctx, name)
+            .expect("the release skip reads")
+            .is_some()
+    }
+
     // nightly.skip_if_no_changes
 
     fn skip_if_no_changes_ctx() -> anodizer_core::context::Context {
@@ -1567,8 +1482,7 @@ mod tests {
         let mut ctx = skip_if_no_changes_ctx();
         ctx.stage_outputs.release_body_range = Some(range(0, Some("v0.9.0")));
         assert!(
-            should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("should_skip_release returns Ok"),
+            release_skipped(&mut ctx, "demo"),
             "an empty single-track range must skip the nightly release"
         );
     }
@@ -1578,8 +1492,7 @@ mod tests {
         let mut ctx = skip_if_no_changes_ctx();
         ctx.stage_outputs.release_body_range = Some(range(3, Some("v0.9.0")));
         assert!(
-            !should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("should_skip_release returns Ok"),
+            !release_skipped(&mut ctx, "demo"),
             "a range with notable entries must still cut a nightly"
         );
     }
@@ -1595,13 +1508,12 @@ mod tests {
         ctx.stage_outputs
             .changelog_ranges
             .insert("busy".to_string(), range(2, Some("busy-v1.0.0")));
-        let cfg = ReleaseConfig::default();
         assert!(
-            should_skip_release(&ctx, &cfg, "quiet", &quiet_log()).expect("ok"),
+            release_skipped(&mut ctx, "quiet"),
             "the crate with an empty range skips"
         );
         assert!(
-            !should_skip_release(&ctx, &cfg, "busy", &quiet_log()).expect("ok"),
+            !release_skipped(&mut ctx, "busy"),
             "its sibling with entries still cuts"
         );
     }
@@ -1615,8 +1527,7 @@ mod tests {
         ctx.config.nightly = Some(NightlyConfig::default());
         ctx.stage_outputs.release_body_range = Some(range(0, Some("v0.9.0")));
         assert!(
-            !should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("ok"),
+            !release_skipped(&mut ctx, "demo"),
             "skip_if_no_changes must be opt-in"
         );
     }
@@ -1625,10 +1536,9 @@ mod tests {
     /// to skip — the run has no evidence either way.
     #[test]
     fn skip_if_no_changes_cuts_when_the_changelog_stage_did_not_run() {
-        let ctx = skip_if_no_changes_ctx();
+        let mut ctx = skip_if_no_changes_ctx();
         assert!(
-            !should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("ok"),
+            !release_skipped(&mut ctx, "demo"),
             "no recorded range must not be read as an empty range"
         );
     }
@@ -1644,8 +1554,7 @@ mod tests {
         });
         ctx.stage_outputs.release_body_range = Some(range(0, Some("v0.9.0")));
         assert!(
-            !should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("ok"),
+            !release_skipped(&mut ctx, "demo"),
             "skip_if_no_changes must not reach a stable run"
         );
     }
@@ -1663,8 +1572,7 @@ mod tests {
         });
         ctx.stage_outputs.release_body_range = Some(range(0, None));
         assert!(
-            !should_skip_release(&ctx, &ReleaseConfig::default(), "demo", &quiet_log())
-                .expect("ok"),
+            !release_skipped(&mut ctx, "demo"),
             "an empty range with no previous tag must still cut",
         );
     }

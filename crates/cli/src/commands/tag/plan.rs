@@ -142,7 +142,16 @@ pub(crate) fn planned_tag_family_templates(root: &Path, config: &Config) -> Vec<
             [only] => vec![(*only).clone()],
             _ => Vec::new(),
         },
-        RepoShape::Lockstep => Vec::new(),
+        RepoShape::Lockstep => {
+            let prefixes = lockstep_tag_prefixes(config, config.repo_tag_prefix());
+            if prefixes.is_empty() {
+                return vec![format!("{}{{{{ Version }}}}", config.repo_tag_prefix())];
+            }
+            return prefixes
+                .iter()
+                .map(|p| format!("{p}{{{{ Version }}}}"))
+                .collect();
+        }
     };
     if crates.is_empty() {
         return vec![format!("{}{{{{ Version }}}}", config.repo_tag_prefix())];
@@ -196,6 +205,13 @@ pub(crate) fn plan_next_version(
         && let [only] = config.crate_universe().as_slice()
     {
         cfg.tag_prefix = git::per_crate_tag_prefix(&only.name, &only.tag_family_template());
+    }
+    if matches!(repo_shape, RepoShape::Lockstep)
+        && let Some(primary) = lockstep_tag_prefixes(&config, &cfg.tag_prefix)
+            .into_iter()
+            .next()
+    {
+        cfg.tag_prefix = primary;
     }
 
     let groups: Option<Vec<Vec<CrateConfig>>> = match repo_shape {

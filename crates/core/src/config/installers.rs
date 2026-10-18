@@ -293,7 +293,7 @@ pub struct AppBundleConfig {
     pub replace: Option<bool>,
     /// Minimum macOS version written to `LSMinimumSystemVersion` in `Info.plist`.
     ///
-    /// Defaults to `"10.13"` when unset. Symmetry with `PkgConfig.min_os_version`.
+    /// Defaults to `"10.13"` when unset. The same default as `pkgs[].min_os_version`.
     pub min_os_version: Option<String>,
     /// Skip this app bundle config. Accepts bool or template string.
     #[serde(deserialize_with = "deserialize_string_or_bool_opt", default)]

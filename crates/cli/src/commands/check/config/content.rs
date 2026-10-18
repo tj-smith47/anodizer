@@ -707,29 +707,51 @@ pub(super) fn check_crate_name_gates(config: &Config, warnings: &mut Vec<String>
     warnings.extend(anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings(config));
 }
 
-/// Warn on a crate tagged on its own cadence whose manifest inherits
-/// `[workspace.package].version`: `anodizer tag` refuses to bump it, since the
-/// tag would move and the version cargo builds would not.
+/// Warn on a config `anodizer tag` refuses for its version sources: crates
+/// sharing one tag prefix whose versions differ (a literal member beside the
+/// inherited `[workspace.package].version` included), and a release track
+/// whose bump would move the inherited version of a crate in another track.
 pub(super) fn check_inherited_versions(
     config: &Config,
     base_dir: &Path,
     warnings: &mut Vec<String>,
 ) {
-    if !config.crates_tag_separately() {
-        return;
+    use crate::commands::tag::{
+        RepoShape, detect_repo_shape, guard_flat_aggregate_coherence, inheriting_crates_outside,
+    };
+    let workspace = crate::commands::bump::cargo_edit::load_workspace(base_dir)
+        .ok()
+        .flatten();
+    if let Err(e) = guard_flat_aggregate_coherence(Some(config), workspace.as_ref(), base_dir) {
+        warnings.push(format!("{e:#}"));
     }
-    for c in config.crate_universe() {
-        let crate_dir = base_dir.join(&c.path);
-        if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) {
+    let RepoShape::PerCrate(groups) = detect_repo_shape(base_dir, Some(config), workspace.as_ref())
+    else {
+        return;
+    };
+    for group in &groups {
+        let names: Vec<&str> = group.iter().map(|c| c.name.as_str()).collect();
+        for c in group {
+            let crate_dir = base_dir.join(&c.path);
+            let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir)
+            else {
+                continue;
+            };
+            let siblings = inheriting_crates_outside(config, base_dir, &names, &crate_dir);
+            if siblings.is_empty() {
+                continue;
+            }
             warnings.push(format!(
                 "crate '{}' is tagged on its own cadence: {}",
                 c.name,
-                anodizer_core::config::inherited_version_conflict(
+                anodizer_core::config::inherited_version_shared_conflict(
                     &anodizer_core::path_util::display_under_root(
                         base_dir,
                         &crate_dir.join("Cargo.toml"),
                     ),
                     &inherited,
+                    &siblings,
+                    "list them in one `workspaces:` group",
                 )
             ));
         }

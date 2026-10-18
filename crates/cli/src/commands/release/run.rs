@@ -225,6 +225,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         enforce_dist_state(&config, &opts, &log)?;
         helpers::setup_env(&mut ctx, &config, &log)?;
         helpers::resolve_git_context(&mut ctx, &config, &log)?;
+        refuse_a_tag_the_inherited_version_does_not_carry(&ctx)?;
 
         // The version this run releases is fixed before anything asks about
         // it: a nightly or snapshot run rewrites `Version`/`Tag` (template
@@ -495,4 +496,68 @@ pub(crate) fn dispatch_release_modes(
     }
 
     result
+}
+
+/// Refuses a release tag of a crate that takes its version from
+/// `[workspace.package].version` when the tag names another version: cargo
+/// builds and publishes the shared version, so the artifacts would carry one
+/// version and the tag another. A tag `anodizer tag` made moved the shared
+/// field with it; this catches a tag made by hand.
+pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -> Result<()> {
+    let root = ctx
+        .options
+        .project_root
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    for crate_cfg in ctx.config.selected_crates(&ctx.options.selected_crates) {
+        let Some(tag) = anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg) else {
+            continue;
+        };
+        let crate_dir = root.join(&crate_cfg.path);
+        let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) else {
+            continue;
+        };
+        let family = crate_cfg.tag_family_template();
+        let Some(tagged) = git::family_tag_version(
+            &tag,
+            &family,
+            ctx.config.monorepo_tag_prefix(),
+            &ctx.config.sibling_tag_families_of(&family),
+        ) else {
+            continue;
+        };
+        let same = git::parse_semver(&inherited)
+            .is_ok_and(|v| v.normalized_version_string() == tagged.normalized_version_string());
+        if same {
+            continue;
+        }
+        let manifest =
+            anodizer_core::path_util::display_under_root(&root, &crate_dir.join("Cargo.toml"));
+        let siblings = crate::commands::tag::repo_shape::inheriting_crates_outside(
+            &ctx.config,
+            &root,
+            &[crate_cfg.name.as_str()],
+            &crate_dir,
+        );
+        let why = if siblings.is_empty() {
+            anodizer_core::config::inherited_version_conflict(&manifest, &inherited)
+        } else {
+            anodizer_core::config::inherited_version_shared_conflict(
+                &manifest,
+                &inherited,
+                &siblings,
+                crate::commands::tag::repo_shape::bump_together_remedy(
+                    &ctx.config,
+                    &crate_cfg.name,
+                    &siblings,
+                ),
+            )
+        };
+        anyhow::bail!(
+            "cannot release crate '{}' at {} from tag {tag}: {why}",
+            crate_cfg.name,
+            tagged.version_string()
+        );
+    }
+    Ok(())
 }

@@ -29,8 +29,7 @@ pub struct SourceFileInfo {
     /// File group.
     pub group: Option<String>,
     /// File permissions mode. Accepts a YAML int (decimal) or an
-    /// octal-prefixed string (`"0o755"`, `"0755"`). Stored as a `u32` after
-    /// parsing — see [`StringOrU32`].
+    /// octal-prefixed string (`"0o755"`, `"0755"`).
     pub mode: Option<StringOrU32>,
     /// Modification time in RFC3339 format (supports templates).
     pub mtime: Option<String>,

@@ -49,7 +49,7 @@ fn resolve_milestone_for_close(
             .collect();
         if !crates.is_empty() && left_out.len() == crates.len() {
             for reason in &left_out {
-                log.status(reason);
+                ctx.report_skip_once(log, reason);
             }
             continue;
         }
@@ -1244,7 +1244,6 @@ mod tests {
                 "per-crate" => vec![
                     "skipped milestone close for crate 'core' — workspace 'wcore' skips publish",
                     "will close milestone 'app-v2.0.0' on o/r",
-                    "skipped milestone close for crate 'core' — workspace 'wcore' skips publish",
                     "(dry-run) would close milestone 'app-v2.0.0' on o/r",
                 ],
                 "lockstep" => vec![

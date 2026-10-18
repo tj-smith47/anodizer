@@ -16,27 +16,43 @@ the config signal:
 | Shape | Config signal | Tag behavior | Changelog shape |
 |-------|---------------|--------------|-----------------|
 | **Single** | one crate, or no config | one `v*` tag | one flat section |
-| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, and the `crates:` templates name at most one tag prefix | one shared `v*` tag | one flat section |
+| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, every configured crate inherits it, and no `workspaces:` block | the shared version, tagged once per tag family the `crates:` templates name (`v0.2.0`, and `tools-v0.2.0` for a `tools-v` crate) | one flat section |
 | **Lockstep, `crates:` with no `tag_template`** | `[workspace.package].version` plus a `crates:` list whose members omit `tag_template` | one shared `v*` tag — the family is [derived](#crate-level-defaults) from the lockstep signal, so `anodizer tag` cuts one `v1.2.3` for the whole family | one flat section |
 | **Flat-aggregate** | flat `crates:` list, every `tag_template` resolves to the **same** prefix, per-crate `[package].version` | one shared `v*` tag | one flat section |
 | **Multi-track** | flat `crates:` list (or `workspaces:`) with **distinct** tag prefixes (`core-v`, `cli-v`), with or without a `[workspace.package].version` | per-crate tags | `### <crate>` subsection per track |
 
 Lockstep and flat-aggregate ship the whole workspace under one version; the
-multi-track shape lets each crate release on its own cadence. A
-`[workspace.package].version` beside templates with distinct prefixes does not
-make the repository lockstep: `anodizer tag` bumps each crate in its own family
-and never rewrites a crate's own `version` to the shared one.
+multi-track shape lets each crate release on its own cadence.
 
-A multi-track crate needs its own `version` in its `Cargo.toml`. One that
-inherits `version.workspace = true` cannot move without moving every member
-that inherits the shared field, so `anodizer tag` refuses it before any tag
-exists, in a dry run too, and `anodizer check config` warns about it:
+The shape comes from where each crate's version is written, never from the tag
+prefixes alone. A crate's version source is `[workspace.package].version` when
+its `Cargo.toml` says `version.workspace = true`, and its own `[package]
+version` otherwise. `anodizer tag` never rewrites a crate's own `version` to
+the shared one:
+
+| Version sources | Tag prefixes | `anodizer tag` |
+|---|---|---|
+| every crate inherits, no `workspaces:` | any | bumps `[workspace.package].version` and tags every family at it |
+| every crate writes its own | one shared prefix | one tag; the crates must agree on the version |
+| every crate writes its own | distinct | bumps and tags each crate in its own family |
+| one crate inherits, the others write their own | one shared prefix | refused: one tag can't carry two versions |
+| one crate inherits, the others write their own | distinct | the inheriting crate's bump moves `[workspace.package].version`; the others keep theirs |
+| several crates inherit, in one flat `crates:` list | distinct | they are one release group: a bare `tag` bumps them together, `--crate` on one of them is refused |
+| several crates inherit, in different `workspaces:` groups | distinct | refused before any tag exists, in a dry run too: a bump of one would move the others' version with no tag |
+
+For the last row, `anodizer check config` warns about each such crate, and the
+refusal names the remedy:
 
 ```text
 $ anodizer tag
    • running auto-tag (per-crate)
-       Error cannot tag crate 'core' at 0.1.1: core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through `version.workspace = true`, so a bump of this crate alone cannot change the version cargo builds; write the crate's own `version = "0.1.0"` in core/Cargo.toml
+       Error cannot tag crate 'core' at 0.1.1: core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through `version.workspace = true`, and so does crate 'app', so this bump would move its version with no tag; list them in one `workspaces:` group to bump them together, or write the crate's own `version = "0.1.0"` in core/Cargo.toml
 ```
+
+`anodizer release` reads the same rule from the tag: a per-crate tag made by
+hand for an inheriting crate whose version is not the one its `Cargo.toml`
+builds is refused before any stage runs, dry run included, with the same
+reason.
 
 See
 [Changelog → Workspace shapes](@/docs/more/changelog.md#workspace-shapes-at-a-glance)

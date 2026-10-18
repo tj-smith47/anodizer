@@ -418,7 +418,7 @@ pub struct ContentFromFile {
 /// spell the scope and the breaking marker out, or the pattern silently
 /// covers less than it looks like it does:
 ///
-/// ```yaml
+/// ```yaml,fragment
 /// filters:
 ///   exclude:
 ///     - "^docs(\\(.*\\))?!?:"   # docs: · docs(cli): · docs(cli)!:

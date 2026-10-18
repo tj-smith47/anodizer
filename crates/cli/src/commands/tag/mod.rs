@@ -4,7 +4,7 @@ mod bump_detect;
 mod crate_info;
 mod per_crate;
 mod plan;
-mod repo_shape;
+pub(crate) mod repo_shape;
 mod run;
 mod single_crate;
 mod version_plan;

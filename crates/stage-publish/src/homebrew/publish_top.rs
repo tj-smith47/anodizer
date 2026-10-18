@@ -537,7 +537,7 @@ pub fn publish_top_level_homebrew_casks(
         if let Some(reason) =
             anodizer_core::crate_scope::owned_entry_left_out(ctx, &owner, "homebrew")
         {
-            log.status(&reason);
+            anodizer_core::crate_scope::report_left_out(ctx, log, reason);
             continue;
         }
 

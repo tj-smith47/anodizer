@@ -226,7 +226,7 @@ pub(crate) fn select_custom_publishers(
             if ctx.publisher_deselected(&name) {
                 let reason = ctx.deselected_reason(&name);
                 ctx.skip_memento.remember("publisher", &name, &reason);
-                log.status(&reason);
+                ctx.report_deselected(log, &name);
                 false
             } else {
                 true
@@ -347,9 +347,10 @@ fn skipped_after_pipeline(ctx: &Context, what: &str) -> String {
 }
 
 /// The artifacts the custom publishers hand on: every artifact but those of
-/// a crate whose workspace skips `publish`
-/// ([`anodizer_core::crate_scope::workspace_leaves_out`]), each crate left
-/// out named once. `None` when every artifact belongs to such a crate, so
+/// a crate whose workspace skips `publish`, an artifact owned by no crate
+/// going with the release owner, and none when every crate the run releases
+/// is left out ([`anodizer_core::crate_scope::artifact_left_out`]), each crate
+/// left out named once. `None` when every artifact belongs to such a crate, so
 /// the custom publishers do not run.
 pub(super) fn custom_publisher_artifacts(
     ctx: &Context,
@@ -362,7 +363,7 @@ pub(super) fn custom_publisher_artifacts(
         .all()
         .iter()
         .filter(|a| {
-            let Some(reason) = anodizer_core::crate_scope::workspace_leaves_out(
+            let Some(reason) = anodizer_core::crate_scope::artifact_left_out(
                 ctx,
                 &a.crate_name,
                 CUSTOM_PUBLISHERS,

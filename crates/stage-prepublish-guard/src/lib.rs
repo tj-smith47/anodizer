@@ -102,14 +102,11 @@ fn guard_checks(
     // publisher renders see exactly what the release stage will stamp. A repo
     // block that resolves nothing leaves them unset on purpose: the strict
     // render below then names the missing variable, which is the diagnosis the
-    // operator needs. Gated on the release stage the same way each check below
-    // is gated on its own stage: when release is skipped (the determinism
-    // harness rebuilds with `--skip=release,publish,announce,...`) nothing
-    // stamps these vars in that run either, and seeding them would put URLs in
-    // a rebuild that the un-skipped run does not have.
-    if !ctx.should_skip("release")
-        && let Err(e) = anodizer_stage_release::derive_release_urls(ctx)
-    {
+    // operator needs. `derive_release_urls` reads the release skip itself
+    // (`--skip=release`, which the determinism harness passes, and each
+    // crate's own), so a rebuild that skips the release seeds no URL the
+    // un-skipped run would not have.
+    if let Err(e) = anodizer_stage_release::derive_release_urls(ctx) {
         errors.push(format!("{e:#}"));
     }
 

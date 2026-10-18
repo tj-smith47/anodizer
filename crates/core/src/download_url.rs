@@ -35,9 +35,7 @@ pub fn seed_missing_download_urls_for_crate(
     let Some(release_cfg) = crate_cfg.release.clone() else {
         return Ok(None);
     };
-    if let Some(skip) = release_cfg.skip.as_ref()
-        && skip.try_evaluates_to_true(|s| ctx.render_template(s))?
-    {
+    if crate::crate_scope::release_gate_skips(ctx, &crate_cfg.name, &release_cfg)? {
         return Ok(None);
     }
     if let Some(su) = release_cfg.skip_upload.as_ref() {

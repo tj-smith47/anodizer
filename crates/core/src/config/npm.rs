@@ -461,7 +461,7 @@ impl Default for NpmConfig {
     }
 }
 
-/// Template-rendered file mapping for [`NpmConfig::templated_extra_files`].
+/// Template-rendered file mapping for an `npms[].templated_extra_files` entry.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NpmTemplatedExtraFile {

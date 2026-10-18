@@ -467,8 +467,8 @@ pub struct BuildConfig {
 /// `Build` prefix in the name, this type is used by both the **build** stage
 /// (pre/post compilation hooks) and the **archive** stage (pre/post archiving
 /// hooks). The name is kept for backward compatibility with existing configs.
-/// **Not** to be confused with the top-level `HooksConfig` (which carries a
-/// flat `hooks: Vec<String>` list for `before`/`after` lifecycle hooks).
+/// **Not** to be confused with the top-level `before:` / `after:` blocks,
+/// whose `hooks:` list runs around the whole release.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BuildHooksConfig {

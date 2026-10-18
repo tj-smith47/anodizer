@@ -359,7 +359,7 @@ impl AppImageConfig {
 }
 
 /// A file or directory copied into the AppDir before linuxdeploy assembles
-/// the AppImage. Mirrors [`MakeselfFile`]'s `src` / `dst` shape.
+/// the AppImage. Takes the same `src` / `dst` keys as a `makeselfs[].files` entry.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppImageExtra {

@@ -343,11 +343,19 @@ pub(crate) fn evaluate_entry_skips(
     // landing and the reasons, never of the order two statements are written
     // in: nothing-applicable answers WHY nothing published, where entries-skipped
     // only says that entries disqualified themselves.
+    // Work a workspace's `skip:` left out answers why nothing published
+    // ahead of nothing-applicable; an entry that disqualified itself is a
+    // defect of its own and keeps its reason.
+    let left_out = !ctx.workspace_left_out.is_empty();
     let outcome = match landing {
+        RunLanding::NothingApplicable if left_out => {
+            Some(anodizer_core::SkipReason::WorkspaceSkipped)
+        }
         RunLanding::NothingApplicable => Some(anodizer_core::SkipReason::NotApplicable),
         RunLanding::NothingLanded if !reasons.is_empty() => {
             Some(anodizer_core::SkipReason::EntriesSkipped)
         }
+        RunLanding::NothingLanded if left_out => Some(anodizer_core::SkipReason::WorkspaceSkipped),
         RunLanding::NothingLanded | RunLanding::Landed => None,
     };
     let recorded = outcome.filter(|_| ctx.pending_outcome.is_none());

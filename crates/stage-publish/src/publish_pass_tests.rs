@@ -1584,3 +1584,101 @@ fn every_packed_entry_row_records_the_owner_the_run_chose_in_every_config_mode()
         }
     }
 }
+
+/// A publisher that publishes each crate, whose only work belongs to the
+/// crate a workspace's `skip:` leaves out (a crate-level block, a top-level
+/// cask or the top-level `aur_sources`), records `skipped-workspace` and
+/// prints the skip line once: the narrowing that leaves the crate out and
+/// the top-level path that leaves its entry out name the same line. A run
+/// whose crates tag separately leaves the crate's pass out by its skip set.
+/// A single crate puts its workspace's list in the run's `--skip`
+/// (`a_workspace_skip_leaves_out_its_crates_top_level_cask_and_aur_sources_in_every_config_mode`).
+#[test]
+fn a_publisher_whose_only_work_a_workspace_skips_reads_skipped_workspace_and_says_so_once_in_every_config_mode()
+ {
+    use anodizer_core::SkipReason;
+    use anodizer_core::log::LogLevel;
+    use anodizer_core::test_helpers::tag_families::in_workspaces;
+    let cases: [(&str, &str, &str); 11] = [
+        ("cargo", "cargo", "crate"),
+        ("homebrew", "homebrew", "crate"),
+        ("homebrew", "homebrew_casks", "top"),
+        ("scoop", "scoop", "crate"),
+        ("chocolatey", "chocolatey", "crate"),
+        ("winget", "winget", "crate"),
+        ("aur", "aur", "crate"),
+        ("upstream-aur", "aur_source", "crate"),
+        ("upstream-aur", "aur_sources", "top"),
+        ("krew", "krew", "crate"),
+        ("nix", "nix", "crate"),
+    ];
+    for (token, key, level) in cases {
+        for mode in ["lockstep", "per-crate"] {
+            let repo = two_family_repo();
+            let dist = tempfile::tempdir().expect("dist");
+            let mut config = scope_mode_config(mode, |c| {
+                if c.name == "core" && level == "crate" {
+                    c.publish = Some(
+                        serde_yaml_ng::from_str(&format!("{key}: {{}}"))
+                            .unwrap_or_else(|e| panic!("{key}: {e}")),
+                    );
+                }
+            });
+            config.dist = dist.path().to_path_buf();
+            if level == "top" {
+                let top: anodizer_core::config::Config = serde_yaml_ng::from_str(&format!(
+                    "{key}:\n  - name: demo\n    ids: [core]\n    description: a thing\n"
+                ))
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+                config.homebrew_casks = top.homebrew_casks;
+                config.aur_sources = top.aur_sources;
+            }
+            let config = in_workspaces(config, "core", &[token]);
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            let mut darwin = artifact("core", "core-darwin.tar.gz");
+            darwin.target = Some("aarch64-apple-darwin".to_string());
+            ctx.artifacts.add(darwin);
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let publishers = crate::registry::configured_publishers(&ctx);
+            assert!(
+                publishers.iter().any(|p| p.name() == token),
+                "{token} {key} {mode}: registered"
+            );
+            let log = ctx.logger("publish-test");
+            PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+                .unwrap_or_else(|e| panic!("{token} {key} {mode}: {e:#}"));
+            let rows: Vec<(Option<String>, PublisherOutcome)> = ctx
+                .publish_report()
+                .expect("report")
+                .results
+                .iter()
+                .filter(|r| r.name == token)
+                .map(|r| (r.crate_name.clone(), r.outcome.clone()))
+                .collect();
+            let core_row = rows
+                .iter()
+                .find(|(c, _)| mode == "lockstep" || c.as_deref() == Some("core"))
+                .unwrap_or_else(|| panic!("{token} {key} {mode}: a row for core: {rows:?}"));
+            assert_eq!(
+                core_row.1,
+                PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped),
+                "{token} {key} {mode}: {rows:?}"
+            );
+            let line = format!("skipped {token} for crate 'core' — workspace 'core' skips {token}");
+            let status = capture.printed_messages(LogLevel::Status);
+            assert_eq!(
+                status.iter().filter(|m| **m == line).count(),
+                1,
+                "{token} {key} {mode}: {status:#?}"
+            );
+        }
+    }
+}

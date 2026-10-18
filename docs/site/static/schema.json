@@ -1032,7 +1032,7 @@
           ]
         },
         "min_os_version": {
-          "description": "Minimum macOS version written to `LSMinimumSystemVersion` in `Info.plist`.\n\nDefaults to `\"10.13\"` when unset. Symmetry with `PkgConfig.min_os_version`.",
+          "description": "Minimum macOS version written to `LSMinimumSystemVersion` in `Info.plist`.\n\nDefaults to `\"10.13\"` when unset. The same default as `pkgs[].min_os_version`.",
           "default": null,
           "type": [
             "string",
@@ -1236,7 +1236,7 @@
       "additionalProperties": false
     },
     "AppImageExtra": {
-      "description": "A file or directory copied into the AppDir before linuxdeploy assembles the AppImage. Mirrors [`MakeselfFile`]'s `src` / `dst` shape.",
+      "description": "A file or directory copied into the AppDir before linuxdeploy assembles the AppImage. Takes the same `src` / `dst` keys as a `makeselfs[].files` entry.",
       "type": "object",
       "properties": {
         "dst": {
@@ -2445,7 +2445,7 @@
       "additionalProperties": false
     },
     "AuthenticodeConfig": {
-      "description": "Authenticode (Windows PE/MSI/DLL) signing backend for a [`SignConfig`].\n\nUnlike the generic cosign/gpg `signs:` path — which produces a *detached* `.sig` next to the artifact — Authenticode signing **embeds** the signature into the PE/MSI container, mutating the artifact in place. Downstream checksums and archives then pick up the signed bytes; no separate signature artifact is registered.\n\nEverything is derived so the opt-in is minimal — `authenticode: {}` plus a `WINDOWS_CERT_FILE` (and optional `WINDOWS_CERT_PASSWORD`) env var is enough:\n\n```yaml\nsigns:\n  - authenticode: {}   # signs every .exe/.msi/.dll via osslsigncode/signtool\n```\n\nA fully-specified config overrides the derived defaults:\n\n```yaml\nsigns:\n  - id: authenticode\n    authenticode:\n      cert_file: \"{{ .Env.MY_CERT }}\"     # or cert_env: MY_CERT_PATH\n      password_env: MY_CERT_PASSWORD\n      timestamp_url: \"http://timestamp.sectigo.com\"\n      name: \"Acme Corp\"\n      url: \"https://acme.example\"\n      tool: osslsigncode\n      artifacts: windows\n      required: true\n```",
+      "description": "Authenticode (Windows PE/MSI/DLL) signing backend for a `signs:` or `binary_signs:` entry.\n\nUnlike the generic cosign/gpg `signs:` path — which produces a *detached* `.sig` next to the artifact — Authenticode signing **embeds** the signature into the PE/MSI container, mutating the artifact in place. Downstream checksums and archives then pick up the signed bytes; no separate signature artifact is registered.\n\nEverything is derived so the opt-in is minimal — `authenticode: {}` plus a `WINDOWS_CERT_FILE` (and optional `WINDOWS_CERT_PASSWORD`) env var is enough:\n\n```yaml\nsigns:\n  - authenticode: {}   # signs every .exe/.msi/.dll via osslsigncode/signtool\n```\n\nA fully-specified config overrides the derived defaults:\n\n```yaml\nsigns:\n  - id: authenticode\n    authenticode:\n      cert_file: \"{{ .Env.MY_CERT }}\"     # or cert_env: MY_CERT_PATH\n      password_env: MY_CERT_PASSWORD\n      timestamp_url: \"http://timestamp.sectigo.com\"\n      name: \"Acme Corp\"\n      url: \"https://acme.example\"\n      tool: osslsigncode\n      artifacts: windows\n      required: true\n```",
       "type": "object",
       "properties": {
         "artifacts": {
@@ -2497,7 +2497,7 @@
           ]
         },
         "timestamp_url": {
-          "description": "RFC 3161 timestamp server URL. Defaults to [`DEFAULT_TIMESTAMP_URL`](AuthenticodeConfig::DEFAULT_TIMESTAMP_URL).",
+          "description": "RFC 3161 timestamp server URL. Defaults to `http://timestamp.digicert.com`.",
           "default": null,
           "type": [
             "string",
@@ -2622,7 +2622,7 @@
       "type": "object",
       "properties": {
         "acl": {
-          "description": "Canned ACL for uploaded objects. **S3**: one of `private` (default), `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control`. The accepted ACL set; AWS's `log-delivery-write` is intentionally omitted because it is only valid on `S3LogBucket` targets and would silently fail on a normal bucket. **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`, `bucketOwnerFullControl`); not validated up-front, so a typo shows up as a 400 from the GCS API at upload time.",
+          "description": "Canned ACL for uploaded objects. **S3**: one of `private` (default), `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control`. The accepted ACL set; AWS's `log-delivery-write` is intentionally omitted because it is only valid on an S3 log-delivery bucket and would silently fail on a normal bucket. **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`, `bucketOwnerFullControl`); not validated up-front, so a typo shows up as a 400 from the GCS API at upload time.",
           "default": null,
           "type": [
             "string",
@@ -2773,7 +2773,7 @@
           ]
         },
         "required": {
-          "description": "When `true`, a failed blob upload counts as a required-publisher failure: trips the submitter gate (chocolatey/winget/snapcraft/aur don't run if blob failed) and appears in `report.required_failures()` so the CLI exits non-zero.\n\nDefault: `false`. Snapshot release pipelines typically don't require blobs; production pipelines that ship binaries via S3/GCS often do.\n\nWhen multiple blob configs exist, the blob stage records ONE aggregated `PublisherResult`: `required = true` if ANY config opted in. Same semantics as \"any required blob target failing should fail the release.\"",
+          "description": "When `true`, a failed blob upload counts as a required-publisher failure: trips the submitter gate (chocolatey/winget/snapcraft/aur don't run if blob failed) and appears in `report.required_failures()` so the CLI exits non-zero.\n\nDefault: `false`. Snapshot release pipelines typically don't require blobs; production pipelines that ship binaries via S3/GCS often do.\n\nWhen multiple blob configs exist, the blob stage reports ONE result: it is required if ANY config opted in. Same semantics as \"any required blob target failing should fail the release.\"",
           "default": null,
           "type": [
             "boolean",
@@ -3084,7 +3084,7 @@
       "additionalProperties": false
     },
     "BuildHooksConfig": {
-      "description": "Pre/post hook configuration shared across multiple stages. Despite the `Build` prefix in the name, this type is used by both the **build** stage (pre/post compilation hooks) and the **archive** stage (pre/post archiving hooks). The name is kept for backward compatibility with existing configs. **Not** to be confused with the top-level `HooksConfig` (which carries a flat `hooks: Vec<String>` list for `before`/`after` lifecycle hooks).",
+      "description": "Pre/post hook configuration shared across multiple stages. Despite the `Build` prefix in the name, this type is used by both the **build** stage (pre/post compilation hooks) and the **archive** stage (pre/post archiving hooks). The name is kept for backward compatibility with existing configs. **Not** to be confused with the top-level `before:` / `after:` blocks, whose `hooks:` list runs around the whole release.",
       "type": "object",
       "properties": {
         "post": {
@@ -3690,7 +3690,7 @@
       "additionalProperties": false
     },
     "ChangelogFilters": {
-      "description": "Regex-based commit filters for the changelog stage.\n\nPatterns are NOT compile-validated at config-load — a malformed regex only fails when the changelog stage runs, which on a release pipeline is well past the point of cheap failure. Test patterns locally (`anodizer changelog --check` or any external regex tool) before committing config changes.\n\nEvery pattern is matched against the **raw commit subject**, with no conventional-commit parsing first. Filtering by type therefore has to spell the scope and the breaking marker out, or the pattern silently covers less than it looks like it does:\n\n```yaml\nfilters:\n  exclude:\n    - \"^docs(\\\\(.*\\\\))?!?:\"   # docs: · docs(cli): · docs(cli)!:\n```\n\nA bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reaches the changelog. Dropping the colon instead (`^docs`) over-matches in the other direction and swallows any subject that merely begins with those letters.",
+      "description": "Regex-based commit filters for the changelog stage.\n\nPatterns are NOT compile-validated at config-load — a malformed regex only fails when the changelog stage runs, which on a release pipeline is well past the point of cheap failure. Test patterns locally (`anodizer changelog --check` or any external regex tool) before committing config changes.\n\nEvery pattern is matched against the **raw commit subject**, with no conventional-commit parsing first. Filtering by type therefore has to spell the scope and the breaking marker out, or the pattern silently covers less than it looks like it does:\n\n```yaml,fragment\nfilters:\n  exclude:\n    - \"^docs(\\\\(.*\\\\))?!?:\"   # docs: · docs(cli): · docs(cli)!:\n```\n\nA bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reaches the changelog. Dropping the colon instead (`^docs`) over-matches in the other direction and swallows any subject that merely begins with those letters.",
       "type": "object",
       "properties": {
         "exclude": {
@@ -4426,7 +4426,7 @@
       "additionalProperties": false
     },
     "CompletionsConfig": {
-      "description": "Shell-completion generation for an archive entry.\n\nAt most one of `generate` / `from_build_out` / `copy` may be set (checked when the config loads). Setting none generates nothing; setting more than one is a config error.\n\nYAML examples:\n\n```yaml\ncompletions:\n  generate: \"{{ ArtifactPath }} completions {{ Shell }}\"   # mode A\n  shells: [bash, zsh, fish, powershell, nushell, elvish]\n  dst: \"completions/\"\n# mode B: from_build_out: \"**/out/{{ Binary }}.{bash,fish}\"\n# mode C: copy: \"contrib/completion/*\"\n```\n\n`{{ Binary }}` resolves to the host-native binary's recorded name; when no host artifact exists (modes B/C on a pure cross build) it falls back to the crate name. If your binary name differs from the crate name, spell it literally in the glob in that case.",
+      "description": "Shell-completion generation for an archive entry.\n\nAt most one of `generate` / `from_build_out` / `copy` may be set (checked when the config loads). Setting none generates nothing; setting more than one is a config error.\n\nYAML examples:\n\n```yaml,fragment\ncompletions:\n  generate: \"{{ ArtifactPath }} completions {{ Shell }}\"   # mode A\n  shells: [bash, zsh, fish, powershell, nushell, elvish]\n  dst: \"completions/\"\n# mode B: from_build_out: \"**/out/{{ Binary }}.{bash,fish}\"\n# mode C: copy: \"contrib/completion/*\"\n```\n\n`{{ Binary }}` resolves to the host-native binary's recorded name; when no host artifact exists (modes B/C on a pure cross build) it falls back to the crate name. If your binary name differs from the crate name, spell it literally in the glob in that case.",
       "type": "object",
       "properties": {
         "copy": {
@@ -5805,11 +5805,11 @@
       "additionalProperties": false
     },
     "DockerRetryConfig": {
-      "description": "Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.\n\n**Deprecated**: prefer the top-level `retry:` block ([`super::RetryConfig`]) which applies to docker pipes (and every other network-bound stage) via `Project.Retry`. When a per-pipe block is present alongside the top-level block, the per-pipe values win for back-compat, but `stage-docker::resolve_retry_params` emits a one-shot deprecation warning. New configs should leave this field unset.",
+      "description": "Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.\n\n**Deprecated**: prefer the top-level `retry:` block, which applies to docker pipes and every other network-bound stage. When a per-pipe block is present alongside the top-level block, the per-pipe values win for back-compat, and the docker stage warns once that the block is deprecated. New configs should leave this field unset.",
       "type": "object",
       "properties": {
         "attempts": {
-          "description": "Number of retry attempts for failed docker push operations (default: 10, set in `crates/stage-docker/src/lib.rs::resolve_retry_settings`).",
+          "description": "Number of retry attempts for failed docker push operations (default: 10).",
           "default": null,
           "type": [
             "integer",
@@ -6375,7 +6375,7 @@
       ]
     },
     "FileInfo": {
-      "description": "Shared file metadata (owner, group, mode, mtime) used by both archive entries and nFPM package contents. Previously duplicated as `ArchiveFileInfo` and `NfpmFileInfo`; now unified.",
+      "description": "Shared file metadata (owner, group, mode, mtime) used by both archive entries and nFPM package contents.",
       "type": "object",
       "properties": {
         "group": {
@@ -8145,7 +8145,7 @@
       "additionalProperties": false
     },
     "HomebrewLivecheck": {
-      "description": "`livecheck` stanza configuration for a Homebrew formula or cask.\n\nDefault (the struct absent from config): the formula emits a `livecheck { skip \"Auto-generated on release.\" }` block — correct for a binary tap whose archive URL/sha256 are rewritten every release. Setting any of `strategy`, `url` or `regex` turns on active version polling:\n\n```yaml\nlivecheck:\n  strategy: github_latest\n```\n\nrenders:\n\n```ruby\nlivecheck do\n  url :stable\n  strategy :github_latest\nend\n```",
+      "description": "`livecheck` stanza configuration for a Homebrew formula or cask.\n\nDefault (the struct absent from config): the formula emits a `livecheck { skip \"Auto-generated on release.\" }` block — correct for a binary tap whose archive URL/sha256 are rewritten every release. Setting any of `strategy`, `url` or `regex` turns on active version polling:\n\n```yaml,fragment\nlivecheck:\n  strategy: github_latest\n```\n\nrenders:\n\n```ruby\nlivecheck do\n  url :stable\n  strategy :github_latest\nend\n```",
       "type": "object",
       "properties": {
         "regex": {
@@ -9446,7 +9446,7 @@
       "additionalProperties": false
     },
     "ManpagesConfig": {
-      "description": "Man-page generation for an archive entry.\n\nThe same three modes as `completions` (set at most one), without the `shells` list, since man pages do not depend on the shell.\n\nYAML examples:\n\n```yaml\nmanpages:\n  generate: \"{{ ArtifactPath }} --man\"     # mode A\n  dst: \"man/man1/\"\n# mode B: from_build_out: \"**/out/{{ Binary }}.1\"\n# mode C: copy: \"man/*.1\"\n```",
+      "description": "Man-page generation for an archive entry.\n\nThe same three modes as `completions` (set at most one), without the `shells` list, since man pages do not depend on the shell.\n\nYAML examples:\n\n```yaml,fragment\nmanpages:\n  generate: \"{{ ArtifactPath }} --man\"     # mode A\n  dst: \"man/man1/\"\n# mode B: from_build_out: \"**/out/{{ Binary }}.1\"\n# mode C: copy: \"man/*.1\"\n```",
       "type": "object",
       "properties": {
         "copy": {
@@ -10746,7 +10746,7 @@
       "additionalProperties": false
     },
     "NfpmContent": {
-      "description": "A single file/directory entry in an nFPM (or SRPM) package's `contents` list. Merged the formerly-separate `NfpmContentConfig` (used for SRPM) into this struct — `source` / `destination` / `type` are accepted as aliases for `src` / `dst` / the renamed `type` so srpm-style keys still parse.\n\n`Default` is intentionally **not** derived because `src` and `dst` are required fields with no meaningful defaults — forcing callers to provide them explicitly prevents accidentally packaging empty paths.",
+      "description": "A single file/directory entry in an nFPM (or SRPM) package's `contents` list. `source` / `destination` / `type` are accepted as aliases for `src` / `dst` / the renamed `type` so srpm-style keys still parse.\n\n`Default` is intentionally **not** derived because `src` and `dst` are required fields with no meaningful defaults — forcing callers to provide them explicitly prevents accidentally packaging empty paths.",
       "type": "object",
       "required": [
         "dst",
@@ -11616,7 +11616,7 @@
       "additionalProperties": false
     },
     "NfpmSignatureConfig": {
-      "description": "Unified signature configuration shared by nFPM (deb/rpm/apk) and SRPM packages — SRPM's fields are a strict subset, so a single struct covers both. The legacy SRPM `passphrase:` key is accepted as a serde alias for `key_passphrase:` so both spellings parse.\n\nThere are three distinct signature types (`NFPMRPMSignature`, `NFPMDebSignature`, `NFPMAPKSignature`) with overlapping but slightly different fields. Anodizer's union here avoids the 3-struct cascade when 90% of fields overlap.",
+      "description": "Unified signature configuration shared by nFPM (deb/rpm/apk) and SRPM packages — SRPM's fields are a strict subset, so a single struct covers both. The legacy SRPM `passphrase:` key is accepted as a serde alias for `key_passphrase:` so both spellings parse.\n\nnFPM signs rpm, deb and apk packages with overlapping but slightly different fields; this one block carries the union of them.",
       "type": "object",
       "properties": {
         "key_file": {
@@ -12497,7 +12497,7 @@
       ]
     },
     "NpmTemplatedExtraFile": {
-      "description": "Template-rendered file mapping for [`NpmConfig::templated_extra_files`].",
+      "description": "Template-rendered file mapping for an `npms[].templated_extra_files` entry.",
       "type": "object",
       "properties": {
         "dst": {
@@ -14944,7 +14944,7 @@
       "additionalProperties": false
     },
     "SignVerifyConfig": {
-      "description": "Post-sign verification settings shared by [`SignConfig`] and [`DockerSignConfig`].\n\nAfter each signature is produced, the sign stage re-verifies it with the matching verifier (`cosign verify-blob` for detached cosign signatures, `cosign verify` for registry-attached docker signatures, `gpg --verify` for gpg) so \"the signer exited 0\" is upgraded to \"the signature actually verifies\". Everything is derived when possible:\n\n- **keyed cosign** — the public key is derived once per run via `cosign public-key --key <ref>`; nothing to configure.\n- **keyless cosign** — the certificate identity/issuer are derived from the ambient GitHub Actions OIDC environment (`GITHUB_SERVER_URL`/`GITHUB_WORKFLOW_REF`); outside GitHub Actions, supply them here or verification skips with a named reason.\n- **gpg** — verified against the same keyring that signed.\n\n```yaml\nsigns:\n  - cmd: cosign\n    args: [\"sign-blob\", \"--bundle={{ Signature }}\", \"--yes\", \"{{ Artifact }}\"]\n    verify:\n      certificate_identity: \"https://github.com/acme/app/.github/workflows/release.yml@refs/tags/v1.0.0\"\n      certificate_oidc_issuer: \"https://token.actions.githubusercontent.com\"\n```",
+      "description": "Post-sign verification settings of a `signs:` / `binary_signs:` entry and a `docker_signs:` entry.\n\nAfter each signature is produced, the sign stage re-verifies it with the matching verifier (`cosign verify-blob` for detached cosign signatures, `cosign verify` for registry-attached docker signatures, `gpg --verify` for gpg) so \"the signer exited 0\" is upgraded to \"the signature actually verifies\". Everything is derived when possible:\n\n- **keyed cosign** — the public key is derived once per run via `cosign public-key --key <ref>`; nothing to configure.\n- **keyless cosign** — the certificate identity/issuer are derived from the ambient GitHub Actions OIDC environment (`GITHUB_SERVER_URL`/`GITHUB_WORKFLOW_REF`); outside GitHub Actions, supply them here or verification skips with a named reason.\n- **gpg** — verified against the same keyring that signed.\n\n```yaml\nsigns:\n  - cmd: cosign\n    args: [\"sign-blob\", \"--bundle={{ Signature }}\", \"--yes\", \"{{ Artifact }}\"]\n    verify:\n      certificate_identity: \"https://github.com/acme/app/.github/workflows/release.yml@refs/tags/v1.0.0\"\n      certificate_oidc_issuer: \"https://token.actions.githubusercontent.com\"\n```",
       "type": "object",
       "properties": {
         "certificate_identity": {
@@ -15926,7 +15926,7 @@
           ]
         },
         "mode": {
-          "description": "File permissions mode. Accepts a YAML int (decimal) or an octal-prefixed string (`\"0o755\"`, `\"0755\"`). Stored as a `u32` after parsing — see [`StringOrU32`].",
+          "description": "File permissions mode. Accepts a YAML int (decimal) or an octal-prefixed string (`\"0o755\"`, `\"0755\"`).",
           "default": null,
           "anyOf": [
             {

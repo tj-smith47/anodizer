@@ -572,12 +572,6 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         TEMPLATE_TEXT,
     ),
     (
-        "stage-release/src/run.rs",
-        "",
-        "should_skip_release",
-        "called in each crate's anchored scope, and before it only when the crate's tag does not resolve, where the run's version is the only one",
-    ),
-    (
         "stage-release/src/publisher.rs",
         "GithubReleasePublisher",
         "preflight",
@@ -2584,10 +2578,10 @@ fn call_arguments(body: &str, name: &str) -> Vec<String> {
 /// around the run of one tagged crate (both through `with_workspace_skip`),
 /// and every body that reports a deselected publisher whose work is one
 /// object per crate (`p.name()` in the dispatch loop, or the token of such
-/// a publisher) narrows the crate selection through `narrow_selection_for`
+/// a publisher, through `deselected_reason` or `report_deselected`) narrows the crate selection through `narrow_selection_for`
 /// with the same argument, so crates sharing one tag drop the workspace's
-/// crates alone. The release and announce stages read
-/// `workspace_skip_reason` per crate.
+/// crates alone. The announce stage reads `workspace_skip_reason` per crate,
+/// and the release stage reads it through `release_skipped_by_config`.
 #[test]
 fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
     use crate::test_helpers::test_sources::{production_corpus, without_comments};
@@ -2609,8 +2603,15 @@ fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
         2,
         "for_each_publish_pass applies the workspace skip around each pass and around the one tagged crate"
     );
+    assert!(
+        body_of("stage-release/src/run.rs", "run").contains("release_skipped_by_config("),
+        "stage-release/src/run.rs::run reads each crate's release skip through the one reader"
+    );
     for (path, fn_name) in [
-        ("stage-release/src/run.rs", "run"),
+        (
+            "core/src/crate_scope/release_skip.rs",
+            "release_skipped_by_config",
+        ),
         ("stage-announce/src/run.rs", "announce_body"),
         (
             "stage-announce/src/render_check.rs",
@@ -2628,7 +2629,13 @@ fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
     for source in corpus {
         for body in &source.bodies {
             let body = without_comments(body);
-            for arg in call_arguments(&body, "deselected_reason") {
+            let reported = call_arguments(&body, "report_deselected")
+                .into_iter()
+                .filter_map(|a| a.rsplit(',').next().map(|n| n.trim().to_string()));
+            for arg in call_arguments(&body, "deselected_reason")
+                .into_iter()
+                .chain(reported)
+            {
                 let per_crate = arg == "p.name()"
                     || arg
                         .strip_prefix('"')
@@ -2813,5 +2820,165 @@ fn the_packing_owner_order_is_the_one_the_resilience_page_states_and_the_one_rea
     assert_eq!(
         packing_entry_owner(&ctx, None, &macos),
         ctx.config.release_owner_crate_name()
+    );
+}
+
+/// The bodies that may read a part of a crate's release skip itself: the one
+/// reader and the gate it asks. Every other body asks
+/// [`release_skipped_by_config`] (or [`release_gate_skips`] for the gate
+/// alone).
+const RELEASE_SKIP_READERS: &[(&str, &str)] = &[
+    (
+        "crates/core/src/crate_scope/release_skip.rs",
+        "release_skipped_by_config",
+    ),
+    (
+        "crates/core/src/crate_scope/release_skip.rs",
+        "release_gate_skips",
+    ),
+];
+
+/// What part of the release skip `body` reads itself, if any: the release
+/// block's `skip`, `nightly.publish_release`, `nightly.skip_if_no_changes`,
+/// or a workspace's `skip:` for `release` / `github-release`.
+fn release_skip_part(body: &str) -> Option<&'static str> {
+    use crate::test_helpers::test_sources::{
+        cached_regex, without_comments, without_comments_or_literals,
+    };
+    let code = without_comments_or_literals(body);
+    let release_gate = cached_regex(
+        r"\brelease(_cfg|_config)?\s*(\.as_ref\(\)\s*)?\??\s*\.skip\b|\.release\s*\.as_ref\(\)\s*\.(and_then|map|is_some_and)\(\s*\|(\w+)\|\s*\w+\.skip\b",
+    );
+    if release_gate.is_match(&code) {
+        return Some("the release block's `skip`");
+    }
+    if cached_regex(r"\.publish_release\b").is_match(&code) {
+        return Some("`nightly.publish_release`");
+    }
+    if cached_regex(r"\.skip_if_no_changes\b").is_match(&code) {
+        return Some("`nightly.skip_if_no_changes`");
+    }
+    let text = without_comments(body);
+    if text.contains("workspace_skip_reason(")
+        && cached_regex(r#""(github-)?release""#).is_match(&text)
+    {
+        return Some("a workspace's `skip:` for the release");
+    }
+    None
+}
+
+/// The findings of the release-skip scan over `(path, bodies)`: a body
+/// outside `readers` that reads a part of the skip itself, and a `readers`
+/// entry no body matches.
+fn release_skip_findings(
+    sources: &[(String, Vec<String>)],
+    readers: &[(&str, &str)],
+) -> Vec<String> {
+    let name_of = |body: &str| -> String {
+        crate::test_helpers::test_sources::cached_regex(r"\bfn\s+(\w+)")
+            .captures(body)
+            .map(|c| c[1].to_string())
+            .unwrap_or_default()
+    };
+    let mut findings = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (path, bodies) in sources {
+        for body in bodies {
+            let Some(part) = release_skip_part(body) else {
+                continue;
+            };
+            let name = name_of(body);
+            if readers.iter().any(|(p, n)| path.ends_with(p) && *n == name) {
+                seen.insert((path.clone(), name));
+            } else {
+                findings.push(format!(
+                    "{path}: fn {name} reads {part} itself; ask \
+                     crate_scope::release_skipped_by_config, the one reader of a crate's release skip"
+                ));
+            }
+        }
+    }
+    for (p, n) in readers {
+        if !seen
+            .iter()
+            .any(|(path, name)| path.ends_with(p) && name == n)
+        {
+            findings.push(format!("stale release skip reader: {p} fn {n}"));
+        }
+    }
+    findings
+}
+
+/// A crate's release skip has one reader: every production body that reads
+/// a part of it is the reader or the gate it asks.
+#[test]
+fn a_crates_release_skip_is_read_in_one_place() {
+    let sources: Vec<(String, Vec<String>)> =
+        crate::test_helpers::test_sources::production_corpus()
+            .iter()
+            .map(|s| {
+                (
+                    s.path.to_string_lossy().replace('\\', "/"),
+                    s.bodies.clone(),
+                )
+            })
+            .collect();
+    let findings = release_skip_findings(&sources, RELEASE_SKIP_READERS);
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
+    let src = |path: &str, bodies: &[&str]| {
+        (
+            path.to_string(),
+            bodies.iter().map(|b| b.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    let readers: &[(&str, &str)] = &[("crates/a/src/lib.rs", "reader")];
+    let clean = vec![src(
+        "crates/a/src/lib.rs",
+        &[
+            "fn reader() {\n    let s = release.skip.as_ref();\n    n.publish_release;\n}",
+            "fn asker() {\n    release_skipped_by_config(ctx, c)?;\n}",
+            "fn quoted() {\n    log(\"(nightly.publish_release: false)\");\n    // release.skip\n}",
+            "fn other_stage() {\n    ctx.workspace_skip_reason(c, \"announce\");\n}",
+            "fn literal() {\n    NightlyConfig { publish_release: Some(false), ..d };\n}",
+        ],
+    )];
+    assert_eq!(release_skip_findings(&clean, readers), Vec::<String>::new());
+
+    let second = vec![src(
+        "crates/b/src/lib.rs",
+        &[
+            "fn gate() {\n    entry_inactive(ctx, Some(c), release_cfg.skip.as_ref());\n}",
+            "fn top() {\n    c.release.as_ref().and_then(|r| r.skip.clone());\n}",
+            "fn guarded() {\n    if release.as_ref()?.skip.is_some() {}\n}",
+            "fn nightly() {\n    n.and_then(|n| n.publish_release);\n}",
+            "fn changes() {\n    n.skip_if_no_changes == Some(true);\n}",
+            "fn workspace() {\n    ctx.workspace_skip_reason(c, \"github-release\");\n}",
+        ],
+    )];
+    let found = release_skip_findings(&second, readers);
+    let names: Vec<&str> = found
+        .iter()
+        .map(|f| f.split("fn ").nth(1).unwrap().split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "gate",
+            "top",
+            "guarded",
+            "nightly",
+            "changes",
+            "workspace",
+            "reader"
+        ],
+        "{found:#?}"
+    );
+    assert_eq!(
+        found.last().unwrap(),
+        "stale release skip reader: crates/a/src/lib.rs fn reader"
     );
 }

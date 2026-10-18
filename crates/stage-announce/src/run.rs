@@ -191,7 +191,7 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     // `config.announce` is absent. The skip is never silent.
     let announce = ctx.config.announce.clone().unwrap_or_default();
     if ctx.publisher_deselected("announce") {
-        log.status(&ctx.deselected_reason("announce"));
+        ctx.report_deselected(&log, "announce");
         return Ok(());
     }
 
@@ -233,7 +233,7 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
         }
         for crate_name in released {
             if let Some(reason) = ctx.workspace_skip_reason(&crate_name, "announce") {
-                log.status(&reason);
+                ctx.report_skip_once(&log, &reason);
                 continue;
             }
             let mut scope = anodizer_core::crate_scope::own_crate_scope(ctx, &crate_name)?;
@@ -295,7 +295,7 @@ fn announce_proceeds(
             // Unreachable: the deselect short-circuit above runs first, before
             // snapshot/nightly/refresh. Handled for exhaustiveness so a future
             // reordering is caught here and broadcasts nothing.
-            log.status(&ctx.deselected_reason("announce"));
+            ctx.report_deselected(log, "announce");
             return Ok(false);
         }
         AnnounceDecision::Proceed => {}

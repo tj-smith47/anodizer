@@ -134,8 +134,8 @@ crate::redact::debug_redacted!(SignConfig {
     stdin,
 });
 
-/// Post-sign verification settings shared by [`SignConfig`] and
-/// [`DockerSignConfig`].
+/// Post-sign verification settings of a `signs:` / `binary_signs:` entry and
+/// a `docker_signs:` entry.
 ///
 /// After each signature is produced, the sign stage re-verifies it with the
 /// matching verifier (`cosign verify-blob` for detached cosign signatures,
@@ -185,7 +185,8 @@ impl SignVerifyConfig {
     }
 }
 
-/// Authenticode (Windows PE/MSI/DLL) signing backend for a [`SignConfig`].
+/// Authenticode (Windows PE/MSI/DLL) signing backend for a `signs:` or
+/// `binary_signs:` entry.
 ///
 /// Unlike the generic cosign/gpg `signs:` path — which produces a *detached*
 /// `.sig` next to the artifact — Authenticode signing **embeds** the signature
@@ -234,7 +235,7 @@ pub struct AuthenticodeConfig {
     /// whose own first or last character is whitespace cannot be passed.
     pub password_env: Option<String>,
     /// RFC 3161 timestamp server URL. Defaults to
-    /// [`DEFAULT_TIMESTAMP_URL`](AuthenticodeConfig::DEFAULT_TIMESTAMP_URL).
+    /// `http://timestamp.digicert.com`.
     pub timestamp_url: Option<String>,
     /// Product / publisher name embedded in the signature (osslsigncode `-n`,
     /// signtool `/d`). Templated. Derived from the project name when unset.

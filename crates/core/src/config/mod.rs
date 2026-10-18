@@ -735,7 +735,7 @@ pub use snapshot_nightly::*;
 mod cargo_metadata;
 pub use cargo_metadata::{
     derive_metadata_from_cargo_toml, inherited_package_version, inherited_version_conflict,
-    package_version, workspace_package_version,
+    inherited_version_shared_conflict, package_version, workspace_package_version,
 };
 
 mod workspace_deps;

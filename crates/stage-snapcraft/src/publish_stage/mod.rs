@@ -65,7 +65,7 @@ fn run_snapcraft_pass(stage: &SnapcraftPublishStage, ctx: &mut Context) -> Resul
     // does NOT push a snap to the store. Recorded as `Skipped(Deselected)`
     // so the run summary counts it; never silent.
     if ctx.publisher_deselected("snapcraft-publish") {
-        log.status(&ctx.deselected_reason("snapcraft-publish"));
+        ctx.report_deselected(&log, "snapcraft-publish");
         let reason = ctx.deselected_skip_reason("snapcraft-publish");
         record_snapcraft_result(ctx, None, PublisherOutcome::Skipped(reason), required);
         return Ok(());

@@ -11,11 +11,10 @@ use super::{HumanDuration, StringOrBool, deserialize_string_or_bool_opt};
 
 /// Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.
 ///
-/// **Deprecated**: prefer the top-level `retry:` block ([`super::RetryConfig`])
-/// which applies to docker pipes (and every other network-bound stage) via
-/// `Project.Retry`. When a per-pipe block is present alongside the top-level
-/// block, the per-pipe values win for back-compat, but
-/// `stage-docker::resolve_retry_params` emits a one-shot deprecation warning.
+/// **Deprecated**: prefer the top-level `retry:` block, which applies to
+/// docker pipes and every other network-bound stage. When a per-pipe block is
+/// present alongside the top-level block, the per-pipe values win for
+/// back-compat, and the docker stage warns once that the block is deprecated.
 /// New configs should leave this field unset.
 //
 // Note: `#[deprecated]` on the type cascades through derive-generated impls
@@ -28,7 +27,7 @@ use super::{HumanDuration, StringOrBool, deserialize_string_or_bool_opt};
 #[serde(default, deny_unknown_fields)]
 pub struct DockerRetryConfig {
     /// Number of retry attempts for failed docker push operations
-    /// (default: 10, set in `crates/stage-docker/src/lib.rs::resolve_retry_settings`).
+    /// (default: 10).
     pub attempts: Option<u32>,
     /// Duration string for the initial retry delay (default: `"10s"`), in
     /// the duration format every config field uses, at most one year. A bare

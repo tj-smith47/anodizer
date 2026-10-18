@@ -4518,20 +4518,23 @@ fn the_lines_quoted_in_the_upx_docs_are_what_check_config_and_the_stage_print() 
 }
 
 /// A crate tagged on its own cadence whose manifest inherits
-/// `[workspace.package].version` is warned about with the line `anodizer tag`
-/// refuses it with; a lockstep pair and a crate with its own version are not.
+/// `[workspace.package].version` beside another released crate inheriting it
+/// is warned about with the line `anodizer tag` refuses it with; a lockstep
+/// pair, a lone inheritor (its tag moves the shared version) and a crate with
+/// its own version are not.
 #[test]
 fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"core\", \"app\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+        "[workspace]\nmembers = [\"core\", \"app\", \"lit\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     for (name, version) in [
         ("core", "version.workspace = true"),
-        ("app", "version = \"0.5.0\""),
+        ("app", "version.workspace = true"),
+        ("lit", "version = \"0.5.0\""),
     ] {
         std::fs::create_dir_all(root.join(name)).unwrap();
         std::fs::write(
@@ -4544,32 +4547,62 @@ fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
         path: name.to_string(),
         ..make_crate(name, template, None)
     };
+    let workspace = |name: &str, crates: Vec<CrateConfig>| anodizer_core::config::WorkspaceConfig {
+        name: name.to_string(),
+        crates,
+        ..Default::default()
+    };
+    let split = |crates: Vec<(&str, &str)>| Config {
+        project_name: "test".to_string(),
+        workspaces: Some(
+            crates
+                .into_iter()
+                .map(|(n, t)| workspace(n, vec![crate_at(n, t)]))
+                .collect(),
+        ),
+        ..Default::default()
+    };
     let mut warnings = Vec::new();
     check_inherited_versions(
-        &make_config(vec![
-            crate_at("core", "core-v{{ Version }}"),
-            crate_at("app", "app-v{{ Version }}"),
+        &split(vec![
+            ("core", "core-v{{ Version }}"),
+            ("app", "app-v{{ Version }}"),
         ]),
         root,
         &mut warnings,
     );
+    let line = |name: &str, manifest: &str, sibling: &str| {
+        format!(
+            "crate '{name}' is tagged on its own cadence: {}",
+            anodizer_core::config::inherited_version_shared_conflict(
+                manifest,
+                "0.1.0",
+                &[sibling],
+                "list them in one `workspaces:` group",
+            )
+        )
+    };
     assert_eq!(
         warnings,
-        [format!(
-            "crate 'core' is tagged on its own cadence: {}",
-            anodizer_core::config::inherited_version_conflict("core/Cargo.toml", "0.1.0")
-        )]
+        [
+            line("core", "core/Cargo.toml", "app"),
+            line("app", "app/Cargo.toml", "core"),
+        ]
     );
-    let mut lockstep = Vec::new();
-    check_inherited_versions(
-        &make_config(vec![
+    for quiet in [
+        make_config(vec![
             crate_at("core", "v{{ Version }}"),
             crate_at("app", "v{{ Version }}"),
         ]),
-        root,
-        &mut lockstep,
-    );
-    assert!(lockstep.is_empty(), "{lockstep:?}");
+        split(vec![
+            ("core", "core-v{{ Version }}"),
+            ("lit", "lit-v{{ Version }}"),
+        ]),
+    ] {
+        let mut none = Vec::new();
+        check_inherited_versions(&quiet, root, &mut none);
+        assert!(none.is_empty(), "{none:?}");
+    }
 }
 
 /// `check config` names a top-level publisher entry whose gate reads

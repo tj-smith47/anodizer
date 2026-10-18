@@ -160,7 +160,7 @@ impl MacOSSignConfig {
     pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
     /// Resolve the timestamp URL, ignoring whitespace-only overrides and
-    /// falling back to [`Self::DEFAULT_TIMESTAMP_URL`].
+    /// falling back to `DEFAULT_TIMESTAMP_URL`.
     pub fn resolved_timestamp_url(&self) -> &str {
         self.timestamp_url
             .as_deref()

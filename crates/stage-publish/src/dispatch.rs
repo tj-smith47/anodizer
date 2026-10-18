@@ -255,6 +255,7 @@ pub fn dispatch(
             ctx.skip_memento
                 .start_run(|e| crate::publisher_helpers::skip_label_belongs_to(&e.stage, p.name()));
             ctx.options.selected_crates = run_selection.clone();
+            ctx.workspace_left_out.clear();
             // One-way-door gate, re-checked per publisher. It covers BOTH
             // the Manager and Submitter groups — every publisher that
             // writes somewhere that cannot be cleanly reclaimed — while leaving
@@ -312,8 +313,7 @@ pub fn dispatch(
             // (`Deselected`), not a config-derived inference that would
             // mask it.
             if ctx.publisher_deselected(p.name()) {
-                let line = ctx.deselected_reason(p.name());
-                ctx.logger("publish").status(&line);
+                ctx.report_deselected(&ctx.logger("publish"), p.name());
                 report.results.push(PublisherResult {
                     name: p.name().into(),
                     group,
@@ -334,8 +334,9 @@ pub fn dispatch(
             match anodizer_core::crate_scope::narrow_selection_for(ctx, p.name()) {
                 WorkspaceNarrowing::Unchanged => {}
                 WorkspaceNarrowing::Narrowed(reasons) => {
+                    let log = ctx.logger("publish");
                     for reason in reasons {
-                        ctx.logger("publish").status(&reason);
+                        anodizer_core::crate_scope::report_left_out(ctx, &log, reason);
                     }
                 }
                 WorkspaceNarrowing::AllSkipped(reasons) => {
@@ -394,6 +395,28 @@ pub fn dispatch(
             // failure mode that let a config-skipped cargo/winget count as a
             // completed one-way-door publish and poison burn evidence.
             if p.config_fully_inactive(ctx) {
+                // A publisher whose only active entries belong to the crates
+                // the narrowing left out is the workspace's skip, already
+                // named by its line.
+                let narrowed =
+                    std::mem::replace(&mut ctx.options.selected_crates, run_selection.clone());
+                let left_out_by_workspace =
+                    !ctx.workspace_left_out.is_empty() && !p.config_fully_inactive(ctx);
+                ctx.options.selected_crates = narrowed;
+                if left_out_by_workspace {
+                    report.results.push(PublisherResult {
+                        name: p.name().into(),
+                        group,
+                        required: p.required(),
+                        outcome: PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped),
+                        evidence: None,
+                        entry_skips: Vec::new(),
+                        entry_owners: Default::default(),
+                        crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
+                    });
+                    snapshot(ctx, &report);
+                    continue;
+                }
                 let log = ctx.logger("publish");
                 log.status(&format!(
                     "skipping {} — every configured entry is inactive (skip/if evaluates false)",

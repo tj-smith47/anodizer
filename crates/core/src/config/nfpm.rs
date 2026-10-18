@@ -190,10 +190,8 @@ pub struct NfpmScripts {
 pub type NfpmFileInfo = FileInfo;
 
 /// A single file/directory entry in an nFPM (or SRPM) package's `contents`
-/// list. Merged the formerly-separate `NfpmContentConfig`
-/// (used for SRPM) into this struct — `source` / `destination` / `type` are
-/// accepted as aliases for `src` / `dst` / the renamed `type` so srpm-style
-/// keys still parse.
+/// list. `source` / `destination` / `type` are accepted as aliases for
+/// `src` / `dst` / the renamed `type` so srpm-style keys still parse.
 ///
 /// `Default` is intentionally **not** derived because `src` and `dst` are
 /// required fields with no meaningful defaults — forcing callers to provide
@@ -610,10 +608,8 @@ pub struct NfpmIpkAlternative {
 /// both. The legacy SRPM `passphrase:` key is accepted as a serde alias
 /// for `key_passphrase:` so both spellings parse.
 ///
-/// There are three distinct signature types (`NFPMRPMSignature`,
-/// `NFPMDebSignature`, `NFPMAPKSignature`) with overlapping but slightly
-/// different fields. Anodizer's union here avoids the 3-struct cascade
-/// when 90% of fields overlap.
+/// nFPM signs rpm, deb and apk packages with overlapping but slightly
+/// different fields; this one block carries the union of them.
 #[derive(Clone, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct NfpmSignatureConfig {

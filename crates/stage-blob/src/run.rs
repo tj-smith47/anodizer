@@ -147,8 +147,7 @@ fn run_blob_pass(stage: &BlobStage, ctx: &mut Context) -> Result<()> {
     // the store. Recorded as `Skipped(Deselected)` so the run summary
     // counts it; never silent.
     if ctx.publisher_deselected("blob") {
-        let line = ctx.deselected_reason("blob");
-        ctx.logger("blob").status(&line);
+        ctx.report_deselected(&ctx.logger("blob"), "blob");
         let reason = ctx.deselected_skip_reason("blob");
         let crate_name = ctx.deselected_crate("blob");
         record_blob_deselected(ctx, reason, crate_name);

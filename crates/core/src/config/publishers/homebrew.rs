@@ -184,7 +184,7 @@ impl HomebrewConflict {
 /// binary tap whose archive URL/sha256 are rewritten every release. Setting
 /// any of `strategy`, `url` or `regex` turns on active version polling:
 ///
-/// ```yaml
+/// ```yaml,fragment
 /// livecheck:
 ///   strategy: github_latest
 /// ```

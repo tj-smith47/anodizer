@@ -19,8 +19,14 @@ pub(crate) fn apply_workspace_bump(
     log: &StageLogger,
 ) -> Result<bool> {
     let WorkspaceBumpEdits { vf, cl } = edits;
-    let rows: Vec<PlanRow> = ws
+    // Only the members that take `[workspace.package].version` move with it;
+    // a member writing a version of its own keeps it.
+    let members: Vec<&crate::commands::bump::cargo_edit::MemberInfo> = ws
         .members
+        .iter()
+        .filter(|m| m.inherits_workspace_version)
+        .collect();
+    let rows: Vec<PlanRow> = members
         .iter()
         .map(|m| {
             let current = member_version(m, ws).unwrap_or_default();
@@ -57,7 +63,7 @@ pub(crate) fn apply_workspace_bump(
     // The aggregate target spans the whole workspace (`crate_dir = workspace_root`,
     // unfiltered) so the root section aggregates the entire release.
     let per_crate_targets: Vec<ChangelogTarget> = if cl.enabled && cl.routing.per_crate {
-        ws.members
+        members
             .iter()
             .map(|m| ChangelogTarget {
                 crate_name: m.name.clone(),
@@ -88,11 +94,7 @@ pub(crate) fn apply_workspace_bump(
 
     let root_aggregate_target: Vec<ChangelogTarget> = if cl.enabled && cl.routing.root_enabled {
         vec![ChangelogTarget {
-            crate_name: ws
-                .members
-                .first()
-                .map(|m| m.name.clone())
-                .unwrap_or_default(),
+            crate_name: members.first().map(|m| m.name.clone()).unwrap_or_default(),
             crate_dir: workspace_root.to_path_buf(),
             from_tag: cl.from_tag.map(str::to_string),
             to_version: new_version.to_string(),
@@ -169,7 +171,7 @@ pub(crate) fn apply_workspace_bump(
     let mut staged: Vec<PathBuf> = Vec::new();
     let root_manifest = workspace_root.join("Cargo.toml");
     staged.push(root_manifest.clone());
-    for m in &ws.members {
+    for m in &members {
         if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
             staged.push(m.manifest_path.clone());
         }
@@ -225,8 +227,7 @@ pub(crate) fn apply_workspace_bump(
     // regenerates no member's own CHANGELOG.md and creates no marker, while a
     // member whose directory is the workspace root owns the root file and
     // does.
-    let marker_crates: Vec<(String, PathBuf, String)> = ws
-        .members
+    let marker_crates: Vec<(String, PathBuf, String)> = members
         .iter()
         .map(|m| {
             (

@@ -465,6 +465,40 @@ fn no_push_skips_remote_ops_but_does_local_revert() {
 
 #[test]
 #[serial(cwd)]
+fn a_tag_on_a_commit_of_the_operators_own_is_deleted_and_the_commit_kept_in_both_modes() {
+    for mode in [Mode::Revert, Mode::Reset] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let _ = init_bump_repo(dir, 0);
+        // A tag made by hand on a commit of the operator's own, with work
+        // under it a revert or reset would undo.
+        std::fs::write(dir.join("work.txt"), "x").unwrap();
+        run_git(dir, &["add", "."]);
+        run_git(dir, &["commit", "-m", "fix: core thing"]);
+        run_git(dir, &["tag", "core-v0.1.1"]);
+        add_non_github_origin(dir);
+        write_minimal_config(dir);
+        let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+
+        let mut opts = opts_for(dir, None);
+        opts.mode = mode;
+        run(opts).unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+
+        assert!(
+            git::get_tags_at_head_in(dir).unwrap().is_empty(),
+            "{mode:?}"
+        );
+        assert_eq!(
+            git::commit_subject_in(dir, "HEAD").unwrap(),
+            "fix: core thing",
+            "{mode:?}: the operator's commit must stay HEAD"
+        );
+        assert!(dir.join("work.txt").exists(), "{mode:?}");
+    }
+}
+
+#[test]
+#[serial(cwd)]
 fn skips_tags_not_matching_anodizer_shape() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

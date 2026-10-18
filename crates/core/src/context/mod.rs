@@ -84,6 +84,13 @@ pub struct Context {
     /// run's `--skip` set while the publishing stages act for that crate
     /// ([`crate::crate_scope::for_each_publish_pass`]). `None` outside.
     pub workspace_skip: Option<crate::crate_scope::WorkspaceSkip>,
+    /// The workspace skip lines the running publisher printed: the crates
+    /// its selection left out and the repository-level entries left out
+    /// with their owner ([`crate::crate_scope::report_left_out`]). Each
+    /// line prints once, and a publisher that published nothing while
+    /// one is held records `skipped-workspace`. Emptied as each publisher
+    /// run starts.
+    pub workspace_left_out: Vec<String>,
     /// The version each crate would release from this tree, keyed by crate
     /// name, when that differs from what the tree records. Empty on a run
     /// whose HEAD carries the release tag: the manifests and the crate tags
@@ -293,6 +300,7 @@ impl Context {
             publish_attempted: false,
             publish_pass: None,
             workspace_skip: None,
+            workspace_left_out: Vec::new(),
             planned_crate_versions: std::collections::HashMap::new(),
             head_family_tags: std::collections::BTreeMap::new(),
             release_stops: Vec::new(),

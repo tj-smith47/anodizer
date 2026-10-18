@@ -3287,7 +3287,7 @@ fn custom_publishers_leave_out_the_artifacts_of_a_crate_whose_workspace_skips_pu
                 }
             }
             let mut ctx = Context::new(config, ContextOptions::default());
-            for name in &names {
+            for name in names.iter().chain(std::iter::once(&String::new())) {
                 ctx.artifacts.add(Artifact {
                     kind: ArtifactKind::Archive,
                     name: format!("{name}.tar.gz"),
@@ -3309,6 +3309,8 @@ fn custom_publishers_leave_out_the_artifacts_of_a_crate_whose_workspace_skips_pu
                 format!("skipped custom publishers for crate '{c}' — workspace '{c}' skips publish")
             };
             match (mode, skipped.len()) {
+                // The artifact owned by no crate is the release owner's,
+                // `core`, the first crate of the repository.
                 ("per-crate", 1) => {
                     assert_eq!(kept, Some(vec!["app".to_string()]), "{mode}");
                     assert_eq!(lines, [line("core")], "{mode}");
@@ -3318,10 +3320,202 @@ fn custom_publishers_leave_out_the_artifacts_of_a_crate_whose_workspace_skips_pu
                     assert_eq!(lines, [line("core"), line("app")], "{mode}");
                 }
                 _ => {
-                    assert_eq!(kept, Some(names.clone()), "{mode} {skipped:?}");
+                    let mut all = names.clone();
+                    all.push(String::new());
+                    assert_eq!(kept, Some(all), "{mode} {skipped:?}");
                     assert!(lines.is_empty(), "{mode}: {lines:?}");
                 }
             }
         }
     }
+}
+
+/// A run that releases only `core`, whose workspace skips `publish`, runs no
+/// custom publisher, even for an artifact owned by no crate whose release
+/// owner (`app`, first in the repository) the run does not release: the run
+/// publishes nothing, as `--skip=publish` would. Single and lockstep runs
+/// share one tag and hand every artifact on.
+#[test]
+fn custom_publishers_do_not_run_when_every_released_crate_skips_publish_in_every_config_mode() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, in_workspaces, one_tagged_crate_repo, scope_mode_config, scope_mode_ctx,
+    };
+    let repo = one_tagged_crate_repo();
+    for mode in SCOPE_MODES {
+        let mut config = scope_mode_config(mode, |_| {});
+        config.crates.reverse();
+        let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+        let config = in_workspaces(config, "core", &["publish"]);
+        assert_eq!(config.release_owner_crate_name(), names[0], "{mode}");
+        let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        for name in names.iter().chain(std::iter::once(&String::new())) {
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: format!("{name}.tar.gz"),
+                path: format!("dist/{name}.tar.gz").into(),
+                target: Some("x86_64-unknown-linux-gnu".into()),
+                crate_name: name.clone(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+            "test",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        let kept = super::pipeline_run::custom_publisher_artifacts(&ctx, &log)
+            .map(|a| a.into_iter().map(|a| a.crate_name).collect::<Vec<_>>());
+        let lines = capture.printed_messages(anodizer_core::log::LogLevel::Status);
+        if mode == "per-crate" {
+            assert_eq!(kept, None, "{mode}");
+            assert_eq!(
+                lines,
+                ["skipped custom publishers for crate 'core' — workspace 'core' skips publish"],
+                "{mode}"
+            );
+        } else {
+            let mut all = names.clone();
+            all.push(String::new());
+            assert_eq!(kept, Some(all), "{mode}");
+            assert!(lines.is_empty(), "{mode}: {lines:?}");
+        }
+    }
+}
+
+/// A checkout whose `[workspace.package].version` is 0.1.0, with `core` and
+/// (when `two_inherit`) `cli` taking it and `app` writing 0.5.0, and a
+/// context whose HEAD carries `tags` (family template → tag).
+fn inherited_tag_ctx(
+    crates: &[(&str, &str)],
+    two_inherit: bool,
+    tags: &[(&str, &str)],
+) -> (tempfile::TempDir, Context) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=[\"core\",\"cli\",\"app\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for (name, version) in [
+        ("core", "version.workspace = true"),
+        (
+            "cli",
+            if two_inherit {
+                "version.workspace = true"
+            } else {
+                "version = \"0.1.0\""
+            },
+        ),
+        ("app", "version = \"0.5.0\""),
+    ] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{version}\n"),
+        )
+        .unwrap();
+    }
+    let config = Config {
+        project_name: "proj".into(),
+        crates: crates
+            .iter()
+            .map(|(name, template)| CrateConfig {
+                name: (*name).into(),
+                path: (*name).into(),
+                tag_template: Some((*template).into()),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut ctx = Context::new(
+        config,
+        ContextOptions {
+            project_root: Some(root.to_path_buf()),
+            ..Default::default()
+        },
+    );
+    for (family, tag) in tags {
+        ctx.head_family_tags
+            .insert((*family).to_string(), (*tag).to_string());
+    }
+    (tmp, ctx)
+}
+
+#[test]
+fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_every_config_mode() {
+    let per_crate = [
+        ("core", "core-v{{ Version }}"),
+        ("cli", "cli-v{{ Version }}"),
+        ("app", "app-v{{ Version }}"),
+    ];
+    let lockstep = [
+        ("core", "v{{ Version }}"),
+        ("cli", "v{{ Version }}"),
+        ("app", "v{{ Version }}"),
+    ];
+    let single = [("core", "v{{ Version }}")];
+    let alone = "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) \
+                 through `version.workspace = true`, so a bump of this crate alone cannot change \
+                 the version cargo builds; write the crate's own `version = \"0.1.0\"` in \
+                 core/Cargo.toml";
+    let refused = |crates: &[(&str, &str)], two: bool, tags: &[(&str, &str)]| {
+        let (_tmp, ctx) = inherited_tag_ctx(crates, two, tags);
+        run::refuse_a_tag_the_inherited_version_does_not_carry(&ctx)
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
+
+    // per-crate: core alone inherits.
+    assert_eq!(
+        refused(&per_crate, false, &[("core-v{{ Version }}", "core-v0.1.1")]),
+        Some(format!(
+            "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: {alone}"
+        ))
+    );
+    // per-crate: cli inherits too, so the remedy names it.
+    assert_eq!(
+        refused(&per_crate, true, &[("core-v{{ Version }}", "core-v0.1.1")]),
+        Some(format!(
+            "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: {}",
+            anodizer_core::config::inherited_version_shared_conflict(
+                "core/Cargo.toml",
+                "0.1.0",
+                &["cli"],
+                "run `anodizer tag` without --crate",
+            )
+        ))
+    );
+    // The tag the shared version carries, and a literal crate's own tag, pass.
+    assert_eq!(
+        refused(
+            &per_crate,
+            true,
+            &[
+                ("core-v{{ Version }}", "core-v0.1.0"),
+                ("app-v{{ Version }}", "app-v0.9.0")
+            ]
+        ),
+        None
+    );
+    // lockstep: a hand-made v0.2.0 over the shared 0.1.0.
+    let lockstep_err = refused(&lockstep, true, &[("v{{ Version }}", "v0.2.0")]).unwrap();
+    assert!(
+        lockstep_err.starts_with("cannot release crate 'core' at 0.2.0 from tag v0.2.0: "),
+        "{lockstep_err}"
+    );
+    assert_eq!(
+        refused(&lockstep, true, &[("v{{ Version }}", "v0.1.0")]),
+        None
+    );
+    // single crate.
+    assert_eq!(
+        refused(&single, false, &[("v{{ Version }}", "v0.2.0")]),
+        Some(format!(
+            "cannot release crate 'core' at 0.2.0 from tag v0.2.0: {alone}"
+        ))
+    );
+    assert_eq!(refused(&single, false, &[]), None);
 }

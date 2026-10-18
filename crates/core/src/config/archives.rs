@@ -466,8 +466,7 @@ impl PartialEq<&str> for ArchiveFileSpec {
 }
 
 /// Shared file metadata (owner, group, mode, mtime) used by both archive entries
-/// and nFPM package contents. Previously duplicated as `ArchiveFileInfo` and
-/// `NfpmFileInfo`; now unified.
+/// and nFPM package contents.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileInfo {

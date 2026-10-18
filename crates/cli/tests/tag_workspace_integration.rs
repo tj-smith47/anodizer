@@ -1648,16 +1648,21 @@ fn a_zero_padded_tag_is_the_bump_base_in_every_config_mode() {
 }
 
 /// A two-crate repository with a `[workspace.package].version` of 0.1.0,
-/// `app` at its own 0.5.0, `core` written as `core_version`, each crate in its
-/// own tag family (`workspaces:` or a flat `crates:` list), both tagged, and
-/// one `fix:` commit touching `core`.
-fn separately_tagged_beside_a_workspace_version(root: &Path, workspaces: bool, core_version: &str) {
+/// `core` written as `core_version` and `app` as `app_version`, each crate in
+/// its own tag family (`workspaces:` or a flat `crates:` list), both tagged at
+/// the version they carry, and one `fix:` commit touching `core`.
+fn separately_tagged_beside_a_workspace_version(
+    root: &Path,
+    workspaces: bool,
+    core_version: &str,
+    app_version: &str,
+) {
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n[workspace.package]\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    for (name, version) in [("core", core_version), ("app", "version = \"0.5.0\"")] {
+    for (name, version) in [("core", core_version), ("app", app_version)] {
         fs::create_dir_all(root.join(format!("{name}/src"))).unwrap();
         fs::write(
             root.join(format!("{name}/Cargo.toml")),
@@ -1689,7 +1694,12 @@ fn separately_tagged_beside_a_workspace_version(root: &Path, workspaces: bool, c
     git_init(root);
     git_add_commit(root, "init");
     run_git(root, &["tag", "core-v0.1.0"]);
-    run_git(root, &["tag", "app-v0.5.0"]);
+    let app_tag = if app_version == INHERITS {
+        "app-v0.1.0"
+    } else {
+        "app-v0.5.0"
+    };
+    run_git(root, &["tag", app_tag]);
     fs::write(root.join("core/src/lib.rs"), "// fixed\n").unwrap();
     git_add_commit(root, "fix: core thing");
 }
@@ -1714,11 +1724,13 @@ fn tag_tree(root: &Path) -> (Vec<String>, Vec<String>) {
     (tags, manifests)
 }
 
-/// A crate tagged on its own cadence whose manifest inherits
-/// `[workspace.package].version` is refused before any tag exists, under a
-/// `workspaces:` config and a flat `crates:` list, by a bare `tag`, by
-/// `--crate`, and by each in a dry run; the line is the one the monorepo page
-/// quotes, and nothing is tagged or written.
+/// Two crates in separate `workspaces:` groups that both inherit
+/// `[workspace.package].version` are refused before any tag exists, by a bare
+/// `tag`, by `--crate`, and by each in a dry run: a bump of one would move the
+/// other's version with no tag. The line is the one the monorepo page quotes,
+/// and nothing is tagged or written. The same two crates in a flat `crates:`
+/// list are one release group, so `--crate core` alone is refused with the
+/// remedy that list takes, and a bare `tag` bumps both together.
 #[test]
 fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused() {
     let quoted: Vec<String> =
@@ -1732,45 +1744,97 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
         2,
         "the errors the monorepo page quotes: {quoted:?}"
     );
+    let refused = |workspaces: bool, args: &[&str]| -> Vec<String> {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        separately_tagged_beside_a_workspace_version(root, workspaces, INHERITS, INHERITS);
+        let before = tag_tree(root);
+        let out = anodizer()
+            .current_dir(root)
+            .env("NO_COLOR", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "workspaces={workspaces} {args:?}: {text}"
+        );
+        assert_eq!(tag_tree(root), before, "workspaces={workspaces} {args:?}");
+        text.lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Error "))
+            .map(str::to_string)
+            .collect()
+    };
+    for args in [
+        &["tag"][..],
+        &["tag", "--dry-run"],
+        &["tag", "--crate", "core"],
+        &["tag", "--crate", "core", "--dry-run"],
+    ] {
+        assert_eq!(refused(true, args), [quoted[0].clone()], "{args:?}");
+    }
+    let flat = anodizer_core::config::inherited_version_shared_conflict(
+        "core/Cargo.toml",
+        "0.1.0",
+        &["app"],
+        "run `anodizer tag` without --crate",
+    );
+    for args in [
+        &["tag", "--crate", "core"][..],
+        &["tag", "--crate", "core", "--dry-run"],
+    ] {
+        assert_eq!(
+            refused(false, args),
+            [format!("cannot tag crate 'core' at 0.1.1: {flat}")],
+            "{args:?}"
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    separately_tagged_beside_a_workspace_version(root, false, INHERITS, INHERITS);
+    let (ok, out) = run_anodizer(root, &["tag"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("bumped 2 workspace crates → 0.1.1"), "{out}");
+    assert!(
+        git_tag_exists(root, "core-v0.1.1") && git_tag_exists(root, "app-v0.1.1"),
+        "{out}"
+    );
+    assert_eq!(read_workspace_package_version(root), "0.1.1");
+}
+
+/// A crate tagged on its own cadence that alone inherits
+/// `[workspace.package].version` moves that field with its tag, under a
+/// `workspaces:` config and a flat `crates:` list, and the sibling writing its
+/// own 0.5.0 is not rewritten.
+#[test]
+fn a_crate_that_alone_inherits_the_workspace_version_moves_it_with_its_tag() {
     for workspaces in [true, false] {
-        for args in [
-            &["tag"][..],
-            &["tag", "--dry-run"],
-            &["tag", "--crate", "core"],
-            &["tag", "--crate", "core", "--dry-run"],
-        ] {
-            let tmp = TempDir::new().unwrap();
-            let root = tmp.path();
-            separately_tagged_beside_a_workspace_version(
-                root,
-                workspaces,
-                "version.workspace = true",
-            );
-            let before = tag_tree(root);
-            let out = anodizer()
-                .current_dir(root)
-                .env("NO_COLOR", "1")
-                .args(args)
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned()
-                + &String::from_utf8_lossy(&out.stderr);
-            assert_eq!(
-                out.status.code(),
-                Some(1),
-                "workspaces={workspaces} {args:?}: {text}"
-            );
-            let errors: Vec<&str> = text
-                .lines()
-                .filter_map(|l| l.trim_start().strip_prefix("Error "))
-                .collect();
-            assert_eq!(
-                errors,
-                [quoted[0].as_str()],
-                "workspaces={workspaces} {args:?}: {text}"
-            );
-            assert_eq!(tag_tree(root), before, "workspaces={workspaces} {args:?}");
-        }
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        separately_tagged_beside_a_workspace_version(
+            root,
+            workspaces,
+            INHERITS,
+            "version = \"0.5.0\"",
+        );
+        let (ok, out) = run_anodizer(root, &["tag"]);
+        assert!(ok, "workspaces={workspaces}: {out}");
+        let (tags, manifests) = tag_tree(root);
+        assert_eq!(tags, ["app-v0.5.0", "core-v0.1.0", "core-v0.1.1"], "{out}");
+        assert!(
+            manifests[0].contains("version = \"0.1.1\""),
+            "{}",
+            manifests[0]
+        );
+        assert!(
+            manifests[2].contains("version = \"0.5.0\""),
+            "{}",
+            manifests[2]
+        );
     }
 }
 
@@ -1781,7 +1845,12 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
 fn per_crate_templates_beside_a_workspace_version_tag_each_crate_in_its_own_family() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
-    separately_tagged_beside_a_workspace_version(root, false, "version = \"0.1.0\"");
+    separately_tagged_beside_a_workspace_version(
+        root,
+        false,
+        "version = \"0.1.0\"",
+        "version = \"0.5.0\"",
+    );
     let out = anodizer().current_dir(root).args(["tag"]).output().unwrap();
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
@@ -1803,4 +1872,218 @@ fn per_crate_templates_beside_a_workspace_version_tag_each_crate_in_its_own_fami
         "{}",
         manifests[2]
     );
+}
+
+/// A Cargo workspace at `[workspace.package].version = "0.1.0"` whose
+/// members are `members` (name, version line), a `.anodizer.yaml` of
+/// `config`, committed, tagged with `tags`, then one `fix:` commit on `core`.
+fn version_source_repo(
+    members: &[(&str, &str)],
+    config: &str,
+    tags: &[&str],
+    message: &str,
+) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let names: Vec<String> = members.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = [{}]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+            names.join(", ")
+        ),
+    )
+    .unwrap();
+    for (name, version) in members {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        fs::write(root.join(name).join("src/lib.rs"), "").unwrap();
+    }
+    fs::write(root.join(".anodizer.yaml"), config).unwrap();
+    git_init(root);
+    git_add_commit(root, "initial");
+    for tag in tags {
+        run_git(root, &["tag", tag]);
+    }
+    fs::write(root.join("core/src/lib.rs"), "// touched\n").unwrap();
+    git_add_commit(root, message);
+    tmp
+}
+
+fn run_anodizer(dir: &Path, args: &[&str]) -> (bool, String) {
+    let out = anodizer()
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+const INHERITS: &str = "version.workspace = true";
+
+#[test]
+fn a_lockstep_workspace_tags_every_family_its_crates_declare_at_the_shared_version() {
+    let config = "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{ Version }}\"\n  - name: app\n    path: app\n    tag_template: \"v{{ Version }}\"\n  - name: tools\n    path: tools\n    tag_template: \"tools-v{{ Version }}\"\n";
+    for tags in [&["v0.1.0"][..], &["v0.1.0", "tools-v0.1.0"][..]] {
+        let tmp = version_source_repo(
+            &[("core", INHERITS), ("app", INHERITS), ("tools", INHERITS)],
+            config,
+            tags,
+            "feat: core thing",
+        );
+        let root = tmp.path();
+        let (ok, out) = run_anodizer(root, &["tag"]);
+        assert!(ok, "{tags:?}: {out}");
+        assert!(git_tag_exists(root, "v0.2.0"), "{tags:?}: {out}");
+        assert!(git_tag_exists(root, "tools-v0.2.0"), "{tags:?}: {out}");
+        assert_eq!(read_workspace_package_version(root), "0.2.0");
+
+        let (ok, out) = run_anodizer(root, &["check", "config"]);
+        assert!(ok, "{out}");
+        assert!(
+            !out.contains("Warning") && !out.contains("Error"),
+            "a lockstep workspace is one version source: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_member_writing_its_own_version_is_never_rewritten_in_any_shape() {
+    let members = [("core", INHERITS), ("app", "version = \"0.5.0\"")];
+    let krate = |name: &str, template: &str| {
+        format!("  - name: {name}\n    path: {name}\n    tag_template: \"{template}\"\n")
+    };
+    let single = format!(
+        "project_name: core\ncrates:\n{}",
+        krate("core", "v{{ Version }}")
+    );
+    let lockstep = format!(
+        "project_name: core\ncrates:\n{}{}",
+        krate("core", "v{{ Version }}"),
+        krate("app", "v{{ Version }}")
+    );
+    let per_crate = format!(
+        "project_name: core\ncrates:\n{}{}",
+        krate("core", "core-v{{ Version }}"),
+        krate("app", "app-v{{ Version }}")
+    );
+
+    // single: the shared field moves, the literal member stays.
+    let tmp = version_source_repo(&members, &single, &["v0.1.0"], "fix: core thing");
+    let (ok, out) = run_anodizer(tmp.path(), &["tag"]);
+    assert!(ok, "{out}");
+    assert!(git_tag_exists(tmp.path(), "v0.1.1"), "{out}");
+    assert_eq!(read_workspace_package_version(tmp.path()), "0.1.1");
+    assert_eq!(read_member_version(tmp.path(), "app"), "0.5.0");
+
+    // lockstep: one tag cannot carry both versions, so the run is refused
+    // and nothing changes.
+    let tmp = version_source_repo(&members, &lockstep, &["v0.1.0"], "fix: core thing");
+    let (ok, out) = run_anodizer(tmp.path(), &["tag"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "crate 'app' (0.5.0) sets its own version but shares the tag prefix 'v' with 'core', \
+             which takes [workspace.package].version (0.1.0); one tag can't carry two versions."
+        ),
+        "{out}"
+    );
+    assert_eq!(read_workspace_package_version(tmp.path()), "0.1.0");
+    assert_eq!(read_member_version(tmp.path(), "app"), "0.5.0");
+    assert!(!git_tag_exists(tmp.path(), "v0.1.1"));
+
+    // per-crate: core's bump moves the shared field it alone takes.
+    let tmp = version_source_repo(
+        &members,
+        &per_crate,
+        &["core-v0.1.0", "app-v0.5.0"],
+        "fix: core thing",
+    );
+    let (ok, out) = run_anodizer(tmp.path(), &["tag"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("set [workspace.package].version → 0.1.1 in Cargo.toml"),
+        "{out}"
+    );
+    assert!(git_tag_exists(tmp.path(), "core-v0.1.1"), "{out}");
+    assert_eq!(read_workspace_package_version(tmp.path()), "0.1.1");
+    assert_eq!(read_member_version(tmp.path(), "app"), "0.5.0");
+    let status = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(tmp.path()).args(["status", "--porcelain"]);
+            cmd
+        },
+        "git",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "",
+        "the bump commit holds Cargo.toml"
+    );
+}
+
+#[test]
+fn a_crate_tagged_alone_beside_another_crate_taking_the_shared_version_is_refused() {
+    let config = "project_name: proj\nworkspaces:\n  - name: core\n    crates:\n      - name: core\n        path: core\n        tag_template: \"core-v{{ Version }}\"\n  - name: cli\n    crates:\n      - name: cli\n        path: cli\n        tag_template: \"cli-v{{ Version }}\"\n";
+    let tmp = version_source_repo(
+        &[("core", INHERITS), ("cli", INHERITS)],
+        config,
+        &["core-v0.1.0", "cli-v0.1.0"],
+        "fix: core thing",
+    );
+    let root = tmp.path();
+    let shared = anodizer_core::config::inherited_version_shared_conflict(
+        "core/Cargo.toml",
+        "0.1.0",
+        &["cli"],
+        "list them in one `workspaces:` group",
+    );
+    let (ok, out) = run_anodizer(root, &["tag", "--crate", "core"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(&format!("cannot tag crate 'core' at 0.1.1: {shared}")),
+        "{out}"
+    );
+    assert_eq!(read_workspace_package_version(root), "0.1.0");
+    assert!(!git_tag_exists(root, "core-v0.1.1"));
+
+    // At the version the two share, the tag moves nothing and is made.
+    let (ok, out) = run_anodizer(
+        root,
+        &["tag", "--crate", "core", "--version", "0.1.0", "--dry-run"],
+    );
+    assert!(ok, "{out}");
+
+    let (_, out) = run_anodizer(root, &["check", "config"]);
+    assert!(
+        out.contains("crate 'core' is tagged on its own cadence: "),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_config_is_silent_for_a_crate_that_alone_takes_the_shared_version() {
+    let config = "project_name: proj\nworkspaces:\n  - name: core\n    crates:\n      - name: core\n        path: core\n        tag_template: \"core-v{{ Version }}\"\n  - name: cli\n    crates:\n      - name: cli\n        path: cli\n        tag_template: \"cli-v{{ Version }}\"\n";
+    let tmp = version_source_repo(
+        &[("core", INHERITS), ("cli", "version = \"0.3.0\"")],
+        config,
+        &["core-v0.1.0", "cli-v0.3.0"],
+        "fix: core thing",
+    );
+    let (ok, out) = run_anodizer(tmp.path(), &["check", "config"]);
+    assert!(ok, "{out}");
+    assert!(!out.contains("own cadence"), "{out}");
 }

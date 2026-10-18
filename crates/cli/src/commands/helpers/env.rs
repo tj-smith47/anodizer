@@ -314,19 +314,15 @@ pub fn setup_env(
         && !ctx.options.observe
         && !ctx.options.publish_only
     {
-        let universe = config.crate_universe();
-        let release_skipped = match universe
-            .first()
-            .and_then(|c| c.release.as_ref()?.skip.as_ref())
-        {
-            Some(d) => d
-                .try_evaluates_to_true(|t| ctx.render_template(t))
-                .with_context(|| "release: render skip template")?,
-            None => false,
-        };
-        let needs_token = universe.iter().any(|c| c.release.is_some())
-            && !ctx.should_skip("release")
-            && !release_skipped;
+        let mut needs_token = false;
+        for c in config.crate_universe() {
+            if c.release.is_some()
+                && anodizer_core::crate_scope::release_skipped_by_config(ctx, &c.name)?.is_none()
+            {
+                needs_token = true;
+                break;
+            }
+        }
         if needs_token {
             let hint = match ctx.token_type {
                 anodizer_core::scm::ScmTokenType::GitLab => {

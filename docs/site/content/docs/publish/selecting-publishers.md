@@ -47,6 +47,24 @@ default release behavior is unchanged:
 anodizer release           # every configured publisher runs
 ```
 
+### What a skip entry implies
+
+Two `--skip` entries skip more than their own name. The same table applies to a
+workspace's `skip:` list.
+
+| Entry | Also skips |
+|---|---|
+| `publish` | `announce`, `custom publishers`, `milestone close` |
+| `release` | `github-release` |
+
+`custom publishers` are the `publishers:` entries and `milestone close` is the
+`milestones[].close` step. A name skipped only through an entry that implies it
+says which entry did it:
+
+```text
+skipped github-release — implied by --skip=release
+```
+
 ## The valid publisher names
 
 `--publishers` and `--skip` accept these publisher names (the canonical token for each
@@ -207,6 +225,7 @@ the same cause.
 | Wording (both phases) | When it applies |
 |---|---|
 | `skipped <name> — excluded via --skip` | The publisher was named in the `--skip` denylist. |
+| `skipped <name> — implied by --skip=<entry>` | The `--skip` denylist named an entry that implies the publisher (see [What a skip entry implies](#what-a-skip-entry-implies)). |
 | `skipped <name> — not in --publishers allowlist` | A non-empty `--publishers` allowlist was given and this publisher was not in it. |
 
 The line is **distinguished**: it names the exact cause so you can confirm a

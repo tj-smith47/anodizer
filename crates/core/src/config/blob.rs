@@ -35,7 +35,7 @@ pub struct BlobConfig {
     /// `authenticated-read`, `aws-exec-read`, `bucket-owner-read`,
     /// `bucket-owner-full-control`. The accepted ACL set;
     /// AWS's `log-delivery-write` is intentionally omitted because it is only
-    /// valid on `S3LogBucket` targets and would silently fail on a normal bucket.
+    /// valid on an S3 log-delivery bucket and would silently fail on a normal bucket.
     /// **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`,
     /// `bucketOwnerFullControl`); not validated up-front, so a typo shows up
     /// as a 400 from the GCS API at upload time.
@@ -97,8 +97,8 @@ pub struct BlobConfig {
     /// require blobs; production pipelines that ship binaries via S3/GCS
     /// often do.
     ///
-    /// When multiple blob configs exist, the blob stage records ONE
-    /// aggregated `PublisherResult`: `required = true` if ANY config opted
+    /// When multiple blob configs exist, the blob stage reports ONE
+    /// result: it is required if ANY config opted
     /// in. Same semantics as "any required blob target failing should
     /// fail the release."
     pub required: Option<bool>,

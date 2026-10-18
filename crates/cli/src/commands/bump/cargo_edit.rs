@@ -301,7 +301,11 @@ fn rewrite_package_version(manifest_path: &Path, new_version: &str) -> Result<()
     Ok(())
 }
 
-fn rewrite_workspace_package_version(root_manifest: &Path, new_version: &str) -> Result<()> {
+/// Write `new_version` into the root manifest's `[workspace.package].version`.
+pub(crate) fn rewrite_workspace_package_version(
+    root_manifest: &Path,
+    new_version: &str,
+) -> Result<()> {
     let text = std::fs::read_to_string(root_manifest)
         .with_context(|| format!("failed to read {}", root_manifest.display()))?;
     let mut doc = text

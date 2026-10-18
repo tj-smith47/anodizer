@@ -258,15 +258,6 @@ impl Stage for EmissionValidateStage {
     }
 }
 
-/// Operator-facing summary line for a publisher recorded as
-/// [`SkipReason::Deselected`]. Delegates to the shared
-/// [`Context::deselected_reason`] so the dispatch chokepoint, the publish
-/// summary, and the out-of-dispatch publish stages all show identical
-/// wording.
-fn deselected_skip_line(ctx: &Context, name: &str) -> String {
-    ctx.deselected_reason(name)
-}
-
 pub struct PublishStage;
 
 impl PublishStage {
@@ -352,7 +343,7 @@ impl PublishStage {
                     r.name
                 ));
             } else if let PublisherOutcome::Skipped(SkipReason::Deselected) = &r.outcome {
-                log.status(&deselected_skip_line(ctx, &r.name));
+                ctx.report_deselected(log, &r.name);
             }
         }
 
@@ -525,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn deselected_skip_line_names_the_skip_cause() {
+    fn deselected_reason_names_the_skip_cause() {
         // A publisher named in `--skip` reports the denylist cause.
         let ctx = Context::new(
             Config::default(),
@@ -535,13 +526,13 @@ mod tests {
             },
         );
         assert_eq!(
-            deselected_skip_line(&ctx, "npm"),
+            ctx.deselected_reason("npm"),
             "skipped npm — excluded via --skip"
         );
     }
 
     #[test]
-    fn deselected_skip_line_names_the_allowlist_cause() {
+    fn deselected_reason_names_the_allowlist_cause() {
         // A publisher absent from a non-empty `--publishers` allowlist (and
         // NOT in `--skip`) reports the allowlist cause.
         let ctx = Context::new(
@@ -552,13 +543,13 @@ mod tests {
             },
         );
         assert_eq!(
-            deselected_skip_line(&ctx, "npm"),
+            ctx.deselected_reason("npm"),
             "skipped npm — not in --publishers allowlist"
         );
     }
 
     #[test]
-    fn deselected_skip_line_prefers_skip_when_both_apply() {
+    fn deselected_reason_prefers_skip_when_both_apply() {
         // `--skip` always wins: a publisher in both selectors reports the
         // denylist cause, not the allowlist cause.
         let ctx = Context::new(
@@ -570,7 +561,7 @@ mod tests {
             },
         );
         assert_eq!(
-            deselected_skip_line(&ctx, "npm"),
+            ctx.deselected_reason("npm"),
             "skipped npm — excluded via --skip"
         );
     }

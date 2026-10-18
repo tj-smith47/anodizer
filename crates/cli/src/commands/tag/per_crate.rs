@@ -227,33 +227,58 @@ pub(crate) fn run_group_tag_hooks(
     run_hooks(hooks, label, HookRunContext::new(dry_run, log, Some(&tv)))
 }
 
-/// Refuse to tag a crate on its own cadence when its manifest inherits
-/// `[workspace.package].version`: a literal written there would end the
-/// inheritance, and the shared field moves every other member, so the tag
-/// would name a version cargo does not build. A bump to the version the
-/// workspace already holds changes nothing and passes.
-pub(crate) fn refuse_an_inherited_version_bump(
+/// The `[workspace.package].version` writes a per-crate run makes, one per
+/// Cargo workspace whose inherited version a group's bump moves: every crate
+/// inheriting that field takes the group's new version through it.
+///
+/// A group whose bump would also move an inheriting crate outside the group
+/// is refused, since that crate would then carry a version no tag of its own
+/// names. A bump to the version the workspace already holds writes nothing.
+pub(crate) fn plan_workspace_version_bumps(
     workspace_root: &Path,
-    crate_name: &str,
-    crate_path: &str,
-    new_version: &str,
-) -> Result<()> {
-    let crate_dir = workspace_root.join(crate_path);
-    if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir)
-        && inherited != new_version
-    {
-        anyhow::bail!(
-            "cannot tag crate '{crate_name}' at {new_version}: {}",
-            anodizer_core::config::inherited_version_conflict(
-                &anodizer_core::path_util::display_under_root(
-                    workspace_root,
-                    &crate_dir.join("Cargo.toml"),
-                ),
-                &inherited,
+    config: Option<&anodizer_core::config::Config>,
+    tag_results: &[GroupTagResult],
+) -> Result<Vec<(PathBuf, String)>> {
+    let mut bumps: Vec<(PathBuf, String)> = Vec::new();
+    for r in tag_results {
+        let group: Vec<&str> = r.crate_names.iter().map(String::as_str).collect();
+        for (name, (path, version)) in r.crate_names.iter().zip(r.version_updates.iter()) {
+            let crate_dir = workspace_root.join(path);
+            let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir)
+            else {
+                continue;
+            };
+            if &inherited == version {
+                continue;
+            }
+            let siblings = config
+                .map(|c| inheriting_crates_outside(c, workspace_root, &group, &crate_dir))
+                .unwrap_or_default();
+            if !siblings.is_empty() {
+                anyhow::bail!(
+                    "cannot tag crate '{name}' at {version}: {}",
+                    anodizer_core::config::inherited_version_shared_conflict(
+                        &anodizer_core::path_util::display_under_root(
+                            workspace_root,
+                            &crate_dir.join("Cargo.toml"),
+                        ),
+                        &inherited,
+                        &siblings,
+                        "list them in one `workspaces:` group",
+                    )
+                );
+            }
+            let root_manifest = anodizer_stage_build::version_sync::cargo_workspace_root_for(
+                workspace_root,
+                &crate_dir,
             )
-        );
+            .join("Cargo.toml");
+            if !bumps.iter().any(|(p, _)| p == &root_manifest) {
+                bumps.push((root_manifest, version.clone()));
+            }
+        }
     }
-    Ok(())
+    Ok(bumps)
 }
 
 pub(crate) fn run_per_crate_tag(
@@ -311,11 +336,8 @@ pub(crate) fn run_per_crate_tag(
     }
 
     // Refused in a dry run too, before any tag exists.
-    for r in &tag_results {
-        for (name, (path, version)) in r.crate_names.iter().zip(r.version_updates.iter()) {
-            refuse_an_inherited_version_bump(&workspace_root, name, path, version)?;
-        }
-    }
+    let workspace_version_bumps =
+        plan_workspace_version_bumps(&workspace_root, anodizer_config, &tag_results)?;
 
     // Conflict-check + dedupe the version_files rewrites BEFORE the
     // dry-run/real split so a conflicting config bails identically in both
@@ -417,6 +439,18 @@ pub(crate) fn run_per_crate_tag(
         .collect();
 
     if !opts.dry_run {
+        // The shared field first, so `sync_version` finds each inheriting
+        // crate already at its new version and leaves its manifest as written.
+        for (root_manifest, version) in &workspace_version_bumps {
+            crate::commands::bump::cargo_edit::rewrite_workspace_package_version(
+                root_manifest,
+                version,
+            )?;
+            log.status(&format!(
+                "set [workspace.package].version → {version} in {}",
+                anodizer_core::path_util::display_under_root(&workspace_root, root_manifest)
+            ));
+        }
         // Apply version bumps across all changed crates in a single commit.
         // Crate paths are repo-root-relative; resolve each against the
         // discovered workspace root so the manifest IO matches the git working
@@ -493,6 +527,12 @@ pub(crate) fn run_per_crate_tag(
             .iter()
             .map(|(path, _)| format!("{}/Cargo.toml", path))
             .collect();
+        for (root_manifest, _) in &workspace_version_bumps {
+            intra_ws_modified.push(anodizer_core::path_util::display_under_root(
+                &workspace_root,
+                root_manifest,
+            ));
+        }
         for rel in &intra_ws_modified {
             if !files_to_stage.contains(rel) {
                 files_to_stage.push(rel.clone());
@@ -596,6 +636,12 @@ pub(crate) fn run_per_crate_tag(
     } else {
         // Dry-run: preview the same conflict-checked, deduped rewrite plan
         // without touching disk.
+        for (root_manifest, version) in &workspace_version_bumps {
+            log.status(&format!(
+                "(dry-run) would set [workspace.package].version → {version} in {}",
+                anodizer_core::path_util::display_under_root(&workspace_root, root_manifest)
+            ));
+        }
         rewrite_and_stage_version_files(&workspace_root, &vf_plan, true, log)?;
         render_and_stage_changelogs(&cwd, &changelog_targets, &changelog_routing, true, log)?;
         // Preview exactly the heals the real run will make: every crate this

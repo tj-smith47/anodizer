@@ -68,7 +68,7 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
             log.status(crate::run::NOTHING_RELEASED);
         }
         for reason in &workspace_skips {
-            log.status(reason);
+            ctx.report_skip_once(log, reason);
         }
         return Ok(());
     }
@@ -102,12 +102,12 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
 }
 
 /// Whether `crate_name`'s release is skipped by its config
-/// ([`anodizer_core::crate_scope::release_skipped_by_config`]). The guard
+/// ([`anodizer_core::crate_scope::release_skip_configured`]). The guard
 /// runs before the release stage, so the stage's record of the crates it
 /// skipped is still empty; once that stage ran, the record is read instead.
 fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
     !ctx.stage_outputs.release_stage_ran
-        && anodizer_core::crate_scope::release_skipped_by_config(ctx, crate_name).is_some()
+        && anodizer_core::crate_scope::release_skip_configured(ctx, crate_name)
 }
 
 /// Whether the run knows the tag of any selected crate, so an empty

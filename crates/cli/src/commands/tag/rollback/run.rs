@@ -236,7 +236,12 @@ pub(super) fn run_with_logger(
     // It is a pure `git log` read, so it belongs with the guard above —
     // ahead of every mutation. Running it after the publisher unwind would
     // yank crates, close tap PRs and delete blobs and only THEN refuse.
-    if opts.mode == Mode::Revert {
+    // A tag made by hand, or cut with nothing to write back, points at a
+    // commit of the operator's own: reverting or resetting it would undo
+    // their work, so such a tag is withdrawn by deleting it alone.
+    let target_subject = git::commit_subject_in(&cwd, &target_sha)?;
+    let bump_commit = target_subject.starts_with(git::RELEASE_COMMIT_PREFIX);
+    if bump_commit && opts.mode == Mode::Revert {
         let intervening = git::commits_with_subjects_in(&cwd, &target_sha)?;
         let mut suspicious: Vec<(String, String)> = Vec::new();
         for (sha, subject) in &intervening {
@@ -287,6 +292,15 @@ pub(super) fn run_with_logger(
     // present + bump commit still HEAD). Per-tag remote delete happens
     // after the local mutation succeeds — if a single remote-delete
     // glitches, the revert is already on disk and ready to push.
+
+    if !bump_commit {
+        log.status(&format!(
+            "{} ({target_subject}) is not a version-bump commit; it stays, and only the tags are withdrawn",
+            short(&target_sha)
+        ));
+        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        return Ok(());
+    }
 
     // Mode=reset short-circuits revert+push entirely. Print a loud
     // warning so the operator knows they own the force-push.

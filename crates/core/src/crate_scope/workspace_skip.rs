@@ -94,6 +94,35 @@ pub fn workspace_leaves_out(ctx: &Context, crate_name: &str, name: &str) -> Opti
     ctx.workspace_skip_reason(crate_name, name)
 }
 
+/// Why `name` leaves out an artifact registered under `crate_name`: the
+/// crate's workspace lists it ([`workspace_leaves_out`]). An artifact owned by
+/// no crate of the repository (a project-level `extra_files` entry,
+/// `metadata.json`) is the release owner's ([`super::owned_entry_crate`]), so
+/// it is left out with the owner's crate. Every artifact is left out when
+/// `name` leaves out every crate this run releases, which is what
+/// `--skip=publish` does for the whole run; the reason is then the first such
+/// crate's, the line its own artifacts print.
+pub fn artifact_left_out(ctx: &Context, crate_name: &str, name: &str) -> Option<String> {
+    if let Some(reason) = workspace_leaves_out(ctx, super::owned_entry_crate(ctx, crate_name), name)
+    {
+        return Some(reason);
+    }
+    let released: Vec<String> = publish_pass_candidates(ctx)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    if released.is_empty() {
+        return None;
+    }
+    let reasons: Vec<String> = released
+        .iter()
+        .filter_map(|c| workspace_leaves_out(ctx, c, name))
+        .collect();
+    (reasons.len() == released.len())
+        .then(|| reasons.into_iter().next())
+        .flatten()
+}
+
 /// Why the publisher `token` leaves out a repository-level entry owned by
 /// `owner` (a top-level cask, the top-level `aur_sources`): the workspace of
 /// the crate the entry is published under ([`super::owned_entry_crate`])
@@ -102,6 +131,19 @@ pub fn workspace_leaves_out(ctx: &Context, crate_name: &str, name: &str) -> Opti
 /// separately tagged run holds it in that crate's pass.
 pub fn owned_entry_left_out(ctx: &Context, owner: &str, token: &str) -> Option<String> {
     workspace_leaves_out(ctx, super::owned_entry_crate(ctx, owner), token)
+}
+
+/// Print `reason`, a workspace skip line of the running publisher, unless
+/// it already printed, and hold it on [`Context::workspace_left_out`]: the
+/// narrowing names a crate its selection leaves out and the publisher's
+/// top-level path names an entry left out with that same crate, which is
+/// one line. A publisher that then publishes nothing records
+/// `skipped-workspace`.
+pub fn report_left_out(ctx: &mut Context, log: &crate::log::StageLogger, reason: String) {
+    if !ctx.workspace_left_out.contains(&reason) {
+        log.status(&reason);
+        ctx.workspace_left_out.push(reason);
+    }
 }
 
 /// What [`narrow_selection_for`] did to the run's crate selection.

@@ -28,21 +28,25 @@ pub(crate) enum RepoShape {
 /// Reads the Cargo workspace and anodizer config. Precedence:
 /// 1. If anodizer config has `workspaces:` with groups → `PerCrate` (hybrid;
 ///    explicit operator intent, wins over a lockstep `[workspace.package].version`).
-///    Top-level `crates:` entries not in any group join as [`prefix_groups`]:
+///    Top-level `crates:` entries not in any group join as [`release_groups`]:
 ///    each shared-prefix subset is one aggregate group, the rest are
 ///    singleton groups (independent tracks).
-/// 2. If `[workspace.package].version` is set → `Lockstep`, unless the flat
-///    `crates:` list's templates name more than one explicit tag prefix: those
-///    crates tag separately, so the shape falls through to step 3.
-/// 3. If anodizer config has `crates:` with >1 entry, group by extracted
-///    prefix ([`prefix_groups`]):
+/// 2. If `[workspace.package].version` is set → `Lockstep`, unless a crate
+///    of the flat `crates:` list writes a version of its own
+///    ([`releases_a_literal_version`]): the version source decides the shape,
+///    never the tag prefix, so crates that all inherit the shared version
+///    release in lockstep whatever their templates, and the shape falls
+///    through to step 3 only when one of them carries its own version.
+/// 3. If anodizer config has `crates:` with >1 entry, group them
+///    ([`release_groups`]):
 ///    - the WHOLE list sharing ONE explicit tag prefix → `FlatAggregate`
 ///      (one prefix = one shared tag namespace, so the crates release in
 ///      lockstep — `v0.2.0` cannot independently belong to two crates — but
 ///      each carries its own `[package].version`, so it bumps N manifests
 ///      under one shared tag);
-///    - otherwise → `PerCrate` whose tracks are the prefix groups (each
-///      shared-prefix subset one aggregate, unique/no-prefix crates
+///    - otherwise → `PerCrate` whose tracks are the release groups (each
+///      shared-prefix subset one aggregate, every crate inheriting
+///      `[workspace.package].version` in one group, unique/no-prefix crates
 ///      singleton).
 /// 4. Otherwise → `Single`.
 pub(crate) fn detect_repo_shape(
@@ -74,7 +78,10 @@ pub(crate) fn detect_repo_shape(
         // same `v*` namespace and cross-contaminate every member's next
         // change detection. A leftover with a unique (or no extractable)
         // prefix stays a singleton group.
-        groups.extend(prefix_groups(&leftover_top_level_crates(config)));
+        groups.extend(release_groups(
+            &leftover_top_level_crates(config),
+            workspace_root,
+        ));
         return RepoShape::PerCrate(groups);
     }
 
@@ -92,11 +99,11 @@ pub(crate) fn detect_repo_shape(
             .flatten()
             .is_some_and(|ws| ws.workspace_package_version.is_some())
     };
-    // Crates whose templates name more than one tag prefix tag on cadences
-    // of their own, so `[workspace.package].version` cannot be their one
-    // version: the lockstep bump would cut a tag no crate's template makes
-    // and rewrite each literal member to the shared version.
-    if lockstep && !preloaded_config.is_some_and(names_several_tag_prefixes) {
+    // A configured crate with a version of its own is not moved by the
+    // shared field, so the lockstep bump would rewrite it to a version that
+    // is not its own; such a config tags each version source on its own.
+    if lockstep && !preloaded_config.is_some_and(|c| releases_a_literal_version(c, workspace_root))
+    {
         return RepoShape::Lockstep;
     }
 
@@ -120,7 +127,7 @@ pub(crate) fn detect_repo_shape(
         // as its tracks. Only an EXPLICIT shared prefix aggregates — a crate
         // with no extractable `tag_template` prefix (the per-crate
         // `{crate}-v` fallback) is always its own track.
-        let groups = prefix_groups(&config.crates);
+        let groups = release_groups(&config.crates, workspace_root);
         if groups.len() == 1 {
             return RepoShape::FlatAggregate(config.crates.clone());
         }
@@ -130,17 +137,124 @@ pub(crate) fn detect_repo_shape(
     RepoShape::Single
 }
 
-/// Whether a flat `crates:` list's templates yield more than one distinct
-/// explicit tag prefix. A crate with no extractable prefix names none.
-fn names_several_tag_prefixes(config: &anodizer_core::config::Config) -> bool {
-    let mut prefixes: Vec<String> = config
-        .crates
-        .iter()
-        .filter_map(|c| git::extract_tag_prefix(c.tag_template.as_deref().unwrap_or("")))
-        .collect();
-    prefixes.sort();
-    prefixes.dedup();
-    prefixes.len() > 1
+/// Whether a crate of the flat `crates:` list writes its own
+/// `[package].version` instead of inheriting `[workspace.package].version`.
+/// A crate with no readable manifest names no version source.
+pub(crate) fn releases_a_literal_version(
+    config: &anodizer_core::config::Config,
+    workspace_root: &Path,
+) -> bool {
+    config.crates.iter().any(|c| {
+        !inherits_workspace_version(workspace_root, c)
+            && matches!(
+                anodizer_stage_build::version_sync::read_cargo_version_opt(workspace_root, &c.path),
+                Ok(Some(_))
+            )
+    })
+}
+
+/// Whether the crate's manifest takes `[workspace.package].version` through
+/// `version.workspace = true`.
+pub(crate) fn inherits_workspace_version(workspace_root: &Path, crate_cfg: &CrateConfig) -> bool {
+    anodizer_core::config::inherited_package_version(&workspace_root.join(&crate_cfg.path))
+        .is_some()
+}
+
+/// The released crates other than `group` that take their version from the
+/// same `[workspace.package].version` as the crate at `crate_dir`: the crates
+/// a bump of that field for `group` would move with no tag of their own.
+pub(crate) fn inheriting_crates_outside(
+    config: &anodizer_core::config::Config,
+    workspace_root: &Path,
+    group: &[&str],
+    crate_dir: &Path,
+) -> Vec<String> {
+    let cargo_root =
+        anodizer_stage_build::version_sync::cargo_workspace_root_for(workspace_root, crate_dir);
+    config
+        .crate_universe()
+        .into_iter()
+        .filter(|c| !group.contains(&c.name.as_str()))
+        .filter(|c| inherits_workspace_version(workspace_root, c))
+        .filter(|c| {
+            anodizer_stage_build::version_sync::cargo_workspace_root_for(
+                workspace_root,
+                &workspace_root.join(&c.path),
+            ) == cargo_root
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// How to bump crate `name` together with `siblings`, the other released
+/// crates taking the same `[workspace.package].version`: a bare
+/// `anodizer tag` bumps them as one release group when one `workspaces:`
+/// entry declares them all, or none does (a flat `crates:` list merges the
+/// crates taking the shared version into one group); otherwise they have to
+/// be listed in one `workspaces:` group first.
+pub(crate) fn bump_together_remedy(
+    config: &anodizer_core::config::Config,
+    name: &str,
+    siblings: &[String],
+) -> &'static str {
+    let declaring = |n: &str| config.workspace_declaring(n).map(|ws| ws.name.as_str());
+    if siblings.iter().all(|s| declaring(s) == declaring(name)) {
+        "run `anodizer tag` without --crate"
+    } else {
+        "list them in one `workspaces:` group"
+    }
+}
+
+/// The tag prefixes a lockstep release cuts its one version under: each
+/// distinct family prefix of the configured crates, with `repo_prefix` first
+/// when one of them is it. Empty when no crate declares an extractable
+/// family prefix, in which case the release tags under `repo_prefix` alone.
+pub(crate) fn lockstep_tag_prefixes(
+    config: &anodizer_core::config::Config,
+    repo_prefix: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in config.crate_universe() {
+        if let Some(prefix) = git::extract_tag_prefix(&c.tag_family_template())
+            && !out.contains(&prefix)
+        {
+            out.push(prefix);
+        }
+    }
+    if let Some(i) = out.iter().position(|p| p == repo_prefix) {
+        let primary = out.remove(i);
+        out.insert(0, primary);
+    }
+    out
+}
+
+/// [`prefix_groups`], with every group that holds a crate inheriting
+/// `[workspace.package].version` merged into one: those crates share one
+/// version source, so one bump of the shared field moves them all and they
+/// release together, each in its own tag family.
+pub(crate) fn release_groups(
+    crates: &[CrateConfig],
+    workspace_root: &Path,
+) -> Vec<Vec<CrateConfig>> {
+    let mut out: Vec<Vec<CrateConfig>> = Vec::new();
+    let mut inheriting_at: Option<usize> = None;
+    for group in prefix_groups(crates) {
+        if group
+            .iter()
+            .any(|c| inherits_workspace_version(workspace_root, c))
+        {
+            match inheriting_at {
+                Some(i) => out[i].extend(group),
+                None => {
+                    inheriting_at = Some(out.len());
+                    out.push(group);
+                }
+            }
+        } else {
+            out.push(group);
+        }
+    }
+    out
 }
 
 /// The shared-root aggregate's own selectable name — `project_name` — when
@@ -296,11 +410,12 @@ pub(crate) fn leftover_top_level_crates(
 /// `PerCrate` shape's top-level crates — a shared-prefix SUBSET of a flat
 /// `crates:` list, or of the leftovers alongside `workspaces:` (which
 /// [`detect_repo_shape`] joins as aggregate groups via the same
-/// [`prefix_groups`] decision). Any other shape is a no-op. A member without
-/// a readable literal `[package].version` (absent manifest, or a virtual /
-/// `version.workspace = true` manifest) is skipped: the guard fires only on
-/// genuine version strings it can compare, so a versionless member never
-/// trips the check nor masks a real divergence.
+/// [`release_groups`] decision). Any other shape is a no-op. A member that
+/// inherits `[workspace.package].version` is compared by that version, so a
+/// literal member sharing its tag prefix at another version is refused. A
+/// member with no readable version (absent manifest, a virtual manifest) is
+/// skipped: the guard fires only on genuine version strings it can compare,
+/// so a versionless member never trips the check nor masks a real divergence.
 pub(crate) fn guard_flat_aggregate_coherence(
     config: Option<&anodizer_core::config::Config>,
     workspace: Option<&WorkspaceInfo>,
@@ -329,7 +444,7 @@ pub(crate) fn guard_flat_aggregate_coherence(
                 config.crates.clone()
             };
             let repo_tag_prefix = config.tag.as_ref().and_then(|t| t.tag_prefix.as_deref());
-            for group in prefix_groups(&candidates) {
+            for group in release_groups(&candidates, workspace_root) {
                 if group.len() > 1 {
                     check_shared_prefix_version_coherence(&group, workspace_root, repo_tag_prefix)?;
                 }
@@ -357,8 +472,14 @@ pub(crate) fn check_shared_prefix_version_coherence(
     // Read each member's literal `[package].version`, keyed by crate name. Skip
     // members with no readable literal version (no value to compare).
     let mut versions: Vec<(String, String)> = Vec::new();
+    let mut inheriting: Vec<String> = Vec::new();
     for c in crates {
-        if let Ok(Some(ver)) =
+        if let Some(ver) =
+            anodizer_core::config::inherited_package_version(&workspace_root.join(&c.path))
+        {
+            inheriting.push(c.name.clone());
+            versions.push((c.name.clone(), ver));
+        } else if let Ok(Some(ver)) =
             anodizer_stage_build::version_sync::read_cargo_version_opt(workspace_root, &c.path)
         {
             versions.push((c.name.clone(), ver));
@@ -367,6 +488,52 @@ pub(crate) fn check_shared_prefix_version_coherence(
     let Some((_, first_ver)) = versions.first() else {
         return Ok(());
     };
+    if let Some(shared) = inheriting
+        .first()
+        .and_then(|name| versions.iter().find(|(n, _)| n == name))
+        .map(|(_, v)| v.clone())
+        && let literal = versions
+            .iter()
+            .filter(|(n, v)| !inheriting.contains(n) && *v != shared)
+            .map(|(name, ver)| format!("'{name}' ({ver})"))
+            .collect::<Vec<_>>()
+        && !literal.is_empty()
+    {
+        let inheritors = inheriting
+            .iter()
+            .map(|n| format!("'{n}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "{} {} {} own version but {} the tag prefix '{prefix}' with {inheritors}, which \
+             {} [workspace.package].version ({shared}); one tag can't carry two versions. \
+             Write `version.workspace = true` to release {} with the workspace, or give {} a \
+             distinct tag_template prefix.",
+            if literal.len() == 1 {
+                "crate"
+            } else {
+                "crates"
+            },
+            literal.join(", "),
+            if literal.len() == 1 {
+                "sets its"
+            } else {
+                "set their"
+            },
+            if literal.len() == 1 {
+                "shares"
+            } else {
+                "share"
+            },
+            if inheriting.len() == 1 {
+                "takes"
+            } else {
+                "take"
+            },
+            if literal.len() == 1 { "it" } else { "them" },
+            if literal.len() == 1 { "it" } else { "each" },
+        );
+    }
     if versions.iter().any(|(_, v)| v != first_ver) {
         let listing = versions
             .iter()

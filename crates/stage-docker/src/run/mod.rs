@@ -84,7 +84,7 @@ impl Stage for super::DockerStage {
         // Docker is not a `publish_report` participant — like its other skip
         // paths it records no report row — but the skip is never silent.
         if ctx.publisher_deselected("docker") {
-            log.status(&ctx.deselected_reason("docker"));
+            ctx.report_deselected(&log, "docker");
             return Ok(());
         }
 

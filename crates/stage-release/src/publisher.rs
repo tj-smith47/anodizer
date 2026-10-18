@@ -242,16 +242,8 @@ pub(crate) fn active_release_configs(ctx: &Context) -> Vec<&anodizer_core::confi
         // point at a release that was never created.
         .filter(|c| !ctx.stage_outputs.release_skipped_crates.contains(&c.name))
         .filter(|c| {
-            let Some(release_cfg) = c.release.as_ref() else {
-                return false;
-            };
-            !anodizer_core::env_preflight::entry_inactive(
-                ctx,
-                Some(c.name.as_str()),
-                release_cfg.skip.as_ref(),
-                None,
-                None,
-            )
+            c.release.is_some()
+                && !anodizer_core::crate_scope::release_skip_configured(ctx, &c.name)
         })
         .collect()
 }
@@ -413,6 +405,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
             .into_iter()
             .filter(|c| {
                 anodizer_core::config::crate_is_selected(&ctx.options.selected_crates, &c.name)
+                    && !anodizer_core::crate_scope::release_skip_configured(ctx, &c.name)
             })
             .filter_map(|c| c.release.as_ref())
             .any(|release_cfg| matches!(crate::resolve_release_token(ctx, release_cfg), Ok(None)));

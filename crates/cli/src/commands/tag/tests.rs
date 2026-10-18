@@ -930,28 +930,54 @@ fn detect_repo_shape_single_crate_config_returns_single() {
 
 #[test]
 fn detect_repo_shape_per_crate_templates_beside_a_workspace_version_tag_separately() {
-    // A `[workspace.package].version` beside crates whose templates name
-    // distinct prefixes is not lockstep: the lockstep bump would cut a tag no
-    // crate's template makes and rewrite each literal member. Templates that
-    // name one prefix (or none) keep the lockstep shape.
+    // The version source decides the shape: crates with a version of their
+    // own beside a `[workspace.package].version` tag on their own tracks,
+    // since the lockstep bump would rewrite each literal member; crates that
+    // all inherit the shared version release in lockstep whatever their
+    // templates.
     let ws = WorkspaceInfo {
         workspace_package_version: Some("0.1.0".to_string()),
         members: vec![],
     };
-    let root = empty_root();
     let config = |a: &str, b: &str| anodizer_core::config::Config {
         project_name: "ws".to_string(),
         crates: vec![crate_cfg("a", "crates/a", a), crate_cfg("b", "crates/b", b)],
         ..Default::default()
     };
+    let with_manifests = |version: &str| {
+        let root = empty_root();
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        for name in ["a", "b"] {
+            let dir = root.path().join("crates").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n{version}\n"),
+            )
+            .unwrap();
+        }
+        root
+    };
     let distinct = config("a-v{{ .Version }}", "b-v{{ .Version }}");
-    match detect_repo_shape(root.path(), Some(&distinct), Some(&ws)) {
+    let literal = with_manifests("version = \"0.3.0\"");
+    match detect_repo_shape(literal.path(), Some(&distinct), Some(&ws)) {
         RepoShape::PerCrate(groups) => assert_eq!(groups.len(), 2),
-        _ => panic!("distinct prefixes beside a workspace version must tag separately"),
+        _ => panic!(
+            "crates with versions of their own beside a workspace version must tag separately"
+        ),
     }
+    let inheriting = with_manifests("version.workspace = true");
+    assert!(matches!(
+        detect_repo_shape(inheriting.path(), Some(&distinct), Some(&ws)),
+        RepoShape::Lockstep
+    ));
     let shared = config("v{{ .Version }}", "v{{ .Version }}");
     assert!(matches!(
-        detect_repo_shape(root.path(), Some(&shared), Some(&ws)),
+        detect_repo_shape(inheriting.path(), Some(&shared), Some(&ws)),
         RepoShape::Lockstep
     ));
 }

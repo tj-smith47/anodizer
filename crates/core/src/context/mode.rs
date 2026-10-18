@@ -100,7 +100,7 @@ impl Context {
         {
             let owner = self.config.release_owner_crate_name();
             if !self.config.crate_universe().is_empty()
-                && crate::crate_scope::release_skipped_by_config(self, owner).is_some()
+                && crate::crate_scope::release_skip_configured(self, owner)
             {
                 log.warn(&format!(
                     "no release in this run uploads the {what} of crate '{owner}', whose \

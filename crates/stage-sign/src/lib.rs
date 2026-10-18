@@ -303,7 +303,7 @@ impl Stage for DockerSignStage {
         // does NOT push signatures. Like its other skip paths, docker-sign
         // records no `publish_report` row — but the skip is never silent.
         if ctx.publisher_deselected("docker-sign") {
-            log.status(&ctx.deselected_reason("docker-sign"));
+            ctx.report_deselected(&log, "docker-sign");
             return Ok(());
         }
 

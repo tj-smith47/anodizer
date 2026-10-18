@@ -148,6 +148,39 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         cfg.tag_prefix = git::per_crate_tag_prefix(&only.name, &only.tag_family_template());
     }
 
+    // A lockstep workspace cuts its one version in every tag family its
+    // crates declare: the first prefix scans for the previous tag and the
+    // rest are cut beside it.
+    let mut sibling_prefixes: Vec<String> = Vec::new();
+    if opts.crate_name.is_none() && matches!(repo_shape, RepoShape::Lockstep) {
+        let mut prefixes = lockstep_tag_prefixes(&loaded_config, &cfg.tag_prefix);
+        if !prefixes.is_empty() {
+            cfg.tag_prefix = prefixes.remove(0);
+            sibling_prefixes = prefixes;
+        }
+    }
+
+    // A `--crate` whose manifest inherits `[workspace.package].version` is
+    // bumped through that field: alone it takes the workspace bump, and
+    // beside other released inheritors it may only be tagged at the version
+    // they share.
+    let crate_inherits: Option<(String, Vec<String>)> =
+        match (opts.crate_name.as_deref(), crate_path.as_deref()) {
+            (Some(name), Some(path)) => {
+                let crate_dir = workspace_root_path.join(path);
+                anodizer_core::config::inherited_package_version(&crate_dir).map(|inherited| {
+                    let siblings = inheriting_crates_outside(
+                        &loaded_config,
+                        &workspace_root_path,
+                        &[name],
+                        &crate_dir,
+                    );
+                    (inherited, siblings)
+                })
+            }
+            _ => None,
+        };
+
     // custom_tag is incompatible with per-crate mode: the whole point of a
     // custom tag is to override version computation for one unit. In per-crate
     // mode there is no single unit — use --crate to target a specific crate.
@@ -197,7 +230,6 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // custom-tag fall-through below. The per-crate engine ignores
     // `custom_tag`, so a `FlatAggregate` WITH a custom tag stays out of the
     // group dispatch.
-    let crates_tag_separately = matches!(repo_shape, RepoShape::PerCrate(_));
     let mut is_flat_aggregate = false;
     let dispatch_groups: Option<Vec<Vec<CrateConfig>>> = if opts.crate_name.is_none() {
         match repo_shape {
@@ -336,12 +368,18 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         );
     }
 
-    // Workspace-mode: with no --crate, treat a Cargo workspace whose members
-    // inherit [workspace.package].version as a single versioned unit. The
-    // tag-derived version gets applied to root Cargo.toml + every member
-    // manifest + workspace.dependencies version requirements before the tag is created, so
-    // the tagged commit has Cargo.toml at the version the tag advertises.
-    let workspace_info: Option<&WorkspaceInfo> = if opts.crate_name.is_none() {
+    // Workspace-mode: with no --crate (or a --crate that is the only released
+    // crate inheriting the shared field), treat a Cargo workspace whose
+    // members inherit [workspace.package].version as a single versioned unit.
+    // The tag-derived version gets applied to root Cargo.toml, every member
+    // that inherits it and the workspace.dependencies version requirements
+    // before the tag is created, so the tagged commit has Cargo.toml at the
+    // version the tag advertises. A member writing its own version keeps it.
+    let workspace_info: Option<&WorkspaceInfo> = if opts.crate_name.is_none()
+        || crate_inherits
+            .as_ref()
+            .is_some_and(|(_, siblings)| siblings.is_empty())
+    {
         loaded_workspace
             .as_ref()
             .filter(|ws| ws.workspace_package_version.is_some())
@@ -403,19 +441,40 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // command was invoked from a subdirectory.
     let cwd = workspace_root_path.clone();
 
-    let create_tag = |tag: &str, message: &str, dry_run: bool, prev: Option<&str>| -> Result<()> {
-        let version = tag
+    // Each entry is a tag with its own previous tag; every tag of one run
+    // carries the same version and is pushed in the one push below.
+    let create_tags = |tags: &[(String, Option<String>)], dry_run: bool| -> Result<()> {
+        let Some((first, _)) = tags.first() else {
+            return Ok(());
+        };
+        let version = first
             .strip_prefix(tag_prefix_for_hooks.as_str())
-            .unwrap_or(tag);
-        let tv = tag_hook_context(tag, version, prev);
+            .unwrap_or(first);
+        let names: Vec<String> = tags.iter().map(|(t, _)| t.clone()).collect();
 
         if !pre_hooks.is_empty() {
-            run_hooks(
-                &pre_hooks,
-                "tag-pre",
-                HookRunContext::new(dry_run, &log, Some(&tv)),
-            )?;
+            for (tag, prev) in tags {
+                let tv = tag_hook_context(tag, version, prev.as_deref());
+                run_hooks(
+                    &pre_hooks,
+                    "tag-pre",
+                    HookRunContext::new(dry_run, &log, Some(&tv)),
+                )?;
+            }
         }
+        let create_local = || -> Result<()> {
+            for tag in &names {
+                git::create_tag_local_only(
+                    &cwd,
+                    tag,
+                    &format!("Release {tag}"),
+                    dry_run,
+                    effective_sign,
+                    &log,
+                )?;
+            }
+            Ok(())
+        };
 
         // Whether the actual push step runs in dry-run/preview mode (creates
         // the tag locally but only prints the push commands).
@@ -455,32 +514,34 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 release_github.map(|g| g.name.as_str()),
                 &cwd,
             )?;
-            git::create_tag_via_github_api_in(
-                &cwd,
-                std::path::Path::new("gh"),
-                &slug,
-                tag,
-                message,
-                // The API creates the tag ref on the REMOTE, so it is a push
-                // operation: honour push-preview (`--push-dry-run`) as well as
-                // `--dry-run`. Passing the closure's `dry_run` here would make
-                // the real `gh api` call during a preview and orphan the tag on
-                // a commit no pushed branch contains.
-                push_dry,
-                effective_sign,
-                &log,
-                strict,
-            )?;
+            for tag in &names {
+                git::create_tag_via_github_api_in(
+                    &cwd,
+                    std::path::Path::new("gh"),
+                    &slug,
+                    tag,
+                    &format!("Release {tag}"),
+                    // The API creates the tag ref on the REMOTE, so it is a push
+                    // operation: honour push-preview (`--push-dry-run`) as well as
+                    // `--dry-run`. Passing the closure's `dry_run` here would make
+                    // the real `gh api` call during a preview and orphan the tag on
+                    // a commit no pushed branch contains.
+                    push_dry,
+                    effective_sign,
+                    &log,
+                    strict,
+                )?;
+            }
         } else if push_mode {
-            // Create the tag locally, then push branch + tag atomically so
+            // Create the tags locally, then push branch + tags atomically so
             // neither an orphan tag NOR an orphan bump commit is possible.
-            git::create_tag_local_only(&cwd, tag, message, dry_run, effective_sign, &log)?;
+            create_local()?;
             git::push_branch_and_tags_atomic_in(
                 &cwd,
                 &git::AtomicPushSpec {
                     remote: &remote,
                     branch: push_branch.as_deref(),
-                    tags: std::slice::from_ref(&tag.to_string()),
+                    tags: &names,
                     dry_run: push_dry,
                     strict,
                 },
@@ -497,13 +558,13 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                      an unpushed commit)",
                 );
             }
-            git::create_tag_local_only(&cwd, tag, message, dry_run, effective_sign, &log)?;
+            create_local()?;
             git::push_branch_and_tags_atomic_in(
                 &cwd,
                 &git::AtomicPushSpec {
                     remote: &remote,
                     branch: None,
-                    tags: std::slice::from_ref(&tag.to_string()),
+                    tags: &names,
                     dry_run: push_dry,
                     strict,
                 },
@@ -512,15 +573,18 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         } else {
             // No push selected: everything stays local. Pushing the tag here
             // without the branch would orphan the bump commit on the remote.
-            git::create_tag_local_only(&cwd, tag, message, dry_run, effective_sign, &log)?;
+            create_local()?;
         }
 
         if !post_hooks.is_empty() {
-            run_hooks(
-                &post_hooks,
-                "tag-post",
-                HookRunContext::new(dry_run, &log, Some(&tv)),
-            )?;
+            for (tag, prev) in tags {
+                let tv = tag_hook_context(tag, version, prev.as_deref());
+                run_hooks(
+                    &post_hooks,
+                    "tag-post",
+                    HookRunContext::new(dry_run, &log, Some(&tv)),
+                )?;
+            }
         }
         Ok(())
     };
@@ -537,12 +601,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             find_previous_tag(&cfg, git_config.as_ref(), remote_tag_names.as_ref())
                 .ok()
                 .flatten();
-        create_tag(
-            &new_tag,
-            &format!("Release {}", new_tag),
-            opts.dry_run,
-            prev_for_custom.as_deref(),
-        )?;
+        create_tags(&[(new_tag.clone(), prev_for_custom)], opts.dry_run)?;
         println!("new_tag={}", new_tag);
         println!("old_tag=");
         println!("part=custom");
@@ -653,15 +712,25 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
 
     log.verbose(&format!("{} → {}", old_tag_str, new_tag));
 
-    if crates_tag_separately
-        && let (Some(name), Some(path)) = (opts.crate_name.as_deref(), crate_path.as_deref())
+    if let (Some(name), Some(path), Some((inherited, siblings))) = (
+        opts.crate_name.as_deref(),
+        crate_path.as_deref(),
+        crate_inherits.as_ref(),
+    ) && !siblings.is_empty()
+        && *inherited != new_version
     {
-        super::per_crate::refuse_an_inherited_version_bump(
-            &workspace_root_path,
-            name,
-            path,
-            &new_version,
-        )?;
+        anyhow::bail!(
+            "cannot tag crate '{name}' at {new_version}: {}",
+            anodizer_core::config::inherited_version_shared_conflict(
+                &anodizer_core::path_util::display_under_root(
+                    &workspace_root_path,
+                    &workspace_root_path.join(path).join("Cargo.toml"),
+                ),
+                inherited,
+                siblings,
+                bump_together_remedy(&loaded_config, name, siblings),
+            )
+        );
     }
 
     // When version_sync is enabled for this crate, update the Cargo.toml
@@ -855,18 +924,22 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         )?;
     }
 
-    // Create and push tag
-    let prev_for_hook = if old_tag_str.is_empty() {
-        None
-    } else {
-        Some(old_tag_str)
-    };
-    create_tag(
-        &new_tag,
-        &format!("Release {}", new_tag),
-        opts.dry_run,
-        prev_for_hook,
-    )?;
+    // Create and push the tags: the run's own, then one per sibling family
+    // of a lockstep workspace, each with the previous tag of its family.
+    let mut tags_to_cut: Vec<(String, Option<String>)> = vec![(
+        new_tag.clone(),
+        (!old_tag_str.is_empty()).then(|| old_tag_str.to_string()),
+    )];
+    for prefix in &sibling_prefixes {
+        let family_cfg = ResolvedConfig {
+            tag_prefix: prefix.clone(),
+            custom_tag: None,
+            ..cfg.clone()
+        };
+        let prev = find_previous_tag(&family_cfg, git_config.as_ref(), remote_tag_names.as_ref())?;
+        tags_to_cut.push((format!("{prefix}{new_version}"), prev));
+    }
+    create_tags(&tags_to_cut, opts.dry_run)?;
 
     // The implicit default kept everything local; make that explicit so a
     // user expecting a published tag isn't surprised later. Stay silent when
@@ -881,8 +954,17 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     {
         log.status(&format!(
             "created {} locally; nothing was pushed — \
-             pass --push to push the bump commit + tag atomically",
-            new_tag
+             pass --push to push the bump commit + {} atomically",
+            tags_to_cut
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if tags_to_cut.len() == 1 {
+                "tag"
+            } else {
+                "tags"
+            }
         ));
     }
 

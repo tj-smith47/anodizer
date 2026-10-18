@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 /// more than one is a config error.
 ///
 /// YAML examples:
-/// ```yaml
+/// ```yaml,fragment
 /// completions:
 ///   generate: "{{ ArtifactPath }} completions {{ Shell }}"   # mode A
 ///   shells: [bash, zsh, fish, powershell, nushell, elvish]
@@ -70,7 +70,7 @@ pub struct CompletionsConfig {
 /// `shells` list, since man pages do not depend on the shell.
 ///
 /// YAML examples:
-/// ```yaml
+/// ```yaml,fragment
 /// manpages:
 ///   generate: "{{ ArtifactPath }} --man"     # mode A
 ///   dst: "man/man1/"

@@ -231,33 +231,15 @@ const GATED_STAGES: &[GatedStage] = &[
     // when `publish` is skipped — declare it under its own gate (the
     // evaluator dedups).
     //
-    // github-release is a real publisher, so the release stage self-skips at
-    // runtime when a `--publishers` allowlist deselects it (keyed on the
-    // PUBLISHER name `github-release`, the same predicate `ReleaseStage::run`
-    // and the publish-loop use) — gate the preflight demand on that too,
-    // so an npm-only `--publishers npm` run is not asked for the GitHub token
-    // ladder for a release it will never create. The `--skip` stage gate stays
-    // on the STAGE name `release` (this row's Skip gate), since
-    // `--skip=release` is a stage-name denylist; the publisher-name gate is
-    // additive on top of it. An EMPTY allowlist deselects nothing, so the
-    // main release job (empty allowlist + `--skip=npm`) still demands the
-    // ladder.
+    // The publisher's requirements read each crate's release skip through
+    // the one reader the stage reads (`crate_scope::release_skipped_by_config`:
+    // a `--publishers` allowlist without github-release, `--skip=release`, a
+    // workspace skip, `release.skip`, the nightly skips), so a run that
+    // releases nothing is not asked for the token ladder.
     GatedStage {
         stage: "release",
         gate: StageGate::Skip,
         requirements: |ctx, _scope| {
-            let release_skipped = ctx
-                .config
-                .release
-                .as_ref()
-                .and_then(|r| r.skip.as_ref())
-                .is_some_and(|s| {
-                    s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                        .unwrap_or(false)
-                });
-            if ctx.publisher_deselected("github-release") || release_skipped {
-                return Vec::new();
-            }
             vec![(
                 "stage:release".to_string(),
                 anodizer_core::Publisher::requirements(

@@ -3,7 +3,7 @@ use super::*;
 use crate::config::Config;
 use crate::git::{GitInfo, SemVer};
 use crate::test_helpers::env::{EnvGuard, env_mutex};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A `StageLogger` built via `Context::logger` before a secret is issued
 /// into `env_source` (e.g. crates.io Trusted Publishing overlaying
@@ -2391,10 +2391,11 @@ fn an_owner_whose_release_is_skipped_warns_that_no_release_uploads_its_repositor
     );
 }
 
-/// Production bodies that read `--skip=publish` for the whole run, each with
-/// the reason the per-crate channel is read there too. A new reader is a site
-/// where a workspace's `skip: [publish]` may not reach.
-const RUN_WIDE_PUBLISH_SKIP_READERS: &[(&str, &str, &str)] = &[
+/// Production bodies that read a skip entry other names follow from
+/// (a key of `SKIP_IMPLICATIONS`: `publish`, `release`) for the whole run,
+/// each with the reason the per-crate channel is read there too. A new reader
+/// is a site where a workspace's `skip:` may not reach.
+const RUN_WIDE_SKIP_READERS: &[(&str, &str, &str)] = &[
     (
         "crates/stage-publish/src/lib.rs",
         "run_publish_pipeline",
@@ -2422,6 +2423,36 @@ const RUN_WIDE_PUBLISH_SKIP_READERS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The skip entry each `should_skip(…)` call in `body` reads: a string
+/// literal as written, a const by its value in `consts` (a path is read by
+/// its last segment). A call whose argument is neither (a variable) names
+/// none.
+fn skip_entries_read<'a>(body: &'a str, consts: &'a BTreeMap<String, String>) -> Vec<&'a str> {
+    body.match_indices(".should_skip(")
+        .filter_map(|(i, needle)| {
+            let rest = &body[i + needle.len()..];
+            let arg = rest[..rest.find(')')?].trim();
+            if let Some(lit) = arg.strip_prefix('"') {
+                return lit.strip_suffix('"');
+            }
+            let name = arg.rsplit("::").next()?;
+            consts.get(name).map(String::as_str)
+        })
+        .collect()
+}
+
+/// Every `const NAME: &str = "value";` among `items`, by name.
+fn str_consts<'a>(items: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, String> {
+    let re = crate::test_helpers::test_sources::cached_regex(
+        r#"const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"\s*;"#,
+    );
+    items
+        .into_iter()
+        .flat_map(|item| re.captures_iter(item))
+        .map(|c| (c[1].to_string(), c[2].to_string()))
+        .collect()
+}
+
 fn fn_name(body: &str) -> &str {
     let after = body.split_once("fn ").map_or("", |(_, rest)| rest);
     let end = after
@@ -2442,10 +2473,12 @@ fn calls(body: &str, name: &str) -> bool {
 /// The findings of the implied-skip scan over `(path, bodies)` pairs: a body
 /// that names an entry `publish` implies (`CUSTOM_PUBLISHERS`,
 /// `MILESTONE_CLOSE`) and never reaches `workspace_leaves_out`, at any call
-/// depth by name; a body that reads `should_skip("publish")` and is not in
-/// `readers`; and a `readers` entry no body matches.
+/// depth by name; a body whose `should_skip(…)` reads a key of
+/// `SKIP_IMPLICATIONS` (a literal, or a const of `consts` by its value) and is
+/// not in `readers`; and a `readers` entry no body matches.
 fn implied_skip_findings(
     sources: &[(String, Vec<String>)],
+    consts: &BTreeMap<String, String>,
     readers: &[(&str, &str, &str)],
 ) -> Vec<String> {
     let mut reach: BTreeSet<&str> = sources
@@ -2478,16 +2511,23 @@ fn implied_skip_findings(
                      `workspace_leaves_out` for the crates a workspace leaves out"
                 ));
             }
-            if body.contains("should_skip(\"publish\")") {
-                if readers
-                    .iter()
-                    .any(|(p, n, _)| path.ends_with(p) && *n == name)
-                {
-                    seen.insert((path.clone(), name.to_string()));
-                } else {
+            let keys: BTreeSet<&str> = skip_entries_read(body, consts)
+                .into_iter()
+                .filter(|e| skip::SKIP_IMPLICATIONS.iter().any(|(k, _)| k == e))
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            if readers
+                .iter()
+                .any(|(p, n, _)| path.ends_with(p) && *n == name)
+            {
+                seen.insert((path.clone(), name.to_string()));
+            } else {
+                for key in keys {
                     findings.push(format!(
-                        "{path}: fn {name} reads `--skip=publish` for the whole run; read the \
-                         crate's workspace skip too and list it in RUN_WIDE_PUBLISH_SKIP_READERS"
+                        "{path}: fn {name} reads `--skip={key}` for the whole run; read the \
+                         crate's workspace skip too and list it in RUN_WIDE_SKIP_READERS"
                     ));
                 }
             }
@@ -2518,7 +2558,17 @@ fn every_entry_publish_implies_is_read_per_crate() {
                 )
             })
             .collect();
-    let findings = implied_skip_findings(&sources, RUN_WIDE_PUBLISH_SKIP_READERS);
+    let consts = str_consts(
+        crate::test_helpers::test_sources::production_corpus()
+            .iter()
+            .flat_map(|s| &s.items),
+    );
+    assert_eq!(
+        consts.get("MILESTONE_CLOSE").map(String::as_str),
+        Some(skip::MILESTONE_CLOSE),
+        "the const reader no longer reads the corpus's consts"
+    );
+    let findings = implied_skip_findings(&sources, &consts, RUN_WIDE_SKIP_READERS);
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
@@ -2548,7 +2598,10 @@ fn the_implied_skip_scan_tells_a_per_crate_read_from_a_run_wide_one() {
         ),
     ];
     let readers: &[(&str, &str, &str)] = &[("crates/c/src/lib.rs", "gate", "a reason")];
-    assert_eq!(implied_skip_findings(&clean, readers), Vec::<String>::new());
+    assert_eq!(
+        implied_skip_findings(&clean, &BTreeMap::new(), readers),
+        Vec::<String>::new()
+    );
 
     let unread = vec![src(
         "crates/a/src/lib.rs",
@@ -2557,7 +2610,7 @@ fn the_implied_skip_scan_tells_a_per_crate_read_from_a_run_wide_one() {
         ],
     )];
     assert_eq!(
-        implied_skip_findings(&unread, &[]),
+        implied_skip_findings(&unread, &BTreeMap::new(), &[]),
         [
             "crates/a/src/lib.rs: fn post reads an entry `publish` implies and never asks \
           `workspace_leaves_out` for the crates a workspace leaves out"
@@ -2569,11 +2622,174 @@ fn the_implied_skip_scan_tells_a_per_crate_read_from_a_run_wide_one() {
         &["fn other() {\n    if ctx.should_skip(\"publish\") {}\n}"],
     )];
     assert_eq!(
-        implied_skip_findings(&unlisted, readers),
+        implied_skip_findings(&unlisted, &BTreeMap::new(), readers),
         [
             "crates/d/src/lib.rs: fn other reads `--skip=publish` for the whole run; read the \
-             crate's workspace skip too and list it in RUN_WIDE_PUBLISH_SKIP_READERS",
+             crate's workspace skip too and list it in RUN_WIDE_SKIP_READERS",
             "stale reader entry: crates/c/src/lib.rs fn gate",
         ]
     );
+
+    // `release` is a key too, read as a literal across a line break and
+    // through a const (bare or by path); a const naming another entry and a
+    // variable argument read no key.
+    let consts = str_consts(&[
+        "pub const RELEASE: &str = \"release\";".to_string(),
+        "const PUBLISH_ENTRY: &'static str = \"publish\";".to_string(),
+        "pub const SBOM: &str = \"sbom\";".to_string(),
+    ]);
+    assert_eq!(consts.len(), 3, "{consts:?}");
+    let keyed = vec![src(
+        "crates/e/src/lib.rs",
+        &[
+            "fn lit() {\n    if !ctx\n        .should_skip(\"release\")\n    {}\n}",
+            "fn bare() {\n    if ctx.should_skip(RELEASE) {}\n}",
+            "fn by_path() {\n    if ctx.should_skip(crate::names::PUBLISH_ENTRY) {}\n}",
+            "fn other_entry() {\n    if ctx.should_skip(SBOM) || ctx.should_skip(\"github-release\") {}\n}",
+            "fn variable() {\n    if ctx.should_skip(label) {}\n}",
+        ],
+    )];
+    assert_eq!(
+        implied_skip_findings(&keyed, &consts, &[]),
+        [
+            "crates/e/src/lib.rs: fn lit reads `--skip=release` for the whole run; read the \
+             crate's workspace skip too and list it in RUN_WIDE_SKIP_READERS",
+            "crates/e/src/lib.rs: fn bare reads `--skip=release` for the whole run; read the \
+             crate's workspace skip too and list it in RUN_WIDE_SKIP_READERS",
+            "crates/e/src/lib.rs: fn by_path reads `--skip=publish` for the whole run; read the \
+             crate's workspace skip too and list it in RUN_WIDE_SKIP_READERS",
+        ]
+    );
+    let listed: &[(&str, &str, &str)] = &[
+        ("crates/e/src/lib.rs", "lit", "a reason"),
+        ("crates/e/src/lib.rs", "bare", "a reason"),
+        ("crates/e/src/lib.rs", "by_path", "a reason"),
+    ];
+    assert_eq!(
+        implied_skip_findings(&keyed, &consts, listed),
+        Vec::<String>::new()
+    );
+}
+
+/// The implication table on the publisher selection page is
+/// [`skip::SKIP_IMPLICATIONS`], row for row, and the line it quotes for an
+/// implied name is the one `deselected_reason` prints.
+#[test]
+fn the_skip_implication_table_in_the_selection_docs_is_the_const() {
+    let page = crate::test_helpers::docs_pages::read_docs_page("publish/selecting-publishers.md");
+    let section = page
+        .split_once("### What a skip entry implies\n")
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .expect("the implication section")
+        .0;
+    let rows: Vec<(String, Vec<String>)> = section
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| {
+            let cells: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
+            let names = |cell: &str| -> Vec<String> {
+                cell.split(", ")
+                    .map(|n| n.trim_matches('`').to_string())
+                    .collect()
+            };
+            (cells[0].trim_matches('`').to_string(), names(cells[1]))
+        })
+        .collect();
+    let expected: Vec<(String, Vec<String>)> = skip::SKIP_IMPLICATIONS
+        .iter()
+        .map(|(entry, implied)| {
+            (
+                entry.to_string(),
+                implied.iter().map(|n| n.to_string()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, expected, "the page's table is SKIP_IMPLICATIONS");
+
+    let quoted: Vec<&str> = section
+        .lines()
+        .filter(|l| l.starts_with("skipped "))
+        .collect();
+    let ctx = Context::new(
+        Config::default(),
+        ContextOptions {
+            skip_stages: vec!["release".to_string()],
+            ..Default::default()
+        },
+    );
+    assert!(ctx.publisher_deselected("github-release"));
+    assert_eq!(quoted, [ctx.deselected_reason("github-release")]);
+}
+
+/// A name the run's `--skip` holds only through an entry implying it names
+/// that entry; a name it holds itself reads `excluded via --skip`.
+#[test]
+fn an_implied_skip_names_the_entry_that_implies_it() {
+    let ctx = Context::new(
+        Config::default(),
+        ContextOptions {
+            skip_stages: vec!["publish".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        ctx.deselected_reason("announce"),
+        "skipped announce — implied by --skip=publish"
+    );
+    let ctx = Context::new(
+        Config::default(),
+        ContextOptions {
+            skip_stages: vec!["release".to_string(), "github-release".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        ctx.deselected_reason("github-release"),
+        "skipped github-release — excluded via --skip"
+    );
+}
+
+#[test]
+fn a_deselected_publisher_two_stages_reach_prints_its_line_once() {
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let ctx = Context::new(
+        Config::default(),
+        ContextOptions {
+            skip_stages: vec!["release".to_string()],
+            ..Default::default()
+        },
+    );
+    let (publish, publish_cap) = StageLogger::with_capture("publish", Verbosity::Normal);
+    let (release, release_cap) = StageLogger::with_capture("release", Verbosity::Normal);
+    ctx.report_deselected(&publish, "github-release");
+    ctx.report_deselected(&release, "github-release");
+    ctx.report_deselected(&publish, "announce");
+    let mut lines = publish_cap.printed_messages(LogLevel::Status);
+    lines.extend(release_cap.printed_messages(LogLevel::Status));
+    assert_eq!(
+        lines,
+        vec![
+            "skipped github-release — implied by --skip=release".to_string(),
+            "skipped announce — not in --publishers allowlist".to_string(),
+        ]
+    );
+}
+
+/// A workspace skip line two steps reach (preflight and the milestone close,
+/// the announce render check and the announce stage) prints once, and a
+/// different line still prints.
+#[test]
+fn a_skip_line_two_steps_reach_prints_once() {
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let ctx = Context::new(Config::default(), ContextOptions::default());
+    let (guard, guard_cap) = StageLogger::with_capture("prepublish-guard", Verbosity::Normal);
+    let (announce, announce_cap) = StageLogger::with_capture("announce", Verbosity::Normal);
+    let core = "skipped announce for crate 'core' — workspace 'core' skips publish";
+    let app = "skipped announce for crate 'app' — workspace 'app' skips announce";
+    ctx.report_skip_once(&guard, core);
+    ctx.report_skip_once(&announce, core);
+    ctx.report_skip_once(&announce, app);
+    let mut lines = guard_cap.printed_messages(LogLevel::Status);
+    lines.extend(announce_cap.printed_messages(LogLevel::Status));
+    assert_eq!(lines, vec![core.to_string(), app.to_string()]);
 }

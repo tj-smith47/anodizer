@@ -147,9 +147,12 @@ config governs both:
 The refresh follows the same per-mode file placement as the bump itself:
 
 - **Single-crate** — one root `CHANGELOG.md` at the repo root.
-- **Lockstep** — `[workspace.package].version` in the root `Cargo.toml`, with
-  `crates:` templates that name at most one tag prefix: one shared `v*` tag
-  and one flat section per release.
+- **Lockstep** — `[workspace.package].version` in the root `Cargo.toml`,
+  inherited by every configured crate, and no `workspaces:` block: one shared
+  version, tagged once per tag family, and one flat section per release. The
+  version source decides the shape, never the tag prefixes alone; the
+  [version-source table](@/docs/advanced/monorepo.md#workspace-shapes) lists
+  every combination.
 - **Flat-aggregate** — a flat `crates:` list whose members all share one
   `tag_template` prefix: treated exactly like lockstep — one shared `v*` tag,
   one flat section — even though each crate carries its own `[package].version`.
@@ -327,7 +330,9 @@ A bare `anodizer tag` (no `--crate`) groups a flat `crates:` list **by
 extracted `tag_template` prefix**: every subset of crates sharing one prefix
 (e.g. all `v{{ Version }}`) bumps together and creates **one shared tag** for
 that prefix — the aggregate shape, treated like lockstep — while crates with a
-unique (or no extractable) prefix stay independent tracks. When the whole list
+unique (or no extractable) prefix stay independent tracks. Crates that inherit
+`[workspace.package].version` (`version.workspace = true`) are one group
+whatever their prefixes, since one field carries all their versions. When the whole list
 shares a single prefix this is the flat-aggregate shape. Each aggregate's
 members must agree on `[package].version` first; a divergence
 errors before any tag is created (see the
