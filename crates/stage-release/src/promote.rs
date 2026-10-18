@@ -1882,6 +1882,81 @@ mod tests {
         );
     }
 
+    /// A lockstep workspace cuts every family at one version, so latest
+    /// belongs to the release owner's family alone: promoting both families'
+    /// prereleases of that version sends `true` for the owner's (`v`) and
+    /// `false` for the other (`tools-v`) under `auto` and unset alike, and an
+    /// explicit `true` on the other family is sent as written. Top-level
+    /// crates and one `workspaces:` group behave the same.
+    #[test]
+    fn a_lockstep_workspace_promotes_latest_on_the_owners_family_only() {
+        use anodizer_core::config::MakeLatestConfig;
+        for workspace in [false, true] {
+            for (own, other, expected) in [
+                (
+                    Some(MakeLatestConfig::Auto),
+                    Some(MakeLatestConfig::Auto),
+                    "false",
+                ),
+                (None, None, "false"),
+                (
+                    Some(MakeLatestConfig::Auto),
+                    Some(MakeLatestConfig::Bool(true)),
+                    "true",
+                ),
+            ] {
+                let repo =
+                    tagged_repo(&["v0.1.0", "tools-v0.1.0", "v0.2.0-rc.1", "tools-v0.2.0-rc.1"]);
+                std::fs::write(
+                    repo.path().join("Cargo.toml"),
+                    "[workspace]\nmembers = [\"core\", \"tools\"]\n[workspace.package]\nversion = \"0.2.0-rc.1\"\n",
+                )
+                .unwrap();
+                for name in ["core", "tools"] {
+                    std::fs::create_dir_all(repo.path().join(name)).unwrap();
+                    std::fs::write(
+                        repo.path().join(name).join("Cargo.toml"),
+                        format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
+                    )
+                    .unwrap();
+                }
+                let mut core = crate_with_make_latest("core", "v{{ Version }}", own.clone());
+                core.path = "core".to_string();
+                let mut tools =
+                    crate_with_make_latest("tools", "tools-v{{ Version }}", other.clone());
+                tools.path = "tools".to_string();
+                let list = || {
+                    ok_release_list(vec![
+                        release_json(61, "tools-v0.2.0-rc.1", true, false),
+                        release_json(60, "v0.2.0-rc.1", true, false),
+                    ])
+                    .to_string()
+                };
+                let (addr, captured) =
+                    anodizer_core::test_helpers::responder::spawn_capturing_http_responder_with(
+                        |_| {
+                            vec![
+                                list(),
+                                ok_release(release_json(60, "v0.2.0-rc.1", false, false))
+                                    .to_string(),
+                                list(),
+                                ok_release(release_json(61, "tools-v0.2.0-rc.1", false, false))
+                                    .to_string(),
+                            ]
+                        },
+                    );
+                let ctx = loopback_ctx_with(addr, vec![core, tools], workspace, repo.path());
+                promote_to_stable(&ctx, &PromoteSelector::Newest);
+                let captured = captured.lock().unwrap();
+                assert_eq!(
+                    patched_make_latest(&captured),
+                    vec![Some("true".to_string()), Some(expected.to_string())],
+                    "workspace={workspace} own={own:?} other={other:?}: {captured:?}"
+                );
+            }
+        }
+    }
+
     /// A version that belongs to the other family of a shared repository is
     /// not flipped by this family's target.
     #[test]

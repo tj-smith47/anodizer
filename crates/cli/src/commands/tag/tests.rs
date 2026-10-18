@@ -3194,3 +3194,29 @@ fn the_refusal_quoted_in_the_changelog_docs_is_what_the_guard_produces() {
     assert_eq!(quoted.len(), 1, "the refusals the page quotes");
     assert_eq!(quoted[0], format!("{err:#}"));
 }
+
+/// The monorepo page and the changelog page carry one table of workspace
+/// shapes, so the two cannot describe a shape two ways.
+#[test]
+fn the_workspace_shapes_table_is_the_same_on_the_monorepo_and_changelog_pages() {
+    let table = |page: &str| -> Vec<String> {
+        anodizer_core::test_helpers::docs_pages::read_docs_page(page)
+            .lines()
+            .skip_while(|l| !l.starts_with("| Shape | Config signal |"))
+            .take_while(|l| l.starts_with('|'))
+            .map(str::to_string)
+            .collect()
+    };
+    let monorepo = table("advanced/monorepo.md");
+    assert_eq!(
+        monorepo.len(),
+        7,
+        "header, rule and five shapes: {monorepo:#?}"
+    );
+    assert_eq!(monorepo, table("more/changelog.md"));
+    assert!(
+        monorepo.iter().any(|l| l.starts_with("| **Multi-track** |")
+            && l.contains("at least one crate writes its own `[package].version`")),
+        "{monorepo:#?}"
+    );
+}

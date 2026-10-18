@@ -157,7 +157,7 @@ pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
 }
 
 /// Why a crate that inherits `[workspace.package].version` cannot be tagged
-/// apart from the other released crates that inherit it: the bump moves the
+/// apart from the other released crates that inherit it: its tag moves the
 /// shared field, so their version would change with no tag of theirs.
 ///
 /// `siblings` names those crates, `together` says how to tag them as one
@@ -168,9 +168,10 @@ pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
 /// assert_eq!(
 ///     inherited_version_shared_conflict("core/Cargo.toml", "0.1.0", &["app"], "run `anodizer tag` without --crate"),
 ///     "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through \
-///      `version.workspace = true`, and so does crate 'app', so this bump would move its \
-///      version with no tag; run `anodizer tag` without --crate to bump them together, or \
-///      write the crate's own `version = \"0.1.0\"` in core/Cargo.toml"
+///      `version.workspace = true`, and so does crate 'app', so a tag of this crate alone \
+///      would move crate 'app''s version with no tag of its own; run `anodizer tag` without \
+///      --crate to tag them together, or write the crate's own `version = \"0.1.0\"` in \
+///      core/Cargo.toml"
 /// );
 /// ```
 pub fn inherited_version_shared_conflict<S: AsRef<str>>(
@@ -179,21 +180,74 @@ pub fn inherited_version_shared_conflict<S: AsRef<str>>(
     siblings: &[S],
     together: &str,
 ) -> String {
-    let names: Vec<String> = siblings
-        .iter()
-        .map(|s| format!("'{}'", s.as_ref()))
-        .collect();
-    let (subject, their) = match names.as_slice() {
-        [one] => (format!("crate {one}"), "its"),
-        [init @ .., last] => (format!("crates {} and {last}", init.join(", ")), "their"),
-        [] => (String::from("no other crate"), "its"),
-    };
     format!(
         "{manifest} takes its version from [workspace.package].version ({inherited}) \
-         through `version.workspace = true`, and so does {subject}, so this bump would \
-         move {their} version with no tag; {together} to bump them together, or write the \
-         crate's own `version = \"{inherited}\"` in {manifest}"
+         through `version.workspace = true`, and so does {}, so a tag of this crate alone \
+         would move {} with no tag of {}; {together} to tag them together, or write the \
+         crate's own `version = \"{inherited}\"` in {manifest}",
+        crates_phrase(siblings),
+        moved_versions_phrase(siblings),
+        if siblings.len() > 1 {
+            "their own"
+        } else {
+            "its own"
+        },
     )
+}
+
+/// Why a release tag of a crate that inherits `[workspace.package].version`
+/// is refused when the tag names another version: cargo builds the shared
+/// version, so the artifacts would carry one version and the tag another.
+/// The remedy moves the shared field to the version the tag names, which
+/// also moves `siblings`, the other released crates inheriting it, or
+/// releases the tag that carries the shared version.
+///
+/// ```
+/// use anodizer_core::config::inherited_tag_conflict;
+/// assert_eq!(
+///     inherited_tag_conflict("core-v0.1.1", "core/Cargo.toml", "0.1.0", "0.1.1", &["app"]),
+///     "tag core-v0.1.1 does not carry [workspace.package].version 0.1.0, which \
+///      core/Cargo.toml builds through `version.workspace = true`; set \
+///      [workspace.package].version to 0.1.1 (it moves crate 'app''s version too), or \
+///      release the tag carrying 0.1.0"
+/// );
+/// ```
+pub fn inherited_tag_conflict<S: AsRef<str>>(
+    tag: &str,
+    manifest: &str,
+    inherited: &str,
+    tagged: &str,
+    siblings: &[S],
+) -> String {
+    let moves = if siblings.is_empty() {
+        String::new()
+    } else {
+        format!(" (it moves {} too)", moved_versions_phrase(siblings))
+    };
+    format!(
+        "tag {tag} does not carry [workspace.package].version {inherited}, which {manifest} \
+         builds through `version.workspace = true`; set [workspace.package].version to \
+         {tagged}{moves}, or release the tag carrying {inherited}"
+    )
+}
+
+/// `crate 'a'` or `crates 'a' and 'b'`.
+fn crates_phrase<S: AsRef<str>>(names: &[S]) -> String {
+    let quoted: Vec<String> = names.iter().map(|s| format!("'{}'", s.as_ref())).collect();
+    match quoted.as_slice() {
+        [] => String::from("no other crate"),
+        [one] => format!("crate {one}"),
+        [init @ .., last] => format!("crates {} and {last}", init.join(", ")),
+    }
+}
+
+/// `crate 'a''s version` or `the versions of crates 'a' and 'b'`.
+fn moved_versions_phrase<S: AsRef<str>>(names: &[S]) -> String {
+    if names.len() > 1 {
+        format!("the versions of {}", crates_phrase(names))
+    } else {
+        format!("{}'s version", crates_phrase(names))
+    }
 }
 
 /// The workspace root's `[workspace.package]` table, resolved once so

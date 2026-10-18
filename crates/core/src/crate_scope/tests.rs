@@ -2852,10 +2852,7 @@ fn release_skip_part(body: &str) -> Option<&'static str> {
         cached_regex, without_comments, without_comments_or_literals,
     };
     let code = without_comments_or_literals(body);
-    let release_gate = cached_regex(
-        r"\brelease(_cfg|_config)?\s*(\.as_ref\(\)\s*)?\??\s*\.skip\b|\.release\s*\.as_ref\(\)\s*\.(and_then|map|is_some_and)\(\s*\|(\w+)\|\s*\w+\.skip\b",
-    );
-    if release_gate.is_match(&code) {
+    if release_block_skip_read(&code) {
         return Some("the release block's `skip`");
     }
     if cached_regex(r"\.publish_release\b").is_match(&code) {
@@ -2871,6 +2868,45 @@ fn release_skip_part(body: &str) -> Option<&'static str> {
         return Some("a workspace's `skip:` for the release");
     }
     None
+}
+
+/// Whether `code` reads the release block's `skip` field: directly off a
+/// release value or a method chain on it (`c.release.as_ref().unwrap().skip`,
+/// `release_cfg.skip`), off a name bound to one (`let r = …release…`,
+/// `if let Some(r) = c.release.as_ref()`, a closure parameter over it such
+/// as `.map(|r| &r.skip)`, a parameter typed `ReleaseConfig`), or by
+/// destructuring `ReleaseConfig { skip, .. }`.
+fn release_block_skip_read(code: &str) -> bool {
+    use crate::test_helpers::test_sources::cached_regex;
+    let chain = r"(\s*\.\s*\w+\s*\([^()]*\)\s*\??)*\s*\??\s*\.\s*skip\b";
+    if cached_regex(format!(r"(\brelease(_cfg|_config)?|\.release){chain}")).is_match(code)
+        || cached_regex(r"\bReleaseConfig\s*\{[^}]*\bskip\b").is_match(code)
+    {
+        return true;
+    }
+    let binders = [
+        r"\blet\s+(?:mut\s+)?(?:Some\(\s*(?:ref\s+)?(\w+)\s*\)|(\w+))\s*(?::[^=;]*)?=[^;{]*\.release\b",
+        r"\.release\b[^;]*?\.\s*(?:and_then|map|is_some_and|is_none_or|filter|map_or|map_or_else|inspect|iter|into_iter|for_each)\s*\([^|;]*\|\s*&?(?:mut\s+)?(\w+)\s*(?::[^|]*)?\|",
+        r"\b(\w+)\s*:\s*&?\s*(?:'\w+\s+)?(?:Option\s*<\s*&?\s*)?(?:\w+::)*ReleaseConfig\b",
+    ];
+    let names: Vec<String> = binders
+        .iter()
+        .flat_map(|b| {
+            cached_regex(*b)
+                .captures_iter(code)
+                .filter_map(|c| {
+                    c.iter()
+                        .skip(1)
+                        .flatten()
+                        .next()
+                        .map(|m| m.as_str().to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    names
+        .iter()
+        .any(|name| cached_regex(format!(r"\b{}{chain}", regex::escape(name))).is_match(code))
 }
 
 /// The findings of the release-skip scan over `(path, bodies)`: a body
@@ -2950,6 +2986,9 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
             "fn quoted() {\n    log(\"(nightly.publish_release: false)\");\n    // release.skip\n}",
             "fn other_stage() {\n    ctx.workspace_skip_reason(c, \"announce\");\n}",
             "fn literal() {\n    NightlyConfig { publish_release: Some(false), ..d };\n}",
+            "fn other_skip() {\n    if let Some(r) = c.release.as_ref() {\n        r.tag.clone();\n    }\n    publish.skip.clone();\n}",
+            "fn other_block() {\n    c.archives.iter().map(|a| &a.skip);\n}",
+            "fn other_type(gate: &PublishConfig) {\n    gate.skip.as_ref();\n}",
         ],
     )];
     assert_eq!(release_skip_findings(&clean, readers), Vec::<String>::new());
@@ -2963,6 +3002,12 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
             "fn nightly() {\n    n.and_then(|n| n.publish_release);\n}",
             "fn changes() {\n    n.skip_if_no_changes == Some(true);\n}",
             "fn workspace() {\n    ctx.workspace_skip_reason(c, \"github-release\");\n}",
+            "fn if_let() {\n    if let Some(r) = c.release.as_ref() {\n        r.skip.clone();\n    }\n}",
+            "fn mapped() {\n    c.release.as_ref().map(|r| &r.skip);\n}",
+            "fn chained() {\n    c.release.as_ref().unwrap().skip.clone();\n}",
+            "fn bound() {\n    let rel = c.release.as_ref().expect(\"x\");\n    rel.skip.is_some();\n}",
+            "fn destructured() {\n    let ReleaseConfig { skip, .. } = cfg;\n}",
+            "fn typed(gate: &ReleaseConfig) {\n    gate.skip.as_ref();\n}",
         ],
     )];
     let found = release_skip_findings(&second, readers);
@@ -2979,6 +3024,12 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
             "nightly",
             "changes",
             "workspace",
+            "if_let",
+            "mapped",
+            "chained",
+            "bound",
+            "destructured",
+            "typed",
             "reader"
         ],
         "{found:#?}"
@@ -2986,5 +3037,79 @@ fn the_release_skip_scan_tells_the_one_reader_from_a_second_one() {
     assert_eq!(
         found.last().unwrap(),
         "stale release skip reader: crates/a/src/lib.rs fn reader"
+    );
+}
+
+/// A `release.skip` that reads the version renders under the crate's own
+/// version in every config mode, and, on a crate tagged on its own cadence
+/// that has no release tag, a real run refuses it at skip evaluation naming
+/// the crate and the key, while a dry run reads it as active.
+#[test]
+fn a_version_reading_release_skip_on_an_untagged_crate_is_refused_naming_the_crate_and_key() {
+    use crate::test_helpers::git_test_ok;
+    use crate::test_helpers::tag_families::{SCOPE_MODES, scope_mode_version};
+    let reads_version = |c: &mut crate::config::CrateConfig| {
+        c.release = Some(crate::config::ReleaseConfig {
+            skip: Some(crate::config::StringOrBool::String(
+                r#"{{ if eq .Version "1.0.0" }}true{{ end }}"#.to_string(),
+            )),
+            ..Default::default()
+        });
+    };
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        for dry_run in [false, true] {
+            let ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, reads_version),
+                ContextOptions {
+                    dry_run,
+                    ..Default::default()
+                },
+            );
+            let skipped = release_skipped_by_config(&ctx, "app")
+                .unwrap_or_else(|e| panic!("{mode} dry_run={dry_run}: {e:#}"));
+            assert_eq!(
+                skipped.is_some(),
+                scope_mode_version(mode, "app") == "1.0.0",
+                "{mode} dry_run={dry_run}: {skipped:?}"
+            );
+        }
+    }
+
+    // `app` has never been tagged: no `app-v*` tag exists anywhere.
+    let repo = tempfile::tempdir().expect("tempdir");
+    git_test_ok(repo.path(), &["init", "-q"]);
+    git_test_ok(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    );
+    git_test_ok(repo.path(), &["tag", "core-v1.0.0"]);
+    let ctx_of = |dry_run| {
+        scope_mode_ctx(
+            repo.path(),
+            scope_mode_config("per-crate", reads_version),
+            ContextOptions {
+                dry_run,
+                selected_crates: vec!["app".to_string()],
+                ..Default::default()
+            },
+        )
+    };
+    let err = release_skipped_by_config(&ctx_of(false), "app")
+        .expect_err("a real run refuses the gate it cannot read");
+    assert_eq!(
+        format!("{err:#}"),
+        "release: cannot evaluate release.skip for crate 'app': it reads the version or tag, and crate 'app' has no release tag in this run; tag the crate, or write a release.skip that reads neither"
+    );
+    assert_eq!(
+        release_skipped_by_config(&ctx_of(true), "app").expect("a dry run reads it"),
+        None,
+        "a dry run reads the gate as active"
+    );
+    assert_eq!(
+        release_skipped_by_config(&ctx_of(false), "core").expect("core is tagged"),
+        Some("release skipped for crate 'core'".to_string()),
+        "the tagged crate's gate renders under core-v1.0.0"
     );
 }

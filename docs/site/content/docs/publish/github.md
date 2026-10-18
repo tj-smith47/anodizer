@@ -344,11 +344,27 @@ On such a repository anodizer decides `auto` itself, per release:
 
 The highest stable version is read from the checkout's git tags of the track's own family; another family's tags, a tag outside the family's template and the family's prereleases do not count. The release's own tag is there once `anodizer tag` has made it; a checkout holding no tag of the family at all (a clone made without tags) stops the release with an error asking for `git fetch --tags`, since an empty listing cannot tell a first release from missing tags. With `v0.12.0` already tagged, a hotfix `v0.11.5` and a re-publish of `v0.11.0` are both sent as `false`, so latest stays on `v0.12.0`; `v0.12.0` itself, or `v0.13.0`, is sent as `true`.
 
-A repository with one tag family, a single crate or a lockstep workspace, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
+A repository with one tag family, a single crate or a lockstep workspace under one tag template, keeps GitHub's `auto` (`legacy`) rule. The `false` is sent when the release is created as well as when it is published, so no request leaves the field out.
+
+A lockstep workspace whose crates take `[workspace.package].version` under several tag families (`v0.2.0` for `core`, `tools-v0.2.0` for `tools`) cuts every family at one version from one commit, so latest belongs to one family: the release owner's, the first crate with a `release:` block that takes the shared version. The owner's release follows the table above. Every other family's release is sent `make_latest: false` when its `make_latest` is `auto` or unset (unset would let GitHub mark it latest), and an explicit `true`, `false` or template is sent as written. A crate that writes its own `[package].version` releases on its own cadence and follows the table.
+
+```yaml
+crates:
+  - name: core
+    path: crates/core
+    tag_template: "v{{ Version }}"
+    release:
+      github: { owner: acme, name: app }   # the owner: v0.2.0 takes latest
+  - name: tools
+    path: crates/tools
+    tag_template: "tools-v{{ Version }}"
+    release:
+      github: { owner: acme, name: app }   # tools-v0.2.0 is sent make_latest: false
+```
 
 A track whose `release.github` leaves the repository to the `origin` remote shares the repository with a track that names it, also in a `--crate` or `--workspace` run.
 
-[`anodizer promote --to stable`](@/docs/publish/promote.md) sends the same `make_latest` when it flips a release of such a repository, and sends `false` for a tag below the highest stable tag of its family on any repository.
+[`anodizer promote --to stable`](@/docs/publish/promote.md) sends the same `make_latest` when it flips a release of such a repository, the lockstep owner's rule included, and sends `false` for a tag below the highest stable tag of its family on any repository.
 
 ```yaml
 workspaces:

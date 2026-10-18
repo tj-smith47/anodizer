@@ -229,7 +229,7 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
     if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
         let released = crates_released_in_this_run(ctx);
         if released.is_empty() {
-            log.status(NOTHING_RELEASED);
+            ctx.report_skip_once(&log, NOTHING_RELEASED);
         }
         for crate_name in released {
             if let Some(reason) = ctx.workspace_skip_reason(&crate_name, "announce") {
@@ -248,6 +248,10 @@ fn announce_body(_stage: &AnnounceStage, ctx: &mut Context) -> Result<()> {
                 .unwrap_or_else(|| ctx.version());
             send_announcements(ctx, &announce, &log, &marker_key)?;
         }
+        return Ok(());
+    }
+    if shared_release_skipped(ctx) {
+        ctx.report_skip_once(&log, NOTHING_RELEASED);
         return Ok(());
     }
     if !announce_proceeds(ctx, &announce, &log)? {
@@ -273,9 +277,27 @@ pub(crate) fn crates_released_in_this_run(ctx: &Context) -> Vec<String> {
         .into_iter()
         .filter(|c| c.release.is_some())
         .filter(|c| anodizer_core::release_tag::known_tag_for_crate(ctx, c).is_some())
-        .filter(|c| !ctx.stage_outputs.release_skipped_crates.contains(&c.name))
+        .filter(|c| anodizer_core::crate_scope::released_in_this_run(ctx, &c.name))
         .map(|c| c.name.clone())
         .collect()
+}
+
+/// Whether a run whose crates share one version has no release to
+/// announce: a selected crate has a `release:` block and the run releases
+/// none of them (`--skip=release`, `release.skip`, a workspace skip). A
+/// config with no `release:` block announces what it published elsewhere.
+pub(crate) fn shared_release_skipped(ctx: &Context) -> bool {
+    let releasing: Vec<String> = ctx
+        .config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| c.release.is_some())
+        .map(|c| c.name.clone())
+        .collect();
+    !releasing.is_empty()
+        && releasing
+            .iter()
+            .all(|name| !anodizer_core::crate_scope::released_in_this_run(ctx, name))
 }
 
 /// Evaluate the skip, `if` and `gate_on` decision in the scope `ctx` has,
@@ -1727,8 +1749,8 @@ mod summary_tests {
 
     /// A separately tagged crate whose release the release stage skipped, or
     /// whose newest tag sits behind HEAD, is not announced again; when no
-    /// crate was released nothing is sent. A single crate and a lockstep
-    /// workspace announce once, as the run's tag is theirs.
+    /// crate was released nothing is sent, in every config mode. A lockstep
+    /// workspace with one crate released announces once under the run's tag.
     #[test]
     fn only_the_crates_released_in_this_run_are_announced_in_every_config_mode() {
         use anodizer_core::config::WebhookConfig;
@@ -1781,7 +1803,7 @@ mod summary_tests {
                     .map(|r| r.body.clone())
                     .collect();
                 let expected: Vec<&str> = match (mode, case) {
-                    ("per-crate", "nothing released") => vec![],
+                    (_, "nothing released") | ("single", "release skipped") => vec![],
                     ("per-crate", _) => vec!["core core-v1.0.0"],
                     _ => vec!["demo v1.0.0"],
                 };
@@ -1874,6 +1896,77 @@ mod summary_tests {
                     _ => vec!["demo v1.0.0 https://example.test/app"],
                 };
                 assert_eq!(bodies, expected, "{mode} {case}");
+            }
+        }
+    }
+
+    /// A run that skips the release (`--skip=release`, `--skip=github-release`)
+    /// announces nothing in every config mode: the pre-publish render check
+    /// and the stage give the same answer and print it once, and a run that
+    /// skips neither sends, so the skip is what keeps the webhook quiet.
+    #[test]
+    fn a_run_that_skips_the_release_announces_nothing_in_every_config_mode() {
+        use anodizer_core::config::WebhookConfig;
+        use anodizer_core::log::{LogCapture, LogLevel};
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+
+        let repo = two_family_repo();
+        for mode in SCOPE_MODES {
+            for skip in ["release", "github-release", "docker"] {
+                let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/hook",
+                    response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                    times: None,
+                }]);
+                // A dist of its own: the sent marker of one case would
+                // stop the next from sending.
+                let dist = tempfile::tempdir().expect("dist");
+                let mut config = scope_mode_config(mode, |c| c.release = Some(Default::default()));
+                config.dist = dist.path().to_path_buf();
+                config.announce = Some(AnnounceConfig {
+                    webhook: Some(WebhookConfig {
+                        enabled: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                        endpoint_url: Some(format!("http://{addr}/hook")),
+                        message_template: Some("{{ .Tag }}".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                let mut ctx = scope_mode_ctx(
+                    repo.path(),
+                    config,
+                    ContextOptions {
+                        skip_stages: vec![skip.to_string()],
+                        ..Default::default()
+                    },
+                );
+                let capture = LogCapture::new();
+                ctx.with_log_capture(capture.clone());
+                let log = ctx.logger("prepublish-guard");
+                crate::render_check::validate_announce_templates(&mut ctx, &log)
+                    .unwrap_or_else(|e| panic!("{mode} {skip}: guard: {e:#}"));
+                AnnounceStage
+                    .run(&mut ctx)
+                    .unwrap_or_else(|e| panic!("{mode} {skip}: stage: {e:#}"));
+                let sent = requests.lock().unwrap().len();
+                let said = capture
+                    .printed_messages(LogLevel::Status)
+                    .iter()
+                    .filter(|l| l.contains(NOTHING_RELEASED))
+                    .count();
+                if skip == "docker" {
+                    assert!(sent > 0, "{mode} {skip}: a released run announces");
+                    assert_eq!(said, 0, "{mode} {skip}");
+                } else {
+                    assert_eq!(sent, 0, "{mode} {skip}: nothing was released");
+                    assert_eq!(said, 1, "{mode} {skip}: one line for one skip");
+                }
             }
         }
     }

@@ -741,6 +741,9 @@ pub(super) fn check_inherited_versions(
     if let Err(e) = guard_flat_aggregate_coherence(Some(config), workspace.as_ref(), base_dir) {
         warnings.push(format!("{e:#}"));
     }
+    warnings.extend(crate::commands::tag::families_ahead_warnings(
+        config, base_dir,
+    ));
     let RepoShape::PerCrate(groups) = detect_repo_shape(base_dir, Some(config), workspace.as_ref())
     else {
         return;

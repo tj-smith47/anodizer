@@ -3098,3 +3098,66 @@ fn an_entry_no_crate_can_own_is_refused_by_check_config_preflight_and_release_al
         }
     }
 }
+
+/// A lockstep workspace whose `tools-v` family already holds a tag above the
+/// version the shared bump plans is stopped by the standalone preflight with
+/// the line `anodizer tag` refuses it with, before any probe: the plan it
+/// would seed is one no tag will ever carry.
+#[test]
+fn preflight_stops_on_a_shared_bump_below_a_familys_newest_tag() {
+    if !tool_on_path("git") {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"tools\"]\nresolver = \"2\"\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for name in ["core", "tools"] {
+        std::fs::create_dir_all(root.join(name).join("src")).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion.workspace = true\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join(name).join("src/lib.rs"), "").unwrap();
+    }
+    std::fs::write(
+        root.join(".anodizer.yaml"),
+        "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{ Version }}\"\n  - name: tools\n    path: tools\n    tag_template: \"tools-v{{ Version }}\"\n",
+    )
+    .unwrap();
+    run_git(root, &["init", "-q", "-b", "master"]);
+    run_git(root, &["config", "user.email", "test@test.com"]);
+    run_git(root, &["config", "user.name", "Test"]);
+    run_git(root, &["add", "-A"]);
+    run_git(root, &["commit", "-q", "-m", "init"]);
+    run_git(root, &["tag", "v0.1.0"]);
+    run_git(root, &["tag", "tools-v0.3.0"]);
+    run_git(root, &["commit", "-q", "--allow-empty", "-m", "feat: one"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .arg("preflight")
+        .output()
+        .expect("spawn anodizer preflight");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "preflight must stop; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "cannot tag version 0.2.0: tag family 'tools-v{{ Version }}' already holds \
+             tools-v0.3.0; set [workspace.package].version above 0.3.0, or pass --version"
+        ),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Reconcile state"),
+        "no probe ran; stderr:\n{stderr}"
+    );
+}

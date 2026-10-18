@@ -692,6 +692,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         None
     };
 
+    let version_forced = version_override.is_some();
     let Some(plan) = planned_version(
         PlanInputs {
             cfg: &cfg,
@@ -718,6 +719,18 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     let old_tag_str = old_tag_str.as_str();
 
     log.verbose(&format!("{} → {}", old_tag_str, new_tag));
+
+    // Read before any write, so a sibling family already past the planned
+    // version stops the run with nothing changed.
+    let tags_to_cut = super::family_ahead::lockstep_tags_to_cut(
+        &new_tag,
+        old_tag_str,
+        &new_version,
+        &cfg,
+        &sibling_prefixes,
+        version_forced,
+        previous_tag_of,
+    )?;
 
     if let (Some(name), Some(path), Some((inherited, siblings))) = (
         opts.crate_name.as_deref(),
@@ -931,21 +944,6 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         )?;
     }
 
-    // Create and push the tags: the run's own, then one per sibling family
-    // of a lockstep workspace, each with the previous tag of its family.
-    let mut tags_to_cut: Vec<(String, Option<String>)> = vec![(
-        new_tag.clone(),
-        (!old_tag_str.is_empty()).then(|| old_tag_str.to_string()),
-    )];
-    for prefix in &sibling_prefixes {
-        let family_cfg = ResolvedConfig {
-            tag_prefix: prefix.clone(),
-            custom_tag: None,
-            ..cfg.clone()
-        };
-        let prev = previous_tag_of(&family_cfg)?;
-        tags_to_cut.push((format!("{prefix}{new_version}"), prev));
-    }
     create_tags(&tags_to_cut, opts.dry_run)?;
 
     // The implicit default kept everything local; make that explicit so a

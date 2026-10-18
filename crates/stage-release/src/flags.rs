@@ -263,6 +263,13 @@ pub(crate) fn shared_repository_make_latest(
         Some(MakeLatest::Legacy) if ctx.is_dry_run() || ctx.is_snapshot() => {
             Some(MakeLatest::Legacy)
         }
+        // Unset is GitHub's default, latest, so it is held off too.
+        Some(MakeLatest::Legacy) | None
+            if ctx.config.shares_release_repository(crate_name)
+                && outside_the_lockstep_owners_family(ctx, crate_name) =>
+        {
+            Some(MakeLatest::False)
+        }
         Some(MakeLatest::Legacy) if ctx.config.shares_release_repository(crate_name) => Some(
             if !prerelease && tops_its_tag_family(ctx, crate_name, tag, reader)? {
                 MakeLatest::True
@@ -272,6 +279,39 @@ pub(crate) fn shared_repository_make_latest(
         ),
         other => other,
     })
+}
+
+/// Whether `crate_name` takes `[workspace.package].version` beside the crate
+/// that holds latest for that version, under another tag family. A lockstep
+/// workspace cuts every family at one version from one commit, so latest
+/// belongs to one family: the family of the first crate of the repository,
+/// with a `release:` block naming the same release repository, that takes
+/// the shared version. In a lockstep workspace that crate is the release
+/// owner ([`anodizer_core::config::Config::release_owner_crate_name`]). A
+/// crate that writes its own version releases on its own cadence and is
+/// never outside the family.
+pub(crate) fn outside_the_lockstep_owners_family(ctx: &Context, crate_name: &str) -> bool {
+    let root = ctx.project_dir();
+    let universe = ctx.config.repository_universe();
+    let takes_the_shared_version = |c: &anodizer_core::config::CrateConfig| {
+        anodizer_core::config::inherited_package_version(&root.join(&c.path)).is_some()
+    };
+    let repo = |c: &anodizer_core::config::CrateConfig| {
+        c.release
+            .as_ref()
+            .and_then(|r| r.github.as_ref())
+            .map(|g| (g.owner.clone(), g.name.clone()))
+    };
+    let Some(own) = universe.iter().find(|c| c.name == crate_name) else {
+        return false;
+    };
+    if !takes_the_shared_version(own) {
+        return false;
+    }
+    universe
+        .iter()
+        .find(|c| c.release.is_some() && repo(c) == repo(own) && takes_the_shared_version(c))
+        .is_some_and(|owner| owner.tag_family_template() != own.tag_family_template())
 }
 
 /// The command reading a tag family's tags, which decides the remedy its

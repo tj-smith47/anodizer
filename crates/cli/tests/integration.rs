@@ -5510,7 +5510,7 @@ crates:
     // (a broken block would fail here under --strict) and closes nothing.
     assert!(
         !stderr.contains("will close milestone")
-            && stderr.contains("milestone close skipped — publish skipped"),
+            && stderr.contains("skipped milestone close — implied by --skip=publish"),
         "stderr should report the milestone close as skipped, got:\n{}",
         stderr
     );

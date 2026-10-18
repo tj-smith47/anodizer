@@ -298,7 +298,7 @@ pub(crate) fn run_post_pipeline(
         && !publishers.is_empty()
     {
         if ctx.should_skip(CUSTOM_PUBLISHERS) {
-            log.status(&skipped_after_pipeline(ctx, CUSTOM_PUBLISHERS));
+            ctx.report_deselected(log, CUSTOM_PUBLISHERS);
         } else if let Some(artifacts) = custom_publisher_artifacts(ctx, log) {
             let selected = select_custom_publishers(ctx, publishers, log);
             if !selected.is_empty() {
@@ -325,7 +325,7 @@ pub(crate) fn run_post_pipeline(
         if ctx.is_nightly() {
             log.status("milestone close skipped — nightly run");
         } else if ctx.should_skip(MILESTONE_CLOSE) {
-            log.status(&skipped_after_pipeline(ctx, MILESTONE_CLOSE));
+            ctx.report_deselected(log, MILESTONE_CLOSE);
         } else {
             milestones::close_milestones(milestones, ctx, dry_run, log)?;
         }
@@ -335,16 +335,6 @@ pub(crate) fn run_post_pipeline(
         RootAfterHooks::Fire => run_post_pipeline_after_hooks_only(ctx, config, dry_run, log),
         RootAfterHooks::Defer => Ok(()),
     }
-}
-
-/// The line for a step after the pipeline that the run's `--skip` set
-/// skips: the workspace that put the entry there, or the operator's own
-/// `--skip=publish`.
-fn skipped_after_pipeline(ctx: &Context, what: &str) -> String {
-    ctx.options
-        .workspace_run_skip
-        .reason(what)
-        .unwrap_or_else(|| format!("{what} skipped — publish skipped"))
 }
 
 /// The artifacts the custom publishers hand on: every artifact but those of

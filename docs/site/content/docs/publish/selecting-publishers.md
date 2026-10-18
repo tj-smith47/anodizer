@@ -63,6 +63,9 @@ says which entry did it:
 
 ```text
 skipped github-release — implied by --skip=release
+skipped announce — implied by --skip=publish
+skipped custom publishers — implied by --skip=publish
+skipped milestone close — implied by --skip=publish
 ```
 
 ## The valid publisher names

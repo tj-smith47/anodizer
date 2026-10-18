@@ -206,12 +206,13 @@ pub(crate) fn plan_next_version(
     {
         cfg.tag_prefix = git::per_crate_tag_prefix(&only.name, &only.tag_family_template());
     }
-    if matches!(repo_shape, RepoShape::Lockstep)
-        && let Some(primary) = lockstep_tag_prefixes(&config, &cfg.tag_prefix)
-            .into_iter()
-            .next()
-    {
-        cfg.tag_prefix = primary;
+    let mut sibling_prefixes: Vec<String> = Vec::new();
+    if matches!(repo_shape, RepoShape::Lockstep) {
+        let mut prefixes = lockstep_tag_prefixes(&config, &cfg.tag_prefix);
+        if !prefixes.is_empty() {
+            cfg.tag_prefix = prefixes.remove(0);
+            sibling_prefixes = prefixes;
+        }
     }
 
     let groups: Option<Vec<Vec<CrateConfig>>> = match repo_shape {
@@ -283,6 +284,18 @@ pub(crate) fn plan_next_version(
         },
         log,
     )?;
+    // The plan `tag` would refuse is refused here too, before any tag exists.
+    if let Some(plan) = plan.as_ref() {
+        super::family_ahead::lockstep_tags_to_cut(
+            &plan.new_tag,
+            &plan.old_tag,
+            &plan.new_version,
+            &cfg,
+            &sibling_prefixes,
+            false,
+            |c| find_previous_tag(&root, c, config.git.as_ref(), remote_tag_names.as_ref()),
+        )?;
+    }
     // One version for the whole repository: every crate is written to it.
     Ok(plan.map(|mut plan| {
         plan.crate_versions = config

@@ -1705,6 +1705,22 @@ fn separately_tagged_beside_a_workspace_version(
 }
 
 fn tag_tree(root: &Path) -> (Vec<String>, Vec<String>) {
+    tag_tree_of(root, &["Cargo.toml", "core/Cargo.toml", "app/Cargo.toml"])
+}
+
+fn git_head(root: &Path) -> String {
+    let out = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(root).args(["rev-parse", "HEAD"]);
+            cmd
+        },
+        "git",
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn tag_tree_of(root: &Path, manifests: &[&str]) -> (Vec<String>, Vec<String>) {
     let out = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
             let mut cmd = Command::new("git");
@@ -1717,7 +1733,7 @@ fn tag_tree(root: &Path) -> (Vec<String>, Vec<String>) {
         .lines()
         .map(str::to_string)
         .collect();
-    let manifests = ["Cargo.toml", "core/Cargo.toml", "app/Cargo.toml"]
+    let manifests = manifests
         .iter()
         .map(|m| fs::read_to_string(root.join(m)).unwrap())
         .collect();
@@ -1741,7 +1757,7 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
             .collect();
     assert_eq!(
         quoted.len(),
-        2,
+        4,
         "the errors the monorepo page quotes: {quoted:?}"
     );
     let refused = |workspaces: bool, args: &[&str]| -> Vec<String> {
@@ -2086,4 +2102,249 @@ fn check_config_is_silent_for_a_crate_that_alone_takes_the_shared_version() {
     let (ok, out) = run_anodizer(tmp.path(), &["check", "config"]);
     assert!(ok, "{out}");
     assert!(!out.contains("own cadence"), "{out}");
+}
+
+/// A lockstep shape: its name, the config, each member with its manifest,
+/// the tags present and the tag the remedy cuts.
+type Shape<'a> = (&'a str, &'a str, Members<'a>, &'a [&'a str], &'a str);
+
+/// Each member's name and its `Cargo.toml` body.
+type Members<'a> = &'a [(&'a str, &'a str)];
+
+/// A release refusal case: its name, the config, the members, the tags, the
+/// tag released, the argument lists run, and the line expected.
+type ReleaseCase<'a> = (
+    &'a str,
+    String,
+    Members<'a>,
+    &'a [&'a str],
+    &'a str,
+    Vec<Vec<&'a str>>,
+    String,
+);
+
+/// A shared bump never cuts a tag below the newest tag of one of its
+/// families. In a lockstep workspace of two families, of three, and in a
+/// `workspaces:` group whose crates take the one version, a family already
+/// holding a tag above the planned version stops `tag` before any write, in
+/// a dry run and a real one, naming the planned version, the family, its
+/// newest tag and the remedy; `check config` warns the same from the
+/// checkout's tags; and the remedy the line names cuts every family above it.
+#[test]
+fn a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write() {
+    let crate_entry = |indent: &str, name: &str, template: &str| {
+        format!(
+            "{indent}- name: {name}\n{indent}  path: {name}\n{indent}  tag_template: \"{template}{{{{ Version }}}}\"\n"
+        )
+    };
+    let two = format!(
+        "project_name: proj\ncrates:\n{}{}",
+        crate_entry("  ", "core", "v"),
+        crate_entry("  ", "tools", "tools-v")
+    );
+    let three = format!("{two}{}", crate_entry("  ", "app", "app-v"));
+    let grouped = format!(
+        "project_name: proj\nworkspaces:\n  - name: all\n    crates:\n{}{}",
+        crate_entry("      ", "core", "core-v"),
+        crate_entry("      ", "tools", "tools-v")
+    );
+    let shapes: [Shape<'_>; 3] = [
+        (
+            "two families",
+            &two,
+            &[("core", INHERITS), ("tools", INHERITS)],
+            &["v0.1.0", "tools-v0.3.0"],
+            "v0.4.0",
+        ),
+        (
+            "three families",
+            &three,
+            &[("core", INHERITS), ("tools", INHERITS), ("app", INHERITS)],
+            &["v0.1.0", "tools-v0.3.0", "app-v0.1.0"],
+            "v0.4.0",
+        ),
+        (
+            "workspaces group",
+            &grouped,
+            &[("core", INHERITS), ("tools", INHERITS)],
+            &["core-v0.1.0", "tools-v0.3.0"],
+            "core-v0.4.0",
+        ),
+    ];
+    let refusal = "cannot tag version 0.2.0: tag family 'tools-v{{ Version }}' already holds \
+                   tools-v0.3.0; set [workspace.package].version above 0.3.0, or pass --version";
+    let warning = "tag family 'tools-v{{ Version }}' already holds tools-v0.3.0, above the shared \
+                   version 0.1.0: `anodizer tag` refuses a shared bump that does not pass it; set \
+                   [workspace.package].version above 0.3.0, or pass --version";
+    let quoted: Vec<String> =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md")
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Error cannot tag version "))
+            .map(|l| format!("cannot tag version {l}"))
+            .collect();
+    assert_eq!(quoted, [refusal], "the line the monorepo page quotes");
+    for (shape, config, members, tags, remedied) in shapes {
+        let tmp = version_source_repo(members, config, tags, "feat: core thing");
+        let root = tmp.path();
+        let snapshot = || {
+            let (tags, _) = tag_tree_of(root, &[]);
+            let manifests: Vec<String> = members
+                .iter()
+                .map(|(n, _)| format!("{n}/Cargo.toml"))
+                .chain(["Cargo.toml".to_string()])
+                .map(|m| fs::read_to_string(root.join(m)).unwrap())
+                .collect();
+            (tags, manifests, git_head(root))
+        };
+        let before = snapshot();
+        for args in [&["tag", "--dry-run"][..], &["tag"][..]] {
+            let (ok, out) = run_anodizer(root, args);
+            assert!(!ok, "{shape}: {args:?} must refuse:\n{out}");
+            assert!(
+                out.contains(refusal),
+                "{shape}: {args:?} names the family:\n{out}"
+            );
+            assert_eq!(snapshot(), before, "{shape}: {args:?} wrote nothing");
+        }
+        let (ok, out) = run_anodizer(root, &["check", "config"]);
+        assert!(ok, "{shape}: check config warns only:\n{out}");
+        assert_eq!(
+            out.matches(warning).count(),
+            1,
+            "{shape}: one warning:\n{out}"
+        );
+
+        let manifest = root.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            text.replace("version = \"0.1.0\"", "version = \"0.4.0\""),
+        )
+        .unwrap();
+        git_add_commit(root, "chore: move the shared version past tools");
+        let (ok, out) = run_anodizer(root, &["tag"]);
+        assert!(ok, "{shape}: the remedy tags:\n{out}");
+        assert!(
+            git_tag_exists(root, remedied),
+            "{shape}: {remedied} cut:\n{out}"
+        );
+        assert!(
+            git_tag_exists(root, "tools-v0.4.0"),
+            "{shape}: tools-v0.4.0 cut:\n{out}"
+        );
+    }
+}
+
+/// A tag made by hand for a crate that takes `[workspace.package].version`,
+/// whose version the shared field does not carry, is refused by `release`
+/// before any stage, in a dry run and a real one. In every config mode the
+/// line names the tagged version and the other crates that take the shared
+/// version, read from the whole config, so `--crate` and `--workspace` name
+/// the same crates. The per-crate line is the one the monorepo page quotes.
+#[test]
+fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
+    let quoted: Vec<String> =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md")
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Error cannot release crate "))
+            .map(|l| format!("cannot release crate {l}"))
+            .collect();
+    let release = "    release:\n      github: { owner: o, name: proj }\n";
+    let grouped = "project_name: proj\nworkspaces:\n  - name: wcore\n    crates:\n      - name: core\n        path: core\n        tag_template: \"core-v{{ Version }}\"\n        release:\n          github: { owner: o, name: proj }\n  - name: wapp\n    crates:\n      - name: app\n        path: app\n        tag_template: \"app-v{{ Version }}\"\n"
+        .to_string();
+    let per_crate = format!(
+        "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"core-v{{{{ Version }}}}\"\n{release}  - name: app\n    path: app\n    tag_template: \"app-v{{{{ Version }}}}\"\n{release}"
+    );
+    let lockstep = format!(
+        "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n{release}  - name: app\n    path: app\n    tag_template: \"v{{{{ Version }}}}\"\n"
+    );
+    let single = format!(
+        "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n{release}"
+    );
+    let line = |tag: &str, tagged: &str, moves: &str| {
+        format!(
+            "cannot release crate 'core' at {tagged} from tag {tag}: tag {tag} does not carry \
+             [workspace.package].version 0.1.0, which core/Cargo.toml builds through \
+             `version.workspace = true`; set [workspace.package].version to {tagged}{moves}, or \
+             release the tag carrying 0.1.0"
+        )
+    };
+    let app_too = " (it moves crate 'app''s version too)";
+    let skip = "--skip=sign,sbom,preflight,archive,checksum";
+    let cases: [ReleaseCase<'_>; 4] = [
+        (
+            "workspaces groups",
+            grouped,
+            &[("core", INHERITS), ("app", INHERITS)],
+            &["core-v0.1.0", "app-v0.1.0"],
+            "core-v0.1.1",
+            vec![
+                vec!["release", "--crate", "core", "--dry-run", skip],
+                vec!["release", "--workspace", "wcore", "--dry-run", skip],
+                vec!["release", "--crate", "core", skip],
+            ],
+            line("core-v0.1.1", "0.1.1", app_too),
+        ),
+        (
+            "per-crate, lone inheritor",
+            per_crate,
+            &[("core", INHERITS), ("app", "version = \"0.5.0\"")],
+            &["core-v0.1.0", "app-v0.5.0"],
+            "core-v0.1.1",
+            vec![
+                vec!["release", "--crate", "core", "--dry-run", skip],
+                vec!["release", "--crate", "core", skip],
+            ],
+            line("core-v0.1.1", "0.1.1", ""),
+        ),
+        (
+            "lockstep",
+            lockstep,
+            &[("core", INHERITS), ("app", INHERITS)],
+            &["v0.1.0"],
+            "v0.2.0",
+            vec![vec!["release", "--dry-run", skip], vec!["release", skip]],
+            line("v0.2.0", "0.2.0", app_too),
+        ),
+        (
+            "single crate",
+            single,
+            &[("core", INHERITS)],
+            &["v0.1.0"],
+            "v0.2.0",
+            vec![vec!["release", "--dry-run", skip], vec!["release", skip]],
+            line("v0.2.0", "0.2.0", ""),
+        ),
+    ];
+    assert_eq!(
+        quoted,
+        [cases[0].6.clone()],
+        "the line the monorepo page quotes"
+    );
+    for (shape, config, members, tags, hand_tag, runs, expected) in &cases {
+        let tmp = version_source_repo(members, config, tags, "fix: core thing");
+        let root = tmp.path();
+        run_git(root, &["tag", hand_tag]);
+        for args in runs {
+            let out = anodizer()
+                .current_dir(root)
+                .env("NO_COLOR", "1")
+                .env("GITHUB_TOKEN", "ghp_test")
+                .args(args)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{shape}: {args:?}:\n{text}");
+            let errors: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("Error "))
+                .collect();
+            assert_eq!(errors, [expected.as_str()], "{shape}: {args:?}:\n{text}");
+            assert!(
+                !root.join("dist").join("artifacts.json").exists(),
+                "{shape}: no stage ran"
+            );
+        }
+    }
 }

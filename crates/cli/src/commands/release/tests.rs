@@ -2841,6 +2841,94 @@ fn an_auto_track_sharing_its_repository_sends_false_for_a_hotfix_and_a_republish
     }
 }
 
+/// A lockstep workspace releases one version under two tag families into
+/// one repository, so latest belongs to the release owner's family (`v`,
+/// the first crate with a `release:` block): its release resolves as on any
+/// shared repository, and the other family's release is sent `false` on the
+/// create and the publish under `auto` and unset alike, while an explicit
+/// value is sent as written. A family whose crate writes its own version is
+/// not held off.
+#[test]
+fn a_lockstep_workspace_gives_latest_to_the_owners_family_only() {
+    let config = |make_latest: &str, inherit_tools: bool| -> (Config, tempfile::TempDir) {
+        let repo = shared_repository_checkout(&["tools-v0.1.0"]);
+        std::fs::write(
+            repo.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"core\", \"tools\"]\n[workspace.package]\nversion = \"0.2.0\"\n",
+        )
+        .unwrap();
+        for (name, version) in [
+            ("core", "version.workspace = true"),
+            (
+                "tools",
+                if inherit_tools {
+                    "version.workspace = true"
+                } else {
+                    "version = \"0.2.0\""
+                },
+            ),
+        ] {
+            std::fs::create_dir_all(repo.path().join(name)).unwrap();
+            std::fs::write(
+                repo.path().join(name).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n{version}\n"),
+            )
+            .unwrap();
+        }
+        let yaml = format!(
+            "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n      draft: false\n      make_latest: auto\n  - name: tools\n    path: tools\n    tag_template: \"tools-v{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n      draft: false\n{make_latest}"
+        );
+        (
+            serde_yaml_ng::from_str(&yaml).expect("lockstep config"),
+            repo,
+        )
+    };
+    let sent = |crate_name: &str, tag: &str, make_latest: &str, inherit_tools: bool| {
+        let (config, repo) = config(make_latest, inherit_tools);
+        anodizer_core::test_helpers::git_test_ok(repo.path(), &["tag", tag]);
+        let requests = release_requests_for_config(config, crate_name, tag, repo.path(), false);
+        make_latest_sent(&requests)
+    };
+    let both = |v: Option<&str>| {
+        [
+            ("POST".to_string(), v.map(str::to_string)),
+            ("PATCH".to_string(), v.map(str::to_string)),
+        ]
+    };
+    let owner = [
+        ("POST".to_string(), None),
+        ("PATCH".to_string(), Some("true".to_string())),
+    ];
+    assert_eq!(
+        sent("core", "v0.2.0", "", true),
+        owner,
+        "the owner's family"
+    );
+    assert_eq!(
+        sent("tools", "tools-v0.2.0", "      make_latest: auto\n", true),
+        both(Some("false")),
+        "the other family under auto"
+    );
+    assert_eq!(
+        sent("tools", "tools-v0.2.0", "", true),
+        both(Some("false")),
+        "the other family with make_latest unset"
+    );
+    assert_eq!(
+        sent("tools", "tools-v0.2.0", "      make_latest: true\n", true),
+        [
+            ("POST".to_string(), None),
+            ("PATCH".to_string(), Some("true".to_string())),
+        ],
+        "an explicit true is sent as written"
+    );
+    assert_eq!(
+        sent("tools", "tools-v0.2.0", "      make_latest: auto\n", false),
+        owner,
+        "a crate writing its own version tops its own family"
+    );
+}
+
 /// A track that leaves `github:` to the `origin` remote shares the
 /// repository with a track that names it, under `--crate`: the overlay
 /// records the repository's crates before the remote fills the blocks, and
@@ -2994,13 +3082,13 @@ fn prepare_runs_no_custom_publisher_and_closes_no_milestone_in_every_config_mode
                     assert!(
                         messages
                             .iter()
-                            .any(|m| m == "milestone close skipped — publish skipped"),
+                            .any(|m| m == "skipped milestone close — implied by --skip=publish"),
                         "{case}: {messages:?}"
                     );
                     assert_eq!(
                         messages
                             .iter()
-                            .any(|m| m == "custom publishers skipped — publish skipped"),
+                            .any(|m| m == "skipped custom publishers — implied by --skip=publish"),
                         with_publisher,
                         "{case}: {messages:?}"
                     );
@@ -3467,36 +3555,67 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
         ("app", "v{{ Version }}"),
     ];
     let single = [("core", "v{{ Version }}")];
-    let alone = "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) \
-                 through `version.workspace = true`, so a bump of this crate alone cannot change \
-                 the version cargo builds; write the crate's own `version = \"0.1.0\"` in \
-                 core/Cargo.toml";
+    let conflict = |tagged: &str, siblings: &[&str]| {
+        let tag = if tagged == "0.1.1" {
+            format!("core-v{tagged}")
+        } else {
+            format!("v{tagged}")
+        };
+        format!(
+            "cannot release crate 'core' at {tagged} from tag {tag}: {}",
+            anodizer_core::config::inherited_tag_conflict(
+                &tag,
+                "core/Cargo.toml",
+                "0.1.0",
+                tagged,
+                siblings,
+            )
+        )
+    };
+    let refused_with =
+        |crates: &[(&str, &str)], two: bool, tags: &[(&str, &str)], scope: Option<&str>| {
+            let (_tmp, mut ctx) = inherited_tag_ctx(crates, two, tags);
+            if let Some(only) = scope {
+                // A per-crate run scoped to one crate keeps the full list in the
+                // record, as the workspace overlay does.
+                ctx.config.record_repository_crates();
+                ctx.config.crates.retain(|c| c.name == only);
+            }
+            run::refuse_a_tag_the_inherited_version_does_not_carry(&ctx)
+                .err()
+                .map(|e| format!("{e:#}"))
+        };
     let refused = |crates: &[(&str, &str)], two: bool, tags: &[(&str, &str)]| {
-        let (_tmp, ctx) = inherited_tag_ctx(crates, two, tags);
-        run::refuse_a_tag_the_inherited_version_does_not_carry(&ctx)
-            .err()
-            .map(|e| format!("{e:#}"))
+        refused_with(crates, two, tags, None)
     };
 
     // per-crate: core alone inherits.
     assert_eq!(
         refused(&per_crate, false, &[("core-v{{ Version }}", "core-v0.1.1")]),
-        Some(format!(
-            "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: {alone}"
-        ))
+        Some(conflict("0.1.1", &[]))
+    );
+    assert_eq!(
+        refused(&per_crate, false, &[("core-v{{ Version }}", "core-v0.1.1")]).unwrap(),
+        "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: tag core-v0.1.1 does not \
+         carry [workspace.package].version 0.1.0, which core/Cargo.toml builds through \
+         `version.workspace = true`; set [workspace.package].version to 0.1.1, or release the \
+         tag carrying 0.1.0"
     );
     // per-crate: cli inherits too, so the remedy names it.
     assert_eq!(
         refused(&per_crate, true, &[("core-v{{ Version }}", "core-v0.1.1")]),
-        Some(format!(
-            "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: {}",
-            anodizer_core::config::inherited_version_shared_conflict(
-                "core/Cargo.toml",
-                "0.1.0",
-                &["cli"],
-                "run `anodizer tag` without --crate",
-            )
-        ))
+        Some(conflict("0.1.1", &["cli"]))
+    );
+    // per-crate scoped to core alone: cli is still named, read from the
+    // repository's full crate list.
+    assert_eq!(
+        refused_with(
+            &per_crate,
+            true,
+            &[("core-v{{ Version }}", "core-v0.1.1")],
+            Some("core")
+        ),
+        Some(conflict("0.1.1", &["cli"]))
     );
     // The tag the shared version carries, and a literal crate's own tag, pass.
     assert_eq!(
@@ -3511,10 +3630,9 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
         None
     );
     // lockstep: a hand-made v0.2.0 over the shared 0.1.0.
-    let lockstep_err = refused(&lockstep, true, &[("v{{ Version }}", "v0.2.0")]).unwrap();
-    assert!(
-        lockstep_err.starts_with("cannot release crate 'core' at 0.2.0 from tag v0.2.0: "),
-        "{lockstep_err}"
+    assert_eq!(
+        refused(&lockstep, true, &[("v{{ Version }}", "v0.2.0")]),
+        Some(conflict("0.2.0", &["cli"]))
     );
     assert_eq!(
         refused(&lockstep, true, &[("v{{ Version }}", "v0.1.0")]),
@@ -3523,9 +3641,7 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
     // single crate.
     assert_eq!(
         refused(&single, false, &[("v{{ Version }}", "v0.2.0")]),
-        Some(format!(
-            "cannot release crate 'core' at 0.2.0 from tag v0.2.0: {alone}"
-        ))
+        Some(conflict("0.2.0", &[]))
     );
     assert_eq!(refused(&single, false, &[]), None);
 }

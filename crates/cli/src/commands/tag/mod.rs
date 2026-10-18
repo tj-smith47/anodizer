@@ -2,6 +2,7 @@ pub mod rollback;
 
 mod bump_detect;
 mod crate_info;
+mod family_ahead;
 mod per_crate;
 mod plan;
 pub(crate) mod repo_shape;
@@ -16,6 +17,7 @@ pub(crate) const DEFAULT_PUSH_REMOTE: &str = "origin";
 
 pub(crate) use bump_detect::*;
 pub(crate) use crate_info::*;
+pub(crate) use family_ahead::{FamilyAhead, families_ahead_warnings};
 pub(crate) use per_crate::*;
 pub(crate) use plan::*;
 pub(crate) use repo_shape::*;

@@ -734,7 +734,11 @@ mod rpm;
 /// A crate the release stage deliberately did not publish
 /// (`release.skip`, `nightly.publish_release: false`,
 /// `nightly.skip_if_no_changes`) has no release to verify; probing for one
-/// turns an intentional skip into a 404 failure.
+/// turns an intentional skip into a 404 failure. A run that only deselects
+/// the release (`--skip=github-release`, `--publishers <other>`) still
+/// verifies it: another job of the same release created it, so this reads
+/// the release stage's record and not
+/// [`anodizer_core::crate_scope::released_in_this_run`].
 fn crates_to_verify(ctx: &Context) -> Vec<CrateConfig> {
     let selected = &ctx.options.selected_crates;
     ctx.config

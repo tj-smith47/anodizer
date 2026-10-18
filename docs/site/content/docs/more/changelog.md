@@ -358,9 +358,10 @@ shape. The config signal is the only thing you set:
 | Shape | Config signal | Tag behavior | Changelog shape |
 |-------|---------------|--------------|-----------------|
 | **Single** | one crate, or no config | one `v*` tag | one flat section |
-| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, inherited by every configured crate, and no `workspaces:` block | the shared version, tagged once per tag family | one flat section |
+| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, every configured crate inherits it, and no `workspaces:` block | the shared version, tagged once per tag family the `crates:` templates name (`v0.2.0`, and `tools-v0.2.0` for a `tools-v` crate); on a release repository the families share, only the release owner's family takes latest ([GitHub Releases](@/docs/publish/github.md#several-tag-families-in-one-repository)) | one flat section |
+| **Lockstep, `crates:` with no `tag_template`** | `[workspace.package].version` plus a `crates:` list whose members omit `tag_template` | one shared `v*` tag — the family is [derived](@/docs/advanced/monorepo.md#crate-level-defaults) from the lockstep signal, so `anodizer tag` cuts one `v1.2.3` for the whole family | one flat section |
 | **Flat-aggregate** | flat `crates:` list, every `tag_template` resolves to the **same** prefix, per-crate `[package].version` | one shared `v*` tag | one flat section |
-| **Multi-track** | flat `crates:` list (or `workspaces:`) with **distinct** tag prefixes (`core-v`, `cli-v`), with or without `[workspace.package].version` | per-crate tags | `### <crate>` subsection per track |
+| **Multi-track** | distinct tag prefixes (`core-v`, `cli-v`) in a `workspaces:` block, or in a flat `crates:` list where at least one crate writes its own `[package].version` (or the root `Cargo.toml` has no `[workspace.package].version`) | per-crate tags | `### <crate>` subsection per track |
 
 ### Flat-aggregate: one shared tag, one flat section
 

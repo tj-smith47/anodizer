@@ -130,6 +130,26 @@ pub(crate) fn compute_per_crate_tags(
             new_version
         ));
 
+        // A merged group plans one version from its first crate's family;
+        // every other family it cuts must not already hold that version or
+        // a higher one.
+        let mut sibling_prefixes: Vec<String> = Vec::new();
+        for crate_cfg in &group[1..] {
+            let p = git::per_crate_tag_prefix(&crate_cfg.name, &crate_cfg.tag_family_template());
+            if p != tag_prefix && !sibling_prefixes.contains(&p) {
+                sibling_prefixes.push(p);
+            }
+        }
+        super::family_ahead::lockstep_tags_to_cut(
+            &format!("{tag_prefix}{new_version}"),
+            old_tag_str,
+            &new_version,
+            &group_cfg,
+            &sibling_prefixes,
+            false,
+            |c| find_previous_tag(workspace_root, c, git_config, remote_tags),
+        )?;
+
         // Build per-crate tags and version updates.
         let mut new_tags: Vec<(String, String)> = Vec::new();
         let mut version_updates: Vec<(String, String)> = Vec::new();

@@ -79,15 +79,32 @@ pub fn release_skipped_by_config(
 /// beside the run's own skips; the download URL seed asks it alone, since a
 /// real release of the crate would seed its URLs whatever this run skips.
 ///
+/// A crate tagged on its own cadence with no release tag has no version to
+/// read the gate under: a dry run reads a version-reading `skip` as active
+/// with one warning, as every other entry gate does, and a real run refuses
+/// it here, naming the crate and the key, before any release is made.
+///
 /// # Errors
 ///
-/// The `skip` template does not render, or the crate's tag is not a version.
+/// The `skip` template does not render, the crate's tag is not a version,
+/// or a real run reads a version-reading `skip` on a crate with no tag.
 pub fn release_gate_skips(
     ctx: &Context,
     crate_name: &str,
     release: &crate::config::ReleaseConfig,
 ) -> anyhow::Result<bool> {
     use anyhow::Context as _;
+    if !ctx.is_dry_run()
+        && release
+            .skip
+            .as_ref()
+            .is_some_and(crate::entry_gate::gate_reads_version)
+        && super::crate_tag_unresolved(ctx, crate_name)
+    {
+        anyhow::bail!(
+            "release: cannot evaluate release.skip for crate '{crate_name}': it reads the version or tag, and crate '{crate_name}' has no release tag in this run; tag the crate, or write a release.skip that reads neither"
+        );
+    }
     let gate = crate::entry_gate::entry_gate(
         ctx,
         Some(crate_name),
@@ -107,6 +124,21 @@ pub fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
     matches!(release_skipped_by_config(ctx, crate_name), Ok(Some(_)))
 }
 
+/// Whether this run releases `crate_name`, the one answer every step after
+/// the tag asks (the announce render check and stage, the root hooks, the
+/// release targets): the crate is not in the release
+/// stage's record of the crates it skipped, and, while that stage has not
+/// run, its config does not skip it ([`release_skip_configured`], which
+/// reads the run-wide `--skip=release` / `--skip=github-release` too). Once
+/// the stage ran, its record is the answer.
+pub fn released_in_this_run(ctx: &Context, crate_name: &str) -> bool {
+    !ctx.stage_outputs
+        .release_skipped_crates
+        .iter()
+        .any(|c| c == crate_name)
+        && (ctx.stage_outputs.release_stage_ran || !release_skip_configured(ctx, crate_name))
+}
+
 /// The crate a root hook reports when the crates tag separately: among the
 /// selected crates holding their own release tag whose release this run
 /// does not skip ([`release_skipped_by_config`], read before the release
@@ -123,10 +155,7 @@ pub fn root_hook_crate(ctx: &Context) -> Option<String> {
     let released: Vec<String> = publish_pass_candidates(ctx)
         .into_iter()
         .map(|(name, _)| name)
-        .filter(|c| {
-            !ctx.stage_outputs.release_skipped_crates.contains(c)
-                && !release_skip_configured(ctx, c)
-        })
+        .filter(|c| released_in_this_run(ctx, c))
         .collect();
     let owner = ctx.config.release_owner_crate_name();
     if released.iter().any(|c| c == owner) {

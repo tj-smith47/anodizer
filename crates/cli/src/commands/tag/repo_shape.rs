@@ -163,6 +163,10 @@ pub(crate) fn inherits_workspace_version(workspace_root: &Path, crate_cfg: &Crat
 /// The released crates other than `group` that take their version from the
 /// same `[workspace.package].version` as the crate at `crate_dir`: the crates
 /// a bump of that field for `group` would move with no tag of their own.
+///
+/// Read from [`anodizer_core::config::Config::repository_universe`], so a
+/// release scoped to one workspace names the same crates `anodizer tag` and
+/// `anodizer check config` name from the whole config.
 pub(crate) fn inheriting_crates_outside(
     config: &anodizer_core::config::Config,
     workspace_root: &Path,
@@ -172,7 +176,7 @@ pub(crate) fn inheriting_crates_outside(
     let cargo_root =
         anodizer_stage_build::version_sync::cargo_workspace_root_for(workspace_root, crate_dir);
     config
-        .crate_universe()
+        .repository_universe()
         .into_iter()
         .filter(|c| !group.contains(&c.name.as_str()))
         .filter(|c| inherits_workspace_version(workspace_root, c))

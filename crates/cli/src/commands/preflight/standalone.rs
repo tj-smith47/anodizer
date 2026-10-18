@@ -41,8 +41,12 @@ pub struct PreflightOpts {
 /// [`super::reconcile_sweep`] keeps probing when it cannot place the tag: an
 /// unanswerable question must not turn the report into an abort.
 ///
-/// A shallow checkout whose history does not reach the last tag is the one
-/// shape that is refused instead. The plan would start from no tag at all and
+/// A plan `anodizer tag` would refuse because a sibling tag family already
+/// holds the planned version or a higher one
+/// ([`crate::commands::tag::FamilyAhead`]) stops the run too.
+///
+/// A shallow checkout whose history does not reach the last tag is refused
+/// as well. The plan would start from no tag at all and
 /// keep the manifest version — the one the LAST release published — and every
 /// crate changed since then would probe as `diverged`. That answer is wrong
 /// with certainty, so the run stops before any probe and names the remedy
@@ -75,11 +79,14 @@ fn seed_planned_version(
     {
         anyhow::bail!(shallow_checkout_refusal());
     }
-    let plan = position.and_then(|position| match position {
-        TagPosition::AtHead => Ok(None),
-        _ => crate::commands::tag::plan_next_version(config_override, log)
-            .map_err(|e| format!("could not plan the next version: {e:#}")),
-    });
+    let plan = match position {
+        Ok(TagPosition::AtHead) => Ok(None),
+        Ok(_) => match crate::commands::tag::plan_next_version(config_override, log) {
+            Err(e) if e.is::<crate::commands::tag::FamilyAhead>() => return Err(e),
+            planned => planned.map_err(|e| format!("could not plan the next version: {e:#}")),
+        },
+        Err(e) => Err(e),
+    };
     match plan {
         Ok(None) => {}
         Ok(Some(plan)) => {

@@ -208,7 +208,14 @@ impl Pipeline {
             // header only prints on a real body line, which a skip is
             // not); buffer the name for the consolidated row.
             if ctx.should_skip(name) {
-                pending_skips.push((name, false));
+                // A stage skipped only through an entry that implies it
+                // (`--skip=publish` skips announce) says which entry did it,
+                // since the operator never named the stage.
+                if ctx.options.skip_stages.iter().any(|s| s == name) {
+                    pending_skips.push((name, false));
+                } else {
+                    ctx.report_skip_once(log, &ctx.deselected_reason(name));
+                }
                 continue;
             }
 

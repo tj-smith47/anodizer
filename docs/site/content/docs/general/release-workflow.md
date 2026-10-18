@@ -85,7 +85,7 @@ anodizer release --prepare
 anodizer release --publish-only
 ```
 
-`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so they are skipped with the `publish` stage (as under `--skip=publish` and `--snapshot`), and the run prints `custom publishers skipped — publish skipped` and `milestone close skipped — publish skipped`. `--publish-only` consumes that tree and runs the upload chain.
+`--prepare` runs every artifact-producing stage (build / archive / nfpm / sbom / checksum / sign) and leaves them in `dist/`. It runs no custom publisher and closes no milestone: both write to an external system, so `--prepare` puts `publish` in the run's skip set (as `--skip=publish` and `--snapshot` do), and the run prints `skipped custom publishers — implied by --skip=publish` and `skipped milestone close — implied by --skip=publish`. `--publish-only` consumes that tree and runs the upload chain.
 
 The `--prepare-only` alias exists for scripts written for GoReleaser; it is a literal alias for `--prepare`.
 
@@ -104,6 +104,10 @@ anodizer announce --dist /path/to/preserved-dist
 `release --announce-only` derives the run id from the current git tag / short commit (matching the writer that produced `<dist>/run-<id>/report.json`); `anodizer announce` does not require the report file and announces fresh from the dist's `artifacts.json`.
 
 Both honor the nightly short-circuit — announcers never fire on a nightly tag.
+
+A run that releases nothing announces nothing: under `--skip=release`, or when
+every crate's `release.skip` is true, the run prints `skipped announce — no crate was released in this run`
+and sends no announcement, in every config mode (see [Announce](@/docs/announce/_index.md)).
 
 ## `publish` vs `continue`
 

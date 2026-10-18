@@ -34,6 +34,12 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
         Some(a) => a,
         None => return Ok(()),
     };
+    // The stage asks deselection first too, so a run that leaves announce
+    // out prints why once, before any release-based reason.
+    if ctx.publisher_deselected("announce") {
+        ctx.report_deselected(log, "announce");
+        return Ok(());
+    }
 
     // Match the live path: announce templates can iterate `Artifacts`, so the
     // var must be populated before rendering or a `{{ Artifacts }}` reference
@@ -51,7 +57,6 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
     let released: Vec<String> = if separately {
         crate::run::crates_released_in_this_run(ctx)
             .into_iter()
-            .filter(|name| !release_skip_configured(ctx, name))
             .filter(|name| match ctx.workspace_skip_reason(name, "announce") {
                 Some(reason) => {
                     workspace_skips.push(reason);
@@ -65,11 +70,15 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
     };
     if separately && released.is_empty() && any_crate_tag_known(ctx) {
         if workspace_skips.is_empty() {
-            log.status(crate::run::NOTHING_RELEASED);
+            ctx.report_skip_once(log, crate::run::NOTHING_RELEASED);
         }
         for reason in &workspace_skips {
             ctx.report_skip_once(log, reason);
         }
+        return Ok(());
+    }
+    if !separately && crate::run::shared_release_skipped(ctx) {
+        ctx.report_skip_once(log, crate::run::NOTHING_RELEASED);
         return Ok(());
     }
     if !released.is_empty() {
@@ -99,15 +108,6 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
         bail!("announce template render failed:\n{}", errors.join("\n"));
     }
     Ok(())
-}
-
-/// Whether `crate_name`'s release is skipped by its config
-/// ([`anodizer_core::crate_scope::release_skip_configured`]). The guard
-/// runs before the release stage, so the stage's record of the crates it
-/// skipped is still empty; once that stage ran, the record is read instead.
-fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
-    !ctx.stage_outputs.release_stage_ran
-        && anodizer_core::crate_scope::release_skip_configured(ctx, crate_name)
 }
 
 /// Whether the run knows the tag of any selected crate, so an empty
@@ -522,14 +522,12 @@ mod tests {
         }
     }
 
-    /// A run whose separately tagged crates all skip their release announces
-    /// nothing, so the guard renders nothing and passes, where a root render
+    /// A run whose crates all skip their release announces nothing in every
+    /// config mode, so the guard renders nothing and passes, where a render
     /// would fail on the `ReleaseURL` no release set. The guard runs before
     /// the release stage, so it reads each crate's `release.skip` (a literal
     /// and a template on the crate's own version) and also passes once the
-    /// stage recorded the skips. One release (single crate, lockstep) is
-    /// still announced by the stage, so the guard renders it and fails on the
-    /// same undefined variable the stage would.
+    /// stage recorded the skips.
     #[test]
     fn a_run_that_releases_no_crate_passes_the_guard_in_every_config_mode() {
         use anodizer_core::config::{ReleaseConfig, StringOrBool};
@@ -569,12 +567,7 @@ mod tests {
             }
             let log = ctx.logger("prepublish-guard");
             let result = validate_announce_templates(&mut ctx, &log);
-            if mode == "per-crate" {
-                result.unwrap_or_else(|e| panic!("{mode} (recorded: {recorded}): {e:#}"));
-            } else {
-                let msg = format!("{:#}", result.expect_err(mode));
-                assert!(msg.contains("ReleaseURL"), "{mode}: {msg}");
-            }
+            result.unwrap_or_else(|e| panic!("{mode} (recorded: {recorded}): {e:#}"));
         }
     }
 

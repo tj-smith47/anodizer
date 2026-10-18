@@ -3882,15 +3882,18 @@ fn the_membership_errors_quoted_in_the_docs_are_what_the_guard_produces() {
         &mut produced,
     );
 
-    // The page's first Error line is `anodizer tag`'s, held by
-    // `a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused`.
+    // The page's first three Error lines are `anodizer tag`'s and `anodizer
+    // release`'s, held by
+    // `a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused`,
+    // `a_shared_bump_below_a_familys_newest_tag_is_refused_before_any_write`
+    // and `a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release`.
     let monorepo = quoted_error_lines("advanced/monorepo.md");
     assert_eq!(
-        monorepo[1..],
+        monorepo[3..],
         produced[..1],
         "the monorepo page's Error lines"
     );
-    assert_eq!(monorepo.len(), 2, "the errors the monorepo page quotes");
+    assert_eq!(monorepo.len(), 4, "the errors the monorepo page quotes");
 
     let resilience = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(

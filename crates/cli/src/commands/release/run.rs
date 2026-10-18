@@ -540,24 +540,17 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -
             &[crate_cfg.name.as_str()],
             &crate_dir,
         );
-        let why = if siblings.is_empty() {
-            anodizer_core::config::inherited_version_conflict(&manifest, &inherited)
-        } else {
-            anodizer_core::config::inherited_version_shared_conflict(
+        anyhow::bail!(
+            "cannot release crate '{}' at {} from tag {tag}: {}",
+            crate_cfg.name,
+            tagged.version_string(),
+            anodizer_core::config::inherited_tag_conflict(
+                &tag,
                 &manifest,
                 &inherited,
+                &tagged.version_string(),
                 &siblings,
-                crate::commands::tag::repo_shape::bump_together_remedy(
-                    &ctx.config,
-                    &crate_cfg.name,
-                    &siblings,
-                ),
             )
-        };
-        anyhow::bail!(
-            "cannot release crate '{}' at {} from tag {tag}: {why}",
-            crate_cfg.name,
-            tagged.version_string()
         );
     }
     Ok(())

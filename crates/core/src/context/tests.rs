@@ -2717,15 +2717,29 @@ fn the_skip_implication_table_in_the_selection_docs_is_the_const() {
         .lines()
         .filter(|l| l.starts_with("skipped "))
         .collect();
-    let ctx = Context::new(
-        Config::default(),
-        ContextOptions {
-            skip_stages: vec!["release".to_string()],
-            ..Default::default()
-        },
-    );
-    assert!(ctx.publisher_deselected("github-release"));
-    assert_eq!(quoted, [ctx.deselected_reason("github-release")]);
+    let mut produced: Vec<String> = skip::SKIP_IMPLICATIONS
+        .iter()
+        .flat_map(|(entry, implied)| {
+            let ctx = Context::new(
+                Config::default(),
+                ContextOptions {
+                    skip_stages: vec![entry.to_string()],
+                    ..Default::default()
+                },
+            );
+            implied
+                .iter()
+                .map(|name| {
+                    assert!(ctx.should_skip(name), "--skip={entry} skips {name}");
+                    ctx.deselected_reason(name)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut quoted: Vec<String> = quoted.into_iter().map(str::to_string).collect();
+    produced.sort();
+    quoted.sort();
+    assert_eq!(quoted, produced, "one quoted line per implied name");
 }
 
 /// A name the run's `--skip` holds only through an entry implying it names

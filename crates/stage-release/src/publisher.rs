@@ -240,10 +240,8 @@ pub(crate) fn active_release_configs(ctx: &Context) -> Vec<&anodizer_core::confi
         // A crate the release stage skipped has no release to name, capture or
         // roll back; emitting a target for it makes `PublishEvidence.primary_ref`
         // point at a release that was never created.
-        .filter(|c| !ctx.stage_outputs.release_skipped_crates.contains(&c.name))
         .filter(|c| {
-            c.release.is_some()
-                && !anodizer_core::crate_scope::release_skip_configured(ctx, &c.name)
+            c.release.is_some() && anodizer_core::crate_scope::released_in_this_run(ctx, &c.name)
         })
         .collect()
 }
