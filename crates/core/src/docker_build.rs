@@ -115,6 +115,7 @@ pub fn oci_build_fixture(
     image_tag: &str,
     build_args: &[(String, String)],
     env: &HashMap<String, String>,
+    limit: &crate::run::ToolLimit,
     log: &StageLogger,
 ) -> Result<OciBuildOutput> {
     let oci_tar = context_dir.join(".det-out.tar");
@@ -161,7 +162,8 @@ pub fn oci_build_fixture(
     // tees them live only under `-v`, so build errors still reach the operator
     // without leaking BuildKit chatter into every passing run.
     let log = &log.with_child_env(&cmd);
-    crate::run::run_checked(&mut cmd, log, "docker buildx build")
+    limit
+        .checked(&mut cmd, log, &format!("building {image_tag}"))
         .with_context(|| format!("`docker buildx build` failed in {}", context_dir.display()))?;
 
     anyhow::ensure!(
@@ -198,7 +200,19 @@ mod tests {
         let nonexistent = tmp.path().join("does-not-exist");
         let env: HashMap<String, String> = HashMap::new();
         let (log, _cap) = StageLogger::with_capture("test", crate::log::Verbosity::Normal);
-        let res = oci_build_fixture(&nonexistent, "anodizer/det:test", &[], &env, &log);
+        let res = oci_build_fixture(
+            &nonexistent,
+            "anodizer/det:test",
+            &[],
+            &env,
+            &crate::run::ToolLimit::new(
+                "docker buildx build",
+                "test",
+                None,
+                std::time::Duration::from_secs(600),
+            ),
+            &log,
+        );
         assert!(
             res.is_err(),
             "buildx against a nonexistent context dir must error"

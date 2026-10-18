@@ -202,7 +202,10 @@ pub fn send_reddit(post: &RedditPost<'_>, log: &StageLogger, policy: &RetryPolic
         .and_then(|e| e.as_array())
         && !errors.is_empty()
     {
-        anyhow::bail!("reddit: submit returned errors: {errors:?}");
+        anyhow::bail!(
+            "reddit: submit returned errors: {}",
+            serde_json::Value::Array(errors.clone())
+        );
     }
 
     Ok(())

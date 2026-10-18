@@ -3,28 +3,17 @@
 //! winget, krew, aur, aur_source, nix, chocolatey).
 
 use anodizer_core::context::Context;
+use anodizer_core::git::{GIT_PUSH_TIMEOUT, GIT_REMOTE_READ_TIMEOUT};
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::RetryPolicy;
 use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::cmd::{
     PushLadder, run_git_in, run_git_in_envs, run_git_in_timeout, run_git_push_retrying,
 };
-
-/// Wall-clock bound on `git push` to a publisher's remote repo (a tap, AUR,
-/// winget-pkgs, krew-index, ...). A wedged push to the remote would otherwise
-/// hang the release forever, so the subtree is killed at the deadline. Sized
-/// as a large remote upload, matching the snapcraft/docker-push bound.
-const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// Wall-clock bound on the `git fetch` of an existing remote branch. The fetch
-/// only pulls a single shallow ref, so a shorter remote-metadata bound suffices;
-/// its failure is already ignored (the branch may simply not exist remotely), so
-/// a deadline kill degrades to the same "no remote branch" path.
-pub(crate) const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Outcome of a `commit_and_push_with_opts` call.
 ///
@@ -289,7 +278,7 @@ pub(crate) fn commit_and_push_with_opts(
             &format!("{label}: git fetch origin {branch_name}"),
             None,
             log,
-            GIT_FETCH_TIMEOUT,
+            GIT_REMOTE_READ_TIMEOUT,
         );
         anodizer_core::git::git_command()
             .args([

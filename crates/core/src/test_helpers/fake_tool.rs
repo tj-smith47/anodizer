@@ -298,9 +298,10 @@ impl ToolSpec<'_> {
     }
 
     /// Make the stub create an output file (path relative to the tool's working
-    /// directory, or absolute) with the given contents before exiting. Useful
-    /// for tools whose stage asserts the artifact exists (sbom, makeself, srpm).
-    /// Unix only.
+    /// directory, or absolute) with the given contents. Useful for tools whose
+    /// stage asserts the artifact exists (sbom, makeself, srpm). The file is
+    /// written before any [`sleeps`](Self::sleeps) wait, so a stub killed at a
+    /// time limit has already written it, as a real tool stopped mid-run has.
     pub fn creates(mut self, rel_path: impl Into<String>, contents: impl Into<String>) -> Self {
         self.creates.push((rel_path.into(), contents.into()));
         self
@@ -347,9 +348,6 @@ impl ToolSpec<'_> {
             rec = REC_SEP,
             log = crate::shell::shell_single_quote(&calls.to_string_lossy()),
         ));
-        if self.sleep_secs > 0 {
-            s.push_str(&format!("sleep {}\n", self.sleep_secs));
-        }
         for (rel, contents) in &self.creates {
             // mkdir -p the parent so relative nested outputs work.
             s.push_str(&format!(
@@ -361,6 +359,9 @@ impl ToolSpec<'_> {
                 c = crate::shell::shell_single_quote(contents),
                 p = crate::shell::shell_single_quote(rel),
             ));
+        }
+        if self.sleep_secs > 0 {
+            s.push_str(&format!("sleep {}\n", self.sleep_secs));
         }
         if let Some(custom) = &self.script {
             s.push_str(custom);
@@ -387,10 +388,7 @@ impl ToolSpec<'_> {
 
     #[cfg(not(unix))]
     fn render_script(&self, calls: &Path) -> String {
-        assert!(
-            self.script.is_none() && self.creates.is_empty(),
-            "fake_tool: .script()/.creates() are unix-only"
-        );
+        assert!(self.script.is_none(), "fake_tool: .script() is unix-only");
         let mut s = String::from("@echo off\r\n");
         // `echo(` prints its text even when that text is empty, where a bare
         // `echo` prints its "ECHO is off." status. A `for` variable is
@@ -400,6 +398,28 @@ impl ToolSpec<'_> {
             ">>\"{calls}\" echo({WIN_CALL_LINE}\r\nfor %%a in (%*) do >>\"{calls}\" echo({WIN_ARG_PREFIX}%%~a\r\n",
             calls = calls.display()
         ));
+        for (rel, contents) in &self.creates {
+            let path = rel.replace('/', "\\");
+            if let Some(parent) = Path::new(&path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                s.push_str(&format!(
+                    "if not exist \"{p}\" mkdir \"{p}\"\r\n",
+                    p = parent.display()
+                ));
+            }
+            // `set /p` prints its prompt with no line ending, so the file holds
+            // the contents exactly; `type nul` makes an empty one.
+            if contents.is_empty() {
+                s.push_str(&format!("type nul >\"{path}\"\r\n"));
+            } else {
+                s.push_str(&format!(
+                    "<nul >\"{path}\" set /p=\"{}\"\r\n",
+                    contents.replace('%', "%%")
+                ));
+            }
+        }
         if self.sleep_secs > 0 {
             // `ping -n N` waits N - 1 seconds between its N echoes.
             s.push_str(&format!(
@@ -551,6 +571,35 @@ pub fn output_retrying_etxtbsy(cmd: &mut std::process::Command) -> std::process:
         }
     }
     panic!("fake tool stayed ETXTBSY after 50 retries");
+}
+
+#[cfg(test)]
+mod creates_on_every_host {
+    use super::FakeToolDir;
+
+    /// A stub writes its `creates` files byte for byte, a nested path and an
+    /// empty file included, under `sh` and under `cmd.exe` alike.
+    #[test]
+    fn a_stub_writes_each_file_it_creates_exactly() {
+        let tools = FakeToolDir::new();
+        tools
+            .tool("gen")
+            .creates("out/doc.json", "{\"k\":1} 50%")
+            .creates("empty.txt", "")
+            .exit(3)
+            .install();
+        let work = tempfile::TempDir::new().unwrap();
+        let out = std::process::Command::new(tools.tool_path("gen"))
+            .current_dir(work.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("out").join("doc.json")).unwrap(),
+            "{\"k\":1} 50%"
+        );
+        assert_eq!(std::fs::read(work.path().join("empty.txt")).unwrap(), b"");
+    }
 }
 
 // Unix-only: every test here spawns a fake tool that is a shell script, so the

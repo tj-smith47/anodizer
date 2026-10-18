@@ -182,6 +182,63 @@ pub fn git_command_in(dir: &Path) -> Command {
     cmd
 }
 
+/// How long one `git push` may take before it is ended with its whole
+/// process tree. A push sends objects over the network, so it has no natural
+/// deadline; ten minutes is far past what a tag or a release branch takes and
+/// well under a hosted runner's job limit. `anodizer tag` and `tag rollback`,
+/// which push, take no `--timeout` of their own.
+pub const GIT_PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long one git read of a remote (`fetch`, `pull`, `clone`,
+/// `ls-remote`) may take before it is ended with its whole process tree.
+pub const GIT_REMOTE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The time limit for a git command that talks to a remote, read from its
+/// subcommand, or `None` for one that works on the checkout alone.
+/// `ls-remote --get-url` prints the configured URL and talks to nothing.
+fn remote_timeout(args: &[&str]) -> Option<std::time::Duration> {
+    let mut words = args.iter().skip_while(|a| a.starts_with('-'));
+    match *words.next()? {
+        "push" => Some(GIT_PUSH_TIMEOUT),
+        "fetch" | "pull" | "clone" => Some(GIT_REMOTE_READ_TIMEOUT),
+        "ls-remote" if !args.contains(&"--get-url") => Some(GIT_REMOTE_READ_TIMEOUT),
+        _ => None,
+    }
+}
+
+/// Run `git <args>` in `cwd` and return its raw output, a non-zero exit
+/// included. A command that talks to a remote runs under its time limit
+/// ([`GIT_PUSH_TIMEOUT`], [`GIT_REMOTE_READ_TIMEOUT`]) and is ended with its
+/// whole process tree past it, except while anodizer holds the terminal
+/// foreground: there ssh may ask for a key's passphrase, a child in a process
+/// group of its own would be stopped reading it, and the operator is there to
+/// end it.
+pub(crate) fn git_capture_in(cwd: &Path, args: &[&str]) -> Result<std::process::Output> {
+    git_capture_limited(cwd, args, remote_timeout(args))
+}
+
+fn git_capture_limited(
+    cwd: &Path,
+    args: &[&str],
+    limit: Option<std::time::Duration>,
+) -> Result<std::process::Output> {
+    let mut cmd = git_command_in(cwd);
+    cmd.args(args);
+    match limit {
+        Some(limit) if crate::run::ToolLimit::bounds_a_terminal_prompt() => {
+            cmd.stdin(std::process::Stdio::null());
+            let quiet = crate::log::StageLogger::new("git remote", crate::log::Verbosity::Quiet);
+            crate::run::run_capture_timeout(
+                &mut cmd,
+                &quiet,
+                &format!("git {}", args.join(" ")),
+                limit,
+            )
+        }
+        _ => Ok(cmd.recorded_output()?),
+    }
+}
+
 /// Run `git` in `cwd` and return stdout, trimmed.
 ///
 /// Shared low-level git invocation wrapper. Path-taking so callers
@@ -196,7 +253,7 @@ pub fn git_command_in(dir: &Path) -> Command {
 /// `https://ghp_xxx@github.com/...` produced by an `extraHeader` config
 /// leak) is scrubbed in the bail message.
 pub(crate) fn git_output_in(cwd: &Path, args: &[&str]) -> Result<String> {
-    let output = git_command_in(cwd).args(args).recorded_output()?;
+    let output = git_capture_in(cwd, args)?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let stderr_trim = stderr_raw.trim();

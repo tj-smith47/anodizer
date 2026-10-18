@@ -205,8 +205,9 @@ impl Stage for SnapcraftStage {
                 }
                 if filtered_binaries.is_empty() {
                     log.warn(&format!(
-                        "skipped snapcraft for crate '{}' — ids filter {:?} matched no binaries",
-                        krate.name, snap_cfg.ids
+                        "skipped snapcraft for crate '{}' — filter{} matched no binaries",
+                        krate.name,
+                        anodizer_core::target::ids_clause(snap_cfg.ids.as_deref())
                     ));
                     continue;
                 }

@@ -584,15 +584,16 @@ pub(crate) fn assemble_artifact_entries(
     if let Some(ids) = ids_filter {
         if artifact_entries.is_empty() {
             log.warn(&format!(
-                "ids filter {:?} matched zero artifacts for crate '{}' \
+                "filter{} matched zero artifacts for crate '{}' \
                  (the release will be created with no uploaded files; check \
                  the ids match a configured build/archive id)",
-                ids, crate_cfg.name
+                anodizer_core::target::ids_clause(Some(ids)),
+                crate_cfg.name
             ));
         } else {
             log.verbose(&format!(
-                "ids filter {:?} selected {} for crate '{}'",
-                ids,
+                "filter{} selected {} for crate '{}'",
+                anodizer_core::target::ids_clause(Some(ids)),
                 anodizer_core::text::count_noun(artifact_entries.len(), "artifact", "artifacts"),
                 crate_cfg.name
             ));
@@ -605,10 +606,10 @@ pub(crate) fn assemble_artifact_entries(
         artifact_entries.len(),
     ) {
         log.warn(&format!(
-            "exclude filter {:?} dropped all {} for crate '{}' \
+            "exclude filter {} dropped all {} for crate '{}' \
              (the release will be created with no uploaded files; check that the globs \
              match asset file names without their directories)",
-            exclude_filter.map(Vec::as_slice).unwrap_or_default(),
+            anodizer_core::text::bracketed(exclude_filter.map(Vec::as_slice).unwrap_or_default()),
             anodizer_core::text::count_noun(pre_exclude, "candidate asset", "candidate assets"),
             crate_cfg.name
         ));

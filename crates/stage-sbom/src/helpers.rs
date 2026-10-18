@@ -96,9 +96,9 @@ pub(crate) fn warn_ids_eliminated_all(
 ) {
     if anodizer_core::artifact::ids_filter_eliminated_all(ids, pre_filter, post_filter) {
         log.warn(&format!(
-            "ids filter {:?} on sbom[{}] matched no artifacts — this config will \
+            "filter{} on sbom[{}] matched no artifacts — this config will \
              produce NO SBOMs",
-            ids.unwrap_or(&[]),
+            anodizer_core::target::ids_clause(ids),
             id
         ));
     }

@@ -601,6 +601,9 @@ const SECOND_LEVEL_SECTIONS: &[(&str, &str, &str)] = &[
     ("crates[].publish.krew", "PublishConfig", "krew"),
     ("crates[].publish.nix", "PublishConfig", "nix"),
     ("release.preflight", "ReleaseConfig", "preflight"),
+    ("changelog.ai", "ChangelogConfig", "ai"),
+    ("changelog.ai.prompt", "ChangelogAiConfig", "prompt"),
+    ("hooks[]", "HooksConfig", "hooks"),
     ("notarize.macos", "NotarizeConfig", "macos"),
     (
         "notarize.macos[].notarize",
@@ -620,6 +623,19 @@ const SECOND_LEVEL_SECTIONS: &[(&str, &str, &str)] = &[
         "sign",
     ),
 ];
+
+/// The struct a union definition holds, for a definition with no properties
+/// of its own (`HookEntry`: a string or a `StructuredHook`); any other
+/// definition is returned as it is.
+fn through_union(defs: &Map<String, Value>, def_name: String) -> String {
+    let Some(def) = defs.get(&def_name) else {
+        return def_name;
+    };
+    if def.get("properties").is_some() {
+        return def_name;
+    }
+    resolve_ref_type_name(def).unwrap_or(def_name)
+}
 
 /// Build a [`NestedSection`] for the schema definition `def_name`, titled
 /// `section_name`. Returns `None` when the definition is missing or has no
@@ -709,7 +725,8 @@ fn collect_section_anchors(
         if schema.as_bool().is_some() {
             continue;
         }
-        let Some(def_name) = resolve_ref_type_name(schema) else {
+        let Some(def_name) = resolve_ref_type_name(schema).map(|name| through_union(defs, name))
+        else {
             continue;
         };
         if documentable(&def_name) {
@@ -725,6 +742,7 @@ fn collect_section_anchors(
             .and_then(Value::as_object)
             .and_then(|p| p.get(*field_name))
             .and_then(resolve_ref_type_name)
+            .map(|name| through_union(defs, name))
         else {
             continue;
         };
@@ -778,7 +796,8 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
         if schema.as_bool().is_some() {
             continue;
         }
-        let Some(def_name) = resolve_ref_type_name(schema) else {
+        let Some(def_name) = resolve_ref_type_name(schema).map(|name| through_union(defs, name))
+        else {
             continue;
         };
         if let Some(section) = build_nested_section(defs, &def_name, field_name, &section_anchors) {
@@ -799,7 +818,8 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
         let Some(field_obj) = parent_props.get(*field_name) else {
             continue;
         };
-        let Some(def_name) = resolve_ref_type_name(field_obj) else {
+        let Some(def_name) = resolve_ref_type_name(field_obj).map(|name| through_union(defs, name))
+        else {
             continue;
         };
         if let Some(section) = build_nested_section(defs, &def_name, section_name, &section_anchors)
@@ -1105,7 +1125,7 @@ mod tests {
             let prefix = format!("| `{name}` | ");
             let rows: Vec<&str> = md
                 .lines()
-                .filter(|l| l.starts_with(&prefix) && l.contains("[object](#"))
+                .filter(|l| l.starts_with(&format!("{prefix}[object](#")))
                 .collect();
             assert!(!rows.is_empty(), "no `{name}` row links a section");
             for line in rows {
@@ -1376,6 +1396,43 @@ mod tests {
             }
         }
         assert!(checked > 0, "the schema names duration fields");
+    }
+
+    /// A definition that is a string or a struct (`HookEntry`, `EnvFilesConfig`,
+    /// `VersionFileEntry`, `ChangelogAiPrompt`) has no properties of its own,
+    /// so the reference documents the struct it holds; every such struct has
+    /// a section.
+    #[test]
+    fn every_struct_inside_a_union_has_a_section() {
+        let root = anodizer_core::config::config_schema();
+        let defs = root["definitions"].as_object().expect("definitions");
+        let anchors =
+            collect_section_anchors(object_properties(&root, "Config schema").unwrap(), defs);
+        let mut unions = Vec::new();
+        for name in defs.keys() {
+            let inner = through_union(defs, name.clone());
+            if inner != *name
+                && defs[&inner]
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|p| !p.is_empty())
+            {
+                assert!(
+                    anchors.0.contains_key(&inner),
+                    "{name} holds {inner}, which no section documents"
+                );
+                unions.push(name.as_str());
+            }
+        }
+        assert_eq!(
+            unions,
+            [
+                "ChangelogAiPrompt",
+                "EnvFilesConfig",
+                "HookEntry",
+                "VersionFileEntry"
+            ]
+        );
     }
 
     #[test]

@@ -434,8 +434,9 @@ impl Stage for AppBundleStage {
                     }
                     if filtered.is_empty() {
                         log.warn(&format!(
-                            "skipped appbundle for crate '{}' — ids filter {:?} matched no binaries",
-                            krate.name, bundle_cfg.ids
+                            "skipped appbundle for crate '{}' — filter{} matched no binaries",
+                            krate.name,
+                            anodizer_core::target::ids_clause(bundle_cfg.ids.as_deref())
                         ));
                         continue;
                     }

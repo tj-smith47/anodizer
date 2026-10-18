@@ -27,7 +27,11 @@ pub(crate) fn format_unexpected_status_message(
     expected: &[u16],
     body: &str,
 ) -> String {
-    format!("webhook returned unexpected status {status} (expected one of {expected:?}): {body}")
+    let expected: Vec<String> = expected.iter().map(u16::to_string).collect();
+    format!(
+        "webhook returned unexpected status {status} (expected one of {}): {body}",
+        anodizer_core::text::bracketed(&expected)
+    )
 }
 
 // Send

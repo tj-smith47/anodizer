@@ -237,11 +237,11 @@ fn preflight_multi_format_unambiguous(ctx: &Context, cfg: &GemFuryConfig) -> Res
                 .collect();
             if overlap.len() > 1 {
                 bail!(
-                    "gemfury publisher for crate {}: archive declares multiple package formats {:?} \
+                    "gemfury publisher for crate {}: archive declares multiple package formats {} \
                      which overlap with the configured gemfury formats filter — narrow `formats:` \
                      on the gemfury entry so exactly one extension is pushed",
                     krate.name,
-                    overlap
+                    anodizer_core::text::bracketed(&overlap)
                 );
             }
         }
@@ -626,9 +626,9 @@ pub(crate) fn publish_crate_to_gemfury(
             artifacts.len(),
         ) {
             log.warn(&format!(
-                "exclude filter {:?} dropped all {} for GemFury \
+                "exclude filter {} dropped all {} for GemFury \
                  account '{}'; check that the globs match asset file names without their directories",
-                cfg.exclude.as_deref().unwrap_or_default(),
+                anodizer_core::text::bracketed(cfg.exclude.as_deref().unwrap_or_default()),
                 count_noun(pre_exclude, "candidate package", "candidate packages"),
                 account
             ));
@@ -664,8 +664,9 @@ pub(crate) fn publish_crate_to_gemfury(
 
         if artifacts.is_empty() {
             log.status(&format!(
-                "no matching gemfury artifacts for account '{}' (formats: {:?})",
-                account, formats
+                "no matching gemfury artifacts for account '{}' (formats: {})",
+                account,
+                anodizer_core::text::bracketed(&formats)
             ));
             continue;
         }

@@ -158,9 +158,9 @@ pub(crate) fn publish_to_cloudsmith_into(
             artifacts.len(),
         ) {
             log.warn(&format!(
-                "exclude filter {:?} dropped all {} for CloudSmith \
+                "exclude filter {} dropped all {} for CloudSmith \
                  repo '{}/{}'; check that the globs match asset file names without their directories",
-                entry.exclude.as_deref().unwrap_or_default(),
+                anodizer_core::text::bracketed(entry.exclude.as_deref().unwrap_or_default()),
                 count_noun(pre_exclude, "candidate package", "candidate packages"),
                 organization,
                 repository
@@ -175,14 +175,27 @@ pub(crate) fn publish_to_cloudsmith_into(
                 "(dry-run) would upload packages to CloudSmith org '{}' repo '{}' at {}",
                 organization, repository, sample_url
             ));
-            log.status(&format!("(dry-run) would filter to formats {:?}", formats));
+            log.status(&format!(
+                "(dry-run) would filter to formats {}",
+                anodizer_core::text::bracketed(&formats)
+            ));
             if let Some(ref ids) = entry.ids {
-                log.status(&format!("(dry-run) would filter to build IDs {:?}", ids));
+                log.status(&format!(
+                    "(dry-run) would filter to build ids {}",
+                    anodizer_core::text::bracketed(ids)
+                ));
             }
             if !distributions.is_empty() {
                 log.status(&format!(
-                    "(dry-run) would publish to distributions {:?}",
+                    "(dry-run) would publish to distributions {}",
                     distributions
+                        .iter()
+                        .map(|(format, slugs)| format!(
+                            "{format} {}",
+                            anodizer_core::text::bracketed(slugs)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
             if let Some(ref comp) = component {
@@ -224,8 +237,10 @@ pub(crate) fn publish_to_cloudsmith_into(
 
         if artifacts.is_empty() {
             log.status(&format!(
-                "no matching cloudsmith artifacts for org '{}' repo '{}' (formats: {:?})",
-                organization, repository, formats
+                "no matching cloudsmith artifacts for org '{}' repo '{}' (formats: {})",
+                organization,
+                repository,
+                anodizer_core::text::bracketed(&formats)
             ));
             continue;
         }
@@ -399,7 +414,7 @@ pub(crate) fn publish_to_cloudsmith_into(
                 if distro_slugs.is_empty() {
                     String::new()
                 } else {
-                    format!(" distros={:?}", distro_slugs)
+                    format!(" distros={}", anodizer_core::text::bracketed(&distro_slugs))
                 },
             ));
 

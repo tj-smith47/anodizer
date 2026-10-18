@@ -486,7 +486,7 @@ pub(super) fn sync_to_upstream(
         "schemastore: git fetch upstream",
         None,
         log,
-        crate::util::GIT_FETCH_TIMEOUT,
+        anodizer_core::git::GIT_REMOTE_READ_TIMEOUT,
     )?;
     // Hard-reset onto the freshly fetched upstream tip. A reset (not rebase) is
     // correct here because no local commits exist yet — the working tree is a

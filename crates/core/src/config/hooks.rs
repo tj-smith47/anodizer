@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::artifact::ArtifactKind;
+use crate::config::HumanDuration;
 
 /// A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`,
 /// or `before_publish:`. Each block carries a list of hook commands that
@@ -148,13 +149,30 @@ pub struct StructuredHook {
     /// runs (`before_publish:` only). With the default
     /// `false`, the hook keeps the per-artifact semantics: it fires once for
     /// each artifact passing the `ids` / `artifacts` filters, with the
-    /// per-artifact template vars (`ArtifactName`, `ArtifactPath`, ...) and
+    /// per-artifact template vars (`{{ .ArtifactName }}`, `{{ .ArtifactPath }}`, ...) and
     /// the `$ANODIZER_ARTIFACT` channel bound. With `true`, the hook runs a
-    /// single time with the run-level template vars (`Version`, `Tag`, ...);
+    /// single time with the run-level template vars (`{{ .Version }}`, `{{ .Tag }}`, ...);
     /// the `ids` / `artifacts` filters and the per-artifact vars do not apply,
     /// so the command is expected to iterate the dist directory itself.
     #[serde(default)]
     pub run_once: bool,
+    /// The longest one run of this hook may take, as a duration (`"45m"`,
+    /// `"2h"`). A hook still running at the limit is killed with its whole
+    /// process tree and the command fails naming the hook. Default: `30m`. A
+    /// hook may build the project (a `cargo run --release` that generates man
+    /// pages from a cold cache takes minutes), and 30 minutes leaves room for
+    /// that while staying under a hosted runner's 60-minute job limit. A hook
+    /// written as a plain string takes the default; write it as
+    /// `{ cmd: …, timeout: 1h }` to raise it. A hook that may prompt on the
+    /// terminal of an interactive run is not limited there.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
+    pub timeout: Option<HumanDuration>,
+}
+
+impl StructuredHook {
+    /// The limit one hook run is held to when `timeout` is unset.
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 }
 
 /// Artifact-type filter for `before_publish[*].artifacts`.
@@ -265,18 +283,26 @@ impl<'de> Deserialize<'de> for HookEntry {
     where
         D: Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match &value {
-            serde_json::Value::String(s) => Ok(HookEntry::Simple(s.clone())),
-            serde_json::Value::Object(_) => {
-                let hook: StructuredHook =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-                Ok(HookEntry::Structured(hook))
+        // A visitor rather than a buffered value, so an error inside a
+        // structured hook keeps its field in the path (`hooks[0].timeout`).
+        struct EntryVisitor;
+        impl<'de> serde::de::Visitor<'de> for EntryVisitor {
+            type Value = HookEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string or an object with cmd/dir/env/output")
             }
-            _ => Err(serde::de::Error::custom(
-                "hook entry must be a string or an object with cmd/dir/env/output",
-            )),
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<HookEntry, E> {
+                Ok(HookEntry::Simple(s.to_string()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<HookEntry, A::Error> {
+                StructuredHook::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(HookEntry::Structured)
+            }
         }
+        deserializer.deserialize_any(EntryVisitor)
     }
 }
 

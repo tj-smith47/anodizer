@@ -2203,7 +2203,7 @@ mod publish_simulation_spawn {
 
         match out {
             DryRunOutcome::Unavailable(reason) => {
-                assert!(reason.contains("spawn cargo"), "reason: {reason}")
+                assert!(reason.contains("run cargo"), "reason: {reason}")
             }
             other => panic!("expected Unavailable on spawn failure, got {other:?}"),
         }

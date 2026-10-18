@@ -47,6 +47,17 @@ pub enum Scope {
     PerCrate,
 }
 
+/// The scope as `--scope` spells it: `all`, `lockstep` or `per-crate`.
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Scope::All => "all",
+            Scope::Lockstep => "lockstep",
+            Scope::PerCrate => "per-crate",
+        })
+    }
+}
+
 impl std::str::FromStr for Scope {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

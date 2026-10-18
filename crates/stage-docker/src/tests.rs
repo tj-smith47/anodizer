@@ -3256,7 +3256,7 @@ fn test_docker_build_job_env_vars_field() {
         skip_digest: false,
         digest_name_template: None,
         env_vars: env,
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: default_build_limit(),
     };
 
@@ -3381,7 +3381,7 @@ fn test_podman_real_publish_pushes_every_tag() {
         skip_digest: false,
         digest_name_template: None,
         env_vars: BTreeMap::new(),
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: default_build_limit(),
     };
 
@@ -3427,7 +3427,7 @@ fn test_podman_multi_platform_real_publish_pushes_manifest_all() {
         skip_digest: false,
         digest_name_template: None,
         env_vars: BTreeMap::new(),
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: default_build_limit(),
     };
 
@@ -3471,7 +3471,7 @@ fn test_podman_snapshot_and_dry_run_do_not_push() {
         skip_digest: false,
         digest_name_template: None,
         env_vars: BTreeMap::new(),
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: default_build_limit(),
     };
 
@@ -7495,7 +7495,7 @@ fn echo_probe_job(build_bin: &std::path::Path, staging: &std::path::Path) -> Doc
         skip_digest: true,
         digest_name_template: None,
         env_vars: BTreeMap::from([("REGISTRY_TOKEN".to_string(), ECHO_SECRET.to_string())]),
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: default_build_limit(),
     }
 }
@@ -8545,7 +8545,7 @@ fn limited_build_job(
         skip_digest: true,
         digest_name_template: None,
         env_vars: BTreeMap::new(),
-        deadline: None,
+        retry_budget: anodizer_core::retry::DEFAULT_MAX_ELAPSED,
         limit: anodizer_core::run::ToolLimit::new(
             "podman",
             "dockers_v2[0].timeout (crate 'app')",
@@ -8633,6 +8633,33 @@ fn a_docker_build_inside_its_timeout_passes_and_sends_the_same_args() {
     assert_eq!(bounded.calls("podman"), vec![vec!["build".to_string()]]);
 }
 
+/// A build planned now and started after a wait for a parallel slot still
+/// gets its whole retry budget: the deadline is anchored when the build
+/// starts. Anchored at plan time, the budget below would already be spent
+/// when the build starts, and the killed first attempt would not be retried.
+#[test]
+fn a_build_that_waited_for_a_slot_gets_its_whole_retry_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("podman").sleeps(30).install();
+    let mut job = limited_build_job(
+        &tools.tool_path("podman"),
+        tmp.path(),
+        Some(Duration::from_secs(1)),
+        2,
+    );
+    job.retry_budget = Duration::from_secs(4);
+    let log = anodizer_core::log::StageLogger::new("docker", anodizer_core::log::Verbosity::Quiet);
+
+    std::thread::sleep(Duration::from_millis(4500));
+    assert!(super::build::execute_docker_build(&job, &log).is_err());
+    assert_eq!(
+        tools.calls("podman").len(),
+        2,
+        "the queued build retried its killed attempt inside its own budget"
+    );
+}
+
 /// The sentence the docker page and the configuration reference state about
 /// a killed build and `retry.max_elapsed`, with both defaults read from their
 /// constants. A default build killed at its limit has used more than the
@@ -8651,7 +8678,10 @@ fn the_docs_state_how_the_build_timeout_meets_the_retry_budget() {
          from the start of the build, leaves room for the next attempt: with the defaults \
          (`timeout: {}`, `retry.max_elapsed: {}`) a killed build is not tried again, and a \
          config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the \
-         retry delay.",
+         retry delay. A build waiting for a free parallel slot starts its budget when it \
+         starts. Each attempt may take up to `timeout`, and no attempt starts once \
+         `retry.max_elapsed` has passed since the build started, so a build ends within \
+         `retry.max_elapsed` plus one `timeout`.",
         minutes(DockerV2Config::DEFAULT_TIMEOUT),
         minutes(DEFAULT_MAX_ELAPSED),
     );

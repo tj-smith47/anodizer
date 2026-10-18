@@ -37,6 +37,14 @@ use std::path::Path;
 use crate::log::StageLogger;
 use std::process::Command;
 
+/// How long one `cargo package --no-verify` may take before it is ended with
+/// its whole process tree. Packing compiles nothing; it resolves the lockfile,
+/// which can read the registry index, and writes one tarball, so ten minutes
+/// is far past what it takes. It bounds `anodizer check determinism` and the
+/// cargo publisher's reconcile under `anodizer preflight`, neither of which
+/// takes a `--timeout`.
+pub const CARGO_PACKAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Run `cargo package --workspace --no-verify --allow-dirty
 /// --no-metadata` against `manifest_dir` with the supplied isolated env.
 ///
@@ -96,7 +104,7 @@ pub fn package_workspace(
         cmd.env(k, v);
     }
     let log = &log.with_child_env(&cmd);
-    crate::run::run_checked(&mut cmd, log, "cargo package")
+    crate::run::run_checked_timeout(&mut cmd, log, "cargo package", CARGO_PACKAGE_TIMEOUT)
         .with_context(|| format!("`cargo package` failed in {}", manifest_dir.display()))?;
     Ok(())
 }
@@ -139,12 +147,13 @@ pub fn package_one(
         cmd.env(k, v);
     }
     let log = &log.with_child_env(&cmd);
-    crate::run::run_checked(&mut cmd, log, "cargo package").with_context(|| {
-        format!(
-            "`cargo package -p {crate_name}` failed in {}",
-            manifest_dir.display()
-        )
-    })?;
+    crate::run::run_checked_timeout(&mut cmd, log, "cargo package", CARGO_PACKAGE_TIMEOUT)
+        .with_context(|| {
+            format!(
+                "`cargo package -p {crate_name}` failed in {}",
+                manifest_dir.display()
+            )
+        })?;
     Ok(())
 }
 

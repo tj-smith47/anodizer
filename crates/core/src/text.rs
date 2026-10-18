@@ -44,6 +44,46 @@ where
     format!("{n} {word}")
 }
 
+/// The items of a list written as `[a, b]`, each as its own text, so a
+/// message names a configured list (`ids`, `exclude`, formats) the way the
+/// config spells it and not as Rust's `["a", "b"]`.
+///
+/// ```
+/// use anodizer_core::text::bracketed;
+/// assert_eq!(bracketed(&["app", "cli"]), "[app, cli]");
+/// assert_eq!(bracketed::<&str>(&[]), "[]");
+/// ```
+pub fn bracketed<S: AsRef<str>>(items: &[S]) -> String {
+    let joined: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    format!("[{}]", joined.join(", "))
+}
+
+/// How a process ended, for a message: `exit 1`, or `ended by a signal`
+/// when it has no exit code.
+///
+/// ```
+/// use anodizer_core::text::exit_text;
+/// assert_eq!(exit_text(Some(2)), "exit 2");
+/// assert_eq!(exit_text(None), "ended by a signal");
+/// ```
+pub fn exit_text(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("exit {code}"),
+        None => "ended by a signal".to_string(),
+    }
+}
+
+/// A duration as a message prints it, in the units a config writes
+/// (`1h2m3s`, `45s`, `250ms`), not as Rust's `Debug` (`3723s`, `1.5s`).
+///
+/// ```
+/// use anodizer_core::text::duration_text;
+/// assert_eq!(duration_text(std::time::Duration::from_secs(3723)), "1h2m3s");
+/// ```
+pub fn duration_text(d: std::time::Duration) -> String {
+    crate::config::HumanDuration(d).as_humantime_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

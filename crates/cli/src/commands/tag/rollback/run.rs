@@ -67,7 +67,7 @@ pub(super) fn run_with_logger(
         match classify_tag(tag) {
             None => log.status(&format!("skipped {tag} (not anodizer-shaped)")),
             Some(kind) if !scope_includes(opts.scope, kind) => log.status(&format!(
-                "skipped {tag} (scope filter --scope={:?})",
+                "skipped {tag} (scope filter --scope={})",
                 opts.scope
             )),
             Some(_) => deletable.push(tag.clone()),
@@ -76,7 +76,7 @@ pub(super) fn run_with_logger(
 
     if deletable.is_empty() {
         log.warn(&format!(
-            "no anodizer-managed tags at {} match --scope={:?}",
+            "no anodizer-managed tags at {} match --scope={}",
             short(&target_sha),
             opts.scope
         ));

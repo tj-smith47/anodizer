@@ -2,7 +2,6 @@ use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anodizer_core::preflight::{PreflightReport, PublisherState};
 use anodizer_core::retry::RetryPolicy;
-use anodizer_core::run::RecordedCommand as _;
 use anyhow::Result;
 
 use super::*;
@@ -403,17 +402,35 @@ pub(super) fn run_cargo_dry_run_with_binary(
     crates: &[String],
     log: &StageLogger,
 ) -> DryRunOutcome {
-    run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| cmd.recorded_output())
+    run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| {
+        let quiet = StageLogger::new("preflight", anodizer_core::log::Verbosity::Quiet);
+        anodizer_core::run::run_capture_timeout(
+            cmd,
+            &quiet,
+            "cargo publish --dry-run",
+            CARGO_DRY_RUN_TIMEOUT,
+        )
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))
+    })
 }
+
+/// How long `cargo publish --dry-run` may take before it is ended with its
+/// whole process tree. The dry run packages and builds every published
+/// crate, a cold build included, and `anodizer preflight` has no `--timeout`
+/// of its own; 45 minutes is well past a cold debug build of this size and
+/// under a hosted runner's 60-minute job limit. A run past it reads as an
+/// unavailable simulation, as a missing cargo does.
+pub(super) const CARGO_DRY_RUN_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(45 * 60);
 
 /// Sibling of [`run_cargo_dry_run_with_binary`] taking the spawn as an
 /// argument: `spawn` builds the
-/// `cargo publish --dry-run` output. Production passes `|cmd| cmd.recorded_output()`;
+/// `cargo publish --dry-run` output. Production runs it under [`CARGO_DRY_RUN_TIMEOUT`];
 /// tests that install a `FakeToolDir` stub and exec it immediately inject
 /// `output_retrying_etxtbsy` so the write-then-exec `ETXTBSY` race a sibling
 /// test thread's `fork` window opens does not flake the real spawn+classify
-/// path. Production never writes-then-execs `cargo`, so its `.recorded_output()`
-/// cannot hit that race.
+/// path. Production never writes-then-execs `cargo`, so its spawn cannot hit
+/// that race.
 pub(super) fn run_cargo_dry_run_spawning(
     cargo_binary: &std::path::Path,
     crates: &[String],
@@ -428,7 +445,7 @@ pub(super) fn run_cargo_dry_run_spawning(
 
     let output = match spawn(&mut cmd) {
         Ok(o) => o,
-        Err(e) => return DryRunOutcome::Unavailable(format!("spawn cargo: {e}")),
+        Err(e) => return DryRunOutcome::Unavailable(format!("run cargo: {e}")),
     };
 
     if output.status.success() {

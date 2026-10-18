@@ -241,12 +241,12 @@ fn render_top_level_cask_inner(
         let ids_set = cask_cfg.ids.as_deref().is_some_and(|ids| !ids.is_empty());
         if ids_set && has_top_level_cask_artifact(ctx, None) {
             anyhow::bail!(
-                "homebrew_casks: cask '{}' has `ids: {:?}` but no macOS artifact \
+                "homebrew_casks: cask '{}' has `ids: {}` but no macOS artifact \
                  matches those ids, even though other macOS artifacts exist. This is \
                  almost always a typo in `ids:` — check the id names against your \
                  build matrix. Remove the `ids:` filter to accept any macOS artifact.",
                 cask_name,
-                cask_cfg.ids.as_deref().unwrap_or(&[])
+                anodizer_core::text::bracketed(cask_cfg.ids.as_deref().unwrap_or(&[]))
             );
         }
         log.skip_line(

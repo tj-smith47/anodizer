@@ -388,8 +388,9 @@ pub(crate) fn run_landing_checks(
             false
         } else {
             log.verbose(&format!(
-                "skipped {} landing check — publisher did not succeed this run ({:?})",
-                result.name, result.outcome
+                "skipped {} landing check — publisher did not succeed this run ({})",
+                result.name,
+                anodizer_stage_publish::run_summary::outcome_to_status_string(&result.outcome)
             ));
             false
         };

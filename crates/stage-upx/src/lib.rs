@@ -37,7 +37,7 @@ pub fn validate_compress(level: Option<&str>) -> Result<()> {
     if matches!(level, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
         return Ok(());
     }
-    anyhow::bail!("upx: compress {level:?} is invalid (use \"best\", \"1\"..=\"9\", or omit)");
+    anyhow::bail!("upx: compress '{level}' is invalid (use \"best\", \"1\"..=\"9\", or omit)");
 }
 
 /// Check if an artifact should be compressed by this UPX config.
@@ -301,18 +301,16 @@ impl Stage for UpxStage {
                 }
                 cmd.args(&upx_cfg.args);
                 cmd.arg(artifact_path);
-                let temp = upx_temp_file(artifact_path);
-                let temp_was_there = temp.as_deref().is_some_and(std::path::Path::exists);
+                let free_temp_names = upx_free_temp_names(artifact_path);
                 let output = limit.capture(
                     &mut cmd,
                     &thread_log,
                     &format!("compressing {artifact_str}"),
                 );
-                if !temp_was_there
-                    && !output.as_ref().is_ok_and(|o| o.status.success())
-                    && let Some(temp) = &temp
-                {
-                    let _ = std::fs::remove_file(temp);
+                if !output.as_ref().is_ok_and(|o| o.status.success()) {
+                    for temp in free_temp_names.iter().filter(|t| t.exists()) {
+                        let _ = std::fs::remove_file(temp);
+                    }
                 }
                 let output = output?;
 
@@ -429,13 +427,27 @@ pub fn env_requirements(
 
 // Tests
 
-/// The file upx writes the compressed binary to before it replaces the
-/// artifact: the artifact's name with its extension replaced by `upx`
-/// (`app` and `app.exe` both write `app.upx`). A run killed at its limit
-/// leaves it behind; `None` when that name is the artifact's own.
-fn upx_temp_file(artifact: &std::path::Path) -> Option<std::path::PathBuf> {
-    let temp = artifact.with_extension("upx");
-    (temp != artifact).then_some(temp)
+/// The names upx may write the compressed binary to before it replaces the
+/// artifact, read before the run: the artifact's name with its extension
+/// replaced by `upx` (`app` and `app.exe` both write `app.upx`), or, when a
+/// file of that name is already there, the first free `app.000` to
+/// `app.999`. upx never writes over a file that exists, so only the names
+/// free before the run are listed, and a file the run did not write is
+/// never among them. A run killed at its limit or failing leaves its temp
+/// file behind under one of these names.
+fn upx_free_temp_names(artifact: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let upx = artifact.with_extension("upx");
+    let names = if upx.exists() {
+        (0..=999)
+            .map(|n| artifact.with_extension(format!("{n:03}")))
+            .collect()
+    } else {
+        vec![upx]
+    };
+    names
+        .into_iter()
+        .filter(|name| name != artifact && !name.exists())
+        .collect()
 }
 
 #[cfg(test)]
@@ -1430,7 +1442,7 @@ crates: []
                     "upx: compressing {} did not finish within 1s and was killed; raise \
                      upx[0].timeout if it needs longer (a step that holds the CPU until the \
                      job's time limit can get the account's GitHub Actions disabled)",
-                    artifact.display()
+                    anodizer_core::path_util::slash_display(&artifact)
                 )
             );
             assert!(
@@ -1440,12 +1452,8 @@ crates: []
         }
 
         #[test]
-        #[cfg(unix)]
         fn a_killed_or_failed_upx_run_leaves_no_temp_file_beside_the_artifact() {
-            for (body, timeout) in [
-                ("exec sleep 30", Some(Duration::from_millis(300))),
-                ("exit 1", None),
-            ] {
+            for (sleep_secs, timeout) in [(30, Some(Duration::from_millis(500))), (0, None)] {
                 let tmp = tempfile::tempdir().unwrap();
                 let artifact = tmp.path().join("myapp");
                 std::fs::write(&artifact, b"0123456789").unwrap();
@@ -1453,25 +1461,41 @@ crates: []
                 let tools = FakeToolDir::new();
                 tools
                     .tool("upx")
-                    .script(format!("printf x > '{}'\n{body}", temp.display()))
+                    .creates(temp.to_string_lossy(), "x")
+                    .sleeps(sleep_secs)
+                    .exit(1)
                     .install();
                 let mut ctx = ctx_for(&tools, &artifact, timeout);
                 UpxStage.run(&mut ctx).expect_err("the run fails");
-                assert!(!temp.exists(), "{body}: upx's temp file was left behind");
+                assert!(
+                    !temp.exists(),
+                    "sleep {sleep_secs}: upx's temp file was left behind"
+                );
                 assert_eq!(std::fs::read(&artifact).unwrap(), b"0123456789");
             }
 
-            // A file of that name the run did not write is left alone.
+            // With `myapp.upx` already there upx takes the first free numbered
+            // name; that one goes, and every file the run did not write stays.
             let tmp = tempfile::tempdir().unwrap();
             let artifact = tmp.path().join("myapp");
             std::fs::write(&artifact, b"0123456789").unwrap();
-            let temp = tmp.path().join("myapp.upx");
-            std::fs::write(&temp, b"mine").unwrap();
+            let upx = tmp.path().join("myapp.upx");
+            let taken = tmp.path().join("myapp.000");
+            let written = tmp.path().join("myapp.001");
+            std::fs::write(&upx, b"mine").unwrap();
+            std::fs::write(&taken, b"mine too").unwrap();
             let tools = FakeToolDir::new();
-            tools.tool("upx").exit(1).install();
+            tools
+                .tool("upx")
+                .creates(written.to_string_lossy(), "x")
+                .exit(1)
+                .install();
             let mut ctx = ctx_for(&tools, &artifact, None);
             UpxStage.run(&mut ctx).expect_err("the run fails");
-            assert_eq!(std::fs::read(&temp).unwrap(), b"mine");
+            assert!(!written.exists(), "the numbered temp file was left behind");
+            assert_eq!(std::fs::read(&upx).unwrap(), b"mine");
+            assert_eq!(std::fs::read(&taken).unwrap(), b"mine too");
+            assert_eq!(std::fs::read(&artifact).unwrap(), b"0123456789");
         }
 
         #[test]
@@ -1502,7 +1526,7 @@ crates: []
                     "--quiet".to_string(),
                     "--best".to_string(),
                     "--lzma".to_string(),
-                    artifact.to_string_lossy().into_owned(),
+                    anodizer_core::path_util::slash_display(&artifact),
                 ]]
             );
         }

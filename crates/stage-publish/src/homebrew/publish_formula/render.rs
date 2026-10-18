@@ -374,7 +374,7 @@ pub(super) fn collect_archive_entries(
 
     if archive_data.is_empty() {
         let ids_hint = ids_filter
-            .map(|ids| format!("ids={ids:?}"))
+            .map(|ids| format!("ids={}", anodizer_core::text::bracketed(ids)))
             .unwrap_or_else(|| "ids=<none>".to_string());
         // Hint from the raw config, not the folded filter value, so a
         // defaulted selector reads `<default …>` while a configured one

@@ -440,9 +440,9 @@ impl Stage for DockerSignStage {
                     image_paths.len() + gated_images,
                 ) {
                     log.warn(&format!(
-                        "ids filter {:?} on docker-sign config '{}' matched no docker \
+                        "filter{} on docker-sign config '{}' matched no docker \
                          artifacts — this config will sign NOTHING",
-                        docker_sign_cfg.ids.as_deref().unwrap_or(&[]),
+                        anodizer_core::target::ids_clause(docker_sign_cfg.ids.as_deref()),
                         sign_id
                     ));
                 }

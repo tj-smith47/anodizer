@@ -474,7 +474,7 @@ fn outcome_landed(result: &anodizer_core::publish_report::PublisherResult) -> bo
 /// by the spec's "Status Set" enumeration. The `announce-gated`
 /// status is intentionally not produced here because it is a
 /// top-level flag on the report rather than a per-publisher outcome.
-fn outcome_to_status_string(outcome: &PublisherOutcome) -> String {
+pub fn outcome_to_status_string(outcome: &PublisherOutcome) -> String {
     match outcome {
         PublisherOutcome::Succeeded => "succeeded".into(),
         PublisherOutcome::Skipped(reason) => match reason {
@@ -775,7 +775,7 @@ pub fn status_table_rows(
         let group_width = summary
             .results
             .iter()
-            .map(|r| format!("{:?}", r.group).len())
+            .map(|r| crate::failure_hooks::group_label(r.group).len())
             .max()
             .unwrap_or(0);
         for r in &summary.results {
@@ -798,7 +798,7 @@ pub fn status_table_rows(
                 truncate_name(&name),
                 format!(
                     "{:<group_width$}  {requirement}  {}{skips}",
-                    format!("{:?}", r.group),
+                    crate::failure_hooks::group_label(r.group),
                     r.status,
                 ),
             ));

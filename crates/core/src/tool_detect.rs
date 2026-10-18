@@ -357,6 +357,19 @@ impl ShellCommand {
         crate::run::run_checked(&mut self.command, log, label)
     }
 
+    /// Run the script under `limit`, as [`crate::run::ToolLimit::checked`]: a
+    /// run past the limit is ended with its whole process tree and fails
+    /// naming `what` and the key that raises the limit.
+    pub fn run_limited(
+        &mut self,
+        limit: &crate::run::ToolLimit,
+        log: &crate::log::StageLogger,
+        what: &str,
+    ) -> anyhow::Result<std::process::Output> {
+        let _batch = self.batch_run();
+        limit.checked(&mut self.command, log, what)
+    }
+
     /// What a batch-file run holds until the child has finished: a place
     /// in the count of running batch files, so the console's code pages
     /// are put back when the last one ends. A one-line script and a script

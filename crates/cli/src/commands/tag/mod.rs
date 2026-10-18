@@ -243,7 +243,7 @@ pub(crate) fn refresh_cargo_lock(root: &Path, log: &StageLogger) -> bool {
         ),
         Err(e) => warn_cargo_lock_stale(
             log,
-            &format!("could not spawn `cargo update --workspace` ({e})"),
+            &format!("`cargo update --workspace` did not run to the end: {e:#}"),
         ),
     }
     true

@@ -163,11 +163,11 @@ fn resolve_source_tag(repo: &DockerRepo, req: &PromoteRequest) -> Result<String>
                 Some(tag) => Ok(tag),
                 None => bail!(
                     "dockers_v2: cannot promote --version {v} for '{repo}': none of the \
-                     configured tag templates {tags:?} produce a version-bearing immutable \
+                     configured tag templates {tags} produce a version-bearing immutable \
                      tag (floating-only tags like `latest`/`edge` carry no per-version \
                      coordinate to promote from)",
                     repo = repo.repo,
-                    tags = repo.tags,
+                    tags = anodizer_core::text::bracketed(&repo.tags),
                 ),
             }
         }

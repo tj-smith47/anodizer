@@ -609,7 +609,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
 
     // Detect bump (with pre-major demotion applied to inferred bumps).
     let bump = detect_bump_demoted(&messages, &cfg, prev_tag.as_deref());
-    log.verbose(&format!("detected bump {:?}", bump));
+    log.verbose(&format!("detected bump {bump}"));
 
     // The current manifest version for this tagging unit: the workspace
     // `[workspace.package].version` in lockstep mode, else the version-synced

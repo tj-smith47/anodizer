@@ -191,11 +191,8 @@ pub fn delete_local_tag_in(cwd: &Path, tag: &str) -> Result<()> {
 /// locale-stable.
 pub fn delete_remote_tag_in(cwd: &Path, tag: &str) -> Result<()> {
     let refspec = format!(":refs/tags/{}", tag);
-    let out = crate::git::git_command()
-        .current_dir(cwd)
-        .args(["push", "origin", &refspec])
-        .recorded_output()
-        .map_err(|e| anyhow::anyhow!("failed to invoke git push origin {refspec}: {e}"))?;
+    let out = crate::git::git_capture_in(cwd, &["push", "origin", &refspec])
+        .map_err(|e| anyhow::anyhow!("failed to invoke git push origin {refspec}: {e:#}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         // Already-absent on the remote → treat as success. Covers both

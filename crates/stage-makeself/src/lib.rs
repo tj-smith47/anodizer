@@ -640,17 +640,18 @@ fn collect_makeself_config_jobs(
         //     crate's binary id (cfgd's `ids: [cfgd]`) finds nothing.
         if ctx.options.partial_target.is_some() || !ctx.options.selected_crates.is_empty() {
             log.status(&format!(
-                "skipped makeself config '{}' — no binaries match its os {:?} \
+                "skipped makeself config '{}' — no binaries match its os {} \
                  under a restricted build (--targets / per-crate); the config's \
                  crate/target scope isn't part of this slice",
-                id, os_filter
+                id,
+                anodizer_core::text::bracketed(&os_filter)
             ));
             return Ok(());
         }
         anyhow::bail!(
-            "makeself: no binaries found for config '{}' with os {:?}",
+            "makeself: no binaries found for config '{}' with os {}",
             id,
-            os_filter
+            anodizer_core::text::bracketed(&os_filter)
         );
     }
 

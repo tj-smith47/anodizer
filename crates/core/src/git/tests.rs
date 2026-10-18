@@ -3187,8 +3187,16 @@ mod column_ui {
             "git_command_in must build on git_command"
         );
         assert!(
-            body_of("git_output_in").contains("git_command_in("),
-            "git_output_in must build on git_command_in"
+            body_of("git_output_in").contains("git_capture_in("),
+            "git_output_in must build on git_capture_in"
+        );
+        assert!(
+            body_of("git_capture_in").contains("git_capture_limited("),
+            "git_capture_in must build on git_capture_limited"
+        );
+        assert!(
+            body_of("git_capture_limited").contains("git_command_in("),
+            "git_capture_limited must build on git_command_in"
         );
     }
 }
@@ -3616,7 +3624,7 @@ mod git_command_one_home {
     #[test]
     fn every_production_git_spawn_is_built_by_git_command() {
         use crate::test_helpers::test_sources::production_corpus;
-        const CALL_SITES: usize = 46;
+        const CALL_SITES: usize = 44;
         const RUNNER_CALL_SITES: usize = 17;
         const RUNNERS: [&str; 4] = [
             "run_git_in(",
@@ -8370,5 +8378,69 @@ const NPM_USER: &str = "NPM_USER";"#;
              trimming it; read it through `anodizer_core::git::non_blank_token`:\n{}",
             offenders.join("\n")
         );
+    }
+}
+
+mod remote_time_limits {
+    use super::super::{
+        GIT_PUSH_TIMEOUT, GIT_REMOTE_READ_TIMEOUT, git_capture_limited, remote_timeout,
+    };
+
+    #[test]
+    fn a_command_that_talks_to_a_remote_takes_its_limit_and_a_local_one_none() {
+        assert_eq!(
+            remote_timeout(&["push", "origin", "v1"]),
+            Some(GIT_PUSH_TIMEOUT)
+        );
+        for read in [
+            &["fetch", "origin"][..],
+            &["pull"],
+            &["clone", "u"],
+            &["ls-remote", "--tags", "origin"],
+        ] {
+            assert_eq!(
+                remote_timeout(read),
+                Some(GIT_REMOTE_READ_TIMEOUT),
+                "{read:?}"
+            );
+        }
+        for local in [
+            &["ls-remote", "--get-url", "origin"][..],
+            &["tag", "-d", "v1"],
+            &["rev-parse", "HEAD"],
+            &[],
+        ] {
+            assert_eq!(remote_timeout(local), None, "{local:?}");
+        }
+        assert_eq!(GIT_PUSH_TIMEOUT, std::time::Duration::from_secs(600));
+        assert_eq!(GIT_REMOTE_READ_TIMEOUT, std::time::Duration::from_secs(300));
+    }
+
+    #[test]
+    fn a_push_to_a_remote_that_never_answers_ends_at_its_limit() {
+        if !crate::run::ToolLimit::bounds_a_terminal_prompt() {
+            eprintln!(
+                "skipped: anodizer holds the terminal foreground, where a push runs unlimited"
+            );
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        super::init_repo_with_tags(repo.path(), &["v1.0.0"]);
+        let addr = crate::test_helpers::responder::spawn_silent_listener();
+        let url = format!("git://{addr}/never.git");
+        let started = std::time::Instant::now();
+        let err = git_capture_limited(
+            repo.path(),
+            &["push", &url, "refs/tags/v1.0.0"],
+            Some(std::time::Duration::from_millis(500)),
+        )
+        .expect_err("the push outlives its limit");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&format!("git push {url} refs/tags/v1.0.0")),
+            "{text}"
+        );
+        assert!(text.contains("did not exit within"), "{text}");
     }
 }

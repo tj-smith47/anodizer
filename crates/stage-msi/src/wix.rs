@@ -24,6 +24,17 @@ pub enum WixVersion {
     Wixl,
 }
 
+/// The toolset as a message names it: `v3`, `v4` or `wixl`.
+impl std::fmt::Display for WixVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::V3 => "v3",
+            Self::V4 => "v4",
+            Self::Wixl => "wixl",
+        })
+    }
+}
+
 /// Commands to execute for building an MSI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsiCommands {

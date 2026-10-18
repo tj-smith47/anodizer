@@ -7526,6 +7526,36 @@ mod cosign_retry_policy {
     use anodizer_core::log::{StageLogger, Verbosity};
     use std::time::Duration;
 
+    /// The sign and docker sign pages state the attempt count of a transient
+    /// cosign failure in their `timeout` rows, and the sign page states the
+    /// backoff too; each figure is read from the policy both signers retry
+    /// under.
+    #[test]
+    fn the_cosign_retry_the_sign_docs_state_is_the_policy() {
+        let attempts = COSIGN_TRANSIENT_RETRY.max_attempts;
+        let row = format!(
+            "A cosign run that fails for a transient reason is tried up to {attempts} times; \
+             a run killed at the limit is not tried again."
+        );
+        let sleeps: Duration = (1..attempts)
+            .map(|done| COSIGN_TRANSIENT_RETRY.delay_for(done + 1))
+            .sum();
+        let backoff = format!(
+            "failed cosign invocations are retried up to {attempts} attempts\n  with jittered \
+             exponential backoff ({}s base, {}s cap; ~{}s total spread)",
+            COSIGN_TRANSIENT_RETRY.base_delay.as_secs(),
+            COSIGN_TRANSIENT_RETRY.max_delay.as_secs(),
+            sleeps.as_secs(),
+        );
+        for page in ["sign/binaries-archives.md", "sign/docker.md"] {
+            let text = anodizer_core::test_helpers::docs_pages::read_docs_page(page);
+            assert_eq!(text.matches(&row).count(), 1, "{page}: {row}");
+        }
+        let text =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("sign/binaries-archives.md");
+        assert_eq!(text.matches(&backoff).count(), 1, "{backoff}");
+    }
+
     fn quiet_log() -> StageLogger {
         StageLogger::new("sign", Verbosity::Quiet)
     }

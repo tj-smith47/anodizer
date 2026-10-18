@@ -263,6 +263,37 @@ The same in-order rendering holds for the top-level `env:` list and for the
 entries. A custom publisher's `cmd`, `args` and `dir` and an SBOM tool's
 `args` read the entries of their own `env:`.
 
+## Time limit
+
+Each hook runs under a time limit of 30 minutes. A hook still running at
+its limit is ended with every process it started, and the run fails with
+one line naming the key that raises it:
+
+```text
+before hook (through sh -c): ./scripts/stage.sh: running the hook did not finish within 30m and was killed; raise before hooks[0].timeout if it needs longer (a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled)
+```
+
+30 minutes covers a hook that builds the project from a cold cache (a
+`cargo run --release` that writes man pages) and stays under the
+60-minute job limit of a hosted runner. A hook that needs longer sets
+`timeout:` in the structured form; a plain-string hook takes the default:
+
+```yaml
+before:
+  hooks:
+    - cargo test --workspace            # 30m
+    - cmd: ./scripts/build-docs.sh
+      timeout: 1h                       # humantime: 90s, 45m, 2h
+```
+
+`timeout: 0s` is refused when the config loads. The limit applies to
+every hook list: `before`, `after`, `before_publish`, `on_error`,
+`always`, the build hooks, the per-image docker hooks, the msi hooks, and
+the hooks of `anodizer tag`. While anodizer is the foreground job of an
+interactive terminal a hook runs without the limit, so it can read a
+passphrase from the terminal; you end it with Ctrl+C. The release's own
+`--timeout` still applies on top.
+
 ## `always` and multi-host releases
 
 `always` fires **once per invocation**, pairing 1:1 with `before`. A split

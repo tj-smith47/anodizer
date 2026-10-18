@@ -449,8 +449,9 @@ fn filter_msi_binaries(
     }
     if filtered.is_empty() {
         log.warn(&format!(
-            "skipped msi for crate '{}' — ids filter {:?} matched no binaries",
-            crate_name, msi_cfg.ids
+            "skipped msi for crate '{}' — filter{} matched no binaries",
+            crate_name,
+            anodizer_core::target::ids_clause(msi_cfg.ids.as_deref())
         ));
         return None;
     }
@@ -487,7 +488,7 @@ fn log_msi_dry_run(
     rendered_extensions: &[String],
 ) {
     log.status(&format!(
-        "(dry-run) would build MSI {} (WiX {:?}) for crate {}{}",
+        "(dry-run) would build MSI {} (WiX {}) for crate {}{}",
         msi_filename,
         wix_version,
         crate_name,

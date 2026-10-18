@@ -477,11 +477,11 @@ fn queue_v2_build_for_platforms(
         log.status(&format!("(dry-run) would run: {}", cmd_args.join(" ")));
         if max_attempts > 1 {
             log.status(&format!(
-                "(dry-run) would retry up to {} attempts, base delay {:?}{}",
+                "(dry-run) would retry up to {} attempts, base delay {}{}",
                 max_attempts,
-                base_delay,
+                anodizer_core::text::duration_text(base_delay),
                 match max_delay {
-                    Some(d) => format!(", max delay {:?}", d),
+                    Some(d) => format!(", max delay {}", anodizer_core::text::duration_text(d)),
                     None => String::new(),
                 }
             ));
@@ -542,7 +542,7 @@ fn queue_v2_build_for_platforms(
             staging_dir: staging_dir.to_path_buf(),
             id: v2_cfg.id.clone(),
             use_backend: Some(backend_label.to_string()),
-            deadline: ctx.retry_deadline(),
+            retry_budget: ctx.retry_budget(),
             limit: anodizer_core::run::ToolLimit::new(
                 backend_label,
                 format!("dockers_v2[{idx}].timeout (crate '{}')", krate.name),

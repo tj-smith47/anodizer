@@ -87,15 +87,22 @@ impl Context {
     /// ceiling, and `None` is how the engines spell unbounded. That `None` is
     /// also what a caller with no [`Context`] at all passes them.
     pub fn retry_deadline(&self) -> Option<std::time::Instant> {
-        let budget = self
-            .config
+        crate::retry::current_budget_anchor()
+            .unwrap_or_else(std::time::Instant::now)
+            .checked_add(self.retry_budget())
+    }
+
+    /// The run's wall-clock retry budget, `retry.max_elapsed` or
+    /// [`crate::retry::DEFAULT_MAX_ELAPSED`] when unset. A job planned now and
+    /// started later (a docker build waiting for a parallel slot) carries this
+    /// and anchors its own deadline when it starts, so the wait in the queue
+    /// does not spend the budget.
+    pub fn retry_budget(&self) -> std::time::Duration {
+        self.config
             .retry
             .unwrap_or_default()
             .max_elapsed_duration()
-            .unwrap_or(crate::retry::DEFAULT_MAX_ELAPSED);
-        crate::retry::current_budget_anchor()
-            .unwrap_or_else(std::time::Instant::now)
-            .checked_add(budget)
+            .unwrap_or(crate::retry::DEFAULT_MAX_ELAPSED)
     }
 
     /// Create a [`StageLogger`] for the given stage name, pre-attached to

@@ -66,8 +66,8 @@ impl Worktree {
             .with_context(|| format!("spawn 'git worktree add' for {}", path.display()))?;
         if !out.status.success() {
             anyhow::bail!(
-                "git worktree add failed (exit {:?}) for {}: {}",
-                out.status.code(),
+                "git worktree add failed ({}) for {}: {}",
+                crate::text::exit_text(out.status.code()),
                 path.display(),
                 String::from_utf8_lossy(&out.stderr).trim()
             );
@@ -103,10 +103,10 @@ impl Drop for Worktree {
             Ok(out) if out.status.success() => {}
             Ok(out) => {
                 tracing::warn!(
-                    "git worktree remove '{}' failed during Drop (exit {:?}: {}); \
+                    "git worktree remove '{}' failed during Drop ({}: {}); \
                      run `git worktree prune` in the parent repo to reap the stale entry",
                     self.path.display(),
-                    out.status.code(),
+                    crate::text::exit_text(out.status.code()),
                     String::from_utf8_lossy(&out.stderr).trim(),
                 );
             }

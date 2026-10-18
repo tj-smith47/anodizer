@@ -466,8 +466,10 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         }
         if !any_doc_found {
             bail!(child_log.redact(&format!(
-                "sbom[{}]: command '{}' succeeded but produced no output files (expected: {:?})",
-                id, cmd, rendered_docs
+                "sbom[{}]: command '{}' succeeded but produced no output files (expected: {})",
+                id,
+                cmd,
+                anodizer_core::text::bracketed(&rendered_docs)
             )));
         }
     }

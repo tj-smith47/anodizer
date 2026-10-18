@@ -2425,6 +2425,7 @@ crates:
             "SnapcraftConfig",
             "SourceConfig",
             "SrpmConfig",
+            "StructuredHook",
             "UpxConfig",
         ]
         .into_iter()
@@ -2440,6 +2441,7 @@ crates:
             "notarize.macos_native[0].sign.timeout",
             "docker_signs[0].timeout",
             "sboms[0].timeout",
+            "before.hooks[0].timeout",
         ] {
             assert!(keys.contains(key), "{key} is read: {keys:?}");
         }

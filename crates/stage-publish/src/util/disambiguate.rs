@@ -159,11 +159,11 @@ pub(crate) fn disambiguate_by_format_with_sink<T>(
             let actual_formats: Vec<&str> = group.iter().map(&format_fn).collect();
             anyhow::bail!(
                 "{publisher_label}: crate '{crate_name}': multiple archives found for {key} \
-                 ({labels}) and none matches a preferred format (have: {actual:?}, \
-                 prefer: {prefer:?}); only one archive per platform is allowed. Add `ids:` \
+                 ({labels}) and none matches a preferred format (have: {actual}, \
+                 prefer: {prefer}); only one archive per platform is allowed. Add `ids:` \
                  to select one.",
-                actual = actual_formats,
-                prefer = preferred_formats,
+                actual = anodizer_core::text::bracketed(&actual_formats),
+                prefer = anodizer_core::text::bracketed(preferred_formats),
             );
         };
         let chosen = group.remove(idx);

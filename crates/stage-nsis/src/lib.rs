@@ -292,8 +292,9 @@ impl Stage for NsisStage {
                     }
                     if filtered.is_empty() {
                         log.warn(&format!(
-                            "skipped nsis for crate '{}' — ids filter {:?} matched no binaries",
-                            krate.name, nsis_cfg.ids
+                            "skipped nsis for crate '{}' — filter{} matched no binaries",
+                            krate.name,
+                            anodizer_core::target::ids_clause(nsis_cfg.ids.as_deref())
                         ));
                         continue;
                     }

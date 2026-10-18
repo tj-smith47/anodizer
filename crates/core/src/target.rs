@@ -24,6 +24,14 @@ pub fn target_clause(target: Option<&str>) -> String {
     target.map(|t| format!(" target {t}")).unwrap_or_default()
 }
 
+/// ` ids [a, b]` for an entry's `ids:` filter, or nothing when it has none,
+/// so a message reads `skipped msi for crate 'app' — filter ids [cli]
+/// matched no binaries` and never `Some(["cli"])`.
+pub fn ids_clause(ids: Option<&[String]>) -> String {
+    ids.map(|ids| format!(" ids {}", crate::text::bracketed(ids)))
+        .unwrap_or_default()
+}
+
 /// The one Rust-arch-token → anodizer-arch-vocabulary table: Go arch names,
 /// except the mips family, which keeps the Rust spellings (`mipsel` /
 /// `mips64el`, never Go's `mipsle` / `mips64le`). The mips exception exists
@@ -365,9 +373,19 @@ mod tests {
         assert_eq!(target_clause(None), "");
     }
 
-    /// No production message prints a target with `{:?}`, which renders
-    /// `Some("x86_64-unknown-linux-gnu")` or a quoted triple; it goes through
-    /// `target_clause`.
+    #[test]
+    fn an_ids_clause_names_the_list_or_nothing() {
+        let ids = vec!["app".to_string(), "cli".to_string()];
+        assert_eq!(super::ids_clause(Some(&ids)), " ids [app, cli]");
+        assert_eq!(super::ids_clause(None), "");
+    }
+
+    /// No production message prints a target, an `ids:` list or an
+    /// `Option` with `{:?}`, which renders `Some("x86_64-unknown-linux-gnu")`
+    /// or `["app"]`; a target goes through `target_clause`, an `ids:` list
+    /// through `ids_clause`. Read two ways: the literal's own words
+    /// (`target {:?}`), and the argument each Debug placeholder takes, whatever
+    /// the words around it.
     #[test]
     fn no_production_message_prints_a_target_with_debug_formatting() {
         use crate::test_helpers::test_sources::{cached_regex, literal_spans, production_corpus};
@@ -383,11 +401,210 @@ mod tests {
                     offenders.push(format!("{path}: {literal}"));
                 }
             }
+            for body in &source.bodies {
+                for arg in debug_printed_targets(body) {
+                    offenders.push(format!("{path}: {arg}"));
+                }
+            }
         }
         assert!(
             offenders.is_empty(),
-            "print the target through target_clause: {offenders:#?}"
+            "print a target through target_clause, an ids list through ids_clause, \
+             and an Option by its value: {offenders:#?}"
         );
+    }
+
+    /// The arguments of `body`'s format strings that a Debug placeholder
+    /// (`{:?}`, `{name:?}`, `{0:#?}`) prints and that name a target or an
+    /// `ids:` list (a path ending in `target`, `ids`, `*_target` or `*_ids`,
+    /// method calls after it left out) or a binding the body types
+    /// `Option<…>`.
+    fn debug_printed_targets(body: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans};
+        let spans = literal_spans(body);
+        let mut found = Vec::new();
+        for span in &spans {
+            let literal = &body[span.clone()];
+            if !literal.contains('?') {
+                continue;
+            }
+            let args = macro_args_after(body, span.end, &spans);
+            for expr in debug_placeholder_args(literal, &args) {
+                let e = expr.trim().trim_start_matches(['&', '*']).trim();
+                let path = cached_regex(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*".to_string());
+                let Some(m) = path.find(e) else { continue };
+                let mut segments: Vec<&str> = m.as_str().split('.').collect();
+                if e[m.end()..].starts_with('(') && segments.len() > 1 {
+                    segments.pop();
+                }
+                let last = *segments.last().unwrap_or(&"");
+                let named = last == "target"
+                    || last == "ids"
+                    || last.ends_with("_target")
+                    || last.ends_with("_ids");
+                let optional = segments.len() == 1
+                    && cached_regex(format!(r"\b{last}\s*:\s*&?\s*(mut\s+)?Option\s*<"))
+                        .is_match(body);
+                if named || optional {
+                    found.push(expr.trim().to_string());
+                }
+            }
+        }
+        found
+    }
+
+    /// The comma-separated arguments that follow a format string ending at
+    /// `end`, up to the bracket that closes the call; empty when the literal
+    /// is not followed by a comma.
+    fn macro_args_after(body: &str, end: usize, spans: &[std::ops::Range<usize>]) -> Vec<String> {
+        let rest = &body[end..];
+        let Some(comma) = rest.find(|c: char| !c.is_whitespace()) else {
+            return Vec::new();
+        };
+        if !rest[comma..].starts_with(',') {
+            return Vec::new();
+        }
+        let start = end + comma + 1;
+        let mut args = Vec::new();
+        let mut depth = 0i32;
+        let mut current = String::new();
+        let mut i = start;
+        while i < body.len() {
+            if let Some(span) = spans.iter().find(|s| s.start == i) {
+                current.push_str(&body[span.clone()]);
+                i = span.end;
+                continue;
+            }
+            let c = body[i..].chars().next().unwrap_or(' ');
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => break,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    args.push(std::mem::take(&mut current));
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+            i += c.len_utf8();
+        }
+        if !current.trim().is_empty() {
+            args.push(current);
+        }
+        args
+    }
+
+    /// The expression each Debug placeholder of `literal` prints: the next
+    /// positional argument, the indexed one, a `name = expr` argument, or
+    /// the captured name itself.
+    fn debug_placeholder_args(literal: &str, args: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut next = 0usize;
+        let chars: Vec<char> = literal.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+                i += 2;
+                continue;
+            }
+            if chars[i] != '{' {
+                i += 1;
+                continue;
+            }
+            let Some(close) = chars[i..].iter().position(|&c| c == '}') else {
+                break;
+            };
+            let inner: String = chars[i + 1..i + close].iter().collect();
+            i += close + 1;
+            let (name, spec) = inner.split_once(':').unwrap_or((inner.as_str(), ""));
+            let name = name.trim();
+            let arg = if name.is_empty() {
+                next += 1;
+                args.get(next - 1).cloned()
+            } else if let Ok(index) = name.parse::<usize>() {
+                args.get(index).cloned()
+            } else {
+                Some(
+                    args.iter()
+                        .find_map(|a| {
+                            let (key, value) = a.split_once('=')?;
+                            (key.trim() == name && !value.starts_with('='))
+                                .then(|| value.to_string())
+                        })
+                        .unwrap_or_else(|| name.to_string()),
+                )
+            };
+            if spec.ends_with('?')
+                && let Some(arg) = arg
+            {
+                out.push(arg);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_debug_print_of_a_target_ids_or_option_argument_is_found_whatever_the_words() {
+        let reported = [
+            (
+                "fn f() { log.warn(&format!(\"skipped {:?}\", cfg.ids)); }",
+                "cfg.ids",
+            ),
+            (
+                "fn f() { bail!(\"no match for {:?}\", d.target.as_deref()); }",
+                "d.target.as_deref()",
+            ),
+            (
+                "fn f() { format!(\"{} built {:?}\", name, build_target); }",
+                "build_target",
+            ),
+            (
+                "fn f() { format!(\"{x:?} matched\", x = sign.ids); }",
+                "sign.ids",
+            ),
+            (
+                "fn f() { format!(\"{1:?} and {0}\", a, job_ids); }",
+                "job_ids",
+            ),
+            ("fn f() { format!(\"filter {ids:?}\"); }", "ids"),
+            (
+                "fn f(prev: Option<String>) { format!(\"previous {:?}\", prev); }",
+                "prev",
+            ),
+            (
+                "fn f() { let tag: Option<&str> = None; format!(\"tag {tag:#?}\"); }",
+                "tag",
+            ),
+            (
+                "fn f() { format!(\"{:?}\", ids.unwrap_or(&[])); }",
+                "ids.unwrap_or(&[])",
+            ),
+        ];
+        for (body, expected) in reported {
+            assert_eq!(
+                debug_printed_targets(body),
+                vec![expected.to_string()],
+                "{body}"
+            );
+        }
+        let clean = [
+            "fn f() { format!(\"skipped{}\", ids_clause(cfg.ids.as_deref())); }",
+            "fn f() { format!(\"{}\", target_clause(d.target.as_deref())); }",
+            "fn f() { format!(\"raw {:?}\", template); }",
+            "fn f(name: String) { format!(\"name {name:?}\"); }",
+            "fn f() { format!(\"{:?} then {}\", path, cfg.ids.len()); }",
+            "fn f() { format!(\"{{ids:?}} {}\", cfg.ids_count); }",
+            "fn f() { format!(\"x\", target); }",
+        ];
+        for body in clean {
+            assert!(
+                debug_printed_targets(body).is_empty(),
+                "{body}: {:?}",
+                debug_printed_targets(body)
+            );
+        }
     }
     use super::*;
 

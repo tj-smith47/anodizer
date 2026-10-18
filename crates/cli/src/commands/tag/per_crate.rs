@@ -110,8 +110,10 @@ pub(crate) fn compute_per_crate_tags(
         )?
         else {
             log.verbose(&format!(
-                "skipped group {:?} — no bump signal and Cargo.toml not ahead",
-                group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+                "skipped group {} — no bump signal and Cargo.toml not ahead",
+                anodizer_core::text::bracketed(
+                    &group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+                )
             ));
             continue;
         };
@@ -119,8 +121,10 @@ pub(crate) fn compute_per_crate_tags(
         let old_tag_str = plan.old_tag.as_str();
 
         log.verbose(&format!(
-            "group {:?}: {} → {}{}",
-            group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            "group {}: {} → {}{}",
+            anodizer_core::text::bracketed(
+                &group.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+            ),
             old_tag_str,
             tag_prefix,
             new_version

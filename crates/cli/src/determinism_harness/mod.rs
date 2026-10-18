@@ -375,6 +375,9 @@ pub struct ResolvedDockerConfig {
     /// (`dockers_v2[*].build_args`), forwarded to buildx exactly as the
     /// production `build_docker_v2_command` does.
     pub build_args: Vec<(String, String)>,
+    /// The limit the build is held to: the entry's `dockers_v2[i].timeout`,
+    /// else the docker stage's default, the same limit a release build has.
+    pub limit: anodizer_core::run::ToolLimit,
 }
 
 /// Harness configuration. Constructed by the CLI dispatcher

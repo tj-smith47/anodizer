@@ -49,11 +49,7 @@ pub fn gh_api_get_with_binary_with_env(
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
     }
-    let output = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .recorded_output()
-        .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
+    let output = gh_output(&mut cmd, gh_binary)?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let raw = format!("gh api GET {} failed: {}", endpoint, stderr_raw.trim());
@@ -350,6 +346,27 @@ fn collaborator_can_push(
     }
 }
 
+/// How long one `gh api` call may take before it is ended with its whole
+/// process tree. A call is one request, or one request per page under
+/// `--paginate`; five minutes is far past what a listing of a few thousand
+/// releases takes, and it bounds `anodizer tag` and `tag rollback`, which take
+/// no `--timeout` of their own.
+pub const GH_API_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Run a built `gh api` command under [`GH_API_TIMEOUT`] and return its raw
+/// output, a non-zero exit included. A spawn failure reads
+/// `failed to spawn gh CLI (<binary>)`, which callers match to fall back.
+fn gh_output(cmd: &mut std::process::Command, gh_binary: &Path) -> Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::null());
+    let quiet = crate::log::StageLogger::new("gh", crate::log::Verbosity::Quiet);
+    crate::run::run_capture_timeout(
+        cmd,
+        &quiet,
+        &format!("gh CLI ({})", gh_binary.display()),
+        GH_API_TIMEOUT,
+    )
+}
+
 /// DELETE a GitHub API endpoint via `gh_binary`.
 ///
 /// Path-taking like [`gh_api_get_with_binary`] so tests can point at a stub
@@ -366,11 +383,7 @@ pub fn gh_api_delete_with_binary(
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
     }
-    let output = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .recorded_output()
-        .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
+    let output = gh_output(&mut cmd, gh_binary)?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let raw = format!("gh api DELETE {} failed: {}", endpoint, stderr_raw.trim());
@@ -612,11 +625,7 @@ pub fn gh_api_get_paginated_with_binary(
     if let Some(tok) = token {
         cmd.env("GITHUB_TOKEN", tok);
     }
-    let output = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .recorded_output()
-        .with_context(|| format!("failed to spawn gh CLI ({})", gh_binary.display()))?;
+    let output = gh_output(&mut cmd, gh_binary)?;
 
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
@@ -661,11 +670,12 @@ fn gh_api_post_with_binary(
     // spawn-failure string the caller pattern-matches on
     // (`failed to spawn gh CLI`) for its git-fallback decision.
     let redacting_log = log.clone().with_env(std::env::vars().collect::<Vec<_>>());
-    let output = crate::run::run_checked_with_stdin(
+    let output = crate::run::run_checked_with_stdin_timeout(
         &mut cmd,
         body_str.as_bytes(),
         &redacting_log,
         "gh CLI",
+        GH_API_TIMEOUT,
     )?;
 
     let response: serde_json::Value = serde_json::from_slice(&output.stdout)

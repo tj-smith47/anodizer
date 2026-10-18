@@ -488,9 +488,9 @@ fn collect_config_jobs(
     }
     if binaries.is_empty() {
         bail!(
-            "appimage: no binaries found for config '{}' with os {:?}",
+            "appimage: no binaries found for config '{}' with os {}",
             id,
-            os_filter
+            anodizer_core::text::bracketed(&os_filter)
         );
     }
 

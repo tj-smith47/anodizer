@@ -173,7 +173,11 @@ pub struct DockerV2Config {
     /// for the next attempt: with the defaults (`timeout: 60m`,
     /// `retry.max_elapsed: 15m`) a killed build is not tried again, and a
     /// config that wants another attempt sets `retry.max_elapsed` above
-    /// `timeout` plus the retry delay.
+    /// `timeout` plus the retry delay. A build waiting for a free parallel
+    /// slot starts its budget when it starts. Each attempt may take up to
+    /// `timeout`, and no attempt starts once `retry.max_elapsed` has passed
+    /// since the build started, so a build ends within `retry.max_elapsed`
+    /// plus one `timeout`.
     /// Zero is refused when the config loads.
     #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,

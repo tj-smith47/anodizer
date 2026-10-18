@@ -200,10 +200,7 @@ pub fn push_branch_in(cwd: &Path, branch: &str) -> Result<()> {
         bail!("no 'origin' remote configured, cannot push branch '{branch}'");
     }
     let refspec = format!("HEAD:refs/heads/{}", branch);
-    let out = crate::git::git_command()
-        .current_dir(cwd)
-        .args(["push", "origin", &refspec])
-        .recorded_output()
+    let out = crate::git::git_capture_in(cwd, &["push", "origin", &refspec])
         .with_context(|| format!("push_branch_in: git push origin {refspec}"))?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);

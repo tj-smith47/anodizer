@@ -55,7 +55,7 @@ fn resolve_hooks(
 }
 
 /// Map a [`PublisherGroup`] to the `{{ .Group }}` template value.
-fn group_label(group: PublisherGroup) -> &'static str {
+pub(crate) fn group_label(group: PublisherGroup) -> &'static str {
     match group {
         PublisherGroup::Assets => "Assets",
         PublisherGroup::Manager => "Manager",

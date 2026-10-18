@@ -284,6 +284,12 @@ pub(super) fn resolve_docker_configs(
                 dockerfile,
                 extra_files: entry.extra_files.clone().unwrap_or_default(),
                 build_args,
+                limit: anodizer_core::run::ToolLimit::new(
+                    "docker buildx build",
+                    format!("dockers_v2[{idx}].timeout (crate '{}')", krate.name),
+                    entry.timeout.as_ref(),
+                    anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+                ),
             });
         }
     }

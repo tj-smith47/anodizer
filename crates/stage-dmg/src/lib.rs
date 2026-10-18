@@ -152,10 +152,6 @@ impl std::fmt::Display for CreateFailure {
     }
 }
 
-/// Run the imaging command, re-asking a `Resource busy` `hdiutil create` under
-/// the run's `retry:` policy. Any other completed process is returned as-is
-/// for `check_output` to judge; a spawn failure, and an attempt that outlived
-/// `limit`, is returned at once.
 /// Detaches whatever is mounted at `/Volumes/<vol_name>`. Unbounded: hdiutil
 /// unmounts one volume and returns, and a run with nothing mounted fails at
 /// once, which is not an error here.
@@ -171,6 +167,10 @@ fn detach_stale_mount(vol_name: &str, log: &anodizer_core::log::StageLogger) {
     }
 }
 
+/// Run the imaging command, re-asking a `Resource busy` `hdiutil create` under
+/// the run's `retry:` policy. Any other completed process is returned as-is
+/// for `check_output` to judge; a spawn failure, and an attempt that outlived
+/// `limit`, is returned at once.
 fn create_image(
     cmd_args: &[String],
     policy: &anodizer_core::retry::RetryPolicy,
@@ -541,8 +541,9 @@ impl Stage for DmgStage {
                     }
                     if filtered.is_empty() {
                         log.warn(&format!(
-                            "skipped dmg for crate '{}' — ids filter {:?} matched no artifacts",
-                            krate.name, dmg_cfg.ids
+                            "skipped dmg for crate '{}' — filter{} matched no artifacts",
+                            krate.name,
+                            anodizer_core::target::ids_clause(dmg_cfg.ids.as_deref())
                         ));
                         continue;
                     }

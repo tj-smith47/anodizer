@@ -1055,6 +1055,12 @@ fn docker_stage_podman_explicit_request_is_hard_error() {
         dockerfile: "Dockerfile".into(),
         extra_files: Vec::new(),
         build_args: Vec::new(),
+        limit: anodizer_core::run::ToolLimit::new(
+            "docker buildx build",
+            "dockers_v2[0].timeout",
+            None,
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
     }];
     let env = HashMap::new();
     let err = h
@@ -1299,6 +1305,12 @@ fn docker_context_staging_lays_out_os_arch_bin_and_dockerfile() {
         dockerfile: "Dockerfile".into(),
         extra_files: Vec::new(),
         build_args: Vec::new(),
+        limit: anodizer_core::run::ToolLimit::new(
+            "docker buildx build",
+            "dockers_v2[0].timeout",
+            None,
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
     };
     let context_dir = worktree.join(".det-tmp").join("docker-context");
     let log = StageLogger::new("test", Verbosity::Quiet);
@@ -1377,6 +1389,12 @@ fn docker_context_staging_thin_dockerfile_and_extra_files() {
         dockerfile: "Dockerfile.agent.release".into(),
         extra_files: vec!["entrypoint.sh".into()],
         build_args: vec![("VERSION".into(), "1.2.3".into())],
+        limit: anodizer_core::run::ToolLimit::new(
+            "docker buildx build",
+            "dockers_v2[0].timeout",
+            None,
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
     };
     let context_dir = worktree.join(".det-tmp").join("docker-context-0");
     let log = StageLogger::new("test", Verbosity::Quiet);
@@ -1423,6 +1441,12 @@ fn docker_stage_podman_auto_included_warns_and_skips() {
         dockerfile: "Dockerfile".into(),
         extra_files: Vec::new(),
         build_args: Vec::new(),
+        limit: anodizer_core::run::ToolLimit::new(
+            "docker buildx build",
+            "dockers_v2[0].timeout",
+            None,
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
     }];
     let env = HashMap::new();
     assert!(

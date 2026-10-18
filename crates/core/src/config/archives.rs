@@ -366,10 +366,10 @@ impl<'de> Deserialize<'de> for ArchiveConfig {
         let mut ids = raw.ids;
         if let Some(legacy) = raw.builds {
             tracing::warn!(
-                "DEPRECATION: archives[id={}]: 'builds: {:?}' is deprecated; \
+                "DEPRECATION: archives[id={}]: 'builds: {}' is deprecated; \
                  use 'ids: [...]' instead.",
                 id_label,
-                legacy
+                crate::text::bracketed(&legacy)
             );
             let target = ids.get_or_insert_with(Vec::new);
             target.extend(legacy);

@@ -63,9 +63,7 @@ pub(crate) use clone::{
     ssh_auth_probe,
 };
 pub(crate) use cmd::{run_git_in, run_git_in_timeout};
-pub(crate) use commit::{
-    CommitOutcome, GIT_FETCH_TIMEOUT, commit_and_push_with_opts, resolve_commit_opts,
-};
+pub(crate) use commit::{CommitOutcome, commit_and_push_with_opts, resolve_commit_opts};
 pub(crate) use config::{
     find_crate_in_universe, get_publish_config, render_secret, resolve_artifact_kind,
     resolve_env_token_tracked, resolve_pr_token, resolve_repo_owner_name, resolve_repo_token,

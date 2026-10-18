@@ -629,10 +629,16 @@ pub(crate) fn publish_to_artifactory_recording(
                 checksum_header
             ));
             if let Some(ref ids) = entry.ids {
-                log.status(&format!("(dry-run) would filter to build IDs {:?}", ids));
+                log.status(&format!(
+                    "(dry-run) would filter to build ids {}",
+                    anodizer_core::text::bracketed(ids)
+                ));
             }
             if let Some(ref exts) = entry.exts {
-                log.status(&format!("(dry-run) would filter to extensions {:?}", exts));
+                log.status(&format!(
+                    "(dry-run) would filter to extensions {}",
+                    anodizer_core::text::bracketed(exts)
+                ));
             }
             if include_checksum {
                 log.status("(dry-run) would include checksum files");
@@ -750,9 +756,9 @@ pub(crate) fn publish_to_artifactory_recording(
                     0,
                 ) {
                     log.warn(&format!(
-                        "exclude filter {:?} dropped all {} for \
+                        "exclude filter {} dropped all {} for \
                          artifactory '{}'; check that the globs match asset file names without their directories",
-                        entry.exclude.as_deref().unwrap_or_default(),
+                        anodizer_core::text::bracketed(entry.exclude.as_deref().unwrap_or_default()),
                         count_noun(pre_exclude, "candidate artifact", "candidate artifacts"),
                         name
                     ));

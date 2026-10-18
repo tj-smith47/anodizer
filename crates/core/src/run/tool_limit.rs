@@ -273,7 +273,7 @@ mod tests {
                 "cli/src/commands/publisher.rs",
                 "run_publishers_in_crate_scopes",
                 1,
-                "runs the user's own publisher command, held to the run's --timeout",
+                "runs the user's own publisher command, in release alone, held to its --timeout",
             ),
             (
                 "core/src/docker_detect.rs",
@@ -282,52 +282,16 @@ mod tests {
                 "a probe that reports a version or a state and returns at once",
             ),
             (
-                "core/src/hooks.rs",
-                "run_hooks_inner",
-                1,
-                "runs a hook the user wrote, held to the run's --timeout",
-            ),
-            (
-                "core/src/cargo_package.rs",
-                "package_workspace",
-                1,
-                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
-            ),
-            (
-                "core/src/cargo_package.rs",
-                "package_one",
-                1,
-                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
-            ),
-            (
                 "core/src/determinism_runner.rs",
                 "run_build_pipeline_subprocess",
                 1,
-                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
-            ),
-            (
-                "core/src/determinism_runner.rs",
-                "prefetch_deps_with",
-                1,
-                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
-            ),
-            (
-                "core/src/docker_build.rs",
-                "oci_build_fixture",
-                1,
-                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+                "the child `anodizer release` of the determinism harness ends itself at its own --timeout (3h by default) and bounds each tool it runs",
             ),
             (
                 "core/src/partial.rs",
                 "run_rustc_vv",
                 1,
                 "a probe that reports a version or a state and returns at once",
-            ),
-            (
-                "core/src/cargo_lock.rs",
-                "cargo_update_workspace",
-                1,
-                "cargo update after `anodizer tag` bumps the version, a lockfile rewrite",
             ),
             (
                 "core/src/harness_signing.rs",
@@ -357,19 +321,19 @@ mod tests {
                 "core/src/tool_detect.rs",
                 "recorded_output",
                 2,
-                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+                "the ShellCommand primitives: a hook runs through run_limited under its own limit, and run_harvest and run_generate run only in release and build, held to their --timeout",
             ),
             (
                 "core/src/tool_detect.rs",
                 "recorded_status",
                 2,
-                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+                "the ShellCommand primitives: a hook runs through run_limited under its own limit, and run_harvest and run_generate run only in release and build, held to their --timeout",
             ),
             (
                 "core/src/tool_detect.rs",
                 "run_checked",
                 2,
-                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+                "the ShellCommand primitives: a hook runs through run_limited under its own limit, and run_harvest and run_generate run only in release and build, held to their --timeout",
             ),
             (
                 "core/src/tool_detect.rs",
@@ -391,30 +355,6 @@ mod tests {
             ),
             (
                 "core/src/git/github_api.rs",
-                "gh_api_get_with_binary_with_env",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/github_api.rs",
-                "gh_api_delete_with_binary",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/github_api.rs",
-                "gh_api_get_paginated_with_binary",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/github_api.rs",
-                "gh_api_post_with_binary",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/github_api.rs",
                 "gh_credential",
                 1,
                 "gh auth token prints the stored credential and makes no request",
@@ -423,139 +363,121 @@ mod tests {
                 "core/src/git/github_api.rs",
                 "gh_is_available",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a probe that reports a version or a state and returns at once",
             ),
             (
                 "core/src/git/mailmap.rs",
                 "canonical_author_email_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/position.rs",
                 "tag_position_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/position.rs",
                 "rev_parse_verify_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/position.rs",
                 "head_is_at_tag",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/position.rs",
                 "get_tags_at_sha_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/mutate.rs",
                 "delete_local_tag_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/tags/mutate.rs",
-                "delete_remote_tag_in",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/tags/discover.rs",
                 "list_tags_with_prefix",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/status.rs",
                 "check_git_available",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/worktree.rs",
                 "add",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/worktree.rs",
                 "drop",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/mod.rs",
-                "git_output_in",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/rollback.rs",
                 "read_git_identity",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/rollback.rs",
                 "revert_commit_in",
                 4,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
-            ),
-            (
-                "core/src/git/commits/rollback.rs",
-                "push_branch_in",
-                1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/subjects.rs",
                 "changelog_regenerated_recorded_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/repo_state.rs",
                 "stage_and_commit_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/repo_state.rs",
                 "log_subjects_for_range",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/repo_state.rs",
                 "add_path_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/repo_state.rs",
                 "commit_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/commits/repo_state.rs",
                 "paths_changed_since_tag_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "core/src/git/remote.rs",
                 "has_remote_in",
                 1,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-dmg/src/lib.rs",
@@ -567,7 +489,7 @@ mod tests {
                 "stage-publish/src/util/commit.rs",
                 "commit_and_push_with_opts",
                 5,
-                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+                "git commands over a publisher's clone, which take seconds; its fetch and push run under GIT_REMOTE_READ_TIMEOUT and GIT_PUSH_TIMEOUT",
             ),
             (
                 "stage-sign/src/lib.rs",
@@ -579,13 +501,13 @@ mod tests {
                 "stage-appimage/src/lib.rs",
                 "run_harvest",
                 1,
-                "runs a script the user wrote, held to the run's --timeout as every hook is",
+                "runs a script the user wrote, in the archive and appimage stages that only release and build run, held to their --timeout",
             ),
             (
                 "stage-archive/src/completions_gen.rs",
                 "run_generate",
                 1,
-                "runs a script the user wrote, held to the run's --timeout as every hook is",
+                "runs a script the user wrote, in the archive and appimage stages that only release and build run, held to their --timeout",
             ),
             (
                 "stage-blob/src/kms.rs",
@@ -609,19 +531,19 @@ mod tests {
                 "stage-build/src/run_helpers.rs",
                 "run_sequential",
                 1,
-                "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
+                "compiles the project, which takes as long as the code needs; release and build, the only commands that run it, hold it to their --timeout",
             ),
             (
                 "stage-build/src/run_helpers.rs",
                 "run_parallel",
                 1,
-                "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
+                "compiles the project, which takes as long as the code needs; release and build, the only commands that run it, hold it to their --timeout",
             ),
             (
                 "stage-build/src/workspace.rs",
                 "ensure_targets_installed",
                 1,
-                "rustup downloading a target's standard library",
+                "rustup downloading a target's standard library, in release and build, held to their --timeout",
             ),
             (
                 "stage-build/src/universal.rs",
@@ -687,7 +609,7 @@ mod tests {
                 "stage-notarize/src/retry.rs",
                 "run_with_retry",
                 1,
-                "rcodesign notary-submit sends the artifact to Apple's notary service over the network; the wait is held to notarize's own timeout",
+                "notarytool and rcodesign send the artifact to Apple's notary service over the network; the wait is held to notarize's own timeout, which the tool is handed",
             ),
             (
                 "stage-publish/src/nix/publish/build.rs",
@@ -804,12 +726,6 @@ mod tests {
                 "a git command over the checkout, which takes seconds",
             ),
             (
-                "stage-publish/src/preflight/simulation.rs",
-                "run_cargo_dry_run_with_binary",
-                1,
-                "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
-            ),
-            (
                 "stage-sbom/src/builtin.rs",
                 "get_repo_root",
                 1,
@@ -881,18 +797,19 @@ mod tests {
                 2,
                 "runs the released binary's own smoke command in a container, after every artifact is built and published",
             ),
+            (
+                "core/src/git/mod.rs",
+                "git_capture_limited",
+                1,
+                "a git command over the checkout, which takes seconds; one that talks to a remote runs under GIT_PUSH_TIMEOUT or GIT_REMOTE_READ_TIMEOUT, except at a terminal anodizer holds, where ssh may ask for a passphrase",
+            ),
+            (
+                "core/src/hooks.rs",
+                "run_hook_at_the_terminal",
+                1,
+                "a hook that may prompt on the terminal anodizer holds, where a timed child in a group of its own would be stopped reading it; the operator is there to end it",
+            ),
         ];
-        // A spawn with no bound of its own: the run helpers without a
-        // timeout, the recorded spawns, and a `Command`'s own `.output()`,
-        // `.status()` and `.spawn()` in a body that builds a command (a
-        // response's `.status()` elsewhere is no spawn).
-        let unbounded_helper = cached_regex(
-            r"\b(run_checked|run_checked_with_stdin|run_capture|recorded_output|recorded_status|recorded_spawn)\s*\(".to_string(),
-        );
-        let command_method = cached_regex(r"\.(output|status|spawn)\s*\(\s*\)".to_string());
-        let builds_command = cached_regex(
-            r"Command::new\s*\(|\b(command|command_for_env|command_in|git_command|git_command_in|shell_command)\s*\(".to_string(),
-        );
         let name = cached_regex(r"\bfn\s+(\w+)".to_string());
         // The CPU-bound tools over an artifact, each held to a ToolLimit.
         const LIMITED: &[(&str, &str, &str)] = &[
@@ -972,8 +889,15 @@ mod tests {
             ),
             ("stage-srpm/src/lib.rs", "run", "rpmbuild"),
             ("stage-upx/src/lib.rs", "run", "upx"),
+            ("core/src/hooks.rs", "run_hooks_inner", "the hook's shell"),
+            (
+                "core/src/docker_build.rs",
+                "oci_build_fixture",
+                "docker buildx build (determinism harness)",
+            ),
         ];
-        let limit_run = cached_regex(r"\.(capture|capture_with_stdin|checked)\s*\(".to_string());
+        let limit_run =
+            cached_regex(r"\.(capture|capture_with_stdin|checked|run_limited)\s*\(".to_string());
         let mut limited_hits = vec![0usize; LIMITED.len()];
         let mut offenders = Vec::new();
         let mut counted = vec![None::<usize>; UNBOUNDED.len()];
@@ -999,10 +923,7 @@ mod tests {
                 {
                     limited_hits[at] += 1;
                 }
-                let mut spawns = unbounded_helper.find_iter(&code).count();
-                if builds_command.is_match(&code) {
-                    spawns += command_method.find_iter(&code).count();
-                }
+                let spawns = unbounded_spawns(&code);
                 if spawns == 0 {
                     continue;
                 }
@@ -1039,6 +960,60 @@ mod tests {
                 *hits > 0,
                 "{file}: fn {function} no longer runs {tool} through its ToolLimit"
             );
+        }
+    }
+
+    /// The spawns in `code` with no bound of their own: the run helpers
+    /// without a timeout, the recorded spawns, and a `Command`'s own
+    /// `.output()`, `.status()` and `.spawn()` in a body that builds a command
+    /// or takes one as a parameter (`cmd: &mut Command`, `cmd: Command`). A
+    /// response's `.status()` in a body with no command is no spawn.
+    fn unbounded_spawns(code: &str) -> usize {
+        use crate::test_helpers::test_sources::cached_regex;
+        let unbounded_helper = cached_regex(
+            r"\b(run_checked|run_checked_with_stdin|run_capture|recorded_output|recorded_status|recorded_spawn)\s*\(".to_string(),
+        );
+        let command_method = cached_regex(r"\.(output|status|spawn)\s*\(\s*\)".to_string());
+        let builds_command = cached_regex(
+            r"Command::new\s*\(|\b(command|command_for_env|command_in|git_command|git_command_in|shell_command)\s*\(".to_string(),
+        );
+        let command_parameter = cached_regex(
+            r"\bfn\s+\w+\s*(<[^>]*>)?\s*\([^)]*:\s*&?\s*('\w+\s+)?(mut\s+)?(std::process::|tokio::process::|process::)?Command\b".to_string(),
+        );
+        let mut spawns = unbounded_helper.find_iter(code).count();
+        if builds_command.is_match(code) || command_parameter.is_match(code) {
+            spawns += command_method.find_iter(code).count();
+        }
+        spawns
+    }
+
+    #[test]
+    fn a_spawn_on_a_command_parameter_is_counted_and_a_response_status_is_not() {
+        for (code, expected) in [
+            ("fn f(cmd: &mut Command) -> R { cmd.output() }", 1),
+            (
+                "fn f(cmd: &mut std::process::Command) { cmd.status(); cmd.spawn(); }",
+                2,
+            ),
+            ("fn f(mut cmd: Command) { cmd.output() }", 1),
+            (
+                "fn f<'a>(log: &L, cmd: &'a mut Command) { cmd.status() }",
+                1,
+            ),
+            (
+                "fn f(cmd: &mut tokio::process::Command) { cmd.output() }",
+                1,
+            ),
+            ("fn f() { let mut c = Command::new(\"x\"); c.output() }", 1),
+            ("fn f() { run_checked(&mut c, log, \"x\") }", 1),
+            ("fn f(resp: Response) { resp.status() }", 0),
+            (
+                "fn f(cmd: &mut Command) { run_checked_timeout(cmd, log, \"x\", t) }",
+                0,
+            ),
+            ("fn f(cmd: &CommandLine) { x.status() }", 0),
+        ] {
+            assert_eq!(unbounded_spawns(code), expected, "{code}");
         }
     }
 
@@ -1128,6 +1103,11 @@ mod tests {
                 "stage-sign/src/process/authenticode.rs",
                 "timeout_key",
                 "timeout_key: &str,",
+            ),
+            (
+                "core/src/hooks.rs",
+                "timeout_key",
+                r#"format!("{label} hooks[{index}].timeout")"#,
             ),
         ];
         // One entry list per key, each the config path of a `timeout` field.

@@ -49,6 +49,18 @@ pub enum AnnounceGate {
     None,
 }
 
+/// The gate as the config spells it: `required_publishers`,
+/// `all_publishers` or `none`.
+impl std::fmt::Display for AnnounceGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AnnounceGate::RequiredPublishers => "required_publishers",
+            AnnounceGate::AllPublishers => "all_publishers",
+            AnnounceGate::None => "none",
+        })
+    }
+}
+
 /// Announce-stage integrations.
 ///
 /// Message bodies are secret-redacted before send: known secret env values

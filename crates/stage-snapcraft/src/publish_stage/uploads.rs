@@ -268,7 +268,8 @@ pub(crate) fn run_uploads(
                                 || {
                                     format!(
                                         "promoting existing snap '{snap_name}' revision {revision} \
-                                         to {missing:?} — uploaded by a prior run but never released"
+                                         to {} — uploaded by a prior run but never released",
+                                        anodizer_core::text::bracketed(&missing)
                                     )
                                 },
                             )?;

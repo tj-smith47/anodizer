@@ -205,6 +205,7 @@ impl Harness {
             &format!("anodizer/det:harness-{idx}"),
             &docker_cfg.build_args,
             env,
+            &docker_cfg.limit,
             log,
         )?;
         let dest_dir = worktree_path

@@ -406,7 +406,7 @@ fn group_binaries_by_target(
         let id_filter_desc = archive_cfg
             .ids
             .as_deref()
-            .map(|ids| format!(" matching ids {ids:?}"))
+            .map(|ids| format!(" matching ids {}", anodizer_core::text::bracketed(ids)))
             .unwrap_or_default();
         // A mis-scoped `ids:` filter (or a crate with no binaries) produces
         // no archive at all. Hard-fail under
@@ -465,8 +465,8 @@ fn group_binaries_by_target(
                 })
                 .collect();
             bail!(
-                "binary counts differ across targets ({:?}); set allow_different_binary_count: true to allow this",
-                details
+                "binary counts differ across targets ({}); set allow_different_binary_count: true to allow this",
+                details.join(", ")
             );
         }
     }

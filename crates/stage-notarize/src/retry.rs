@@ -283,9 +283,9 @@ pub(super) fn check_notarize_output(
 
     // Generic failure
     bail!(
-        "notarize: {} failed (exit code: {:?})\n{}",
+        "notarize: {} failed ({})\n{}",
         label,
-        output.status.code(),
+        anodizer_core::text::exit_text(output.status.code()),
         combined.trim()
     );
 }

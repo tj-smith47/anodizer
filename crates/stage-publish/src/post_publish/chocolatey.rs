@@ -141,8 +141,10 @@ pub(super) fn poll_with(
     let mut ever_visible = false;
 
     log.verbose(&format!(
-        "polling chocolatey moderation at {} (interval={:?}, timeout={:?})",
-        url, interval, total_budget
+        "polling chocolatey moderation at {} (interval={}, timeout={})",
+        url,
+        anodizer_core::text::duration_text(interval),
+        anodizer_core::text::duration_text(total_budget)
     ));
 
     loop {
@@ -167,8 +169,11 @@ pub(super) fn poll_with(
                 ever_visible = true;
                 last_pending_detail = Some(detail.clone());
                 log.verbose(&format!(
-                    "chocolatey moderation pending for '{}-{}' — {} (polled {:?})",
-                    package, version, detail, elapsed
+                    "chocolatey moderation pending for '{}-{}' — {} (polled {})",
+                    package,
+                    version,
+                    detail,
+                    anodizer_core::text::duration_text(elapsed)
                 ));
             }
             PageVerdict::NotFound => {
@@ -188,15 +193,17 @@ pub(super) fn poll_with(
                 }
                 last_pending_detail = Some(if nf_elapsed >= NOT_FOUND_GRACE_WINDOW {
                     format!(
-                        "page still not indexed after {:?} (HTTP 404 — likely awaiting moderation)",
-                        nf_elapsed
+                        "page still not indexed after {} (HTTP 404 — likely awaiting moderation)",
+                        anodizer_core::text::duration_text(nf_elapsed)
                     )
                 } else {
                     "page not yet indexed (HTTP 404)".to_string()
                 });
                 log.verbose(&format!(
-                    "chocolatey moderation has not indexed '{}-{}' yet (404 for {:?})",
-                    package, version, nf_elapsed
+                    "chocolatey moderation has not indexed '{}-{}' yet (404 for {})",
+                    package,
+                    version,
+                    anodizer_core::text::duration_text(nf_elapsed)
                 ));
             }
             PageVerdict::NetworkError(msg) => {
@@ -226,8 +233,11 @@ pub(super) fn poll_with(
             // goes to the release summary so an operator who DOES
             // want to follow up can see it.
             log.verbose(&format!(
-                "chocolatey moderation poll budget for '{}-{}' elapsed after {:?} (last state: {})",
-                package, version, total_budget, last_state
+                "chocolatey moderation poll budget for '{}-{}' elapsed after {} (last state: {})",
+                package,
+                version,
+                anodizer_core::text::duration_text(total_budget),
+                last_state
             ));
             return PostPublishStatus::timeout(last_state, started.elapsed());
         }

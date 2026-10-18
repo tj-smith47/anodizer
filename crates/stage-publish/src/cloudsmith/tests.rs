@@ -2640,9 +2640,8 @@ fn the_dry_run_lists_distributions_in_format_order() {
     let ctx = dry_run_ctx(config);
     let (log, capture) = StageLogger::with_capture("cloudsmith", Verbosity::Quiet);
     publish_to_cloudsmith(&ctx, &log).expect("dry run");
-    let line = "(dry-run) would publish to distributions {\"alpine\": [\"alpine/any-version\"], \
-                \"apk\": [\"apk/any-version\"], \"deb\": [\"deb/any-version\"], \
-                \"rpm\": [\"rpm/any-version\"]}";
+    let line = "(dry-run) would publish to distributions alpine [alpine/any-version], \
+                apk [apk/any-version], deb [deb/any-version], rpm [rpm/any-version]";
     let messages: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(messages.iter().any(|m| m == line), "{messages:?}");
 }

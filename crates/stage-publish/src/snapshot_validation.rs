@@ -933,10 +933,10 @@ fn validate_nix(ctx: &mut Context, crate_cfg: &CrateConfig, log: &StageLogger) -
         if !nix::FLAKE_SYSTEMS.contains(&system.as_str()) {
             bail!(
                 "nix: crate '{}' derivation maps non-standard system '{}' not advertised \
-                 by the flake; the flake exposes only {:?}",
+                 by the flake; the flake exposes only {}",
                 crate_cfg.name,
                 system,
-                nix::FLAKE_SYSTEMS,
+                anodizer_core::text::bracketed(nix::FLAKE_SYSTEMS),
             );
         }
     }

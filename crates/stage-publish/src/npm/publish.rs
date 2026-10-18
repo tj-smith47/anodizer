@@ -126,11 +126,11 @@ fn preflight_multi_format_unambiguous(
             };
             if formats.len() > 1 {
                 bail!(
-                    "npm publisher for crate {}: archive has multiple formats {:?} \
+                    "npm publisher for crate {}: archive has multiple formats {} \
                      and npm publisher's `format:` is unset — set format: tgz \
                      (or zip) explicitly",
                     krate.name,
-                    formats
+                    anodizer_core::text::bracketed(formats)
                 );
             }
         }

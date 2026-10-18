@@ -38,6 +38,18 @@ pub(crate) enum BumpKind {
     None,
 }
 
+/// The bump as a commit token names it: `major`, `minor`, `patch` or `none`.
+impl std::fmt::Display for BumpKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BumpKind::Major => "major",
+            BumpKind::Minor => "minor",
+            BumpKind::Patch => "patch",
+            BumpKind::None => "none",
+        })
+    }
+}
+
 pub(crate) fn detect_bump(messages: &[String], cfg: &ResolvedConfig) -> BumpKind {
     detect_bump_from_tokens(
         messages,

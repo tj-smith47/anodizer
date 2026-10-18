@@ -503,6 +503,12 @@ fn classify_docker_stage_state_ok_preserves_declared_and_configs() {
         dockerfile: "FROM scratch\n".to_string(),
         extra_files: Vec::new(),
         build_args: Vec::new(),
+        limit: anodizer_core::run::ToolLimit::new(
+            "docker buildx build",
+            "dockers_v2[0].timeout",
+            None,
+            anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
+        ),
     }];
     let (configs, declared) =
         classify_docker_stage_state(Ok(resolved), true, true, &log).expect("Ok must pass through");

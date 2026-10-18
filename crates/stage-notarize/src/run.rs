@@ -193,9 +193,9 @@ pub(super) fn run_cross_platform(
     if darwin_artifacts.is_empty() {
         // Print the filter contents so a misconfigured `ids:` is visible.
         log.warn(&format!(
-            "ids={:?} matched no darwin binaries — check for typos or \
+            "filter{} matched no darwin binaries — check for typos or \
              unbuilt darwin targets (macos[{idx}])",
-            ids
+            anodizer_core::target::ids_clause(ids.as_deref())
         ));
         ctx.strict_guard(
             log,
@@ -256,9 +256,9 @@ pub(super) fn run_cross_platform(
             )?;
             if !status.success() {
                 bail!(
-                    "notarize: rcodesign sign failed for {} (exit code: {:?})",
+                    "notarize: rcodesign sign failed for {} ({})",
                     artifact.name(),
-                    status.code()
+                    anodizer_core::text::exit_text(status.code())
                 );
             }
         }
@@ -643,9 +643,9 @@ fn run_native_dmg(
         ctx.strict_guard(
             log,
             &format!(
-                "no matching app bundles or DMGs found (ids={:?}; \
+                "no matching app bundles or DMGs found (filter{}; \
                  macos_native[{idx}] dmg)",
-                params.ids
+                anodizer_core::target::ids_clause(params.ids.as_deref())
             ),
         )?;
         return Ok(());
@@ -768,8 +768,8 @@ fn run_native_pkg(
         ctx.strict_guard(
             log,
             &format!(
-                "no matching PKG artifacts found (ids={:?}; macos_native[{idx}] pkg)",
-                params.ids
+                "no matching PKG artifacts found (filter{}; macos_native[{idx}] pkg)",
+                anodizer_core::target::ids_clause(params.ids.as_deref())
             ),
         )?;
         return Ok(());
@@ -979,7 +979,7 @@ mod tests {
         let out = output_with(7, "", "xcrun: error: unrecognized flag --bogus\n");
         let err = check_notarize_output(&out, "submit for app", &logger()).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("failed (exit code"), "got: {msg}");
+        assert!(msg.contains("submit for app failed (exit 7)"), "got: {msg}");
         assert!(
             msg.contains("unrecognized flag"),
             "should carry stderr: {msg}"

@@ -1029,7 +1029,7 @@ fn optional_deps_missing_expected_platform_errors_before_publish() {
     .expect_err("must error on missing platform, before any staging/publish");
     let msg = err.to_string();
     assert!(msg.contains("linux-x64-glibc"), "{msg}");
-    assert!(msg.contains("UploadableBinary"), "{msg}");
+    assert!(msg.contains("under uploadable_binary."), "{msg}");
 }
 
 #[test]

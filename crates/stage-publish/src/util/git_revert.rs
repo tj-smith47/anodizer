@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use super::clone::{clone_repo_ssh, clone_repo_with_auth};
 use super::cmd::{PushLadder, run_git_in, run_git_in_timeout, run_git_push_retrying};
-use super::commit::GIT_FETCH_TIMEOUT;
+use anodizer_core::git::GIT_REMOTE_READ_TIMEOUT;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::RetryPolicy;
 
@@ -202,7 +202,7 @@ fn check_out_branch_with_history(
             "git_revert: git fetch --unshallow",
             None,
             log,
-            GIT_FETCH_TIMEOUT,
+            GIT_REMOTE_READ_TIMEOUT,
         )?;
     }
     if let Some(branch) = branch {
@@ -213,7 +213,7 @@ fn check_out_branch_with_history(
             &format!("git_revert: git fetch origin {branch}"),
             None,
             log,
-            GIT_FETCH_TIMEOUT,
+            GIT_REMOTE_READ_TIMEOUT,
         )?;
         run_git_in(
             repo_path,

@@ -255,8 +255,9 @@ pub(crate) fn process_flatpak_cfg(
     }
     if filtered.is_empty() {
         log.warn(&format!(
-            "skipped flatpak for crate '{}' — ids filter {:?} matched no binaries",
-            krate.name, flatpak_cfg.ids
+            "skipped flatpak for crate '{}' — filter{} matched no binaries",
+            krate.name,
+            anodizer_core::target::ids_clause(flatpak_cfg.ids.as_deref())
         ));
         return Ok(());
     }

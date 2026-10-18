@@ -366,8 +366,17 @@ pub(crate) fn run(
             // offset 0x130`) visible directly in CI logs (90-day
             // retention), surviving even when the run's artifacts expire.
             let detail = match &d.differing_bytes_summary {
-                Some(summary) => format!("{}: {} | {:?}", d.artifact, summary, d.hashes),
-                None => format!("{}: {:?}", d.artifact, d.hashes),
+                Some(summary) => format!(
+                    "{}: {} | {}",
+                    d.artifact,
+                    summary,
+                    anodizer_core::text::bracketed(&d.hashes)
+                ),
+                None => format!(
+                    "{}: {}",
+                    d.artifact,
+                    anodizer_core::text::bracketed(&d.hashes)
+                ),
             };
             log.failure(&detail);
         }

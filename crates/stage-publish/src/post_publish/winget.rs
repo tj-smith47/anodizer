@@ -124,8 +124,11 @@ pub(super) fn poll_with(
     let mut ever_found = false;
 
     log.verbose(&format!(
-        "polling winget PR for {} {} (interval={:?}, timeout={:?})",
-        package_identifier, version, interval, total_budget
+        "polling winget PR for {} {} (interval={}, timeout={})",
+        package_identifier,
+        version,
+        anodizer_core::text::duration_text(interval),
+        anodizer_core::text::duration_text(total_budget)
     ));
 
     loop {
@@ -223,8 +226,11 @@ pub(super) fn poll_with(
             // budget. Log verbose only; the Timeout return variant
             // still goes to the release summary for follow-up.
             log.verbose(&format!(
-                "winget PR poll budget for {} {} elapsed after {:?} (last state: {})",
-                package_identifier, version, total_budget, last_state
+                "winget PR poll budget for {} {} elapsed after {} (last state: {})",
+                package_identifier,
+                version,
+                anodizer_core::text::duration_text(total_budget),
+                last_state
             ));
             return PostPublishStatus::timeout(last_state, started.elapsed());
         }

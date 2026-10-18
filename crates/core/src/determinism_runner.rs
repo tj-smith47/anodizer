@@ -118,9 +118,9 @@ pub fn run_build_pipeline_subprocess(spec: &ChildInvocation<'_>) -> Result<()> {
         .context("spawning anodizer release for determinism harness")?;
     anyhow::ensure!(
         status.success(),
-        "harness build pipeline failed in worktree {} (exit {:?})",
+        "harness build pipeline failed in worktree {} ({})",
         spec.worktree_path.display(),
-        status.code()
+        crate::text::exit_text(status.code())
     );
     Ok(())
 }
@@ -258,6 +258,13 @@ pub fn current_anodizer_binary() -> Result<PathBuf> {
 /// to flake on it in the first place).
 const PREFETCH_ATTEMPTS: u32 = 3;
 
+/// How long one `cargo fetch` attempt may take before it is ended with its
+/// whole process tree. The fetch downloads every locked dependency, so it has
+/// no natural deadline; thirty minutes is far past a cold download of a large
+/// workspace's registry sources, and it bounds `anodizer check determinism`,
+/// which takes no `--timeout`.
+const PREFETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// Fixed backoff between [`prefetch_deps`] attempts.
 const PREFETCH_BACKOFF: Duration = Duration::from_secs(3);
 
@@ -372,10 +379,23 @@ fn prefetch_deps_with(
     for attempt in 1..=attempts {
         let mut cmd = build_fetch_command(manifest_dir, cargo_home);
         cmd.stdin(std::process::Stdio::null());
-        match cmd.recorded_status() {
-            Ok(status) if status.success() => return Ok(()),
-            Ok(status) => last = Some(format!("cargo fetch exited {:?}", status.code())),
-            Err(e) => last = Some(format!("spawning cargo fetch: {e}")),
+        let log = crate::log::StageLogger::new("determinism", crate::log::Verbosity::Quiet)
+            .with_child_env(&cmd);
+        match crate::run::run_capture_timeout(
+            &mut cmd,
+            &log,
+            "cargo fetch",
+            PREFETCH_ATTEMPT_TIMEOUT,
+        ) {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => {
+                let stderr = log.redact(String::from_utf8_lossy(&out.stderr).trim());
+                last = Some(match out.status.code() {
+                    Some(code) => format!("cargo fetch exited {code}: {stderr}"),
+                    None => format!("cargo fetch was ended by a signal: {stderr}"),
+                });
+            }
+            Err(e) => last = Some(format!("{e:#}")),
         }
         if attempt < attempts {
             tracing::warn!(

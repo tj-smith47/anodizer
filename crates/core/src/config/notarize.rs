@@ -375,8 +375,9 @@ fn resolve_skip_with_enabled_alias(
                 })
             } else {
                 Err(format!(
-                    "notarize: both `skip:` and `enabled:` are set and disagree (`skip={:?}` / inverted `enabled={:?}`); use one or the other",
-                    s, resolved.skip
+                    "notarize: both `skip:` and `enabled:` are set and disagree (`skip={}` / inverted `enabled={}`); use one or the other",
+                    s.as_str(),
+                    resolved.skip.as_ref().map_or("unset", StringOrBool::as_str)
                 ))
             }
         }

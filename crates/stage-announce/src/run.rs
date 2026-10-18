@@ -313,7 +313,7 @@ fn announce_proceeds(
             // run-summary JSON expose the skip cleanly to CI.
             let gate_on = announce.gate_on;
             log.status(&format!(
-                "announce skipped via gate_on={gate_on:?}; publish_report has {}",
+                "announce skipped via gate_on={gate_on}; publish_report has {}",
                 anodizer_core::text::count_noun(
                     required_failures,
                     "required failure",

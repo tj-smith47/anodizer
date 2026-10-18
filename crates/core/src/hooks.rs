@@ -141,15 +141,16 @@ fn run_hooks_inner(
         extra_env,
     } = ctx;
     let mut executed = false;
-    for hook in hooks {
-        let (raw_cmd, raw_dir, env, output_flag, if_cond) = match hook {
-            HookEntry::Simple(s) => (s.as_str(), None, None, None, None),
+    for (index, hook) in hooks.iter().enumerate() {
+        let (raw_cmd, raw_dir, env, output_flag, if_cond, timeout) = match hook {
+            HookEntry::Simple(s) => (s.as_str(), None, None, None, None, None),
             HookEntry::Structured(h) => (
                 h.cmd.as_str(),
                 h.dir.as_deref(),
                 h.env.as_ref(),
                 h.output,
                 h.if_condition.as_deref(),
+                h.timeout.as_ref(),
             ),
         };
 
@@ -285,10 +286,19 @@ fn run_hooks_inner(
             // output may contain secrets from the inherited host env, so the
             // helper logger carries the whole effective env for redaction —
             // a superset of the process env alone.
-            let output = command.run_checked(
-                &redacting_log,
-                &format!("{label} hook (through {shell}): {safe_cmd}"),
-            )?;
+            let hook_label = format!("{label} hook (through {shell}): {safe_cmd}");
+            let output = if crate::run::ToolLimit::bounds_a_terminal_prompt() {
+                let timeout_key = format!("{label} hooks[{index}].timeout");
+                let limit = crate::run::ToolLimit::new(
+                    hook_label,
+                    timeout_key,
+                    timeout,
+                    config::StructuredHook::DEFAULT_TIMEOUT,
+                );
+                command.run_limited(&limit, &redacting_log, "running the hook")?
+            } else {
+                run_hook_at_the_terminal(&mut command, &redacting_log, &hook_label)?
+            };
 
             match result_line {
                 HookResultLine::PerArtifact(name) => {
@@ -323,6 +333,18 @@ fn run_hooks_inner(
         }
     }
     Ok(executed)
+}
+
+/// Run a hook while anodizer holds the terminal foreground. A timed child
+/// runs in a process group of its own, and a terminal read from outside the
+/// foreground group stops it, so a hook that prompts would hang until the
+/// kill; the operator at the terminal ends it instead.
+fn run_hook_at_the_terminal(
+    command: &mut crate::tool_detect::ShellCommand,
+    log: &StageLogger,
+    label: &str,
+) -> Result<std::process::Output> {
+    command.run_checked(log, label)
 }
 
 /// Pipeline stage that runs `config.before_publish.hooks` immediately
@@ -1545,6 +1567,54 @@ mod tests {
             summarized,
             "at normal verbosity the [hook output] summary must carry the hook's stdout"
         );
+    }
+
+    #[test]
+    fn a_hook_past_its_timeout_is_ended_and_names_its_key() {
+        if !crate::run::ToolLimit::bounds_a_terminal_prompt() {
+            eprintln!(
+                "skipped: anodizer holds the terminal foreground, where a hook runs unlimited"
+            );
+            return;
+        }
+        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+        dir.tool("slow-hook").sleeps(30).install();
+        let hooks = vec![HookEntry::Structured(StructuredHook {
+            cmd: dir.tool_path("slow-hook").display().to_string(),
+            timeout: Some(crate::config::HumanDuration(
+                std::time::Duration::from_millis(300),
+            )),
+            ..Default::default()
+        })];
+        let log = test_logger();
+        let started = std::time::Instant::now();
+        let err = run_hooks(&hooks, "before", HookRunContext::new(false, &log, None))
+            .expect_err("the hook outlives its limit");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(
+                "running the hook did not finish within 300ms and was killed; raise before hooks[0].timeout if it needs longer"
+            ),
+            "{text}"
+        );
+        assert!(crate::run::is_tool_timeout(&err), "{text}");
+    }
+
+    #[test]
+    fn a_hook_without_a_timeout_takes_thirty_minutes_and_a_zero_one_is_refused() {
+        assert_eq!(
+            crate::config::StructuredHook::DEFAULT_TIMEOUT,
+            std::time::Duration::from_secs(30 * 60)
+        );
+        let hook: StructuredHook = serde_yaml_ng::from_str("cmd: make\ntimeout: 1h\n").unwrap();
+        assert_eq!(
+            hook.timeout.map(|t| t.0),
+            Some(std::time::Duration::from_secs(3600))
+        );
+        let err = serde_yaml_ng::from_str::<StructuredHook>("cmd: make\ntimeout: 0s\n")
+            .expect_err("a zero limit is refused");
+        assert!(err.to_string().contains("timeout"), "{err}");
     }
 
     // per-crate before_publish

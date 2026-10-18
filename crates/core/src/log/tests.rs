@@ -1263,7 +1263,7 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
         "the population is every converted site plus every exemption"
     );
     assert_eq!(
-        converted, 26,
+        converted, 27,
         "the count of sites logging through with_child_env moved; update \
          .claude/rules/child-env-redaction.md's population table"
     );
@@ -1290,7 +1290,7 @@ const TRACING_EVENTS: [&str; 5] = [
 ];
 
 /// (file suffix, fn name, why its tracing events carry no rendered value)
-const TRACING_ALLOWED: [(&str, &str, &str); 2] = [
+const TRACING_ALLOWED: [(&str, &str, &str); 3] = [
     (
         "core/src/hooks.rs",
         "run_hooks_inner",
@@ -1301,10 +1301,24 @@ const TRACING_ALLOWED: [(&str, &str, &str); 2] = [
         "gh_api_get_paginated_with_binary",
         "no logger; its one warn event prints a body snippet scrubbed with `redact_process_env`",
     ),
+    (
+        "core/src/determinism_runner.rs",
+        "prefetch_deps_with",
+        "its one warn event carries the attempt counts alone; the fetch's stderr goes through the child logger's `.redact(`",
+    ),
 ];
 
 /// The logger calls that apply the redaction table to what they are handed.
-const REDACTING: [&str; 2] = ["check_output(", ".redact("];
+/// `check_output(`, `.redact(`, and a `ToolLimit`'s runners, which hand the
+/// logger to a run helper.
+const REDACTING: [&str; 6] = [
+    "check_output(",
+    ".redact(",
+    ".checked(",
+    ".capture(",
+    ".capture_with_stdin(",
+    ".run_limited(",
+];
 
 /// Whether `body` both names the child logger and routes output through
 /// something that applies its table. Naming the logger alone is not enough.

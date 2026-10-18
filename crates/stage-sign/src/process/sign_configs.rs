@@ -215,9 +215,9 @@ pub(crate) fn process_sign_configs(
             artifact_paths.len(),
         ) {
             log.warn(&format!(
-                "ids filter {:?} on {} config '{}' matched no artifacts — \
+                "filter{} on {} config '{}' matched no artifacts — \
                  this config will sign NOTHING",
-                sign_cfg.ids.as_deref().unwrap_or(&[]),
+                anodizer_core::target::ids_clause(sign_cfg.ids.as_deref()),
                 label,
                 sub_label
             ));

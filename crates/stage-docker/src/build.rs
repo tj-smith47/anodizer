@@ -167,12 +167,12 @@ pub(crate) struct DockerBuildJob {
     /// determinism harness: any env-iteration leak into command argv or
     /// log lines would otherwise drift).
     pub(crate) env_vars: BTreeMap<String, String>,
-    /// Wall-clock retry budget (`Context::retry_deadline`), resolved at job
-    /// construction where the `Context` is in scope. `execute_docker_build` /
-    /// `push_podman_tags` are free functions with no `Context` access, so the
-    /// deadline rides on the job to bound their `buildx build` / `podman push`
-    /// retry ladders. `None` leaves them attempt-count-bounded only.
-    pub(crate) deadline: Option<std::time::Instant>,
+    /// Wall-clock retry budget (`Context::retry_budget`, `retry.max_elapsed`).
+    /// The deadline is anchored when [`execute_docker_build`] starts the
+    /// build, not when the job is planned: a job waiting for a parallel slot
+    /// behind slower builds still gets its whole budget. It bounds the
+    /// `buildx build` / `podman build` ladder and the podman push after it.
+    pub(crate) retry_budget: std::time::Duration,
     /// The time one build attempt may take (`dockers_v2[i].timeout`). A
     /// buildx `build --push` fuses image assembly with the registry upload in
     /// one process, so a stalled push or a base-image fetch that never drains
@@ -210,11 +210,12 @@ pub(crate) fn execute_docker_build(
             .max_delay
             .unwrap_or(anodizer_core::config::RetryConfig::DEFAULT_MAX_DELAY),
     };
+    let deadline = std::time::Instant::now().checked_add(job.retry_budget);
     let retry_desc = format!("docker {}", job.backend_label);
     retry_sync_deadline(
         RetryLog::new(&retry_desc, log),
         &policy,
-        job.deadline,
+        deadline,
         |attempt| {
             let mut cmd =
                 anodizer_core::tool_detect::command_for_env(&job.cmd_args[0], job.env_vars.iter());
@@ -350,7 +351,7 @@ pub(crate) fn execute_docker_build(
     // loop) completes before the manifest stage executes.
     let mut tag_digests = BTreeMap::new();
     if job.is_podman && job.push {
-        tag_digests = push_podman_tags(job, log)?;
+        tag_digests = push_podman_tags(job, deadline, log)?;
     }
 
     // The buildx metadata file is absent when the build produced no image
@@ -433,7 +434,11 @@ pub(crate) fn execute_docker_build(
 /// Returns the digest the registry stored per pushed tag, read back from the
 /// `--digestfile` each push wrote. An unreadable or empty file leaves that tag
 /// without a digest rather than failing a push that succeeded.
-fn push_podman_tags(job: &DockerBuildJob, log: &StageLogger) -> Result<BTreeMap<String, String>> {
+fn push_podman_tags(
+    job: &DockerBuildJob,
+    deadline: Option<std::time::Instant>,
+    log: &StageLogger,
+) -> Result<BTreeMap<String, String>> {
     use anodizer_core::retry::{RetryLog, RetryPolicy, retry_sync_deadline};
     use std::ops::ControlFlow;
 
@@ -458,7 +463,7 @@ fn push_podman_tags(job: &DockerBuildJob, log: &StageLogger) -> Result<BTreeMap<
         retry_sync_deadline(
             RetryLog::new("podman push", log),
             &policy,
-            job.deadline,
+            deadline,
             |attempt| {
                 let mut cmd =
                     anodizer_core::tool_detect::command_for_env(&push_args[0], job.env_vars.iter());

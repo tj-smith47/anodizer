@@ -289,8 +289,9 @@ impl Stage for PkgStage {
                     }
                     if filtered.is_empty() {
                         log.warn(&format!(
-                            "skipped pkg for crate '{}' — ids filter {:?} matched no artifacts",
-                            krate.name, pkg_cfg.ids
+                            "skipped pkg for crate '{}' — filter{} matched no artifacts",
+                            krate.name,
+                            anodizer_core::target::ids_clause(pkg_cfg.ids.as_deref())
                         ));
                         continue;
                     }

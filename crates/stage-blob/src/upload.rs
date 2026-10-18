@@ -198,9 +198,9 @@ pub(crate) fn collect_artifacts<'a>(
         kept.len(),
     ) {
         log.warn(&format!(
-            "exclude filter {:?} dropped all {} for blob config on \
+            "exclude filter {} dropped all {} for blob config on \
              crate '{}'; check that the globs match asset file names without their directories",
-            config.exclude.as_deref().unwrap_or_default(),
+            anodizer_core::text::bracketed(config.exclude.as_deref().unwrap_or_default()),
             anodizer_core::text::count_noun(
                 pre_exclude,
                 "candidate artifact",

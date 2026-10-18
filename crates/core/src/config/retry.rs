@@ -82,10 +82,10 @@ impl RetryConfig {
     pub fn to_policy(&self) -> RetryPolicy {
         if self.max_delay.duration() < self.delay.duration() {
             tracing::warn!(
-                "retry.max_delay ({:?}) is less than retry.delay ({:?}); \
+                "retry.max_delay ({}) is less than retry.delay ({}); \
                  backoff will be capped at max_delay",
-                self.max_delay.duration(),
-                self.delay.duration(),
+                crate::text::duration_text(self.max_delay.duration()),
+                crate::text::duration_text(self.delay.duration()),
             );
         }
         RetryPolicy {

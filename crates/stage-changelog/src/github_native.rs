@@ -295,15 +295,21 @@ pub(crate) fn handle_github_native_changelog(
         let body = if dry_run_or_snapshot {
             log.status(&format!(
                 "(dry-run/snapshot) would call POST /repos/{}/{}/releases/generate-notes \
-                 (tag_name={:?}, previous_tag_name={:?})",
-                repo.owner, repo.name, current_tag, prev_tag
+                 (tag_name={}, previous_tag_name={})",
+                repo.owner,
+                repo.name,
+                current_tag,
+                prev_tag.as_deref().unwrap_or("none")
             ));
             String::new()
         } else {
             log.status(&format!(
                 "fetching github-native release notes for {}/{} \
-                 (tag_name={:?}, previous_tag_name={:?})",
-                repo.owner, repo.name, current_tag, prev_tag
+                 (tag_name={}, previous_tag_name={})",
+                repo.owner,
+                repo.name,
+                current_tag,
+                prev_tag.as_deref().unwrap_or("none")
             ));
             crate::github_native::generate_release_notes(
                 &repo.owner,

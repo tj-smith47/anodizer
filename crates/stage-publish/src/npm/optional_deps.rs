@@ -844,7 +844,7 @@ pub(crate) fn generate_layout_in(
             .join(", ");
         bail!(
             "npm: metapackage '{}' is missing a per-platform package for {} \
-             {list} — no matching artifact found under {kind_searched:?}. Possible \
+             {list} — no matching artifact found under {kind_searched}. Possible \
              causes: a dist merge dropped the shard; the build never produced it; a variant \
              filter (upx/strip/etc.) excluded it; or the narrowing was intentional. If it was \
              intentional, self-service by narrowing this npm entry's own `targets:` allowlist \
