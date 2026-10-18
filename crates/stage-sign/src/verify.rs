@@ -470,7 +470,7 @@ pub(crate) fn derive_cosign_public_key(
         &mut command,
         &quiet,
         &format!("{cmd} public-key"),
-        crate::keyload::COSIGN_PUBLIC_KEY_TIMEOUT,
+        anodizer_core::run::fixed_limit(crate::keyload::COSIGN_PUBLIC_KEY_TIMEOUT),
     )
     .with_context(|| format!("sign verify: could not run '{cmd} public-key' to an answer"))?;
     if !output.status.success() {
@@ -487,14 +487,15 @@ pub(crate) fn derive_cosign_public_key(
             anodizer_core::redact::string(&String::from_utf8_lossy(&output.stderr), &env_pairs);
         anyhow::bail!(
             "sign verify: deriving the public key for '{key_ref}' failed ({}): {}",
-            output.status,
+            anodizer_core::text::exit_text(output.status.code()),
             stderr.trim()
         );
     }
     Ok(())
 }
 
-/// Wall-clock bound on one verifier invocation. Cosign completes in seconds
+/// Wall-clock bound on one verifier invocation, the command a sign entry's
+/// `verify:` block runs. Cosign completes in seconds
 /// even with a cold TUF cache and live tlog lookups; the bound exists so a
 /// stalled tlog/TUF connection cannot hang the release indefinitely, while
 /// sitting far above any legitimate slow path.
@@ -1341,7 +1342,7 @@ mod tests {
             "job-env secret must be scrubbed from the error: {rendered}"
         );
         assert!(
-            rendered.contains("env://K") && rendered.contains("exit status"),
+            rendered.contains("env://K") && rendered.contains("(exit 1)"),
             "error must still name the key_ref and status: {rendered}"
         );
     }

@@ -442,7 +442,7 @@ fn serialize_human_duration<S: serde::Serializer>(
     d: &std::time::Duration,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&HumanDuration(*d).as_humantime_string())
+    serializer.serialize_str(&crate::text::duration_text(*d))
 }
 
 /// Whether `c` may separate the parts of a duration: a space or a tab, the

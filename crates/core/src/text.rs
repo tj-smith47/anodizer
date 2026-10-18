@@ -102,15 +102,16 @@ fn exit_text_on(code: Option<i32>, windows: bool) -> String {
     }
 }
 
-/// A duration as a message prints it, in the units a config writes
-/// (`1h2m3s`, `45s`, `250ms`), not as Rust's `Debug` (`3723s`). A part below
-/// a second is kept, to the millisecond: `1.5s`, `1m0.25s`.
+/// A duration as a message prints it, in the form a config writes and the
+/// duration parser reads back (`1h2m3s`, `45s`, `250ms`), not as Rust's
+/// `Debug` (`3723s`). A part below a second is kept as its own `ms` part:
+/// `1s 500ms`, `1m 250ms`.
 ///
 /// ```
 /// use anodizer_core::text::duration_text;
 /// use std::time::Duration;
 /// assert_eq!(duration_text(Duration::from_secs(3723)), "1h2m3s");
-/// assert_eq!(duration_text(Duration::from_millis(1500)), "1.5s");
+/// assert_eq!(duration_text(Duration::from_millis(1500)), "1s 500ms");
 /// assert_eq!(duration_text(Duration::from_millis(500)), "500ms");
 /// ```
 pub fn duration_text(d: std::time::Duration) -> String {
@@ -126,15 +127,9 @@ pub fn duration_text(d: std::time::Duration) -> String {
     let whole = crate::config::HumanDuration(std::time::Duration::from_secs(total_secs))
         .as_humantime_string();
     if millis == 0 {
-        return whole;
-    }
-    let fraction = format!("{millis:03}");
-    let fraction = fraction.trim_end_matches('0');
-    // A total of whole minutes prints no seconds part, so one is added to
-    // carry the fraction.
-    match whole.strip_suffix('s') {
-        Some(head) => format!("{head}.{fraction}s"),
-        None => format!("{whole}0.{fraction}s"),
+        whole
+    } else {
+        format!("{whole} {millis}ms")
     }
 }
 
@@ -158,16 +153,49 @@ mod tests {
     #[test]
     fn a_duration_keeps_its_part_below_a_second() {
         use std::time::Duration;
-        assert_eq!(duration_text(Duration::from_millis(1500)), "1.5s");
+        assert_eq!(duration_text(Duration::from_millis(1500)), "1s 500ms");
         assert_eq!(duration_text(Duration::from_millis(500)), "500ms");
         assert_eq!(duration_text(Duration::from_secs(90)), "1m30s");
         assert_eq!(duration_text(Duration::ZERO), "0s");
-        assert_eq!(duration_text(Duration::from_millis(60_250)), "1m0.25s");
+        assert_eq!(duration_text(Duration::from_millis(60_250)), "1m 250ms");
         assert_eq!(
             duration_text(Duration::from_millis(3_723_007)),
-            "1h2m3.007s"
+            "1h2m3s 7ms"
         );
         assert_eq!(duration_text(Duration::from_secs(600)), "10m");
+    }
+
+    /// Every duration a message prints is a value a config can write: the
+    /// parser reads it back to the same duration, to the millisecond.
+    #[test]
+    fn every_printed_duration_reads_back_through_the_config_parser() {
+        use std::time::Duration;
+        let samples = [
+            Duration::ZERO,
+            Duration::from_millis(1),
+            Duration::from_millis(500),
+            Duration::from_millis(999),
+            Duration::from_millis(1500),
+            Duration::from_secs(45),
+            Duration::from_millis(60_250),
+            Duration::from_secs(90),
+            Duration::from_secs(600),
+            Duration::from_secs(3600),
+            Duration::from_millis(3_723_007),
+            Duration::from_secs(86_400 + 1),
+            Duration::from_secs(365 * 86_400),
+            Duration::from_nanos(1_500_000_999),
+        ];
+        for d in samples {
+            let text = duration_text(d);
+            let back = crate::config::parse_humantime_duration(&text)
+                .unwrap_or_else(|e| panic!("{text:?} does not parse: {e}"));
+            let millis = Duration::from_millis(d.as_millis() as u64);
+            assert_eq!(
+                back, millis,
+                "{text:?} reads back as {back:?}, not {millis:?}"
+            );
+        }
     }
 
     #[test]
@@ -488,5 +516,119 @@ mod tests {
             stale.is_empty(),
             "allow-list entries no longer in the tree: {stale:#?}"
         );
+    }
+
+    /// The expressions `body`'s format strings print with Display that are a
+    /// process's `ExitStatus`: a `.status` field in a body that runs a
+    /// process, or a name the body binds from `recorded_status(` or
+    /// `.wait()`, or types `ExitStatus` (a response's `.status()` is an
+    /// HTTP code, and clippy keeps `Command::status` out of production). Its Display is
+    /// `exit status: 7` on Unix and `exit code: 7` on Windows, so a message
+    /// built from it reads differently per host; `exit_text` spells it once.
+    fn exit_status_prints(body: &str) -> Vec<String> {
+        use crate::target::tests::{macro_args_after, placeholder_args};
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans};
+        let runs_a_process = cached_regex(
+            r"\.output\(\)|recorded_output\(|\bOutput\b|\.capture(_with_stdin)?\(|run_capture|ExitStatus|\.wait\(\)"
+                .to_string(),
+        );
+        let field = cached_regex(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*\.status$".to_string());
+        let ident = cached_regex(r"^[A-Za-z_]\w*$".to_string());
+        let spans = literal_spans(body);
+        let mut found = Vec::new();
+        for span in &spans {
+            let literal = &body[span.clone()];
+            if !literal.contains('{') {
+                continue;
+            }
+            let args = macro_args_after(body, span.end, &spans);
+            for (spec, expr) in placeholder_args(literal, &args) {
+                if spec.ends_with('?') {
+                    continue;
+                }
+                let e = expr.trim().trim_start_matches(['&', '*']).trim();
+                let status = if field.is_match(e) {
+                    runs_a_process.is_match(body)
+                } else if ident.is_match(e) {
+                    cached_regex(format!(
+                        r"let\s+(mut\s+)?{e}\b[^;=]*=[^;]*(recorded_status\(|\.wait\(\))|\b{e}\s*:\s*&?\s*(std::process::)?ExitStatus\b"
+                    ))
+                    .is_match(body)
+                } else {
+                    false
+                };
+                if status && !found.iter().any(|f| f == e) {
+                    found.push(e.to_string());
+                }
+            }
+        }
+        found
+    }
+
+    /// No production message prints a process's `ExitStatus` with Display;
+    /// it goes through `exit_text(status.code())`.
+    #[test]
+    fn no_production_message_prints_an_exit_status_directly() {
+        use crate::test_helpers::test_sources::production_corpus;
+        let mut offenders = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.display().to_string().replace('\\', "/");
+            for body in &source.bodies {
+                let code = crate::test_helpers::test_sources::without_comments(body);
+                for expr in exit_status_prints(&code) {
+                    offenders.push(format!("{path}: {expr}"));
+                }
+            }
+        }
+        offenders.sort();
+        offenders.dedup();
+        assert!(
+            offenders.is_empty(),
+            "print an exit status through anodizer_core::text::exit_text(status.code()): \
+             {offenders:#?}"
+        );
+    }
+
+    #[test]
+    fn an_exit_status_printed_with_display_is_found_in_every_spelling() {
+        let reported = [
+            (
+                "fn f() { let output = cmd.output()?; bail!(\"failed ({}): x\", output.status); }",
+                "output.status",
+            ),
+            (
+                "fn f() { let out = recorded_output(&mut c)?; log.warn(&format!(\"bad {s}\", s = out.status)); }",
+                "out.status",
+            ),
+            (
+                "fn f() { let o: Output = run(); format!(\"{0} {0}\", &o.status); }",
+                "o.status",
+            ),
+            (
+                "fn f() { let status = cmd.recorded_status()?; bail!(\"exited {status}\"); }",
+                "status",
+            ),
+            (
+                "fn f() { let st = child.wait()?; bail!(\"exited {}\", st); }",
+                "st",
+            ),
+            (
+                "fn f(code: std::process::ExitStatus) { bail!(\"exited {code}\"); }",
+                "code",
+            ),
+        ];
+        for (body, expr) in reported {
+            assert_eq!(exit_status_prints(body), vec![expr.to_string()], "{body}");
+        }
+        let passing = [
+            "fn f() { let output = cmd.output()?; bail!(\"failed ({}): x\", exit_text(output.status.code())); }",
+            "fn f() { let output = cmd.output()?; bail!(\"failed {:?}\", output.status); }",
+            "fn f() { bail!(\"HTTP {}\", resp.status); }",
+            "fn f() { let status = resp.status(); bail!(\"HTTP {status}\"); }",
+            "fn f() { let status = response_status(r); bail!(\"HTTP {status}\"); }",
+        ];
+        for body in passing {
+            assert!(exit_status_prints(body).is_empty(), "{body}");
+        }
     }
 }

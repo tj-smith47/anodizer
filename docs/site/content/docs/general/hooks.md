@@ -230,8 +230,8 @@ caller's single skip list does not have to vary by command.
   them the same way before anodizer exits. The same holds for every tool
   anodizer runs (`cargo`, `docker`, `git`, a signing tool). On Linux and
   macOS the hook runs in a process group of its own, which gets `SIGTERM`;
-  while anodizer is the foreground job of a terminal (and `CI` is not
-  `true` or `1`) the hook stays in
+  while anodizer is the foreground job of a terminal (and `CI` is unset or
+  blank) the hook stays in
   anodizer's group instead, so a hook can still read a passphrase from the
   terminal, and anodizer sends `SIGTERM` to the hook and every process
   below it. On Windows the hook's whole process tree is ended.
@@ -308,9 +308,10 @@ covered the same way.
 In a run that holds the terminal (an interactive shell), hooks run without
 the limit, so a hook can read a passphrase from the terminal; you end it
 with Ctrl+C. The release's own `--timeout` still applies on top. A run with
-`CI` set to `true` or `1` keeps the limit even when it holds a terminal,
-which is how a self-hosted runner started by hand from a shell runs its
-jobs.
+`CI` set to any value that is not blank (GitHub Actions and GitLab set
+`true`; `false` and `0` count too) keeps the limit even when it holds a
+terminal, which is how a self-hosted runner started by hand from a shell
+runs its jobs.
 
 ## `always` and multi-host releases
 
@@ -330,10 +331,12 @@ exactly why teardown belongs in `always` — a shard that staged something in
 
 ## Root hooks in a workspace
 
-The four root blocks are one **global** lane. Each fires **once per
-invocation**, however many crates it covers, including a per-crate publish
-(`anodizer release --publish-only` over a `dist/<crate>/` tree), where the
-root `after` block fires once, after the last crate.
+The four root blocks are one **global** lane. Each fires **at most once per
+invocation**, however many crates it covers, including a publish-only run
+(`anodizer release --publish-only`, over one dist or a `dist/<crate>/` tree
+per crate), where the root `after` block fires once, after the last crate.
+A publish-only run builds nothing, so the root `before` block, which stages
+build inputs, does not fire there.
 
 Per-crate hooks are a separate setting with per-crate cardinality:
 
@@ -351,9 +354,12 @@ crates:
 ```
 
 ```
-release --publish-only   before → [core → post-core.sh] → [cli → post-cli.sh]
-                                → notify.sh released → always
+release --publish-only   [core → post-core.sh] → [cli → post-cli.sh]
+                         → notify.sh released → always
 ```
+
+Each selected crate's own `before` and `after` blocks fire in a publish-only
+run whichever dist layout it reads.
 
 A per-crate block renders against that crate's own `{{ Version }}` /
 `{{ Tag }}`. A root block renders in the scope of one crate. With one tag

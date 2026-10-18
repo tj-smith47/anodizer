@@ -5951,7 +5951,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
+          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is set to any value that is not blank. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -12898,7 +12898,7 @@
       "type": "object",
       "properties": {
         "cargo_dry_run_timeout": {
-          "description": "The longest the `cargo publish --dry-run` simulation may take, as a duration (`\"30m\"`, `\"1h\"`). The dry run packages and builds every crate the release publishes, so its time grows with the project: a cold build of a large workspace can take longer than the default. A run past the limit is ended with every process it started and the simulation reads as unavailable. Default: `15m`, below the 25-minute `timeout-minutes` of anodizer's own preflight job. Zero is refused when the config loads.",
+          "description": "The longest the `cargo publish --dry-run` simulation may take, as a duration (`\"30m\"`, `\"1h\"`). The dry run packages and builds every crate the release publishes, so its time grows with the project: a cold build of a large workspace can take longer than the default. A run past the limit is ended with every process it started, and the preflight warns that it did not finish and relies on the partial-publish index check alone. Default: `15m`, below the 25-minute `timeout-minutes` of anodizer's own preflight job. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -14930,7 +14930,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
+          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is set to any value that is not blank. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -16316,7 +16316,7 @@
           "type": "boolean"
         },
         "timeout": {
-          "description": "The longest one run of this hook may take, as a duration (`\"45m\"`, `\"2h\"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under the 360-minute default job limit of a GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the terminal (an interactive shell), hooks run without the limit. Zero is refused when the config loads.",
+          "description": "The longest one run of this hook may take, as a duration (`\"45m\"`, `\"2h\"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under the 360-minute default job limit of a GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the terminal (an interactive shell), hooks run without the limit, unless `CI` is set to any value that is not blank. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {

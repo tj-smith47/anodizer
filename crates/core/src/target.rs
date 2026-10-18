@@ -362,7 +362,7 @@ pub fn os_arch_with_default(target: Option<&str>, default_os: &str) -> (String, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn a_target_clause_names_the_triple_or_nothing() {
@@ -456,7 +456,11 @@ mod tests {
     /// The comma-separated arguments that follow a format string ending at
     /// `end`, up to the bracket that closes the call; empty when the literal
     /// is not followed by a comma.
-    fn macro_args_after(body: &str, end: usize, spans: &[std::ops::Range<usize>]) -> Vec<String> {
+    pub(crate) fn macro_args_after(
+        body: &str,
+        end: usize,
+        spans: &[std::ops::Range<usize>],
+    ) -> Vec<String> {
         let rest = &body[end..];
         let Some(comma) = rest.find(|c: char| !c.is_whitespace()) else {
             return Vec::new();
@@ -500,6 +504,18 @@ mod tests {
     /// positional argument, the indexed one, a `name = expr` argument, or
     /// the captured name itself.
     fn debug_placeholder_args(literal: &str, args: &[String]) -> Vec<String> {
+        placeholder_args(literal, args)
+            .into_iter()
+            .filter(|(spec, _)| spec.ends_with('?'))
+            .map(|(_, arg)| arg)
+            .collect()
+    }
+
+    /// Each placeholder of `literal` with its format spec (the text after
+    /// `:`, empty for Display) and the expression it prints: the next
+    /// positional argument, an indexed one, a `name = value` argument, or
+    /// the captured name itself.
+    pub(crate) fn placeholder_args(literal: &str, args: &[String]) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut next = 0usize;
         let chars: Vec<char> = literal.chars().collect();
@@ -536,10 +552,8 @@ mod tests {
                         .unwrap_or_else(|| name.to_string()),
                 )
             };
-            if spec.ends_with('?')
-                && let Some(arg) = arg
-            {
-                out.push(arg);
+            if let Some(arg) = arg {
+                out.push((spec.to_string(), arg));
             }
         }
         out

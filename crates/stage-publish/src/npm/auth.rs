@@ -39,7 +39,7 @@ pub(crate) fn version_already_published(
         &mut cmd,
         &super::publish::redacting_registry(log, registry),
         "npm view",
-        super::publish::NPM_REGISTRY_TIMEOUT,
+        anodizer_core::run::fixed_limit(super::publish::NPM_REGISTRY_TIMEOUT),
     ) {
         Ok(o) => o,
         Err(e) => {

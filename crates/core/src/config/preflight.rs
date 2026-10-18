@@ -33,8 +33,9 @@ pub struct PreflightConfig {
     /// duration (`"30m"`, `"1h"`). The dry run packages and builds every
     /// crate the release publishes, so its time grows with the project: a
     /// cold build of a large workspace can take longer than the default.
-    /// A run past the limit is ended with every process it started and the
-    /// simulation reads as unavailable. Default: `15m`, below the 25-minute
+    /// A run past the limit is ended with every process it started, and the
+    /// preflight warns that it did not finish and relies on the
+    /// partial-publish index check alone. Default: `15m`, below the 25-minute
     /// `timeout-minutes` of anodizer's own preflight job. Zero is refused when
     /// the config loads.
     #[serde(deserialize_with = "crate::config::deserialize_time_limit")]
@@ -50,9 +51,18 @@ impl PreflightConfig {
     /// The limit the simulation runs under: the configured one, else the
     /// default.
     pub fn cargo_dry_run_timeout(&self) -> std::time::Duration {
-        self.cargo_dry_run_timeout
-            .as_ref()
-            .map_or(Self::DEFAULT_CARGO_DRY_RUN_TIMEOUT, |d| d.0)
+        self.cargo_dry_run_limit().limit()
+    }
+
+    /// The [`ToolLimit`](crate::run::ToolLimit) the simulation's `cargo`
+    /// runs under, named by the key that raises it.
+    pub fn cargo_dry_run_limit(&self) -> crate::run::ToolLimit {
+        crate::run::ToolLimit::new(
+            "cargo",
+            "preflight.cargo_dry_run_timeout",
+            self.cargo_dry_run_timeout.as_ref(),
+            Self::DEFAULT_CARGO_DRY_RUN_TIMEOUT,
+        )
     }
 }
 

@@ -103,17 +103,20 @@ fn json_skip_truthy(value: &Json) -> bool {
 /// their one entry when the list is empty, and keep their own entries
 /// untouched otherwise.
 pub fn apply_defaults(config: &mut Config) {
-    for (i, crate_cfg) in config.crates.iter().enumerate() {
-        config
-            .hook_keys
-            .record_crate(&crate_cfg.name, format!("crates[{i}]"));
-    }
+    // The workspace crates first, so a top-level crate of the same name, the
+    // one a run without a workspace overlay reads, holds the record; the
+    // overlay records its own crates when it puts them in place.
     for (w, ws) in config.workspaces.iter().flatten().enumerate() {
         for (i, crate_cfg) in ws.crates.iter().enumerate() {
             config
                 .hook_keys
                 .record_crate(&crate_cfg.name, format!("workspaces[{w}].crates[{i}]"));
         }
+    }
+    for (i, crate_cfg) in config.crates.iter().enumerate() {
+        config
+            .hook_keys
+            .record_crate(&crate_cfg.name, format!("crates[{i}]"));
     }
     let defaults = match config.defaults.clone() {
         Some(d) => d,

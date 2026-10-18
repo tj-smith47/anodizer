@@ -76,10 +76,12 @@ pub struct HookKeyRecord {
 }
 
 impl HookKeyRecord {
-    /// Record the path a crate was loaded at, the first one seen for its
-    /// name (a top-level crate shadows a workspace crate of the same name).
+    /// Record the path the crate named `name` was written at in the crate
+    /// list the run reads (`crates[0]`, or `workspaces[1].crates[0]` once a
+    /// workspace overlay made that list the run's), replacing any earlier
+    /// record of the name.
     pub fn record_crate(&mut self, name: &str, path: String) {
-        self.crate_paths.entry(name.to_string()).or_insert(path);
+        self.crate_paths.insert(name.to_string(), path);
     }
 
     /// Record that the entries of `list_path` from `start` on came from

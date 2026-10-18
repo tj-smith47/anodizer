@@ -7149,3 +7149,37 @@ fn the_npm_page_names_the_variables_the_burn_probe_admits() {
         super::static_names::RUN_STATE_FUNCTIONS
     );
 }
+
+/// An npm registry call that never answers is ended at its fixed limit,
+/// with the stub's whole process tree, and the error names the call: the
+/// rollback's `npm unpublish` is bounded by `NPM_REGISTRY_TIMEOUT`, which
+/// the test shortens to half a second.
+#[test]
+#[serial_test::serial(path_env)]
+fn an_npm_registry_call_past_its_limit_is_ended_and_named() {
+    let ctx = TestContextBuilder::new().build();
+    let registry = resolve_registry(&ctx, &npm_cfg()).expect("render");
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("npm").sleeps(30).install();
+    let _path = tools.activate();
+    let _short = anodizer_core::run::shorten_fixed_limits(std::time::Duration::from_millis(500));
+    let tmp = tempfile::tempdir().unwrap();
+    let log = anodizer_core::log::StageLogger::new("publish", anodizer_core::log::Verbosity::Quiet);
+    let started = std::time::Instant::now();
+    let err = super::publish::run_npm_unpublish("app", "1.0.0", tmp.path(), &registry, None, &log)
+        .expect_err("an unpublish that never answers fails");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the call was not ended at its limit: {:?}",
+        started.elapsed()
+    );
+    let text = format!("{err:#}");
+    assert!(
+        text.starts_with("npm: invoke `npm unpublish` for app@1.0.0: "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("npm unpublish: child did not exit within 500ms; killed"),
+        "{text}"
+    );
+}

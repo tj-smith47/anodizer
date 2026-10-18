@@ -134,11 +134,11 @@ fn enable_ci_colors() {
     }
     // Auto-enable in common CI environments.
     let ci_envs = ["GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "CI"];
-    for key in ci_envs {
-        if std::env::var_os(key).is_some() {
-            colored::control::set_override(true);
-            return;
-        }
+    if ci_envs
+        .iter()
+        .any(|key| anodizer_core::env_source::var_is_ci(key))
+    {
+        colored::control::set_override(true);
     }
 }
 

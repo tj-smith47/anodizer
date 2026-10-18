@@ -460,3 +460,189 @@ fn a_per_crate_hook_killed_at_its_limit_names_its_config_key() {
         ],
     );
 }
+
+/// A workspace crate sharing its name with a top-level crate is named under
+/// the workspace when a `--workspace` overlay makes its list the run's, and
+/// the top-level crate keeps its own key on a run without the overlay.
+#[test]
+fn a_workspace_crate_named_like_a_top_level_crate_is_killed_under_its_own_key() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    two_crate_repo(
+        dir,
+        r#"crates:
+  - name: a
+    path: crates/a
+    tag_template: "v{{ Version }}"
+    builds: [{ id: a, binary: a, targets: ["{host}"] }]
+  - name: b
+    path: crates/b
+    tag_template: "v{{ Version }}"
+    builds: [{ id: b, binary: b, targets: ["{host}"] }]
+workspaces:
+  - name: w
+    crates:
+      - name: b
+        path: crates/b
+        tag_template: "b-v{{ Version }}"
+        builds: [{ id: b, binary: b, targets: ["{host}"] }]
+"#,
+    );
+    const IN_W: &[&str] = &["release", "--snapshot", "--clean", "--workspace", "w"];
+    const CRATE_B: &[&str] = &["release", "--snapshot", "--clean", "--crate", "b"];
+    check(
+        dir,
+        &[
+            Case {
+                list: "workspaces[0].crates[0].before.hooks",
+                quick: true,
+                key: "workspaces[0].crates[0].before.hooks[1].timeout",
+                extra: &[],
+                args: IN_W,
+            },
+            Case {
+                list: "workspaces[0].crates[0].builds[0].hooks.pre",
+                quick: true,
+                key: "workspaces[0].crates[0].builds[0].hooks.pre[1].timeout",
+                extra: &[],
+                args: IN_W,
+            },
+            Case {
+                list: "defaults.builds.hooks.post",
+                quick: false,
+                key: "defaults.builds.hooks.post[0].timeout",
+                extra: &[],
+                args: IN_W,
+            },
+            Case {
+                list: "crates[1].before.hooks",
+                quick: true,
+                key: "crates[1].before.hooks[1].timeout",
+                extra: &[],
+                args: CRATE_B,
+            },
+        ],
+    );
+}
+
+/// A preserved flat dist holding crate `b`'s one archive at HEAD, as a
+/// determinism run leaves it, with `.anodizer.yaml` left out of the tree so
+/// each case can rewrite it on a clean checkout tagged `v0.1.0` and
+/// `b-v0.1.0`.
+fn flat_preserved_dist(dir: &Path) {
+    std::fs::write(
+        dir.join(".gitignore"),
+        "dist/\ntarget/\nscripts/\n.anodizer.yaml\n",
+    )
+    .unwrap();
+    common::run_git(dir, &["rm", "-q", "--cached", ".anodizer.yaml"]);
+    common::run_git(dir, &["add", "-A"]);
+    common::run_git(
+        dir,
+        &["commit", "-q", "-m", "chore(release): bump to 0.1.0"],
+    );
+    common::run_git(dir, &["tag", "-a", "v0.1.0", "-m", "v0.1.0"]);
+    common::run_git(dir, &["tag", "-a", "b-v0.1.0", "-m", "b-v0.1.0"]);
+    let head = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(dir).args(["rev-parse", "HEAD"]);
+            cmd
+        },
+        "git",
+    );
+    let head = String::from_utf8(head.stdout).unwrap();
+    let host = common::host_triple();
+    let name = format!("b_0.1.0_{host}.tar.gz");
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join(&name), "ARCHIVE\n").unwrap();
+    let artifacts = serde_json::json!([{
+        "kind": "archive",
+        "name": name,
+        "path": dist.join(&name),
+        "target": host,
+        "crate_name": "b",
+        "metadata": { "ID": "b", "Format": "tar.gz" },
+    }]);
+    std::fs::write(dist.join("artifacts.json"), artifacts.to_string()).unwrap();
+    let context = serde_json::json!({
+        "artifacts": [{
+            "name": name,
+            "path": name,
+            "sha256": "sha256:5c1f30e5f037be631bf54f0b521304c77bb439bfe90f7839b885a1b5099c724c",
+            "size": 8,
+        }],
+        "targets": [host],
+        "version": "0.1.0",
+        "commit": head.trim(),
+    });
+    std::fs::write(dist.join("context.json"), context.to_string()).unwrap();
+}
+
+/// A `--publish-only` run over a flat dist fires the selected crate's own
+/// `before` and `after` hooks, and a workspace crate sharing its name with
+/// a top-level crate is named under the workspace when `--workspace` makes
+/// its list the run's.
+#[test]
+fn a_publish_only_crate_hook_is_killed_under_the_key_the_user_wrote() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    two_crate_repo(
+        dir,
+        r#"crates:
+  - name: a
+    path: crates/a
+    tag_template: "v{{ Version }}"
+    builds: [{ id: a, binary: a, targets: ["{host}"] }]
+  - name: b
+    path: crates/b
+    tag_template: "v{{ Version }}"
+    builds: [{ id: b, binary: b, targets: ["{host}"] }]
+workspaces:
+  - name: w
+    crates:
+      - name: b
+        path: crates/b
+        tag_template: "b-v{{ Version }}"
+        builds: [{ id: b, binary: b, targets: ["{host}"] }]
+"#,
+    );
+    flat_preserved_dist(dir);
+    const SKIP: &str = "--skip=release,announce,verify-release";
+    const CRATE_B: &[&str] = &["release", "--publish-only", "--crate", "b", SKIP];
+    const IN_W: &[&str] = &["release", "--publish-only", "--workspace", "w", SKIP];
+    check(
+        dir,
+        &[
+            Case {
+                list: "crates[1].before.hooks",
+                quick: true,
+                key: "crates[1].before.hooks[1].timeout",
+                extra: &[],
+                args: CRATE_B,
+            },
+            Case {
+                list: "crates[1].after.hooks",
+                quick: true,
+                key: "crates[1].after.hooks[1].timeout",
+                extra: &[],
+                args: CRATE_B,
+            },
+            Case {
+                list: "workspaces[0].crates[0].before.hooks",
+                quick: true,
+                key: "workspaces[0].crates[0].before.hooks[1].timeout",
+                extra: &[],
+                args: IN_W,
+            },
+            Case {
+                list: "workspaces[0].crates[0].after.hooks",
+                quick: true,
+                key: "workspaces[0].crates[0].after.hooks[1].timeout",
+                extra: &[],
+                args: IN_W,
+            },
+        ],
+    );
+}

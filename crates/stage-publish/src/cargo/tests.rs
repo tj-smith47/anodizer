@@ -4094,6 +4094,59 @@ fn a_failed_yank_redacts_the_registry_token_from_its_warning() {
     );
 }
 
+/// A `cargo yank` that never answers is ended at its fixed limit, which the
+/// test shortens to half a second; the version is counted left in place and
+/// the warning names the call. Unix only: the rollback spawns `cargo` by
+/// name, which on Windows resolves `cargo.exe` alone, never the stub's
+/// `cargo.cmd`.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn a_cargo_yank_past_its_limit_is_ended_and_the_version_left_in_place() {
+    use anodizer_core::Publisher;
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("cargo").sleeps(30).install();
+    let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
+    ctx.set_env_source(anodizer_core::MapEnvSource::new().with("CARGO_REGISTRY_TOKEN", "tok"));
+    let capture = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    let mut evidence = anodizer_core::PublishEvidence::new("cargo");
+    evidence.extra = encode_cargo_yank_targets(&[CargoYankTarget {
+        name: "a".into(),
+        version: "1.0.0".into(),
+        registry: None,
+        index: None,
+    }]);
+    let _path = tools.activate();
+    let _short = anodizer_core::run::shorten_fixed_limits(std::time::Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    let err = CargoPublisher::new()
+        .rollback(&mut ctx, &evidence)
+        .expect_err("a version left unyanked fails the row");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the yank was not ended at its limit: {:?}",
+        started.elapsed()
+    );
+    let err = format!("{err:#}");
+    assert!(
+        err.starts_with("cargo rollback left 1 target in place: a 1.0.0"),
+        "{err}"
+    );
+    let warnings: Vec<String> = capture
+        .all_messages()
+        .into_iter()
+        .filter(|(lvl, _)| *lvl == anodizer_core::log::LogLevel::Warn)
+        .map(|(_, m)| m)
+        .collect();
+    assert!(
+        warnings.iter().any(|m| m
+            .starts_with("cargo yank could not run for a 1.0.0 on crates.io: ")
+            && m.ends_with("cargo yank: child did not exit within 500ms; killed")),
+        "{warnings:?}"
+    );
+}
+
 // extract_version_pin — the three TOML dep shapes + the None branches.
 //
 // workspace_deps_for_crate tests above exercise the happy paths end to

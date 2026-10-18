@@ -611,7 +611,7 @@ mod tests {
             .filter(|(_, (present, _))| !present)
             .map(|(tool, (_, why))| {
                 let required = cfg!(target_os = "linux")
-                    && std::env::var_os("CI").is_some()
+                    && anodizer_core::env_source::runs_under_ci()
                     && CI_LINUX_TOOLS.contains(tool);
                 assert!(!required, "{test}: {why}, which CI installs on Linux");
                 why

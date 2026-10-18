@@ -212,7 +212,7 @@ every commit it squashed: each body bullet whose text is a conventional
 subject (`* fix: … (#41)`) is read as a subject of its own, for tokens and for
 the conventional layer alike, so a `fix:` or a `#minor` that only lived on the
 branch still releases. The changelog expands the same bullets into
-[one entry each](../more/changelog#squash-merged-pull-requests).
+[one entry each](@/docs/more/changelog.md#squash-merged-pull-requests).
 
 With `default_bump: none` (the default) a range of only chore/docs/ci commits
 produces **no** release — the conventional-commit contract. Set

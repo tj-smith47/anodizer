@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anodizer_core::config::{HumanDuration, parse_time_limit};
+use anodizer_core::config::parse_time_limit;
 use anyhow::Result;
 
 /// Parse a `--timeout` value with the duration grammar every config duration
@@ -42,7 +42,7 @@ where
                 "\n{}",
                 anodizer_core::log::render_error(&format!(
                     "pipeline timed out after {}; aborting. Use --timeout to increase the limit.",
-                    HumanDuration(timeout).as_humantime_string()
+                    anodizer_core::text::duration_text(timeout)
                 ))
             );
             anodizer_core::run::exit_ending_children(124);

@@ -32,7 +32,7 @@ signs:
 | `env` | list | none | Environment variables passed to the signing command (`KEY=VALUE` strings). Entries render in order; a later one can read an earlier one through `.Env`. |
 | `output` | bool/template | `false` | Capture and log the signing command's stdout/stderr. Accepts a bool or a template (e.g. `"{{ IsSnapshot }}"`). |
 | `if` | string | none | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `timeout` | duration | `10m` | The longest one signer run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. A cosign run that fails for a transient reason is tried up to 5 times; a run killed at the limit is not tried again. Zero is refused when the config loads. A passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1` |
+| `timeout` | duration | `10m` | The longest one signer run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. A cosign run that fails for a transient reason is tried up to 5 times; a run killed at the limit is not tried again. Zero is refused when the config loads. A passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is set to any value that is not blank ([a passphrase under CI](@/docs/sign/binaries-archives.md#a-passphrase-under-ci)) |
 
 ### Argument substitution variables
 
@@ -380,3 +380,35 @@ flaking:
   since cosign depends on network infrastructure (Fulcio, Rekor, the TUF CDN).
   A missing cosign binary fails immediately. Local signers (gpg, osslsigncode,
   signtool) are deterministic and fail fast with no retry.
+
+### A passphrase under CI
+
+A run with `CI` set to any value that is not blank (GitHub Actions and
+GitLab set `true`; `false` and `0` count too) holds every signer to its
+`timeout`, even when the runner was started from a shell and anodizer holds
+that terminal. Nobody answers a passphrase prompt there, so a signer that
+asks for one is killed at the limit and the stage fails naming
+`signs[<id or index>].timeout`. Give the signer its passphrase without a
+terminal, or sign without a key:
+
+```yaml
+signs:
+  # cosign with a key file: cosign reads COSIGN_PASSWORD in place of a prompt
+  - id: cosign-key
+    artifacts: checksum
+    cmd: cosign
+    args: ["sign-blob", "--yes", "--key=cosign.key", "--output-signature=${signature}", "${artifact}"]
+    env: ["COSIGN_PASSWORD={{ .Env.COSIGN_PASSWORD }}"]
+  # gpg: the passphrase on stdin, with pinentry turned off
+  - id: gpg
+    artifacts: archive
+    cmd: gpg
+    args: ["--batch", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--detach-sig", "--output", "${signature}", "${artifact}"]
+    stdin: "{{ .Env.GPG_PASSPHRASE }}"
+  # keyless cosign: no key, so nothing to unlock; the run's OIDC identity signs
+  - id: cosign-keyless
+    artifacts: checksum
+    cmd: cosign
+    signature: "${artifact}.bundle"
+    args: ["sign-blob", "--yes", "--bundle=${signature}", "${artifact}"]
+```

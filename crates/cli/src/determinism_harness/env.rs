@@ -533,8 +533,11 @@ pub(crate) fn build_subprocess_env_with_env(
             .unwrap_or_default();
         host_home.join(".rustup").to_string_lossy().into_owned()
     });
-    // Always set CI=true so build scripts know they're in a sealed env.
-    env.entry("CI".into()).or_insert_with(|| "true".into());
+    // Always set CI=true so build scripts know they're in a sealed env; a blank
+    // host value is no CI value, so it is replaced too.
+    if !anodizer_core::env_source::is_ci_value(env.get("CI").map(String::as_str)) {
+        env.insert("CI".into(), "true".into());
+    }
 
     // Replica children replay the SAME static config the operator's outer
     // invocation just loaded (which already emitted the config-derived
@@ -1019,6 +1022,19 @@ mod tests {
             Some("true"),
             "harness defaults CI=true when host has no CI var set"
         );
+    }
+
+    #[test]
+    fn harness_env_replaces_a_blank_host_ci_and_keeps_a_set_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (host, expected) in [("", "true"), ("  ", "true"), ("woodpecker", "woodpecker")] {
+            let env = build_with(tmp.path(), &[("CI", host)]);
+            assert_eq!(
+                env.get("CI").map(String::as_str),
+                Some(expected),
+                "host CI={host:?}"
+            );
+        }
     }
 
     #[test]

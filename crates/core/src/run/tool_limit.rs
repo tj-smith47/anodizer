@@ -50,8 +50,8 @@ pub struct ToolLimit {
 
 /// Whether a terminal prompt is bounded, given the `CI` variable and whether
 /// anodizer holds the terminal foreground.
-fn bounds_a_prompt_given(ci: Option<&str>, holds_foreground: bool) -> bool {
-    ci.is_some_and(crate::config::is_true_spelling) || !holds_foreground
+fn bounds_a_prompt_given(ci: bool, holds_foreground: bool) -> bool {
+    ci || !holds_foreground
 }
 
 impl ToolLimit {
@@ -74,16 +74,16 @@ impl ToolLimit {
     /// passphrase) runs under the limit. It does not while anodizer holds the
     /// terminal foreground: a timed child runs in a process group of its own,
     /// and a terminal read from outside the foreground group stops it, so the
-    /// prompt would hang until the kill. A run with `CI` set to `true` or `1`
-    /// is always bounded, even when its runner was started from a terminal
-    /// and left anodizer in that terminal's foreground group, since nobody
+    /// prompt would hang until the kill. A run with `CI` set to any value
+    /// that is not blank is always bounded, even when its runner was started
+    /// from a terminal and left anodizer in that terminal's foreground group, since nobody
     /// answers a prompt there.
     pub fn bounds_a_terminal_prompt() -> bool {
         #[cfg(unix)]
         let holds_foreground = super::untimed::holds_terminal_foreground();
         #[cfg(not(unix))]
         let holds_foreground = false;
-        bounds_a_prompt_given(std::env::var("CI").ok().as_deref(), holds_foreground)
+        bounds_a_prompt_given(crate::env_source::runs_under_ci(), holds_foreground)
     }
 
     /// The same limit and key for another tool of the same entry (a packager
@@ -156,7 +156,7 @@ impl ToolLimit {
              needs longer (a step that holds the CPU until the job's time limit can get the \
              account's GitHub Actions disabled)",
             tool = self.tool,
-            limit = HumanDuration(self.limit).as_humantime_string(),
+            limit = crate::text::duration_text(self.limit),
             key = self.key,
         )
     }
@@ -202,12 +202,14 @@ mod tests {
 
     #[test]
     fn a_ci_run_bounds_a_prompt_even_when_it_holds_the_terminal_foreground() {
-        for ci in ["true", "TRUE", "1", " true "] {
-            assert!(bounds_a_prompt_given(Some(ci), true), "CI={ci:?}");
+        for ci in ["true", "TRUE", "1", " true ", "false", "0", "woodpecker"] {
+            let ci_run = crate::env_source::is_ci_value(Some(ci));
+            assert!(bounds_a_prompt_given(ci_run, true), "CI={ci:?}");
         }
-        for ci in [None, Some("false"), Some("0"), Some("")] {
-            assert!(!bounds_a_prompt_given(ci, true), "CI={ci:?}");
-            assert!(bounds_a_prompt_given(ci, false), "CI={ci:?}");
+        for ci in [None, Some(""), Some("  ")] {
+            let ci_run = crate::env_source::is_ci_value(ci);
+            assert!(!bounds_a_prompt_given(ci_run, true), "CI={ci:?}");
+            assert!(bounds_a_prompt_given(ci_run, false), "CI={ci:?}");
         }
     }
 
@@ -902,6 +904,11 @@ mod tests {
                 "oci_build_fixture",
                 "docker buildx build (determinism harness)",
             ),
+            (
+                "stage-publish/src/preflight/simulation.rs",
+                "run_cargo_dry_run_with_binary",
+                "cargo publish --dry-run (preflight)",
+            ),
         ];
         let limit_run = cached_regex(
             r"\.(capture|capture_with_stdin|checked|checked_as_is|run_limited)\s*\(".to_string(),
@@ -1123,6 +1130,8 @@ mod tests {
                 r#"format!("{}.timeout", self.entry(index))"#,
             ),
         ];
+        // A key of a single block's own field, not an entry list's `timeout`.
+        const BLOCK_KEYS: &[&str] = &[r#""preflight.cargo_dry_run_timeout""#];
         // One entry list per key, each the config path of a `timeout` field.
         const ROOTS: &[&str] = &[
             "appimages",
@@ -1153,6 +1162,7 @@ mod tests {
         let mut roots = std::collections::BTreeSet::new();
         let mut offenders = Vec::new();
         let mut held = vec![false; KEY_VARIABLES.len()];
+        let mut block_held = vec![false; BLOCK_KEYS.len()];
         for source in production_corpus() {
             let path = source.path.display().to_string().replace('\\', "/");
             let code = crate::test_helpers::test_sources::without_comments(&source.text);
@@ -1168,6 +1178,10 @@ mod tests {
                     continue;
                 };
                 let arg = arg.trim_start_matches('&');
+                if let Some(at) = BLOCK_KEYS.iter().position(|k| *k == arg.trim()) {
+                    block_held[at] = true;
+                    continue;
+                }
                 if let Some((_, name, _)) = KEY_VARIABLES.iter().find(|(file, name, _)| {
                     path.ends_with(file) && arg.trim_end_matches(".clone()") == *name
                 }) {
@@ -1199,6 +1213,9 @@ mod tests {
             offenders.is_empty(),
             "spell each key as its config path, the entry's index in the brackets: {offenders:#?}"
         );
+        for (key, held) in BLOCK_KEYS.iter().zip(&block_held) {
+            assert!(held, "no ToolLimit names the block key {key}; remove it");
+        }
         for ((file, name, written), held) in KEY_VARIABLES.iter().zip(&held) {
             assert!(held, "{file}: {name} is no longer written as {written}");
         }

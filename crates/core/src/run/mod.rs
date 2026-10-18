@@ -42,6 +42,8 @@
 //! Submodules:
 //! - `exec` — the `run_checked*` / `run_capture*` entry points and the
 //!   spawn / tee / bounded-wait capture loop behind them.
+//! - `fixed_limit` — the fixed limits of the network-bound spawns, which a
+//!   test can shorten on its own thread.
 //! - `pipe` — the readiness waits that let an abandoned reader or stdin writer
 //!   close its pipe promptly.
 //! - `process_tree` — child-subtree isolation and reaping (Unix process
@@ -51,6 +53,7 @@
 //!   ([`RecordedCommand`]) and the record of each child run with no timeout.
 
 mod exec;
+mod fixed_limit;
 mod pipe;
 mod process_tree;
 mod tool_limit;
@@ -63,6 +66,9 @@ pub use exec::{
     run_capture, run_capture_timeout, run_checked, run_checked_timeout, run_checked_with_stdin,
     run_checked_with_stdin_timeout,
 };
+pub use fixed_limit::fixed_limit;
+#[cfg(any(test, feature = "test-helpers"))]
+pub use fixed_limit::{FixedLimitOverride, shorten_fixed_limits};
 pub use process_tree::{
     end_children_and_restore_console, exit_ending_children, install_termination_handler,
 };

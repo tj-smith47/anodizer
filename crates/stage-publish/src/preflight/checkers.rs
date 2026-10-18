@@ -572,8 +572,8 @@ impl CheckerFactory for RealCheckerFactory {
 pub fn run_preflight(ctx: &mut Context, log: &StageLogger) -> Result<PreflightReport> {
     // Production entry point: wires the REAL `cargo publish --dry-run` spawn
     // for the publish-simulation preflight.
-    let limit = ctx.config.preflight.cargo_dry_run_timeout();
-    let dry_run_runner = |crates: &[String]| run_cargo_dry_run(crates, log, limit);
+    let limit = ctx.config.preflight.cargo_dry_run_limit();
+    let dry_run_runner = |crates: &[String]| run_cargo_dry_run(crates, log, &limit);
     run_preflight_inner(ctx, log, &RealCheckerFactory, &dry_run_runner, true)
 }
 

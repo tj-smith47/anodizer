@@ -539,10 +539,10 @@ pub fn write_executable_script(path: &Path, script: &str) {
             Ok(out) if out.status.success() && out.stderr.is_empty() => return,
             Ok(out) => panic!(
                 "fake_tool: {} did not exit through the probe guard \
-                 (shebang {shebang:?}, status {}, stderr {:?}). The guard is \
+                 (shebang {shebang:?}, {}, stderr {:?}). The guard is \
                  POSIX-shell syntax, so the interpreter must be sh-compatible.",
                 path.display(),
-                out.status,
+                crate::text::exit_text(out.status.code()),
                 String::from_utf8_lossy(&out.stderr),
             ),
         }

@@ -7,7 +7,8 @@ use crate::helpers::retry_http_sent;
 
 /// Bounded per-request timeout applied to every announce HTTP client and the
 /// SMTP transport, so an unresponsive endpoint cannot hang the announce stage
-/// indefinitely.
+/// indefinitely. It also bounds the email announcer's `sendmail -t` or
+/// `msmtp -t` child, which is ended with its process tree at the limit.
 ///
 /// Announce is a best-effort post-publish notification, not a critical publish
 /// step, so this is tighter than the per-call cap used by the irreversible

@@ -222,8 +222,7 @@ pub(crate) fn prepare_v2_config(
             HookRunContext::new(dry_run, log, Some(&hook_vars)),
         ) {
             log.warn(&format!(
-                "skipped this config's build — pre-hook {} failed (other configs continue): {:#}",
-                pre_label, e
+                "skipped this config's build — pre-hook {pre_label} failed (other configs continue)"
             ));
             pre_hook_errors.push(e);
             ctx.template_vars_mut().unset("BaseImage");

@@ -36,7 +36,8 @@ const GH_PR_CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 /// remote fetch.
 const GIT_FETCH_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Wall-clock bound on the force-push that updates an existing PR's branch. A
+/// Wall-clock bound on the `git push --force-with-lease` that updates an
+/// existing PR's branch, and on the one after a fork sync. A
 /// wedged push must not hang the release; on expiry the subtree is killed and
 /// the failure warns (the PR simply isn't updated in place). Sized as a remote
 /// push.
@@ -384,9 +385,9 @@ fn create_pr_via_gh_cli(
             status: last_status,
         }) => {
             let msg = format!(
-                "gh pr create for {label} exited with {} -- you may need to create the PR manually{}",
+                "gh pr create for {label} failed ({}) -- you may need to create the PR manually{}",
                 last_status
-                    .map(|s| s.to_string())
+                    .map(|s| anodizer_core::text::exit_text(s.code()))
                     .unwrap_or_else(|| "unknown status".to_string()),
                 if last_stderr.is_empty() {
                     String::new()

@@ -2202,7 +2202,7 @@ mod publish_simulation_spawn {
             &missing,
             &["anodizer-core".to_string()],
             &quiet_log(),
-            anodizer_core::config::PreflightConfig::DEFAULT_CARGO_DRY_RUN_TIMEOUT,
+            &anodizer_core::config::PreflightConfig::default().cargo_dry_run_limit(),
         );
 
         match out {
@@ -2211,6 +2211,56 @@ mod publish_simulation_spawn {
             }
             other => panic!("expected Unavailable on spawn failure, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[serial(path_env)]
+    fn a_dry_run_past_its_limit_is_ended_and_warns_naming_the_key() {
+        let fake = FakeToolDir::new();
+        fake.tool("cargo").sleeps(30).install();
+        let config: anodizer_core::config::PreflightConfig =
+            serde_yaml_ng::from_str("cargo_dry_run_timeout: 1s").unwrap();
+        let crates = vec!["app".to_string(), "lib".to_string()];
+
+        let started = std::time::Instant::now();
+        let out = run_cargo_dry_run_with_binary(
+            &fake.tool_path("cargo"),
+            &crates,
+            &quiet_log(),
+            &config.cargo_dry_run_limit(),
+        );
+        let elapsed = started.elapsed();
+
+        let line = "cargo: the publish simulation `cargo publish --dry-run -p app -p lib` did \
+                    not finish within 1s and was killed; raise preflight.cargo_dry_run_timeout \
+                    if it needs longer (a step that holds the CPU until the job's time limit \
+                    can get the account's GitHub Actions disabled)";
+        assert_eq!(out, DryRunOutcome::TimedOut(line.to_string()));
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "the stub's 30 s wait was not ended at the limit: {elapsed:?}"
+        );
+
+        let (log, capture) = StageLogger::with_capture("preflight", Verbosity::Normal);
+        let mut report = anodizer_core::preflight::PreflightReport::default();
+        let to_publish = vec![
+            ("app".to_string(), "1.0.0".to_string()),
+            ("lib".to_string(), "1.0.0".to_string()),
+        ];
+        simulate_dry_run_publishes(
+            &to_publish,
+            &|_, _| anodizer_core::preflight::PublisherState::Clean,
+            &|_| out.clone(),
+            &log,
+            &mut report,
+        );
+        assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+        assert_eq!(
+            capture.printed_messages(anodizer_core::log::LogLevel::Warn),
+            vec![format!(
+                "{line}; relying on the partial-publish index check alone"
+            )]
+        );
     }
 }
 

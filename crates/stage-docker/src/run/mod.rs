@@ -197,12 +197,14 @@ impl Stage for super::DockerStage {
             run_docker_post_hooks(ctx, &log, &config_post_hooks, &config_first_digest)?;
         }
 
-        // Report accumulated pre-hook errors AFTER successful per-config
-        // builds — the wait returns
-        // the first error only after every parallel config has finished. The
-        // first error is most informative; remaining errors were already
-        // logged inline via `log.warn` in the per-config collector above.
-        if let Some(first) = pre_hook_errors.into_iter().next() {
+        // The pre-hook errors are reported after the other configs built.
+        // Each prints its cause once: the first through the stage error, the
+        // rest here, since the inline skip line names only the hook.
+        let mut pre_hook_errors = pre_hook_errors.into_iter();
+        if let Some(first) = pre_hook_errors.next() {
+            for e in pre_hook_errors {
+                log.warn(&format!("{e:#}"));
+            }
             return Err(first);
         }
 

@@ -24,6 +24,37 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Whether a `CI` value marks a CI run: any value that is not empty or
+/// blank, as GitHub Actions, GitLab and most hosted runners set it (`true`)
+/// and as CI services that set it to a number or a name do.
+///
+/// ```
+/// use anodizer_core::env_source::is_ci_value;
+/// assert!(is_ci_value(Some("true")));
+/// assert!(is_ci_value(Some("1")));
+/// assert!(is_ci_value(Some("false")));
+/// assert!(!is_ci_value(Some(" ")));
+/// assert!(!is_ci_value(None));
+/// ```
+#[must_use]
+pub fn is_ci_value(ci: Option<&str>) -> bool {
+    ci.is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether this process runs under CI: [`is_ci_value`] of its `CI` variable.
+#[must_use]
+pub fn runs_under_ci() -> bool {
+    var_is_ci("CI")
+}
+
+/// [`is_ci_value`] of this process's variable `name` (`GITLAB_CI`,
+/// `BUILDKITE`), a value that is not UTF-8 read lossily.
+#[must_use]
+pub fn var_is_ci(name: &str) -> bool {
+    let value = std::env::var_os(name);
+    is_ci_value(value.as_deref().map(|v| v.to_string_lossy()).as_deref())
+}
+
 /// Read-only lookup for an environment variable name.
 ///
 /// Production code wires up [`ProcessEnvSource`] (which calls
@@ -195,6 +226,52 @@ impl EnvSource for LayeredEnvSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every production body that names the `CI` variable decides through
+    /// [`is_ci_value`] (or [`runs_under_ci`] / [`var_is_ci`]), so one value
+    /// never marks a CI run for one reader and not for another.
+    #[test]
+    fn every_production_ci_read_decides_through_the_one_predicate() {
+        use crate::test_helpers::test_sources::{production_corpus, without_comments};
+        const PREDICATES: &[&str] = &["is_ci_value(", "runs_under_ci(", "var_is_ci("];
+        let mut readers = 0;
+        let mut offenders = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.ends_with("core/src/env_source.rs") {
+                continue;
+            }
+            for body in &source.bodies {
+                let body = without_comments(body);
+                let decides = PREDICATES.iter().any(|p| body.contains(p));
+                readers += usize::from(decides);
+                if body.contains("\"CI\"") && !decides {
+                    let name = body.lines().next().unwrap_or_default().trim().to_string();
+                    offenders.push(format!("{path}: {name}"));
+                }
+            }
+        }
+        // tool_limit, the color default and the determinism harness.
+        assert!(
+            readers >= 3,
+            "the scan found only {readers} bodies deciding CI"
+        );
+        assert!(
+            offenders.is_empty(),
+            "a body names the CI variable without deciding through env_source::is_ci_value:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_ci_value_that_is_not_blank_marks_a_ci_run() {
+        for v in ["true", "TRUE", "1", "false", "0", " true ", "woodpecker"] {
+            assert!(is_ci_value(Some(v)), "CI={v:?}");
+        }
+        for v in [None, Some(""), Some(" "), Some("\t\n")] {
+            assert!(!is_ci_value(v), "CI={v:?}");
+        }
+    }
     use crate::test_helpers::env::{EnvGuard, env_mutex};
 
     /// Picked deliberately weird so a real CI / dev shell will not have it

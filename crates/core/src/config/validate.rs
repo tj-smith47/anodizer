@@ -872,7 +872,7 @@ pub fn validate_exclude_globs(config: &Config) -> Result<(), String> {
 /// alone would wave the same value through when it is written under
 /// `defaults:`.
 pub fn validate_notarize_timeout(config: &Config) -> Result<(), String> {
-    let max = HumanDuration(MacOSNotarizeApiConfig::MAX_TIMEOUT).as_humantime_string();
+    let max = crate::text::duration_text(MacOSNotarizeApiConfig::MAX_TIMEOUT);
     let check = |scope: &str, notarize: &NotarizeConfig| -> Result<(), String> {
         let Some(ref macos) = notarize.macos else {
             return Ok(());
@@ -886,7 +886,7 @@ pub fn validate_notarize_timeout(config: &Config) -> Result<(), String> {
                     "{scope}.macos[{i}].notarize.timeout must be at most {max}, got {}: \
                      the App Store Connect token lifetime is derived from it and Apple \
                      rejects tokens that live longer",
-                    timeout.as_humantime_string()
+                    crate::text::duration_text(timeout.duration())
                 ));
             }
         }

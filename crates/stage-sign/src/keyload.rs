@@ -58,6 +58,12 @@ pub fn verify_cosign_key_loads(key_ref: &str, log: &StageLogger) -> CosignKeyLoa
     verify_cosign_key_loads_with_env(key_ref, &ProcessEnvSource, log)
 }
 
+/// The time limit on `cosign public-key`. A `kms://`, `hashivault://`,
+/// `awskms://`, `gcpkms://` or `azurekms://` key is read from its service over
+/// the network, and the preflight that runs this takes no `--timeout`, so five
+/// minutes ends a read no key service takes that long to answer.
+pub const COSIGN_PUBLIC_KEY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// [`EnvSource`]-injecting form of [`verify_cosign_key_loads`].
 ///
 /// Spawns `cosign public-key --key <key_ref>`, which reads and decrypts the
@@ -83,12 +89,6 @@ pub fn verify_cosign_key_loads(key_ref: &str, log: &StageLogger) -> CosignKeyLoa
 /// the key fails to load. That stderr is redacted against `log`'s table plus
 /// the env the child was given, so a key or password resolved from `env`
 /// rather than the process environment is masked too.
-/// The time limit on `cosign public-key`. A `kms://`, `hashivault://`,
-/// `awskms://`, `gcpkms://` or `azurekms://` key is read from its service over
-/// the network, and the preflight that runs this takes no `--timeout`, so five
-/// minutes ends a read no key service takes that long to answer.
-pub const COSIGN_PUBLIC_KEY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-
 pub fn verify_cosign_key_loads_with_env(
     key_ref: &str,
     env: &dyn EnvSource,
@@ -139,7 +139,7 @@ pub fn verify_cosign_key_loads_with_env(
         &mut command,
         &child_log,
         "cosign public-key",
-        COSIGN_PUBLIC_KEY_TIMEOUT,
+        anodizer_core::run::fixed_limit(COSIGN_PUBLIC_KEY_TIMEOUT),
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -305,6 +305,45 @@ mod tests {
         assert!(
             matches!(loaded, CosignKeyLoad::Loaded),
             "an unencrypted key must load with an empty password (no non-empty-password rule), got {loaded:?}"
+        );
+    }
+
+    /// A `cosign public-key` that never answers (a `kms://` key whose
+    /// service does not reply) is ended at its fixed limit, which the test
+    /// shortens to half a second, and the load fails naming the command.
+    /// The stub answers the availability probe and waits only on
+    /// `public-key`.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_cosign_public_key_past_its_limit_is_ended_and_named() {
+        let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+        tools
+            .tool("cosign")
+            .script("if [ \"$1\" = public-key ]; then sleep 30; fi\nexit 0\n")
+            .install();
+        let _path = tools.activate();
+        let _short =
+            anodizer_core::run::shorten_fixed_limits(std::time::Duration::from_millis(500));
+        let log = StageLogger::new("preflight", Verbosity::Quiet);
+        let started = std::time::Instant::now();
+        let CosignKeyLoad::Failed(detail) =
+            verify_cosign_key_loads_with_env("kms://never-answers", &MapEnvSource::new(), &log)
+        else {
+            panic!("a load that never answers fails");
+        };
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the load was not ended at its limit: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            detail.starts_with("running `cosign public-key --key=kms://never-answers` failed: "),
+            "{detail}"
+        );
+        assert!(
+            detail.ends_with("cosign public-key: child did not exit within 500ms; killed"),
+            "{detail}"
         );
     }
 }

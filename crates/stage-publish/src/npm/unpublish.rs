@@ -59,7 +59,7 @@ pub(crate) fn run_npm_unpublish(
         &mut cmd,
         &redacting_registry(log, registry),
         "npm unpublish",
-        NPM_REGISTRY_TIMEOUT,
+        anodizer_core::run::fixed_limit(NPM_REGISTRY_TIMEOUT),
     )
     .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
     if !out.status.success() {
@@ -83,8 +83,8 @@ pub(crate) fn run_npm_unpublish(
             return Ok(Unpublish::Refused(shown));
         }
         bail!(
-            "npm: `npm unpublish` exited with status {}: {}",
-            out.status,
+            "npm: `npm unpublish` failed ({}): {}",
+            anodizer_core::text::exit_text(out.status.code()),
             shown
         );
     }
@@ -112,7 +112,7 @@ fn confirm_absent(
         &mut cmd,
         &redacting_registry(log, registry),
         "npm view",
-        NPM_REGISTRY_TIMEOUT,
+        anodizer_core::run::fixed_limit(NPM_REGISTRY_TIMEOUT),
     )
     .with_context(|| format!("npm: invoke `npm view {package} versions`"))?;
     if !out.status.success() {
@@ -265,7 +265,7 @@ fn npm_read(
         &mut cmd,
         &redacting_registry(log, registry),
         &shown,
-        NPM_REGISTRY_TIMEOUT,
+        anodizer_core::run::fixed_limit(NPM_REGISTRY_TIMEOUT),
     )
     .map_err(|e| format!("{shown} could not be run: {e:#}"))?;
     if out.status.success() {

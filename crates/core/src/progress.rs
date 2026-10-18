@@ -17,7 +17,6 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::HumanDuration;
 use crate::log::StageLogger;
 
 /// Default quiet period before the first heartbeat, and the cadence between
@@ -43,11 +42,11 @@ pub fn heartbeat_interval() -> Option<Duration> {
 }
 
 /// Render `d` for a heartbeat line using the tool's canonical compact duration
-/// spelling (`45s`, `2m15s`, `1h5m`) — the same [`HumanDuration`] format config
+/// spelling (`45s`, `2m15s`, `1h5m`) — the same [`duration_text`](crate::text::duration_text) form config
 /// values round-trip through, so a duration reads identically everywhere
 /// anodizer prints one.
 pub fn format_elapsed(d: Duration) -> String {
-    HumanDuration(d).as_humantime_string()
+    crate::text::duration_text(d)
 }
 
 /// Render one heartbeat line: `still {action} ({elapsed})`. The single template

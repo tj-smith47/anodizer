@@ -451,7 +451,7 @@ impl anodizer_core::Publisher for CargoPublisher {
                 &mut command,
                 &child_log,
                 "cargo yank",
-                CARGO_YANK_TIMEOUT,
+                anodizer_core::run::fixed_limit(CARGO_YANK_TIMEOUT),
             ) {
                 Ok(output) => output,
                 Err(e) => {

@@ -3717,7 +3717,7 @@ fn every_warning_quoted_in_the_sign_docs_is_a_message_the_checks_produce() {
             "the config in block {at} and the output quoted under it disagree"
         );
     }
-    assert_eq!(fixtures, 12, "the page's parseable config blocks");
+    assert_eq!(fixtures, 13, "the page's parseable config blocks");
     assert_eq!(refused, 0, "every config block on the page has to load");
     assert_eq!(
         quoted_warning_lines("sign/binaries-archives.md").len(),

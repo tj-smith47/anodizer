@@ -219,7 +219,7 @@ fn stage_bootstrap_key(
     Ok((key_dir, key_path))
 }
 
-/// Wall-clock bound on the best-effort SSH auth probe. Short, since the probe
+/// Wall-clock bound on the best-effort `ssh -T` auth probe. Short, since the probe
 /// is only a handshake — a wedged host must not stall the pre-publish gate.
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 

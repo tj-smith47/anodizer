@@ -543,10 +543,10 @@ fn capture_inner(
     // symptom — the child stopped reading because it hung). Return a retriable
     // timeout so the announce retry profile treats it like a transient blip.
     if timed_out {
-        let secs = timeout.map(|t| t.as_secs_f64()).unwrap_or_default();
+        let limit = crate::text::duration_text(timeout.unwrap_or_default());
         return Err(anyhow::Error::new(Retriable::new(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            format!("{label}: child did not exit within {secs:.0}s; killed"),
+            format!("{label}: child did not exit within {limit}; killed"),
         ))));
     }
 

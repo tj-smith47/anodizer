@@ -264,7 +264,7 @@ unrecognised type. Every commit source (`git`, `github`, `gitlab`, `gitea`)
 expands the same way. The same setting feeds the auto-bump, so a `fix:` that
 only lived on the branch still cuts a patch release, and a `#none` on a bullet
 holds the release the way it would on a commit (see
-[auto-tagging](../advanced/auto-tagging#commit-message-directives)).
+[auto-tagging](@/docs/advanced/auto-tagging.md#commit-message-directives)).
 
 ## Commit filters
 

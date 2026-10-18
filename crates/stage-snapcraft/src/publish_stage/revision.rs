@@ -110,8 +110,9 @@ pub(crate) fn revision_missing_channels(
             // Non-zero exit: snap not registered, not logged in, etc. Can't
             // prove the revision exists, so let the upload proceed.
             log.debug(&format!(
-                "snapcraft list-revisions for '{}' exited non-zero ({}); proceeding with upload",
-                snap_name, o.status
+                "snapcraft list-revisions for '{}' failed ({}); proceeding with upload",
+                snap_name,
+                anodizer_core::text::exit_text(o.status.code())
             ));
             return None;
         }

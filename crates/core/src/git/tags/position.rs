@@ -87,7 +87,7 @@ pub fn tag_position_in(cwd: &Path, tag: &str) -> Result<TagPosition> {
     let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
     anyhow::bail!(
         "git merge-base --is-ancestor {tag_sha} HEAD failed ({}): {detail}",
-        out.status
+        crate::text::exit_text(out.status.code())
     )
 }
 

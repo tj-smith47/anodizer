@@ -5722,6 +5722,73 @@ fn docker_v2_pre_hook_failure_aborts_build_without_docker_spawn() {
     );
 }
 
+/// Two configs whose pre-hooks fail each print their cause once: the first
+/// as the stage error, the second as a warning, and each skip line names
+/// only its hook.
+#[test]
+#[serial_test::serial(path_env)]
+fn every_failed_pre_hook_prints_its_cause_once() {
+    use anodizer_core::config::{BuildHooksConfig, Config, CrateConfig, DockerV2Config, HookEntry};
+    use anodizer_core::context::{Context, ContextOptions};
+    use anodizer_core::log::{LogCapture, LogLevel};
+
+    let tmp = TempDir::new().unwrap();
+    let dockerfile = tmp.path().join("Dockerfile");
+    fs::write(&dockerfile, b"FROM alpine:3.20\n").unwrap();
+    let v2 = |id: &str, code: u8| DockerV2Config {
+        id: Some(id.to_string()),
+        images: vec![format!("ghcr.io/o/{id}")],
+        tags: vec!["v1".to_string()],
+        dockerfile: dockerfile.to_string_lossy().into_owned(),
+        platforms: Some(vec!["linux/amd64".to_string()]),
+        hooks: Some(BuildHooksConfig {
+            pre: Some(vec![HookEntry::Simple(format!("exit {code}"))]),
+            post: None,
+        }),
+        ..Default::default()
+    };
+    let config = Config {
+        project_name: "p".to_string(),
+        dist: tmp.path().join("dist"),
+        crates: vec![CrateConfig {
+            name: "app".to_string(),
+            path: ".".to_string(),
+            tag_template: Some("v1.0.0".to_string()),
+            dockers_v2: Some(vec![v2("one", 7), v2("two", 9)]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut ctx = Context::new(
+        config,
+        ContextOptions {
+            dry_run: false,
+            ..Default::default()
+        },
+    );
+    let capture = LogCapture::new();
+    ctx.with_log_capture(capture.clone());
+    ctx.template_vars_mut().set("Tag", "v1.0.0");
+
+    let err = DockerStage::new()
+        .run(&mut ctx)
+        .expect_err("a failed pre-hook fails the stage");
+    let mut printed = capture.printed_messages(LogLevel::Warn);
+    printed.push(format!("{err:#}"));
+    for id in ["one", "two"] {
+        let cause = format!("pre-dockers_v2[{id}] hook");
+        let count = printed.iter().filter(|m| m.contains(&cause)).count();
+        assert_eq!(count, 1, "{cause} printed {count} times: {printed:#?}");
+        let skip = format!(
+            "skipped this config's build — pre-hook pre-dockers_v2[{id}] failed (other configs continue)"
+        );
+        assert!(
+            printed.contains(&skip),
+            "no skip line naming only the hook for {id}: {printed:#?}"
+        );
+    }
+}
+
 /// A post-hook block that fails must be reported as the stage's error.
 #[test]
 fn docker_v2_post_hook_template_failure_aborts_stage() {

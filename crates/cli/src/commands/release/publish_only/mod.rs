@@ -150,6 +150,12 @@ pub(super) struct RunOpts {
 /// `--publish-only` entry point. Wired from `commands/release/mod.rs::run`
 /// after `setup_context` / git context / preflight have already run on
 /// `ctx`.
+///
+/// One dist root holds every selected crate's artifacts, so the pipeline
+/// runs once. Each selected crate's `crates[].before` hooks fire before it
+/// and its `crates[].after` hooks after it, each in the crate's own tag
+/// scope, and the root `after:` lane closes last, the order a full release
+/// fires them in.
 pub(super) fn run(
     ctx: &mut Context,
     config: &Config,
@@ -158,9 +164,33 @@ pub(super) fn run(
 ) -> Result<()> {
     log.status("running in publish-only mode (load preserved dist + sign + publish)...");
 
+    let crates: Vec<String> = ctx
+        .config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .map(|c| c.name.clone())
+        .collect();
     let dist = config.dist.clone();
-    // One dist root, one post-pipeline: the root `after:` lane closes here.
-    run_one_crate_dist(ctx, config, log, &opts, RootAfterHooks::Fire, dist)
+    fire_crate_lifecycle_hooks(ctx, &crates, HookKind::Before, opts.dry_run, log)?;
+    run_one_crate_dist(ctx, config, log, &opts, RootAfterHooks::Defer, dist)?;
+    fire_crate_lifecycle_hooks(ctx, &crates, HookKind::After, opts.dry_run, log)?;
+    super::run_post_pipeline_after_hooks_only(ctx, config, opts.dry_run, log)
+}
+
+/// Fire `kind`'s per-crate hooks of every crate in `crates`, each in the
+/// crate's own tag scope (the run's scope when one version holds).
+fn fire_crate_lifecycle_hooks(
+    ctx: &mut Context,
+    crates: &[String],
+    kind: HookKind,
+    dry_run: bool,
+    log: &StageLogger,
+) -> Result<()> {
+    for name in crates {
+        let scope = anodizer_core::crate_scope::own_crate_scope(ctx, name)?;
+        run_per_crate_lifecycle_hooks(&scope, name, kind, dry_run, log)?;
+    }
+    Ok(())
 }
 
 /// Iterate per-crate subdirs in topo order, running the publish-only pipeline

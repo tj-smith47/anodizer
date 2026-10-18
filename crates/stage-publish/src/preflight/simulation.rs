@@ -9,7 +9,7 @@ use super::*;
 // crates.io publish-simulation preflight
 
 /// Outcome of simulating the publish set's `cargo publish --dry-run`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DryRunOutcome {
     /// The dry-run compiled and packaged cleanly.
     Ok,
@@ -25,6 +25,9 @@ pub(super) enum DryRunOutcome {
     /// spawn failure). The caller degrades to the partial-publish check rather
     /// than failing the release on infrastructure.
     Unavailable(String),
+    /// The dry-run ran past `preflight.cargo_dry_run_timeout` and was ended
+    /// with its process tree. Carries the one-line limit message.
+    TimedOut(String),
 }
 
 /// Pluggable index-state query for the partial-publish check. Production wires
@@ -310,7 +313,9 @@ fn check_partial_publish(
 ///   in the to-publish set, a blocker otherwise.
 /// - [`DryRunOutcome::Unavailable`] → warn and fall back to check (1) (already
 ///   run) rather than hard-failing the release on infrastructure.
-fn simulate_dry_run_publishes(
+/// - [`DryRunOutcome::TimedOut`] → warn with the limit's one line and fall
+///   back to check (1) the same way.
+pub(super) fn simulate_dry_run_publishes(
     to_publish: &[(String, String)],
     index_query: &IndexQuery<'_>,
     dry_run_runner: &DryRunRunner<'_>,
@@ -366,6 +371,11 @@ fn simulate_dry_run_publishes(
                  index check alone)"
             ));
         }
+        DryRunOutcome::TimedOut(message) => {
+            log.warn(&format!(
+                "{message}; relying on the partial-publish index check alone"
+            ));
+        }
     }
 }
 
@@ -389,7 +399,7 @@ fn dry_run_argv(crates: &[String]) -> String {
 pub(super) fn run_cargo_dry_run(
     crates: &[String],
     log: &StageLogger,
-    limit: std::time::Duration,
+    limit: &anodizer_core::run::ToolLimit,
 ) -> DryRunOutcome {
     run_cargo_dry_run_with_binary(std::path::Path::new("cargo"), crates, log, limit)
 }
@@ -405,12 +415,12 @@ pub(super) fn run_cargo_dry_run_with_binary(
     cargo_binary: &std::path::Path,
     crates: &[String],
     log: &StageLogger,
-    limit: std::time::Duration,
+    limit: &anodizer_core::run::ToolLimit,
 ) -> DryRunOutcome {
+    let what = format!("the publish simulation `cargo {}`", dry_run_argv(crates));
     run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| {
         let quiet = StageLogger::new("preflight", anodizer_core::log::Verbosity::Quiet);
-        anodizer_core::run::run_capture_timeout(cmd, &quiet, "cargo publish --dry-run", limit)
-            .map_err(|e| std::io::Error::other(format!("{e:#}")))
+        limit.capture(cmd, &quiet, &what)
     })
 }
 
@@ -426,7 +436,7 @@ pub(super) fn run_cargo_dry_run_spawning(
     cargo_binary: &std::path::Path,
     crates: &[String],
     log: &StageLogger,
-    spawn: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+    spawn: impl FnOnce(&mut std::process::Command) -> anyhow::Result<std::process::Output>,
 ) -> DryRunOutcome {
     let mut cmd = anodizer_core::tool_detect::command(cargo_binary);
     cmd.args(["publish", "--dry-run"]);
@@ -436,7 +446,10 @@ pub(super) fn run_cargo_dry_run_spawning(
 
     let output = match spawn(&mut cmd) {
         Ok(o) => o,
-        Err(e) => return DryRunOutcome::Unavailable(format!("run cargo: {e}")),
+        Err(e) if anodizer_core::run::is_tool_timeout(&e) => {
+            return DryRunOutcome::TimedOut(format!("{e:#}"));
+        }
+        Err(e) => return DryRunOutcome::Unavailable(format!("run cargo: {e:#}")),
     };
 
     if output.status.success() {

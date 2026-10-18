@@ -116,30 +116,48 @@ retry:
 
 ## Fixed time limits
 
-A command that talks to a remote can wait on an answer that never comes.
-`anodizer release` is bounded by its own `--timeout`, but `anodizer tag`,
-`tag rollback`, `promote` and `preflight` take no `--timeout`, so each
-network call those commands make runs under a fixed limit. A call past its
-limit is ended with every process it started and fails with an error naming
-the call.
+A command that talks to a remote can wait on an answer that never comes, so
+each call below runs under a fixed limit. A call past its limit is ended with
+every process it started and fails with an error naming the call.
+`anodizer release` is also bounded by its own `--timeout`; `anodizer tag`,
+`tag rollback`, `promote`, `preflight` and `check determinism` take no
+`--timeout`, so for them the fixed limit is the only bound.
 
 | Limit | Value | Bounds |
 |---|---|---|
 | `GH_API_TIMEOUT` | 5m | each `gh api` call (one request, or one per page under `--paginate`) |
+| `GH_PR_CREATE_TIMEOUT` | 2m | each `gh pr create` that opens a publisher's pull request |
 | `GIT_PUSH_TIMEOUT` | 10m | a `git push`: a tag, a release branch, a remote tag delete |
-| `GIT_REMOTE_READ_TIMEOUT` | 5m | a `git fetch`, `pull`, `clone` or `ls-remote` |
+| `GIT_FORCE_PUSH_TIMEOUT` | 10m | the `git push --force-with-lease` that updates an open pull request's branch |
+| `GIT_REVERT_PUSH_TIMEOUT` | 10m | the `git push` of a rollback's revert commit |
+| `GIT_REMOTE_READ_TIMEOUT` | 5m | a git `fetch`, `pull`, `clone` or `ls-remote` |
+| `GIT_CLONE_TIMEOUT` | 5m | the `git clone` of a publisher's index repository (a tap, AUR, winget-pkgs, krew-index) |
+| `GIT_FETCH_UPSTREAM_TIMEOUT` | 5m | the `git fetch upstream` that syncs a fork |
+| `SSH_PROBE_TIMEOUT` | 25s | the `ssh -T` probe of a publisher's SSH key |
 | `CARGO_UPDATE_TIMEOUT` | 10m | `cargo update --workspace` after a version bump |
 | `CARGO_PACKAGE_TIMEOUT` | 10m | `cargo package` in `check determinism` and the cargo reconcile |
+| `PREFETCH_ATTEMPT_TIMEOUT` | 30m | each `cargo fetch` attempt of `check determinism` |
 | `CARGO_YANK_TIMEOUT` | 5m | each `cargo yank` of a rollback |
 | `NPM_REGISTRY_TIMEOUT` | 5m | each `npm view`, `whoami`, `access`, `unpublish` and `dist-tag` call |
 | `COSIGN_PUBLIC_KEY_TIMEOUT` | 5m | `cosign public-key`, which reads a `kms://` or `hashivault://` key over the network |
+| `VERIFY_TIMEOUT` | 5m | each command a sign entry's `verify:` block runs |
+| `IMAGETOOLS_INSPECT_TIMEOUT` | 5m | the `docker buildx imagetools inspect` of a base image |
+| `PODMAN_PUSH_TIMEOUT` | 10m | each `podman push <tag>` |
+| `DOCKER_MANIFEST_CREATE_TIMEOUT` | 5m | each `docker manifest create` |
+| `DOCKER_MANIFEST_PUSH_TIMEOUT` | 10m | each `docker manifest push` |
+| `SNAPCRAFT_UPLOAD_TIMEOUT` | 10m | each `snapcraft upload` and `snapcraft release` attempt |
+| `SNAPCRAFT_PROBE_TIMEOUT` | 2m | each `snapcraft list-revisions` and `snapcraft whoami` probe |
+| `ANNOUNCE_HTTP_TIMEOUT` | 10s | the email announcer's `sendmail -t` or `msmtp -t` |
 
 These limits have no config key. Each is many times what the call takes
 against a registry that answers, so one that runs out is a remote that
 stopped answering, and a longer limit would only make the run wait longer
 before it fails. A limit that a large project can outgrow has a key:
 `preflight.cargo_dry_run_timeout` (default 15m) bounds the `cargo publish
---dry-run` simulation, which compiles every crate it packs.
+--dry-run` simulation, which compiles every crate it packs. A simulation past
+its limit is ended with every process it started; the preflight warns that it
+did not finish, names the key that raises the limit, and relies on the
+partial-publish index check alone.
 
 ```yaml
 preflight:

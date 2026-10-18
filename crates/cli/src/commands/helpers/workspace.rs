@@ -54,7 +54,10 @@ pub fn collect_build_targets(config: &Config, selected_crates: &[String]) -> Vec
 
 /// Apply a workspace's configuration overlay onto the top-level config.
 ///
-/// - `crates` is always replaced; `workspaces` is always cleared.
+/// - `crates` is always replaced; `workspaces` is always cleared. Each crate's
+///   config path is recorded as the workspace's (`workspaces[1].crates[0]`),
+///   so a hook killed at its limit names the key the workspace wrote even
+///   when a top-level crate shares the crate's name.
 /// - `repository_crates` records the whole universe before `crates` is
 ///   replaced (the first overlay's record is kept), so the release owner and
 ///   the tracks sharing a release repository stay visible.
@@ -70,6 +73,14 @@ pub fn apply_workspace_overlay(config: &mut Config, ws: &WorkspaceConfig) {
         .position(|w| w.name == ws.name)
         .map(|i| format!("workspaces[{i}]"));
     config.crates = ws.crates.clone();
+    // A crate of the workspace may share its name with a top-level crate,
+    // whose path the load recorded; the run now reads the workspace's.
+    if let Some(path) = &ws_path {
+        for (i, crate_cfg) in ws.crates.iter().enumerate() {
+            let key = format!("{path}.crates[{i}]");
+            config.hook_keys.record_crate(&crate_cfg.name, key);
+        }
+    }
     // The overlaid run IS this workspace: its crates are now the top-level
     // list, so the sibling workspaces must not stay visible. Leaving them in
     // place would put every sibling crate back into `crate_universe()`, and

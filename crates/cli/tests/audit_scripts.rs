@@ -2632,7 +2632,7 @@ fn shfmt_available() -> bool {
          https://github.com/mvdan/sh/releases/tag/{SHFMT_VERSION}",
         found.as_deref().unwrap_or("none")
     );
-    assert!(std::env::var_os("CI").is_none(), "{message}");
+    assert!(!anodizer_core::env_source::runs_under_ci(), "{message}");
     eprintln!("{message}; skipping");
     false
 }

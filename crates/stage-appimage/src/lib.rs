@@ -320,7 +320,7 @@ fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLog
     if !output.status.success() {
         bail!(
             "appimage: runtime_harvest command `{cmd}` failed through {shell} ({}): {}",
-            output.status,
+            anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }

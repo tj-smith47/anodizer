@@ -363,7 +363,7 @@ impl<'a> ReTagger<'a> {
             &mut cmd,
             &log,
             "npm dist-tag add",
-            super::publish::NPM_REGISTRY_TIMEOUT,
+            anodizer_core::run::fixed_limit(super::publish::NPM_REGISTRY_TIMEOUT),
         )
         .with_context(|| format!("failed to re-tag {label} to {}", self.req.to))
         {
@@ -382,7 +382,12 @@ impl<'a> ReTagger<'a> {
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
         let log = super::publish::redacting_registry(self.log, registry);
-        let out = run_checked_timeout(&mut cmd, &log, label, super::publish::NPM_REGISTRY_TIMEOUT)?;
+        let out = run_checked_timeout(
+            &mut cmd,
+            &log,
+            label,
+            anodizer_core::run::fixed_limit(super::publish::NPM_REGISTRY_TIMEOUT),
+        )?;
         Ok(log.redact(&String::from_utf8_lossy(&out.stdout)))
     }
 }

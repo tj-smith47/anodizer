@@ -324,7 +324,7 @@ fn run_generate(
     if !output.status.success() {
         bail!(
             "{kind}: generate command `{cmd}` failed through {shell} ({}): {}",
-            output.status,
+            anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }

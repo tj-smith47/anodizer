@@ -462,8 +462,8 @@ fn resolve_digest(reference: &str, log: &StageLogger) -> Result<String> {
 
     if !output.status.success() {
         anyhow::bail!(
-            "docker buildx imagetools inspect {reference} exited with {}: {}",
-            output.status,
+            "docker buildx imagetools inspect {reference} failed ({}): {}",
+            anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr).trim(),
         );
     }

@@ -330,6 +330,10 @@ struct NestedSection {
     anchor_attr: String,
     description: String,
     fields: Vec<ConfigField>,
+    /// The link to the section that documents the same struct, for a
+    /// top-level field whose struct an earlier one holds; the section then
+    /// carries no table of its own.
+    same_as: Option<String>,
 }
 
 /// The explicit heading anchor for a section named `name`, emitted as
@@ -371,40 +375,27 @@ fn format_instance_type(t: &str) -> String {
 /// Format a schema `default` value for markdown (em-dash for absent/null/empty,
 /// backtick-wrapped otherwise).
 ///
-/// A composite default too wide to inline links to the section documenting its
-/// type instead. `McpConfig`'s default serializes to 239 characters of JSON,
-/// which widens the Default column past the point where the Description column
-/// is readable — and every byte of it restates the per-field defaults the `mcp`
-/// section lists one screen below.
-///
-/// Width is the whole criterion, so a narrow composite stays literal:
-/// `preflight`'s `{"strict":false}` answers the reader's question in place, and
-/// replacing it with a link would cost a page jump to learn less. Same for the
-/// empty composites `[]` / `{}`: "no entries" is the answer, and the field
+/// A struct's default links to the section documenting the struct, whose rows
+/// give each field's default: `preflight`'s `{"strict":false,
+/// "cargo_dry_run_timeout":null}` printed `null` for a limit whose default is
+/// 15 minutes, and `McpConfig`'s 239 characters of JSON widened the Default
+/// column past the point where the Description column is readable. A
+/// struct with no section to link to (never the case in this schema, held by
+/// `every_struct_default_in_the_reference_links_to_its_fields`) keeps the
+/// serialization, so the cell is never empty. A list stays literal, and so do
+/// the empty composites `[]` / `{}`: "no entries" is the answer, and the field
 /// defaults of an entry do not apply until the reader adds one.
 fn format_default(val: Option<&Value>, section: Option<&str>) -> String {
     match val {
         None | Some(Value::Null) => "\u{2014}".into(),
         Some(Value::String(s)) if s.is_empty() => "\u{2014}".into(),
         Some(Value::String(s)) => format!("`{s}`"),
-        Some(v) => {
-            let inline = format!("`{v}`");
-            match section {
-                Some(anchor) if inline.chars().count() > MAX_INLINE_DEFAULT => {
-                    format!("[per field](#{anchor})")
-                }
-                _ => inline,
-            }
+        Some(Value::Object(fields)) if !fields.is_empty() && section.is_some() => {
+            format!("[per field](#{})", section.unwrap_or_default())
         }
+        Some(v) => format!("`{v}`"),
     }
 }
-
-/// Longest Default cell, in characters, rendered literally before it is
-/// replaced by a link to the type's section. Sized against the columns beside it: field names and type
-/// names both run to roughly 20 characters, so a default past this width is the
-/// column that decides the table's total width, and the Description column pays
-/// for it.
-const MAX_INLINE_DEFAULT: usize = 48;
 
 /// Normalize a schema `description` for rendering, then unwrap the rustdoc
 /// link syntax this markdown pipeline cannot resolve.
@@ -627,7 +618,30 @@ fn build_nested_section(
         anchor_attr: format!("{{#{}}}", section_anchor(section_name)),
         description,
         fields: extract_fields(def_props, defs, anchors, Some(section_name)),
+        same_as: None,
     })
+}
+
+/// For each section of `plan`, the section that documents its struct when
+/// another one does. Only top-level fields share a struct (`section_plan`
+/// documents every other struct once), and each keeps its heading so a link
+/// to `#before` still reaches it. The table sits under the shortest of the
+/// field names, the first in sorted order on a tie: `after` for the hook
+/// blocks, `signs` over `binary_signs`.
+fn documented_earlier(plan: &[(String, String)]) -> Vec<Option<String>> {
+    let mut home: HashMap<&str, &str> = HashMap::new();
+    for (section, def) in plan {
+        let entry = home.entry(def.as_str()).or_insert(section.as_str());
+        if (section.len(), section.as_str()) < (entry.len(), *entry) {
+            *entry = section.as_str();
+        }
+    }
+    plan.iter()
+        .map(|(section, def)| {
+            let documented = home[def.as_str()];
+            (documented != section.as_str()).then(|| documented.to_string())
+        })
+        .collect()
 }
 
 /// Definition name → every section that documents it, in the order the
@@ -767,11 +781,14 @@ fn documentable(defs: &Map<String, Value>, def_name: &str) -> bool {
 /// struct reachable from `Config`, at the first path a breadth-first read of
 /// the rest of the schema meets it (`changelog.ai.prompt`).
 ///
-/// A crate repeats most of the top-level config (`crates[].archives`,
-/// `crates[].publish.homebrew`), so the `crates[]` read documents each struct
-/// it reaches under its own path even when a top-level section documents the
-/// same struct. Outside it, a struct documented by an earlier section gets no
-/// second one.
+/// A struct is documented once. A crate repeats most of the top-level config
+/// (`crates[].archives`, `crates[].publish.homebrew`), and those fields link
+/// to the top-level section (`archives`) instead of repeating its table. A
+/// struct's own fields are read only under the section that documents it, so
+/// the hook entry is documented at `after.hooks` and every hook block links
+/// there. Two top-level fields holding one struct (`before` and `after`,
+/// `signs` and `binary_signs`) each keep their heading, and every heading
+/// after the first refers to the first ([`documented_earlier`]).
 fn section_plan(
     root_props: &Map<String, Value>,
     defs: &Map<String, Value>,
@@ -798,13 +815,12 @@ fn section_plan(
             queue.push_back((name, def_name, holds_a_list(schema)));
         }
     }
-    let top_level: std::collections::HashSet<String> =
-        plan.iter().map(|(_, def)| def.clone()).collect();
-
-    let mut crate_documented: std::collections::HashSet<String> =
-        crates_queue.iter().map(|(_, def, _)| def.clone()).collect();
-    read_sections(defs, crates_queue, &mut crate_documented, &mut plan);
-    let mut documented = top_level;
+    let mut documented: std::collections::HashSet<String> = plan
+        .iter()
+        .map(|(_, def)| def.clone())
+        .chain(crates_queue.iter().map(|(_, def, _)| def.clone()))
+        .collect();
+    read_sections(defs, crates_queue, &mut documented, &mut plan);
     read_sections(defs, rest_queue, &mut documented, &mut plan);
     plan
 }
@@ -812,7 +828,8 @@ fn section_plan(
 /// Read the schema breadth-first from `queue` (each entry a section's name,
 /// its definition and whether its field holds a list) and add a section to
 /// `plan` for every documentable struct not yet in `documented`, at the first
-/// path the read meets it.
+/// path the read meets it. A struct documented elsewhere is not read again
+/// here, so its fields get no second set of sections.
 fn read_sections(
     defs: &Map<String, Value>,
     mut queue: std::collections::VecDeque<(String, String, bool)>,
@@ -854,8 +871,8 @@ fn read_sections(
                 }
                 if documented.insert(child.clone()) {
                     plan.push((name.clone(), child.clone()));
+                    queue.push_back((name, child, holds_a_list(schema)));
                 }
-                queue.push_back((name, child, holds_a_list(schema)));
             }
         }
     }
@@ -911,10 +928,20 @@ fn generate_config_reference(tera: &Tera) -> Result<String, String> {
     // One section per entry of the plan the anchors were read from: the
     // top-level fields in sorted key order, the second-level list, then every
     // other reachable struct.
-    let nested_sections: Vec<NestedSection> = section_plan(root_props, defs)
+    let plan = section_plan(root_props, defs);
+    let earlier = documented_earlier(&plan);
+    let nested_sections: Vec<NestedSection> = plan
         .into_iter()
-        .filter_map(|(section_name, def_name)| {
-            build_nested_section(defs, &def_name, &section_name, &section_anchors)
+        .zip(earlier)
+        .filter_map(|((section_name, def_name), earlier)| {
+            let mut section =
+                build_nested_section(defs, &def_name, &section_name, &section_anchors)?;
+            if let Some(earlier) = earlier {
+                section.description = String::new();
+                section.fields.clear();
+                section.same_as = Some(format!("[`{earlier}`](#{})", section_anchor(&earlier)));
+            }
+            Some(section)
         })
         .collect();
 
@@ -1472,8 +1499,15 @@ mod tests {
         let md = generate_config_reference(&load_templates()).expect("render");
         let root = anodizer_core::config::config_schema();
         let defs = root["definitions"].as_object().expect("definitions");
-        let anchors =
-            collect_section_anchors(object_properties(&root, "Config schema").unwrap(), defs);
+        let props = object_properties(&root, "Config schema").unwrap();
+        let anchors = collect_section_anchors(props, defs);
+        let plan = section_plan(props, defs);
+        let tables: Vec<&String> = plan
+            .iter()
+            .zip(documented_earlier(&plan))
+            .filter(|(_, earlier)| earlier.is_none())
+            .map(|((section, _), _)| section)
+            .collect();
         let mut checked = 0;
         for (def_name, def) in defs {
             let Some(props) = def.get("properties").and_then(Value::as_object) else {
@@ -1487,7 +1521,7 @@ mod tests {
                     .0
                     .get(def_name)
                     .unwrap_or_else(|| panic!("no section documents {def_name}.{field}"));
-                for (section, _) in sections {
+                for (section, _) in sections.iter().filter(|(s, _)| tables.contains(&s)) {
                     let heading = format!("## `{section}` ");
                     let row = md
                         .lines()
@@ -1655,6 +1689,7 @@ mod tests {
         }
 
         let plan = section_plan(root_props, defs);
+        let earlier = documented_earlier(&plan);
         let mut missing = Vec::new();
         for name in &structs {
             let mut want: Vec<String> = defs[name.as_str()]["properties"]
@@ -1666,8 +1701,9 @@ mod tests {
             want.sort();
             let titles: Vec<&String> = plan
                 .iter()
-                .filter(|(_, def)| def == *name)
-                .map(|(section, _)| section)
+                .zip(&earlier)
+                .filter(|((_, def), earlier)| def == *name && earlier.is_none())
+                .map(|((section, _), _)| section)
                 .collect();
             if titles.is_empty() {
                 missing.push(format!("{name}: no section"));
@@ -1720,25 +1756,22 @@ mod tests {
     }
 
     #[test]
-    fn format_default_inlines_a_narrow_composite_even_with_a_section() {
-        let v = serde_json::json!({"strict": false});
+    fn format_default_links_a_struct_to_its_section_whatever_its_width() {
+        let narrow = serde_json::json!({"strict": false});
         assert_eq!(
-            format_default(Some(&v), Some("preflight")),
-            "`{\"strict\":false}`"
+            format_default(Some(&narrow), Some("preflight")),
+            "[per field](#preflight)"
         );
-    }
-
-    #[test]
-    fn format_default_links_a_wide_composite_to_its_section() {
-        let v = serde_json::json!({
+        let wide = serde_json::json!({
             "enabled": false, "assert_assets": true,
             "assert_landing": true, "install_smoke": null
         });
-        assert!(format!("`{v}`").len() > MAX_INLINE_DEFAULT);
         assert_eq!(
-            format_default(Some(&v), Some("verify-release")),
+            format_default(Some(&wide), Some("verify-release")),
             "[per field](#verify-release)"
         );
+        let list = serde_json::json!(["a", "b"]);
+        assert_eq!(format_default(Some(&list), Some("x")), "`[\"a\",\"b\"]`");
     }
 
     #[test]
@@ -2081,5 +2114,340 @@ mod tests {
                 "field `{name}` resolved to an empty type string"
             );
         }
+    }
+
+    /// Zola's anchor for a heading with no `{#id}`: the slug crate's
+    /// `slugify` of the heading's text (lower case, every run of characters
+    /// other than `a-z` and `0-9` one `-`, none at either end).
+    fn zola_slug(text: &str) -> String {
+        let mut slug = String::new();
+        for c in text.chars().flat_map(char::to_lowercase) {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        slug.trim_end_matches('-').to_string()
+    }
+
+    /// The text a heading renders: a link's text kept, its target and the
+    /// inline code and emphasis marks dropped.
+    fn heading_text(heading: &str) -> String {
+        let mut out = String::new();
+        let mut rest = heading;
+        while let Some(open) = rest.find('[') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after
+                .find("](")
+                .and_then(|mid| after[mid..].find(')').map(|close| (mid, mid + close)))
+            {
+                Some((mid, close)) => {
+                    out.push_str(&after[..mid]);
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    out.push('[');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out.replace(['`', '*'], "")
+    }
+
+    /// The lines of a page outside its fenced blocks.
+    fn prose_lines(page: &str) -> Vec<&str> {
+        let mut fence: Option<&str> = None;
+        let mut lines = Vec::new();
+        for line in page.lines() {
+            let trimmed = line.trim_start();
+            match fence {
+                Some(mark) => {
+                    if trimmed.starts_with(mark) {
+                        fence = None;
+                    }
+                }
+                None if trimmed.starts_with("```") => fence = Some("```"),
+                None if trimmed.starts_with("~~~") => fence = Some("~~~"),
+                None => lines.push(line),
+            }
+        }
+        lines
+    }
+
+    /// Every anchor a page gets: each heading's `{#id}` or its slug (a repeat
+    /// numbered `-1`, `-2`, … as zola numbers it), and every `id="…"`.
+    fn page_anchors(page: &str) -> std::collections::HashSet<String> {
+        let mut anchors = std::collections::HashSet::new();
+        for line in prose_lines(page) {
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                let heading = line[hashes..].trim();
+                let id = match heading.rfind("{#") {
+                    Some(at) if heading.ends_with('}') => {
+                        heading[at + 2..heading.len() - 1].to_string()
+                    }
+                    _ => {
+                        let slug = zola_slug(&heading_text(heading));
+                        let mut id = slug.clone();
+                        let mut n = 0;
+                        while anchors.contains(&id) {
+                            n += 1;
+                            id = format!("{slug}-{n}");
+                        }
+                        id
+                    }
+                };
+                anchors.insert(id);
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find("id=\"") {
+                let value = &rest[at + 4..];
+                let end = value.find('"').unwrap_or(value.len());
+                anchors.insert(value[..end].to_string());
+                rest = &value[end..];
+            }
+        }
+        anchors
+    }
+
+    /// Every `(target, anchor)` of a markdown link carrying a `#fragment` on
+    /// a page, outside its fenced blocks and inline code.
+    fn anchor_links(page: &str) -> Vec<(String, String)> {
+        let mut links = Vec::new();
+        for line in prose_lines(page) {
+            let mut prose = String::new();
+            for (at, part) in line.split('`').enumerate() {
+                if at % 2 == 0 {
+                    prose.push_str(part);
+                }
+            }
+            let mut rest = prose.as_str();
+            while let Some(at) = rest.find("](") {
+                let target = &rest[at + 2..];
+                let end = target
+                    .find(|c: char| c == ')' || c.is_whitespace())
+                    .unwrap_or(target.len());
+                let url = &target[..end];
+                if let Some((path, fragment)) = url.split_once('#')
+                    && !path.contains("://")
+                    && !path.starts_with("mailto:")
+                {
+                    links.push((path.to_string(), fragment.to_string()));
+                }
+                rest = &target[end..];
+            }
+        }
+        links
+    }
+
+    /// The content-relative page a link from `from` names: `@/docs/x.md`,
+    /// a site path `/docs/x/`, or a path relative to the linking page.
+    fn link_page(from: &str, target: &str) -> Option<String> {
+        if target.is_empty() {
+            return Some(from.to_string());
+        }
+        let joined = if let Some(content) = target.strip_prefix("@/") {
+            content.to_string()
+        } else if let Some(site) = target.strip_prefix('/') {
+            site.to_string()
+        } else if target
+            .split('/')
+            .next_back()
+            .is_some_and(|f| f.ends_with(".md"))
+        {
+            let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
+            format!("{dir}/{target}")
+        } else {
+            // A link with no `.md` is a URL, read against the page's own URL,
+            // which is a directory: `docs/a/b.md` is served at `/docs/a/b/`.
+            let base = from
+                .strip_suffix("/_index.md")
+                .unwrap_or_else(|| from.trim_end_matches(".md"));
+            format!("{base}/{target}")
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for part in joined.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                part => parts.push(part),
+            }
+        }
+        let path = parts.join("/");
+        Some(path)
+    }
+
+    /// Every `#anchor` link on every page of the docs site points at a heading
+    /// or an `id` of the page it names, the configuration reference's
+    /// generated headings included, so a section that moves or merges cannot
+    /// leave a link pointing at nothing (`zola build` does not check a
+    /// fragment).
+    #[test]
+    fn every_anchor_link_on_the_site_points_at_a_heading() {
+        use anodizer_core::test_helpers::docs_pages;
+        let content = docs_pages::repo_root().join("docs/site/content");
+        let mut pages: HashMap<String, String> = HashMap::new();
+        for page in docs_pages::docs_pages() {
+            let text = std::fs::read_to_string(docs_pages::docs_dir().join(&page)).unwrap();
+            pages.insert(format!("docs/{}", page.display()), text);
+        }
+        for page in docs_pages::other_site_pages() {
+            let text = std::fs::read_to_string(docs_pages::repo_root().join(&page)).unwrap();
+            let relative = page
+                .strip_prefix("docs/site/content")
+                .expect("a site page")
+                .display()
+                .to_string();
+            pages.insert(relative, text);
+        }
+        assert!(content.is_dir());
+        let anchors: HashMap<&str, std::collections::HashSet<String>> = pages
+            .iter()
+            .map(|(name, text)| (name.as_str(), page_anchors(text)))
+            .collect();
+        let resolve = |path: &str| -> Option<&str> {
+            let stem = path.trim_end_matches('/').trim_end_matches(".md");
+            [
+                format!("{stem}.md"),
+                format!("{stem}/_index.md"),
+                format!("{stem}/index.md"),
+            ]
+            .into_iter()
+            .find_map(|candidate| anchors.get_key_value(candidate.as_str()).map(|(k, _)| *k))
+        };
+        let mut links = 0;
+        let mut dead = Vec::new();
+        let mut names: Vec<&String> = pages.keys().collect();
+        names.sort();
+        for name in names {
+            for (target, fragment) in anchor_links(&pages[name]) {
+                links += 1;
+                let landed = link_page(name, &target)
+                    .and_then(|path| resolve(&path))
+                    .is_some_and(|page| anchors[page].contains(&fragment));
+                if !landed {
+                    dead.push(format!("{name}: ({target}#{fragment})"));
+                }
+            }
+        }
+        assert!(links > 500, "the site's anchor links were read ({links})");
+        assert!(
+            dead.is_empty(),
+            "these links name an anchor no heading has:\n{}",
+            dead.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_heading_anchor_is_read_as_zola_writes_it() {
+        let page = "## `a_b` {#ab}\n## Fixed time limits\n## Fixed time limits\n```\n## not a heading\n```\n<a id=\"x\"></a>\n### [`link`](#y) text\n";
+        let anchors = page_anchors(page);
+        let mut found: Vec<&str> = anchors.iter().map(String::as_str).collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "ab",
+                "fixed-time-limits",
+                "fixed-time-limits-1",
+                "link-text",
+                "x"
+            ]
+        );
+        assert_eq!(
+            anchor_links("[a](#b) `[c](#d)` [e](@/docs/x.md#f) [g](https://h#i)"),
+            [
+                (String::new(), "b".to_string()),
+                ("@/docs/x.md".to_string(), "f".to_string())
+            ]
+        );
+        assert_eq!(
+            link_page("docs/a/b.md", "../c.md").as_deref(),
+            Some("docs/c.md")
+        );
+        assert_eq!(
+            link_page("docs/a/b.md", "../../c/d/").as_deref(),
+            Some("docs/c/d")
+        );
+        assert_eq!(
+            link_page("docs/a/b.md", "@/docs/x.md").as_deref(),
+            Some("docs/x.md")
+        );
+    }
+
+    /// Each struct is documented by one section of the configuration
+    /// reference: a second section with a table names a struct whose
+    /// fields the reader would see twice, under two paths. A top-level field
+    /// whose struct an earlier one holds keeps its heading with no table.
+    #[test]
+    fn each_struct_has_one_section_with_a_table() {
+        let root = anodizer_core::config::config_schema();
+        let defs = root["definitions"].as_object().unwrap();
+        let props = root["properties"].as_object().unwrap();
+        let plan = section_plan(props, defs);
+        let earlier = documented_earlier(&plan);
+        let mut tables: HashMap<&str, Vec<&str>> = HashMap::new();
+        for ((section, def), earlier) in plan.iter().zip(&earlier) {
+            if earlier.is_none() {
+                tables.entry(def).or_default().push(section);
+            }
+        }
+        let twice: Vec<String> = tables
+            .iter()
+            .filter(|(_, sections)| sections.len() > 1)
+            .map(|(def, sections)| format!("{def}: {}", sections.join(", ")))
+            .collect();
+        assert!(twice.is_empty(), "documented twice:\n{}", twice.join("\n"));
+        let stubs: Vec<&str> = plan
+            .iter()
+            .zip(&earlier)
+            .filter(|(_, e)| e.is_some())
+            .map(|((section, _), _)| section.as_str())
+            .collect();
+        assert_eq!(
+            stubs,
+            [
+                "always",
+                "before",
+                "before_publish",
+                "binary_signs",
+                "on_error"
+            ],
+            "only top-level fields sharing a struct refer to an earlier section"
+        );
+        let reference =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("reference/configuration.md");
+        assert!(
+            reference.contains("## `before` {#before}\nThe same fields as [`after`](#after).\n")
+        );
+    }
+
+    /// No Default cell of the configuration reference prints a struct as
+    /// JSON: a struct's default links to the rows of its fields.
+    #[test]
+    fn every_struct_default_in_the_reference_links_to_its_fields() {
+        let reference =
+            anodizer_core::test_helpers::docs_pages::read_docs_page("reference/configuration.md");
+        let raw: Vec<&str> = reference
+            .lines()
+            .filter(|line| line.starts_with("| `"))
+            .filter(|line| {
+                let cells: Vec<&str> = line.split(" | ").collect();
+                cells.len() > 2 && cells[2].starts_with("`{\"") && !cells[1].starts_with("string")
+            })
+            .collect();
+        assert!(
+            raw.is_empty(),
+            "a struct default printed as JSON:\n{}",
+            raw.join("\n")
+        );
+        assert!(
+            reference.contains("| `preflight` | [object](#preflight) | [per field](#preflight) |")
+        );
     }
 }
