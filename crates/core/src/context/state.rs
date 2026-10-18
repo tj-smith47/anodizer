@@ -115,6 +115,9 @@ pub struct WrittenRelease {
     pub draft: bool,
     /// How many assets the stage uploaded to it; zero under `skip_upload`.
     pub assets: usize,
+    /// Whether the releases listing, read with the release token while the
+    /// release was a draft, held it (GitHub only; `None` when not asked).
+    pub drafts_listed: Option<bool>,
 }
 
 /// One `publishers:` entry that ran this run, and how many artifacts it ran on.

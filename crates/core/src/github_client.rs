@@ -80,9 +80,11 @@ pub struct AssetInfo {
 pub struct ListReleasesParams {
     pub owner: String,
     pub repo: String,
-    /// A release the caller deleted or looked up, read back by id to show
-    /// that a fine-grained credential sees draft releases.
-    pub known_release: Option<u64>,
+    /// What the release run recorded about its token's listing
+    /// ([`GithubReleaseTargetSnapshot::drafts_listed`](crate::publish_evidence::GithubReleaseTargetSnapshot::drafts_listed)):
+    /// a fine-grained credential's listing is proof of an absence only with
+    /// `Some(true)`.
+    pub drafts_listed: Option<bool>,
 }
 
 /// Parameters for deleting a release.
@@ -589,7 +591,7 @@ mod tests {
         let params = ListReleasesParams {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
-            known_release: None,
+            drafts_listed: None,
         };
 
         let result = mock.list_releases(&params).unwrap();

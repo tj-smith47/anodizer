@@ -412,9 +412,14 @@ configured targets and the metapackage unless `skip_metapackage: true`.
 One live package refuses the rollback and keeps the tags, and the refusal
 names the package, its version and the registry.
 
-A `platform_name_template`, or a `scope`, `name` or `registry` written
-as a template, needs a release run to render, so the probe cannot name the
-packages and refuses as well; `--force` rolls back past it.
+A `platform_name_template` is rendered for each configured target with
+the variables the release gives it per target (`Os`, `Arch`, `Target`,
+`Abi`, `Amd64`, `NpmOs`, `NpmCpu`, `NpmLibc`), so
+`myapp-{{ Os }}-{{ NpmCpu }}` names every package it published. A template
+that reads anything else (`.Env`, `Version`, an artifact), or a `scope`,
+`name` or `registry` written as a template, needs a release run to render,
+so the probe cannot name the packages and refuses as well, naming the
+variable; `--force` rolls back past it.
 
 npm answers `E404` both for a version it does not hold and for a package
 the token cannot see (a private package, a token for another account or

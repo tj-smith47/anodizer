@@ -15,7 +15,7 @@ Anodizer can sync short and full descriptions to your Docker Hub repositories. T
 
 | Group | Required (default) | Rollback | Token scope |
 |---|---|---|---|
-| Assets | false | PATCH the description recorded before the release back; a repository deleted since counts as restored when a GET with the same token answers 404 and the release recorded the repository as public (its `is_private`, read by the GET before the PATCH). Docker Hub answers 404 for a private repository the token cannot see too, so a 404 on a repository recorded private, or on a record written before anodizer kept the visibility, is absence unproven. A target recorded with no earlier description is `left-in-place-by-design` | `DOCKER_TOKEN write` |
+| Assets | false | PATCH the description recorded before the release back; a repository deleted since counts as restored when a GET with the same token answers 404 and the repository was public: as a GET with the rollback token reads `is_private` before the PATCH, else as the release recorded it (its `is_private`, read by the GET before the release's PATCH). Docker Hub answers 404 for a private repository the token cannot see too, so a 404 on a repository private by either answer, or on a record written before anodizer kept the visibility, is absence unproven. A repository recorded public and made private since, which the rollback token cannot read, is read by its recorded visibility and counted gone, since a 404 from a token that cannot see it looks the same as a deleted one. A target recorded with no earlier description is `left-in-place-by-design` | `DOCKER_TOKEN write` |
 
 See [Release resilience](../advanced/release-resilience.md) for the full classification table and the Submitter gate semantics.
 

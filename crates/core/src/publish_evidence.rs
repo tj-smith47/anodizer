@@ -353,6 +353,13 @@ pub struct GithubReleaseTargetSnapshot {
     pub tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_id: Option<u64>,
+    /// Whether the releases listing (`GET /repos/{owner}/{repo}/releases`),
+    /// read with the token that created the release while it was still a
+    /// draft, held that draft. A fine-grained or GitHub App user token proves
+    /// a release absent at rollback only with `Some(true)`; `None` when the
+    /// run did not ask (the release was already live, or the listing failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafts_listed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

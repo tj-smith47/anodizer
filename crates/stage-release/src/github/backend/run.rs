@@ -3,7 +3,9 @@ use super::*;
 /// Run the GitHub release backend for one crate.
 ///
 /// Returns:
-/// - `Ok(Some((release_html_url, download_base, owner, repo)))` on success.
+/// - `Ok(Some(written))` on success: the release page URL, the download base,
+///   the repository, and whether the token's releases listing held the
+///   release while it was a draft.
 /// - `Ok(None)` when no `release.github` config is present for the crate
 ///   (callers should `continue` the outer loop with a warning already logged).
 pub(crate) fn run_github_backend(
@@ -13,7 +15,7 @@ pub(crate) fn run_github_backend(
     spec: &GithubReleaseSpec<'_>,
     upload_opts: &UploadOpts,
     artifact_entries: &[(std::path::PathBuf, Option<String>)],
-) -> Result<Option<(String, String, String, String)>> {
+) -> Result<Option<crate::run::BackendRelease>> {
     let BackendEnv {
         rt,
         ctx,
@@ -109,7 +111,7 @@ pub(crate) fn run_github_backend(
 
     // Build the octocrab instance and perform async API calls inside a
     // dedicated tokio runtime (the Stage trait is synchronous).
-    let url = rt.block_on(async {
+    let (url, drafts_listed) = rt.block_on(async {
         // Wrap octo in Arc up front so the retry-wrapped closures (and the
         // parallel upload tasks downstream) can `Clone` a fresh handle per
         // attempt without moving the original.
@@ -437,6 +439,33 @@ pub(crate) fn run_github_backend(
             ));
         }
 
+        // A later rollback reads a 404 from a fine-grained or App user token
+        // as an absence only when that token's listing is known to hold
+        // drafts, and the draft that proves it exists only now.
+        let drafts_listed = if release.draft {
+            match listing_holds_draft(
+                &octo,
+                &github.owner,
+                &github.name,
+                release.id.into_inner(),
+                &policy,
+                Some(&retry_after_capture),
+            )
+            .await
+            {
+                Ok(held) => Some(held),
+                Err(e) => {
+                    log.verbose(&format!(
+                        "could not read whether the releases listing holds draft {}: {e:#}",
+                        release.id
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         // Construct the public release URL deterministically from
         // owner/repo/tag.
         // The GitHub API's `html_url` for draft releases is
@@ -682,13 +711,14 @@ pub(crate) fn run_github_backend(
             }
         }
 
-        Ok::<String, anyhow::Error>(html_url)
+        Ok::<(String, Option<bool>), anyhow::Error>((html_url, drafts_listed))
     })?;
 
-    Ok(Some((
+    Ok(Some(crate::run::BackendRelease {
         url,
-        gh_download_base,
-        github.owner.clone(),
-        github.name.clone(),
-    )))
+        download_base: gh_download_base,
+        owner: github.owner.clone(),
+        repo: github.name.clone(),
+        drafts_listed,
+    }))
 }

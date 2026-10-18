@@ -94,7 +94,8 @@ pub fn static_entry_crate_candidates(
 ///   package that was never published reads as clean.
 ///
 /// `Err` names why a package name cannot be known outside a release run (a
-/// template in a name, a `platform_name_template`, a missing scope). The
+/// template in a name, a `platform_name_template` that reads a variable
+/// only a run provides). The
 /// guard refuses then, since it cannot ask about a package it cannot name.
 ///
 /// Public for the same reason as [`version_visible_on_registry`]: `tag

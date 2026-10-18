@@ -430,16 +430,29 @@ token itself is never printed):
 | Credential | Proof that its listing holds the drafts |
 |---|---|
 | a classic personal access token or an OAuth token | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
-| a fine-grained personal access token (`github_pat_`) | the same role check, and then a release read back by id with the same token answers: the release the rollback deleted or looked up, else the first draft the listing holds. A 404 there leaves the absence unproven |
+| a fine-grained personal access token (`github_pat_`) | the same role check, and the release run's record that its token's listing held the run's own release while it was a draft (below) |
+| a GitHub App user-to-server token (`ghu_`) | the same as a fine-grained token |
 | an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`), named by its `ghs_` prefix or by `GET /user` answering "Resource not accessible by integration" | `GET /repos/{owner}/{repo}` answers `permissions.push = true` |
-| a token gh does not print | held to the fine-grained read |
+| a token gh does not print | held to the fine-grained record |
 
 GitHub's docs do not say whether a fine-grained token's own Contents grant
-narrows the drafts its user's role would list, and both answers in the first
-row report the user's role, so a fine-grained token proves it sees the
-drafts only by reading one. A 403 on `GET /user` that names no installation
-token (a rate limit, an SSO enforcement) proves nothing. Without that proof
-the row is `rollback-failed` (absence unproven) and the tag is kept.
+narrows the drafts its user's role would list, and a user-to-server token
+sees only what both its user and the App may see, while both answers in the
+first row report the user's role. So such a token proves it sees the drafts
+only by having listed one. While a release created with `draft: true` is
+still a draft, the release run reads `GET /repos/{owner}/{repo}/releases?per_page=100`
+(every page) with the token that created it and records in the run record
+whether that listing held the draft (`drafts_listed: true` or `false` on
+the release's target). At rollback the record for the tag decides: `true`
+proves the listing, and `false` or no record (the release was created
+live, the listing failed, or the run record is gone) leaves the absence
+unproven. A release read back by id proves nothing here: after the delete,
+or for the release whose 404 is being confirmed, it answers 404 whatever
+the token sees. The record speaks for the token that created the release,
+so run the rollback with the same token. A 403 on `GET /user` that names no
+installation token (a rate limit, an SSO enforcement) proves nothing.
+Without that proof the row is `rollback-failed` (absence unproven) and the
+tag is kept.
 
 ### Draft reuse
 

@@ -14,7 +14,9 @@ use std::sync::Arc;
 use anodizer_core::config::{CrateConfig, ReleaseConfig};
 use anyhow::{Context as _, Result};
 
-use super::lookup::{find_draft_by_name, find_release_by_tag, list_releases_by_name};
+use super::lookup::{
+    find_draft_by_name, find_release_by_tag, list_releases_by_name, listing_holds_draft,
+};
 use super::spec::{
     BackendEnv, GithubReleaseSpec, NightlyRetentionFamily, UploadOpts,
     check_existing_assets_block_upload, nightly_releases_to_prune,

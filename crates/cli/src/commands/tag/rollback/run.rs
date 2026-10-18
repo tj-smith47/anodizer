@@ -302,6 +302,10 @@ pub(super) fn run_with_logger(
     if let Some(ref repo_config) = repo_config {
         unwind::unwind_published_state(&cwd, repo_config, &deletable, &opts, &log)?;
     }
+    let drafts_listed = repo_config
+        .as_ref()
+        .map(|c| super::deletion::recorded_draft_listings(&cwd, c, &log))
+        .unwrap_or_default();
 
     // Local mutation runs FIRST so a failed revert / reset leaves the
     // remote tags intact. Operator can retry without staring down a
@@ -315,7 +319,15 @@ pub(super) fn run_with_logger(
             "{} ({target_subject}) is not a version-bump commit; it stays, and only the tags are withdrawn",
             short(&target_sha)
         ));
-        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        delete_tags(
+            &cwd,
+            gh_binary,
+            &deletable,
+            &attributed,
+            &drafts_listed,
+            &opts,
+            &log,
+        );
         return Ok(());
     }
 
@@ -335,7 +347,15 @@ pub(super) fn run_with_logger(
                 short(&target_sha)
             ));
         }
-        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        delete_tags(
+            &cwd,
+            gh_binary,
+            &deletable,
+            &attributed,
+            &drafts_listed,
+            &opts,
+            &log,
+        );
         log.warn(
             "--mode=reset rewrote local history. Push with \
              `git push --force-with-lease origin <branch>` when ready.",
@@ -363,20 +383,44 @@ pub(super) fn run_with_logger(
     }
 
     if opts.no_push {
-        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        delete_tags(
+            &cwd,
+            gh_binary,
+            &deletable,
+            &attributed,
+            &drafts_listed,
+            &opts,
+            &log,
+        );
         log.status("skipped branch push — --no-push");
         return Ok(());
     }
     let branch = resolve_push_branch(&cwd, &target_sha, opts.branch.as_deref())?;
     if opts.dry_run {
         log.status(&format!("(dry-run) would run: git push origin {branch}"));
-        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        delete_tags(
+            &cwd,
+            gh_binary,
+            &deletable,
+            &attributed,
+            &drafts_listed,
+            &opts,
+            &log,
+        );
     } else {
         // Push BEFORE deleting remote tags: the destructive tag delete is the
         // last step, so a push failure aborts before any tag is dropped.
         git::push_branch_in(&cwd, &branch)?;
         log.status(&format!("pushed revert to origin/{branch}"));
-        delete_tags(&cwd, gh_binary, &deletable, &attributed, &opts, &log);
+        delete_tags(
+            &cwd,
+            gh_binary,
+            &deletable,
+            &attributed,
+            &drafts_listed,
+            &opts,
+            &log,
+        );
     }
     Ok(())
 }

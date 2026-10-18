@@ -22,6 +22,20 @@ pub const DEFAULT_TAG: &str = "latest";
 /// validates, which docker refuses any other algorithm against.
 const DIGEST_ALGORITHMS: &[(&str, usize)] = &[("sha256", 64), ("sha384", 96), ("sha512", 128)];
 
+/// The digest forms [`DIGEST_ALGORITHMS`] admits, for a refusal:
+/// `sha256:<64 lowercase hex>, sha384:<96 lowercase hex> or sha512:<128 lowercase hex>`.
+fn digest_forms() -> String {
+    let forms: Vec<String> = DIGEST_ALGORITHMS
+        .iter()
+        .map(|(name, len)| format!("{name}:<{len} lowercase hex>"))
+        .collect();
+    match forms.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// Hosts that name Docker Hub besides [`DEFAULT_REGISTRY`].
 const DOCKER_HUB_ALIASES: &[&str] = &["index.docker.io", "registry-1.docker.io"];
 
@@ -130,7 +144,8 @@ pub fn parse_image_ref(image: &str) -> Result<ImageRef> {
     if let Some(digest) = digest.as_deref() {
         anyhow::ensure!(
             digest.contains("{{") || is_valid_digest(digest),
-            "image reference '{image}' names the digest '{digest}', which is not sha256:<64 hex>, sha384:<96 hex> or sha512:<128 hex>"
+            "image reference '{image}' names the digest '{digest}', which is not {}",
+            digest_forms()
         );
     }
     let reference = digest
@@ -335,7 +350,7 @@ mod tests {
             assert_eq!(
                 format!("{err:#}"),
                 format!(
-                    "image reference '{image}' names the digest '{bad}', which is not sha256:<64 hex>, sha384:<96 hex> or sha512:<128 hex>"
+                    "image reference '{image}' names the digest '{bad}', which is not sha256:<64 lowercase hex>, sha384:<96 lowercase hex> or sha512:<128 lowercase hex>"
                 ),
             );
         }

@@ -149,7 +149,7 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | Publisher | Group | required (default) | Rollback action | Token scope |
 |---|---|---|---|---|
 | github-release | Assets | **true** | delete the release and its uploaded assets (tag refs untouched — `tag rollback` owns them) | `GITHUB_TOKEN contents:write` |
-| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the release recorded the repository as public, otherwise absence unproven; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
+| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the repository was public, as the rollback token reads it before the PATCH or else as the release recorded it, otherwise absence unproven; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
 | artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch) | `ARTIFACTORY_TOKEN delete` |
 | uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
 | cloudsmith | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` (404/410 already absent when the repository's package list, read with the same key, does not list the file and the key authenticates as the user the upload recorded, otherwise absence unproven); with no API key the row fails with a manual checklist, and a target with no slug is left in place by design | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`) |
@@ -1133,8 +1133,10 @@ $ anodizer tag rollback --all-tags --no-push
    • also rolling back app-v2.0.0 the same release run cut (--all-tags)
 ```
 
-A row a rollback leaves in place is named with its crate, as the Summary
-names it: `'uploads (app)' (rollback failed) for core-v1.0.0`.
+A row a rollback leaves in place, or whose absence it cannot prove, is
+named with its crate, as the Summary names it, and with the tag that crate
+released: `'uploads (app)' (rollback failed) for app-v2.0.0` in the run
+`core-v1.0.0` cut.
 
 A publish-only run of one crate (`release --publish-only --crate core`)
 writes its own run directory, `<dist>/core/run-core-v1.0.0/`, so its rows
@@ -1184,7 +1186,7 @@ removed only with proof that the same credential would see the target:
 |---|---|
 | artifactory, uploads | the upload was anonymous and so is the DELETE, or the DELETE authenticates as the user the upload recorded |
 | cloudsmith | the repository's package list, read with the same key, does not list the file, and `GET /user/self/` names the uploading user |
-| dockerhub | a GET of the repository with the same token answers 404, and the run record says the repository was public when the release read it (`is_private: false`); recorded private, or a record with no visibility, is unproven |
+| dockerhub | a GET of the repository with the same token answers 404, and the repository was public (`is_private: false`) as the rollback token reads it before the PATCH, else as the run record says the release read it; private by either answer, or a record with no visibility, is unproven. A repository recorded public and made private since, which the rollback token cannot read, is counted gone on its recorded visibility |
 | iru | the same token lists the library and the item is not in it |
 | mcp | the registry's public read of the version answers 404 or lists it as `deleted` |
 | npm | `npm view` of the package with the same token and registry lists it without the version, or answers `E404` for the whole package where the token could have seen it: an unscoped package on registry.npmjs.org with `npm whoami` naming a user, or, for any other package, `npm whoami` naming the user the publish recorded and that user's `npm access list packages`, read before the unpublish, naming the package |

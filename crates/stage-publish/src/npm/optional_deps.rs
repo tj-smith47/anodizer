@@ -429,49 +429,71 @@ fn default_platform_name(
 }
 
 /// Every per-platform package an optional-deps entry can publish for
-/// `crate_name`, read from the config alone: the default name of each
-/// configured target of the crates the entry packs (`ids:`, else every crate),
-/// narrowed by `targets:`. A build's `skip` is not read, so the set holds every
-/// name a run of this config could publish; a name no run published answers
-/// 404 and reads as clean.
+/// `crate_name`, read from the config alone: the name of each configured
+/// target of the crates the entry packs (`ids:`, else every crate), narrowed
+/// by `targets:`. A build's `skip` is not read, so the set holds every name a
+/// run of this config could publish; a name no run published answers 404 and
+/// reads as clean.
+///
+/// A `platform_name_template` is rendered per target with the variables
+/// [`render_platform_name`] seeds for it (the target's `Os` / `Arch` /
+/// `Target` / `Abi` and variant variables, `NpmOs` / `NpmCpu` / `NpmLibc`),
+/// once with the baseline amd64 level and once with `amd64_variant` when it
+/// is set, so a name reading `Amd64` is covered either way.
 ///
 /// An entry with no `scope` and no `platform_name_template` publishes no
 /// per-platform package (`generate_layout_in` refuses it before any publish),
 /// so its set is empty.
 ///
 /// `Err` names why the set cannot be known without a release run: a
-/// `platform_name_template` (it renders per target), or a templated scope,
-/// metapackage or `bin`.
+/// `platform_name_template` that reads a variable only a run provides (its
+/// render error names the variable), or a templated scope, metapackage or
+/// `bin`.
 pub(super) fn static_platform_names(
     config: &anodizer_core::config::Config,
     cfg: &NpmConfig,
     crate_name: &str,
 ) -> std::result::Result<BTreeSet<String>, String> {
-    if cfg
+    let template = cfg
         .platform_name_template
         .as_deref()
-        .is_some_and(|t| !t.trim().is_empty())
-    {
-        return Err(
-            "its platform_name_template renders each package name per target, \
-                    which needs a release run"
-                .to_string(),
-        );
-    }
-    let Some(scope) = cfg
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let scope = cfg
         .scope
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/'))
-    else {
-        return Ok(BTreeSet::new());
+        .map(|s| s.trim_end_matches('/'));
+    let naming = match (template, scope) {
+        (Some(template), scope) => PlatformNaming::Template { template, scope },
+        (None, Some(scope)) => PlatformNaming::Default { scope },
+        (None, None) => return Ok(BTreeSet::new()),
     };
     let metapackage = resolve_metapackage(cfg, crate_name);
     let bin = resolve_bin(cfg, metapackage);
-    if [scope, metapackage, bin].iter().any(|s| s.contains("{{")) {
+    let named_by_default = matches!(naming, PlatformNaming::Default { .. });
+    if scope.is_some_and(|s| s.contains("{{"))
+        || (named_by_default && [metapackage, bin].iter().any(|s| s.contains("{{")))
+    {
         return Err("its scope, metapackage or bin is a template expression".to_string());
     }
+    // An environment or custom variable renders from the process that asks,
+    // which at rollback is not the release run that named the package.
+    if let PlatformNaming::Template { template, .. } = naming
+        && anodizer_core::template::reads_a_variable_value(template)
+    {
+        let read: Vec<String> = anodizer_core::template::root_variables(template)
+            .into_iter()
+            .filter(|n| matches!(n.as_str(), "Env" | "Var" | "envOrDefault" | "get_env"))
+            .collect();
+        return Err(format!(
+            "its platform_name_template reads {}, which only a release run provides",
+            anodizer_core::text::bracketed(&read)
+        ));
+    }
+    let tuned_amd64 = cfg.amd64_variant.map(|v| v.as_str());
+    let no_run_vars = anodizer_core::template::TemplateVars::new();
     let default_targets = config.effective_default_targets();
     let mut names = BTreeSet::new();
     for c in config.crate_universe() {
@@ -485,15 +507,56 @@ pub(super) fn static_platform_names(
                 if !crate::publisher_helpers::target_in_allowlist(cfg.targets.as_ref(), t) {
                     continue;
                 }
-                if let Some(triple) = npm_triple(t) {
-                    let name = default_platform_name(scope, bin, &triple, cfg.libc_aware)
-                        .map_err(|e| format!("{e:#}"))?;
-                    names.insert(name);
+                let Some(triple) = npm_triple(t) else {
+                    continue;
+                };
+                match naming {
+                    PlatformNaming::Template { template, scope } => {
+                        for amd64 in [None, tuned_amd64] {
+                            let name = render_platform_name(
+                                &no_run_vars,
+                                template,
+                                scope,
+                                t,
+                                amd64,
+                                &triple,
+                            )
+                            .map_err(|e| unrenderable_name_template(&e))?;
+                            names.insert(name);
+                        }
+                    }
+                    PlatformNaming::Default { scope } => {
+                        let name = default_platform_name(scope, bin, &triple, cfg.libc_aware)
+                            .map_err(|e| format!("{e:#}"))?;
+                        names.insert(name);
+                    }
                 }
             }
         }
     }
     Ok(names)
+}
+
+/// Why a `platform_name_template` does not render outside a release run, on
+/// one line: the variable the engine could not find (`reads [Version], …`),
+/// else the first line of the render error, whose later lines are the
+/// engine's source excerpt.
+fn unrenderable_name_template(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    match text
+        .split("Variable `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+    {
+        Some(var) => format!(
+            "its platform_name_template reads {}, which only a release run provides",
+            anodizer_core::text::bracketed(&[var])
+        ),
+        None => format!(
+            "its platform_name_template does not render outside a release run: {}",
+            text.lines().next().unwrap_or_default()
+        ),
+    }
 }
 
 /// How per-platform package names are derived: the default

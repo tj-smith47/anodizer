@@ -259,9 +259,9 @@ fn base_opts() -> UploadOpts {
     }
 }
 
-/// `run_github_backend`'s success payload: `(html_url, download_base,
-/// owner, repo)` or `None` when the backend signals skip.
-type BackendOutcome = Result<Option<(String, String, String, String)>>;
+/// `run_github_backend`'s success payload, or `None` when the backend
+/// signals skip.
+type BackendOutcome = Result<Option<crate::run::BackendRelease>>;
 
 /// Build the four ambient handles `run_github_backend` consumes.
 fn run_backend(
@@ -306,6 +306,69 @@ fn run_backend_capturing(
     let release_cfg = crate_cfg.release.as_ref().expect("release cfg present");
     let result = run_github_backend(&env, crate_cfg, release_cfg, spec, opts, artifacts);
     (result, capture)
+}
+
+/// While the release is still a draft, the backend reads the releases
+/// listing with the same token and records whether it holds that draft: the
+/// proof a later rollback needs that a fine-grained token's 404 is an
+/// absence. A listing without it records `false`, one that fails records
+/// nothing.
+#[test]
+fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
+    let listing = "/repos/o/r/releases?per_page=100&page=1";
+    for (case, listed, want) in [
+        ("held", Some(true), Some(true)),
+        ("other drafts only", Some(false), Some(false)),
+        ("listing fails", None, None),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let release = release_json(addr, 42, true, "v1.2.3");
+        let mut routes = vec![ScriptedRoute {
+            method: "POST",
+            path_pattern: "/repos/o/r/releases",
+            response: http_201(release.clone()),
+            times: Some(1),
+        }];
+        if let Some(own) = listed {
+            let page = if own {
+                format!("[{}, {release}]", release_json(addr, 9, true, "v1.0.0"))
+            } else {
+                format!("[{}]", release_json(addr, 9, true, "v1.0.0"))
+            };
+            routes.push(ScriptedRoute {
+                method: "GET",
+                path_pattern: listing,
+                response: http_ok(page),
+                times: None,
+            });
+        }
+        let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+        let ctx = build_ctx(addr);
+        let crate_cfg = build_crate_cfg();
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let token = Some("test-token".to_string());
+        let anc = spec_ancillary_default();
+        let mut opts = base_opts();
+        opts.skip_upload = true;
+        let written = run_backend(&rt, &ctx, &token, &crate_cfg, &make_spec(&anc), &opts, &[])
+            .expect("run_github_backend succeeds")
+            .expect("returns Some");
+        assert_eq!(written.drafts_listed, want, "{case}");
+        let entries = log.lock().expect("log mutex");
+        let create = entries
+            .iter()
+            .position(|e| e.method == "POST" && e.path == "/repos/o/r/releases")
+            .expect("create");
+        let read = entries
+            .iter()
+            .position(|e| e.method == "GET" && e.path == listing)
+            .expect("the listing is read");
+        assert!(
+            read > create,
+            "{case}: the listing is read after the draft exists"
+        );
+    }
 }
 
 // 1. Happy path — create new release, upload one asset.
@@ -365,7 +428,13 @@ fn create_release_and_upload_one_asset_succeeds() {
         &artifacts,
     )
     .expect("run_github_backend succeeds");
-    let (html_url, dl_base, owner, repo) = result.expect("returns Some on success");
+    let crate::run::BackendRelease {
+        url: html_url,
+        download_base: dl_base,
+        owner,
+        repo,
+        ..
+    } = result.expect("returns Some on success");
     assert_eq!(owner, "o");
     assert_eq!(repo, "r");
     // gh_download_base derives from github_urls.download (set to
@@ -555,7 +624,12 @@ fn publish_repo_override_redirects_create_and_upload() {
         &artifacts,
     )
     .expect("backend succeeds");
-    let (html_url, _dl, owner, repo) = result.expect("returns Some");
+    let crate::run::BackendRelease {
+        url: html_url,
+        owner,
+        repo,
+        ..
+    } = result.expect("returns Some");
     // Returned owner/repo + html_url reflect the OVERRIDE repo.
     assert_eq!(owner, "nushell");
     assert_eq!(repo, "nightly");
@@ -2316,6 +2390,7 @@ fn the_stage_records_the_releases_it_wrote_before_a_later_crate_failed() {
             url: format!("http://{addr}/o/r/releases/tag/v1.2.3"),
             draft: true,
             assets: 0,
+            drafts_listed: None,
         }],
         "the record carries the URL the forge returned, the draft flag and the \
          asset count the job summary reads"

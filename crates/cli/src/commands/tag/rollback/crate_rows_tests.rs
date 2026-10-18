@@ -162,7 +162,12 @@ fn a_rollback_of_one_tag_of_a_run_unwinds_only_that_crates_rows_in_both_directio
             .filter(|(_, t)| *t)
             .map(|(n, _)| {
                 let krate = n.trim_start_matches("orphan-");
-                format!("'{n} ({krate})' (publisher not in current registry) for core-v1.0.0")
+                let tag = if krate == "app" {
+                    "app-v2.0.0"
+                } else {
+                    "core-v1.0.0"
+                };
+                format!("'{n} ({krate})' (publisher not in current registry) for {tag}")
             })
             .collect();
         assert!(
@@ -553,5 +558,73 @@ fn the_npm_burn_probe_asks_about_the_version_of_the_crate_that_owns_the_entry() 
                 "{record:?}: {err:#}"
             );
         }
+    }
+}
+
+/// Every row the unwind names (left in place and absence unproven alike) is
+/// named by the tag its own crate released, in every config mode: a
+/// per-crate run that cut `core-v1.0.0` and `app-v2.0.0` names an `app` row
+/// `for app-v2.0.0`; a single-crate or lockstep run, a row with no crate and
+/// a crate no rolled-back tag versions keep the run's tag.
+#[test]
+fn every_unwind_row_is_named_by_the_tag_its_own_crate_released_in_every_config_mode() {
+    use anodizer_stage_publish::rollback::PassRow;
+    let row = |krate: Option<&str>| PassRow {
+        text: "'npm' (absence unproven)".to_string(),
+        crate_name: krate.map(str::to_string),
+    };
+    let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    for (mode, rolled_back, run_tag, krate, want) in [
+        (
+            "per-crate",
+            tags(&["core-v1.0.0", "app-v2.0.0"]),
+            "core-v1.0.0",
+            Some("app"),
+            "app-v2.0.0",
+        ),
+        (
+            "per-crate",
+            tags(&["core-v1.0.0", "app-v2.0.0"]),
+            "core-v1.0.0",
+            Some("core"),
+            "core-v1.0.0",
+        ),
+        (
+            "per-crate",
+            tags(&["app-v2.0.0"]),
+            "core-v1.0.0",
+            Some("app"),
+            "app-v2.0.0",
+        ),
+        (
+            "per-crate",
+            tags(&["core-v1.0.0"]),
+            "core-v1.0.0",
+            Some("app"),
+            "core-v1.0.0",
+        ),
+        (
+            "per-crate",
+            tags(&["core-v1.0.0", "app-v2.0.0"]),
+            "core-v1.0.0",
+            None,
+            "core-v1.0.0",
+        ),
+        (
+            "lockstep",
+            tags(&["v1.0.0"]),
+            "v1.0.0",
+            Some("app"),
+            "v1.0.0",
+        ),
+        ("lockstep", tags(&["v1.0.0"]), "v1.0.0", None, "v1.0.0"),
+        ("single", tags(&["v1.0.0"]), "v1.0.0", Some("app"), "v1.0.0"),
+    ] {
+        let config = scope_mode_config(mode, |_| {});
+        assert_eq!(
+            super::unwind::row_tag(&config, &rolled_back, run_tag, &row(krate)),
+            want,
+            "{mode} {rolled_back:?} {krate:?}"
+        );
     }
 }

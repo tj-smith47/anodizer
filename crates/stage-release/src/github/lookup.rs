@@ -87,6 +87,42 @@ pub(crate) async fn find_draft_by_name(
     Ok(None)
 }
 
+/// Whether the releases listing read with `octo`'s token holds the draft
+/// release `id`, paging until it is found or the listing ends. GitHub lists
+/// drafts only to a credential that may see them, so `true` is the proof a
+/// later rollback needs that a 404 from the same token is an absence.
+pub(super) async fn listing_holds_draft(
+    octo: &Arc<octocrab::Octocrab>,
+    owner: &str,
+    repo: &str,
+    id: u64,
+    policy: &anodizer_core::retry::RetryPolicy,
+    retry_after: Option<&RetryAfterCapture>,
+) -> Result<bool> {
+    let mut page: u32 = 1;
+    loop {
+        let route = format!(
+            "/repos/{}/{}/releases?per_page={}&page={}",
+            owner, repo, LIST_RELEASES_PAGE_SIZE, page
+        );
+        let releases: Vec<octocrab::models::repos::Release> =
+            retry_octocrab_call(policy, None, "list releases", retry_after, || {
+                let route = route.clone();
+                let octo = octo.clone();
+                async move { octo.get(route, None::<&()>).await }
+            })
+            .await
+            .with_context(|| format!("release: list releases on {owner}/{repo} (page {page})"))?;
+        if releases.iter().any(|r| r.draft && r.id.into_inner() == id) {
+            return Ok(true);
+        }
+        if releases.len() < LIST_RELEASES_PAGE_SIZE {
+            return Ok(false);
+        }
+        page += 1;
+    }
+}
+
 /// Look up the single release that points at `tag` via the GitHub Releases API.
 ///
 /// Returns `Ok(Some(release))` when a release exists for the tag,

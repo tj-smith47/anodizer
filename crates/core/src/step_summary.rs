@@ -476,6 +476,7 @@ mod tests {
             repo: "app".into(),
             tag: "v1.2.3".into(),
             release_id: Some(7),
+            drafts_listed: None,
         }
     }
 
@@ -488,6 +489,7 @@ mod tests {
             url: "https://github.com/acme/app/releases/tag/v1.2.3".into(),
             draft,
             assets: 12,
+            drafts_listed: None,
         }
     }
 

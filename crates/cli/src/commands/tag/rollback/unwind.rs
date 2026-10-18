@@ -165,16 +165,14 @@ pub(super) fn unwind_published_state(
         };
         match pass {
             Ok(pass) => {
-                left_in_place.extend(
-                    pass.left_in_place
-                        .into_iter()
-                        .map(|row| format!("{row} for {}", target.tag)),
-                );
-                unproven.extend(
-                    pass.unproven
-                        .into_iter()
-                        .map(|row| format!("{row} for {}", target.tag)),
-                );
+                let named = |row: anodizer_stage_publish::rollback::PassRow| {
+                    format!(
+                        "{row} for {}",
+                        row_tag(repo_config, tags, &target.tag, &row)
+                    )
+                };
+                left_in_place.extend(pass.left_in_place.into_iter().map(named));
+                unproven.extend(pass.unproven.into_iter().map(named));
             }
             Err(e) if opts.force => log.warn(&format!(
                 "could not unwind publishers for {} ({e:#}); proceeding — --force",
@@ -227,6 +225,28 @@ pub(super) fn unwind_published_state(
         }
     }
     Ok(())
+}
+
+/// The tag a pass row is named with: the tag being rolled back that the
+/// row's crate released, so a workspace run that cut `core-v1.0.0` and
+/// `app-v2.0.0` names an `app` row `for app-v2.0.0`. A row with no crate,
+/// or whose crate none of `tags` versions, is named by the run's tag.
+pub(super) fn row_tag<'t>(
+    repo_config: &Config,
+    tags: &'t [String],
+    run_tag: &'t str,
+    row: &anodizer_stage_publish::rollback::PassRow,
+) -> &'t str {
+    row.crate_name
+        .as_deref()
+        .and_then(|krate| {
+            tags.iter().find(|tag| {
+                super::registry_probe::crates_versioned_by_tag(repo_config, tag)
+                    .iter()
+                    .any(|(c, _)| c.name == krate)
+            })
+        })
+        .map_or(run_tag, String::as_str)
 }
 
 /// Find the run dirs a prior release wrote for `tags`, across both dist

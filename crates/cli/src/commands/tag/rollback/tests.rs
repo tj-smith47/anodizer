@@ -1161,7 +1161,7 @@ fn release_cleanup_deletes_release_matched_by_tag() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
+    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
 
     let calls = std::fs::read_to_string(&record).expect("gh must have been consulted");
     assert!(
@@ -1194,8 +1194,7 @@ fn write_lookup_404_gh_stub_with(
     write_lookup_404_gh_stub_as(dir, record, permissions, "ghp_classic", listing)
 }
 
-/// [`write_lookup_404_gh_stub_with`] whose `gh auth token` prints `token`;
-/// a release read by id answers 404.
+/// [`write_lookup_404_gh_stub_with`] whose `gh auth token` prints `token`.
 #[cfg(unix)]
 fn write_lookup_404_gh_stub_as(
     dir: &Path,
@@ -1210,7 +1209,6 @@ fn write_lookup_404_gh_stub_as(
             "echo \"$@\" >> {record}\n\
                  case \"$*\" in 'auth token') echo '{token}';; \
                  *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
-                 *releases/[0-9]*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
                  *releases\\?per_page*) {listing};; \
                  'api /repos/o/r') echo '{{\"permissions\": {permissions}}}';; \
                  'api /user') echo '{{\"login\": \"octo\"}}';; \
@@ -1233,7 +1231,7 @@ fn release_cleanup_noop_when_no_release_exists() {
         r#"echo '[{"id": 3, "tag_name": "v0.9.0"}]'"#,
     );
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
 
     assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
@@ -1280,7 +1278,7 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
         let gh = write_lookup_404_gh_stub(tmp.path(), &record, listing);
         let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
 
-        let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
+        let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &log);
 
         if why.contains("cannot tell") {
             assert!(matches!(outcome, ReleaseCleanup::Unproven), "{listing}");
@@ -1292,7 +1290,8 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
             lines.iter().any(|m| m.contains(why)),
             "{listing}: {lines:#?}"
         );
-        let unattributed = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, &quiet_log());
+        let unattributed =
+            delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, None, &quiet_log());
         assert!(
             matches!(unattributed, ReleaseCleanup::Cleared),
             "an unattributed tag's release is never this rollback's to keep the tag for"
@@ -1308,7 +1307,7 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_lookup_404_gh_stub_with(tmp.path(), &record, r#"{"push": false}"#, "echo '[]'");
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &log);
     assert!(matches!(outcome, ReleaseCleanup::Unproven));
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     assert!(
@@ -1323,43 +1322,132 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
     assert!(!calls.contains("releases?per_page"), "{calls}");
 }
 
-/// A fine-grained token's listing of a repository whose drafts it may not be
-/// granted proves no absence: the listed draft, read back by id, answers
-/// 404, so an attributed rollback keeps the tag as unproven.
+/// A fine-grained or GitHub App user token's listing proves an absence only
+/// when the release run recorded that its token's listing held its own
+/// draft: with no record, or a recorded `false`, an attributed rollback
+/// keeps the tag as unproven; with `true` the 404 reads as absent. No
+/// release is read back by id.
 #[test]
 #[cfg(unix)]
-fn a_fine_grained_token_whose_draft_does_not_read_back_leaves_the_release_unproven() {
+fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing() {
+    let fine = "is a fine-grained personal access token, whose own repository grant can hide \
+                draft releases its user's role shows";
+    let app_user = "is a GitHub App user-to-server token, which sees only what both its user \
+                    and the App may see";
+    let no_record = "no release run recorded whether its token's listing held its own draft";
+    let said_no = "the release run recorded that its token's listing of the releases did not \
+                   hold its own draft";
+    for (token, kind) in [("github_pat_fine", fine), ("ghu_app_user", app_user)] {
+        for (recorded, why) in [
+            (None, Some(no_record)),
+            (Some(false), Some(said_no)),
+            (Some(true), None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            init_github_origin_repo(tmp.path());
+            let record = tmp.path().join("gh-calls.log");
+            let gh = write_lookup_404_gh_stub_as(
+                tmp.path(),
+                &record,
+                r#"{"push": true}"#,
+                token,
+                r#"echo '[{"id": 5, "tag_name": "v0.9.0", "draft": true}]'"#,
+            );
+            let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+            let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, recorded, &log);
+            let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+            let case = format!("{token} {recorded:?}");
+            match why {
+                Some(why) => {
+                    assert!(matches!(outcome, ReleaseCleanup::Unproven), "{case}");
+                    let want = format!(
+                        "cannot tell an absent target from one this credential cannot see: \
+                         listing the releases of o/r answered: the credential gh holds {kind}, \
+                         and {why} on o/r, so the listing cannot be shown to hold draft releases"
+                    );
+                    assert!(
+                        lines.iter().any(|m| m.contains(&want)),
+                        "{case}: {lines:#?}"
+                    );
+                }
+                None => assert!(
+                    matches!(outcome, ReleaseCleanup::Cleared),
+                    "{case}: {lines:#?}"
+                ),
+            }
+            assert!(
+                !lines.iter().any(|m| m.contains(token)),
+                "the token is never printed: {lines:#?}"
+            );
+            let calls = std::fs::read_to_string(&record).unwrap();
+            assert!(
+                !calls.contains("releases/5"),
+                "{case}: no read by id: {calls}"
+            );
+            assert!(!calls.contains("DELETE"), "{calls}");
+        }
+    }
+}
+
+/// The rollback reads each tag's draft-listing answer from the run records
+/// in dist: a tag whose records disagree keeps `false`, and a target that
+/// recorded no answer is left out, so the rollback treats it as unproven.
+#[test]
+#[cfg(unix)]
+fn the_draft_listing_answer_is_read_from_the_run_records_and_a_disagreement_keeps_false() {
+    use anodizer_core::publish_evidence::{GithubReleaseExtra, GithubReleaseTargetSnapshot};
+    use anodizer_core::{PublishEvidence, PublishEvidenceExtra};
+    let row = |targets: Vec<(&str, Option<bool>)>| {
+        let mut evidence = PublishEvidence::new("github-release");
+        evidence.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
+            github_release_targets: targets
+                .into_iter()
+                .map(|(tag, drafts_listed)| GithubReleaseTargetSnapshot {
+                    crate_name: "app".into(),
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    tag: tag.into(),
+                    release_id: Some(5),
+                    drafts_listed,
+                })
+                .collect(),
+        });
+        let mut result = summary_result(
+            anodizer_stage_release::publisher::GithubReleasePublisher::PUBLISHER_NAME,
+            anodizer_core::publish_report::PublisherGroup::Assets,
+            "succeeded",
+        );
+        result.evidence = Some(evidence);
+        result
+    };
     let tmp = tempfile::tempdir().unwrap();
-    init_github_origin_repo(tmp.path());
-    let record = tmp.path().join("gh-calls.log");
-    let gh = write_lookup_404_gh_stub_as(
+    write_summary(
         tmp.path(),
-        &record,
-        r#"{"push": true}"#,
-        "github_pat_fine",
-        r#"echo '[{"id": 5, "tag_name": "v0.9.0", "draft": true}]'"#,
+        "run-a",
+        "v1.0.0",
+        true,
+        vec![row(vec![
+            ("v1.0.0", Some(true)),
+            ("v2.0.0", Some(true)),
+            ("v3.0.0", None),
+        ])],
     );
-    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
-    assert!(matches!(outcome, ReleaseCleanup::Unproven));
-    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
-    assert!(
-        lines.iter().any(|m| m.contains(
-            "cannot tell an absent target from one this credential cannot see: listing the \
-             releases of o/r answered: the credential gh holds is a fine-grained personal access \
-             token, whose own repository grant can hide draft releases its user's role shows, \
-             and no release of o/r read back by id with it (GET /repos/o/r/releases/5 answered \
-             404), so the listing cannot be shown to hold draft releases"
-        )),
-        "{lines:#?}"
+    write_summary(
+        tmp.path(),
+        "run-b",
+        "v2.0.0",
+        true,
+        vec![row(vec![("v2.0.0", Some(false))])],
     );
-    assert!(
-        !lines.iter().any(|m| m.contains("github_pat_fine")),
-        "the token is never printed: {lines:#?}"
+    let (log, _capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+    let read = super::deletion::recorded_draft_listings(
+        tmp.path(),
+        &anodizer_core::config::Config::default(),
+        &log,
     );
-    let calls = std::fs::read_to_string(&record).unwrap();
-    assert!(calls.contains("api /repos/o/r/releases/5\n"), "{calls}");
-    assert!(!calls.contains("DELETE"), "{calls}");
+    let want: std::collections::HashMap<String, bool> =
+        [("v1.0.0".to_string(), true), ("v2.0.0".to_string(), false)].into();
+    assert_eq!(read, want);
 }
 
 #[test]
@@ -1374,7 +1462,7 @@ fn release_cleanup_skipped_for_non_github_origin() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
+    delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
 
     assert!(
         !record.exists(),
@@ -1394,7 +1482,7 @@ fn release_cleanup_preserves_unattributed_release() {
     let record = tmp.path().join("gh-calls.log");
     let gh = write_recording_gh_stub(tmp.path(), &record);
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, &quiet_log());
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", false, None, &quiet_log());
 
     assert!(matches!(outcome, ReleaseCleanup::Cleared));
     let calls = std::fs::read_to_string(&record).expect("lookup must have run");
@@ -1423,7 +1511,7 @@ fn release_cleanup_retains_tag_when_release_delete_fails() {
         ),
     );
 
-    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &quiet_log());
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, None, &quiet_log());
 
     assert!(
         matches!(outcome, ReleaseCleanup::Retained),
@@ -1440,7 +1528,7 @@ fn release_cleanup_warning_names_the_cause_of_a_failed_lookup() {
     let missing = tmp.path().join("nonexistent-gh");
     let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
 
-    let outcome = delete_release_at_tag(tmp.path(), &missing, "v1.0.0", true, &log);
+    let outcome = delete_release_at_tag(tmp.path(), &missing, "v1.0.0", true, None, &log);
 
     assert!(matches!(outcome, ReleaseCleanup::Retained));
     let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
@@ -3776,6 +3864,7 @@ fn an_unproven_release_keeps_its_tag_until_forced() {
             &gh,
             &["v1.0.0".to_string()],
             &attributed,
+            &Default::default(),
             &opts,
             &log,
         );

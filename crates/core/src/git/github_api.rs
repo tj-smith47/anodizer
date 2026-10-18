@@ -134,13 +134,16 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
 /// with `ghs_` or `GET /user` answers GitHub's "Resource not accessible by
 /// integration": a rate limit and an SSO enforcement answer 403 as well.
 ///
-/// A fine-grained personal access token (`github_pat_`) carries a
-/// repository grant of its own, which the role does not show, so its
-/// listing is proof only when a release read back by id with the same
-/// credential answers: `known_release` (the release the caller deleted or
-/// looked up) first, then the first draft the listing holds. A 404 there
-/// leaves the listing unproven. A token gh cannot name is held to the same
-/// read.
+/// A fine-grained personal access token (`github_pat_`) and a GitHub App
+/// user-to-server token (`ghu_`, whose access is the intersection of its
+/// user's role and the App's permissions) carry a grant of their own, which
+/// the role does not show, so their listing is proof only when the release
+/// run recorded that its token's listing held its own release while it was
+/// a draft (`drafts_listed: Some(true)`). A read of the release by id cannot
+/// stand in: after the delete, or for the release whose 404 is being
+/// confirmed, it answers 404 whatever the credential sees. A recorded `false`
+/// or no record leaves the listing unproven. A token gh cannot name is held
+/// to the same record.
 ///
 /// # Errors
 ///
@@ -150,7 +153,7 @@ pub fn gh_list_releases_with_binary(
     gh_binary: &Path,
     owner: &str,
     repo: &str,
-    known_release: Option<u64>,
+    drafts_listed: Option<bool>,
 ) -> Result<Vec<(u64, String)>> {
     let credential = gh_credential(gh_binary);
     let repository = format!("/repos/{owner}/{repo}");
@@ -187,20 +190,9 @@ pub fn gh_list_releases_with_binary(
         .collect::<Result<Vec<_>>>()?;
     if matches!(
         credential,
-        GhCredential::FineGrained | GhCredential::Unknown
+        GhCredential::FineGrained | GhCredential::UserToServer | GhCredential::Unknown
     ) {
-        let first_draft = items
-            .iter()
-            .find(|r| r.get("draft").and_then(serde_json::Value::as_bool) == Some(true))
-            .and_then(|r| r.get("id").and_then(serde_json::Value::as_u64));
-        reads_a_release_back(
-            gh_binary,
-            owner,
-            repo,
-            credential,
-            known_release,
-            first_draft,
-        )?;
+        recorded_draft_listing(owner, repo, credential, drafts_listed)?;
     }
     Ok(listed)
 }
@@ -213,6 +205,9 @@ enum GhCredential {
     FineGrained,
     /// `ghs_`: an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`).
     Installation,
+    /// `ghu_`: a GitHub App user-to-server token, limited to what both its
+    /// user and the App may do.
+    UserToServer,
     /// Any other token (classic `ghp_`, OAuth `gho_`).
     Other,
     /// `gh auth token` failed or printed nothing.
@@ -230,6 +225,8 @@ fn gh_credential(gh_binary: &Path) -> GhCredential {
                 GhCredential::FineGrained
             } else if token.starts_with("ghs_") {
                 GhCredential::Installation
+            } else if token.starts_with("ghu_") {
+                GhCredential::UserToServer
             } else if token.is_empty() {
                 GhCredential::Unknown
             } else {
@@ -240,42 +237,37 @@ fn gh_credential(gh_binary: &Path) -> GhCredential {
     }
 }
 
-/// Proof that a fine-grained (or unnamed) credential sees the draft
-/// releases: `known_release`, else the listing's first draft, read by id
-/// with the same credential answers.
-fn reads_a_release_back(
-    gh_binary: &Path,
+/// Proof that a fine-grained, user-to-server or unnamed credential sees the
+/// draft releases: the release run recorded that its token's listing held
+/// its own release while it was a draft.
+fn recorded_draft_listing(
     owner: &str,
     repo: &str,
     credential: GhCredential,
-    known_release: Option<u64>,
-    first_draft: Option<u64>,
+    drafts_listed: Option<bool>,
 ) -> Result<()> {
-    let mut tried = Vec::new();
-    for id in known_release.into_iter().chain(first_draft) {
-        let endpoint = format!("/repos/{owner}/{repo}/releases/{id}");
-        match gh_api_get_with_binary(gh_binary, &endpoint, None) {
-            Ok(_) => return Ok(()),
-            Err(e) => tried.push(match github_http_status(&e) {
-                Some(status) => format!("GET {endpoint} answered {status}"),
-                None => format!("GET {endpoint} failed: {e:#}"),
-            }),
+    let kind = match credential {
+        GhCredential::FineGrained => {
+            "is a fine-grained personal access token, whose own repository grant can hide \
+             draft releases its user's role shows"
         }
-    }
-    let kind = if credential == GhCredential::FineGrained {
-        "is a fine-grained personal access token, whose own repository grant can hide \
-         draft releases its user's role shows"
-    } else {
-        "could not be named (gh auth token printed no token)"
+        GhCredential::UserToServer => {
+            "is a GitHub App user-to-server token, which sees only what both its user and \
+             the App may see"
+        }
+        _ => "could not be named (gh auth token printed no token)",
     };
-    let tried = if tried.is_empty() {
-        "no release id to read back".to_string()
-    } else {
-        tried.join(", ")
+    let record = match drafts_listed {
+        Some(true) => return Ok(()),
+        Some(false) => {
+            "the release run recorded that its token's listing of the releases \
+                        did not hold its own draft"
+        }
+        None => "no release run recorded whether its token's listing held its own draft",
     };
     bail!(
-        "the credential gh holds {kind}, and no release of {owner}/{repo} read back by id \
-         with it ({tried}), so the listing cannot be shown to hold draft releases"
+        "the credential gh holds {kind}, and {record} on {owner}/{repo}, so the listing \
+         cannot be shown to hold draft releases"
     )
 }
 
@@ -1221,12 +1213,11 @@ mod tests {
             user,
             collaborator,
             "printf '%s\\n' ghp_classic",
-            "printf '%s\\n' 'gh: Not Found (HTTP 404)' >&2; exit 1",
         );
     }
 
-    /// [`release_listing_gh_with`] whose `gh auth token` and release read
-    /// by id (`/releases/<id>`) answer as the given shell.
+    /// [`release_listing_gh_with`] whose `gh auth token` answers as the given
+    /// shell.
     #[cfg(unix)]
     fn release_listing_gh_as(
         dir: &crate::test_helpers::fake_tool::FakeToolDir,
@@ -1235,7 +1226,6 @@ mod tests {
         user: &str,
         collaborator: &str,
         token: &str,
-        by_id: &str,
     ) {
         let pages_file = dir.bin_dir().join("pages.json");
         std::fs::write(&pages_file, pages).expect("pages");
@@ -1250,7 +1240,6 @@ mod tests {
                 r#"case "$*" in
   'auth token') {token};;
   *--paginate*) cat '{pages}';;
-  */releases/[0-9]*) {by_id};;
   *releases*) cat '{first}';;
   *collaborators*) printf '%s' '{collaborator}';;
   */user) {user};;
@@ -1259,7 +1248,6 @@ esac"#,
                 collaborator = collaborator,
                 user = user,
                 token = token,
-                by_id = by_id,
                 repository = if push == "absent" {
                     "{\"name\":\"widget\"}".to_string()
                 } else {
@@ -1494,7 +1482,6 @@ esac"#,
                 &user,
                 "{}",
                 token,
-                "exit 1",
             );
             let got = gh_list_releases_with_binary(&gh, "acme", "widget", None);
             if listed {
@@ -1519,90 +1506,61 @@ esac"#,
         }
     }
 
-    /// A fine-grained personal access token, and a token gh cannot name, can
-    /// push by role and still be granted no draft: the listing is proof only
-    /// when a release read back by id with the same credential answers. A
-    /// classic token reads nothing back.
+    /// A fine-grained personal access token, a GitHub App user-to-server
+    /// token and a token gh cannot name can push by role and still be
+    /// granted no draft: their listing is proof only when the release run
+    /// recorded that its token's listing held its own draft. No release is
+    /// read back by id (after the delete it answers 404 whatever the token
+    /// sees), and a classic token needs no record.
     #[cfg(unix)]
     #[test]
-    fn a_fine_grained_token_is_proof_only_when_a_release_reads_back_by_id() {
+    fn a_scoped_token_is_proof_only_when_the_run_recorded_its_listing_held_the_draft() {
         let user = "printf '%s' '{\"login\":\"octo\"}'";
         let write = r#"{"permission":"write","role_name":"write"}"#;
         let fine = "printf '%s\\n' github_pat_fine";
-        let found = "printf '%s' '{\"id\":7,\"draft\":true}'";
-        let gone = "printf '%s\\n' 'gh: Not Found (HTTP 404)' >&2; exit 1";
-        let with_draft =
-            r#"[{"id":1,"tag_name":"v1.0.0"},{"id":3,"tag_name":"v2.0.0","draft":true}]"#;
-        let no_draft = r#"[{"id":1,"tag_name":"v1.0.0"}]"#;
-        let refused = |kind: &str, tried: &str| {
+        let app_user = "printf '%s\\n' ghu_user_to_server";
+        let unnamed = "exit 1";
+        let classic = "printf '%s\\n' ghp_classic";
+        let pages = r#"[{"id":1,"tag_name":"v1.0.0"},{"id":3,"tag_name":"v2.0.0","draft":true}]"#;
+        let refused = |kind: &str, record: &str| {
             format!(
-                "the credential gh holds {kind}, and no release of acme/widget read back by id \
-                 with it ({tried}), so the listing cannot be shown to hold draft releases"
+                "the credential gh holds {kind}, and {record} on acme/widget, so the listing \
+                 cannot be shown to hold draft releases"
             )
         };
         let fine_kind = "is a fine-grained personal access token, whose own repository grant \
                          can hide draft releases its user's role shows";
-        for (token, pages, known, by_id, read, outcome) in [
-            (fine, no_draft, Some(7), found, vec![7], Ok(1)),
-            (fine, with_draft, None, found, vec![3], Ok(2)),
-            (
-                fine,
-                with_draft,
-                Some(7),
-                gone,
-                vec![7, 3],
-                Err(refused(
-                    fine_kind,
-                    "GET /repos/acme/widget/releases/7 answered 404, GET \
-                     /repos/acme/widget/releases/3 answered 404",
-                )),
-            ),
-            (
-                fine,
-                no_draft,
-                None,
-                found,
-                vec![],
-                Err(refused(fine_kind, "no release id to read back")),
-            ),
-            (
-                "exit 1",
-                no_draft,
-                Some(7),
-                gone,
-                vec![7],
-                Err(refused(
-                    "could not be named (gh auth token printed no token)",
-                    "GET /repos/acme/widget/releases/7 answered 404",
-                )),
-            ),
-            (
-                "printf '%s\\n' ghp_classic",
-                no_draft,
-                Some(7),
-                gone,
-                vec![],
-                Ok(1),
-            ),
+        let app_kind = "is a GitHub App user-to-server token, which sees only what both its \
+                        user and the App may see";
+        let unnamed_kind = "could not be named (gh auth token printed no token)";
+        let said_no = "the release run recorded that its token's listing of the releases did \
+                       not hold its own draft";
+        let no_record = "no release run recorded whether its token's listing held its own draft";
+        for (token, recorded, outcome) in [
+            (fine, Some(true), Ok(2)),
+            (fine, Some(false), Err(refused(fine_kind, said_no))),
+            (fine, None, Err(refused(fine_kind, no_record))),
+            (app_user, Some(true), Ok(2)),
+            (app_user, Some(false), Err(refused(app_kind, said_no))),
+            (app_user, None, Err(refused(app_kind, no_record))),
+            (unnamed, Some(true), Ok(2)),
+            (unnamed, None, Err(refused(unnamed_kind, no_record))),
+            (classic, None, Ok(2)),
+            (classic, Some(false), Ok(2)),
         ] {
             let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
             let gh = dir.tool_path("gh");
-            release_listing_gh_as(&dir, r#"{"push":true}"#, pages, user, write, token, by_id);
-            let got = gh_list_releases_with_binary(&gh, "acme", "widget", known)
+            release_listing_gh_as(&dir, r#"{"push":true}"#, pages, user, write, token);
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", recorded)
                 .map(|listed| listed.len())
                 .map_err(|e| format!("{e:#}"));
-            assert_eq!(got, outcome, "{token} {pages} {known:?}");
-            let read_back: Vec<u64> = dir
-                .calls("gh")
-                .iter()
-                .filter_map(|c| {
-                    c.last()?
-                        .strip_prefix("/repos/acme/widget/releases/")?
-                        .parse()
-                        .ok()
-                })
-                .collect();
-            assert_eq!(read_back, read, "{token} {pages} {known:?}");
+            assert_eq!(got, outcome, "{token} {recorded:?}");
+            assert!(
+                !dir.calls("gh").iter().any(|c| c
+                    .last()
+                    .is_some_and(|a| a.starts_with("/repos/acme/widget/releases/"))),
+                "no release is read back by id: {token} {recorded:?}"
+            );
         }
     }
 }

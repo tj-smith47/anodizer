@@ -24,7 +24,9 @@ use anyhow::{Context as _, Result, anyhow};
 /// [`RestoreOutcome::Unrecorded`]: no run can tell what to restore. A repository
 /// that answers the PATCH with 404 no longer exists, so the description the
 /// release set is gone with it ([`RestoreOutcome::RepositoryGone`]), when
-/// [`repository_absence`] can show it from the visibility the run recorded.
+/// [`repository_absence`] can show it from the repository's visibility: as a
+/// GET with the rollback token reads it before the PATCH, else as the run
+/// recorded it.
 pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?Sized>(
     client: &reqwest::blocking::Client,
     policy: &RetryPolicy,
@@ -87,6 +89,7 @@ pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?S
         .as_str()
         .ok_or_else(|| anyhow!("dockerhub: no token in rollback login response"))?;
 
+    let visibility = live_visibility(client, policy, deadline, target, token, log);
     let label = format!("dockerhub: rollback PATCH {}", target.target);
     let patched = retry_http_blocking_best_effort_deadline(
         RetryLog::new(&label, log),
@@ -112,26 +115,75 @@ pub(super) fn restore_dockerhub_target_with_env<E: anodizer_core::EnvSource + ?S
     match patched {
         Ok(_) => Ok(RestoreOutcome::Restored),
         Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
-            repository_absence(client, policy, deadline, target, token, log)
+            repository_absence(client, policy, deadline, target, token, visibility, log)
         }
         Err(e) => Err(e),
     }
 }
 
+/// Where the visibility a 404 is read against came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    /// A GET with the rollback token, before the PATCH, read `is_private`.
+    Live(bool),
+    /// The token could not read the repository; the run record's answer.
+    Recorded(Option<bool>),
+}
+
+/// The repository's visibility now, read with the rollback token before the
+/// PATCH: a 200 carrying `is_private` is the live answer, so a repository
+/// made private since the release is not counted gone; anything else (a
+/// 404 or 403 the token cannot get past, a failed read) falls back to what
+/// the run recorded.
+fn live_visibility(
+    client: &reqwest::blocking::Client,
+    policy: &RetryPolicy,
+    deadline: Option<std::time::Instant>,
+    target: &DockerhubTarget,
+    token: &str,
+    log: &StageLogger,
+) -> Visibility {
+    let label = format!("dockerhub: rollback visibility GET {}", target.target);
+    let read = retry_http_blocking_deadline(
+        RetryLog::new(&label, log),
+        policy,
+        deadline,
+        SuccessClass::Strict,
+        |_| client.get(&target.repo_url).bearer_auth(token).send(),
+        |status, body| {
+            format!(
+                "dockerhub: rollback visibility GET {} failed (HTTP {}): {}",
+                target.target,
+                status,
+                redact_bearer_tokens(body)
+            )
+        },
+    );
+    read.ok()
+        .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .and_then(|json| json.get("is_private").and_then(serde_json::Value::as_bool))
+        .map_or(
+            Visibility::Recorded(target.repository_private),
+            Visibility::Live,
+        )
+}
+
 /// Read a PATCH's 404 against a GET of the repository with the same token.
 /// Docker Hub answers 404 for a private repository the token cannot see as
 /// well as for a deleted one, so the repository counts as gone only when the
-/// GET answers 404 too and the run record says the repository was public
-/// when the release read it (`repository_private: Some(false)`): any token
-/// sees a public repository. A repository recorded private, or a record
-/// written before anodizer kept the visibility, leaves absence unproven. A
-/// GET that finds the repository is an error.
+/// GET answers 404 too and the repository was public: as the GET before the
+/// PATCH read it, or, when the token could not read it, as the run record
+/// says the release read it (`repository_private: Some(false)`): any token
+/// sees a public repository. A repository private by either answer, or a
+/// record written before anodizer kept the visibility, leaves absence
+/// unproven. A GET that finds the repository is an error.
 fn repository_absence(
     client: &reqwest::blocking::Client,
     policy: &RetryPolicy,
     deadline: Option<std::time::Instant>,
     target: &DockerhubTarget,
     token: &str,
+    visibility: Visibility,
     log: &StageLogger,
 ) -> Result<RestoreOutcome> {
     let label = format!("dockerhub: rollback GET {}", target.target);
@@ -156,22 +208,28 @@ fn repository_absence(
              the same token finds it",
             target.target
         )),
-        Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
-            Ok(match target.repository_private {
-                Some(false) => RestoreOutcome::RepositoryGone,
-                Some(true) => RestoreOutcome::Unproven(
-                    "the release recorded the repository as private, and Docker Hub answers a \
+        Err(e) if anodizer_core::retry::http_status(&e) == 404 => Ok(match visibility {
+            Visibility::Live(false) | Visibility::Recorded(Some(false)) => {
+                RestoreOutcome::RepositoryGone
+            }
+            Visibility::Live(true) => RestoreOutcome::Unproven(
+                "a GET with the same token before the PATCH read the repository as private, \
+                     and Docker Hub answers a GET of a private repository the token cannot see \
+                     with 404 as well"
+                    .to_string(),
+            ),
+            Visibility::Recorded(Some(true)) => RestoreOutcome::Unproven(
+                "the release recorded the repository as private, and Docker Hub answers a \
                      GET of a private repository the token cannot see with 404 as well"
-                        .to_string(),
-                ),
-                None => RestoreOutcome::Unproven(
-                    "the run record holds no visibility for the repository (written before \
+                    .to_string(),
+            ),
+            Visibility::Recorded(None) => RestoreOutcome::Unproven(
+                "the run record holds no visibility for the repository (written before \
                      anodizer recorded it), so the 404 may be a private repository the token \
                      cannot see"
-                        .to_string(),
-                ),
-            })
-        }
+                    .to_string(),
+            ),
+        }),
         Err(e) => Ok(RestoreOutcome::Unproven(format!(
             "reading the repository with the same token failed ({e:#})"
         ))),

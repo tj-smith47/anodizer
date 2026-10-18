@@ -125,7 +125,7 @@ fn confirm_release_absent(
     let listed = client.list_releases(&ListReleasesParams {
         owner: target.owner.clone(),
         repo: target.repo.clone(),
-        known_release: id,
+        drafts_listed: target.drafts_listed,
     });
     match listed {
         Ok(releases)
@@ -273,19 +273,27 @@ fn collect_release_targets(ctx: &Context) -> anyhow::Result<Vec<GithubReleaseTar
             continue;
         };
         let tag = resolve_release_tag(ctx, c, release_cfg.tag.as_deref())?;
+        let drafts_listed = ctx
+            .stage_outputs
+            .releases_written
+            .iter()
+            .find(|w| w.owner == owner && w.repo == name && w.tag == tag)
+            .and_then(|w| w.drafts_listed);
         out.push(GithubReleaseTarget {
             crate_name: c.name.clone(),
             owner,
             repo: name,
             tag,
             release_id: None,
+            drafts_listed,
         });
     }
     Ok(out)
 }
 
 /// The releases the release stage created or updated this run, as rollback
-/// targets. `release_id` is left `None` for [`capture_release_ids`].
+/// targets, each with the listing answer the stage recorded. `release_id`
+/// is left `None` for [`capture_release_ids`].
 fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
     ctx.stage_outputs
         .releases_written
@@ -296,6 +304,7 @@ fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
             repo: w.repo.clone(),
             tag: w.tag.clone(),
             release_id: None,
+            drafts_listed: w.drafts_listed,
         })
         .collect()
 }
@@ -699,7 +708,7 @@ mod gh_cli_client {
                 std::path::Path::new("gh"),
                 &params.owner,
                 &params.repo,
-                params.known_release,
+                params.drafts_listed,
             )?;
             Ok(listed
                 .into_iter()
@@ -1102,6 +1111,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "v1.0.0".into(),
                 release_id: Some(42),
+                drafts_listed: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-helper".into(),
@@ -1109,6 +1119,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "helper/v0.1.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
         ];
         let extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
@@ -1138,6 +1149,7 @@ mod publisher_tests {
                     repo: "widget".into(),
                     tag: "v1.0.0".into(),
                     release_id: Some(42),
+                    drafts_listed: None,
                 }],
             },
         );
@@ -1196,6 +1208,7 @@ mod publisher_tests {
             repo: "widget".into(),
             tag: tag.into(),
             release_id,
+            drafts_listed: Some(true),
         };
         match mode {
             "per-crate" => vec![target("core", "core-v1.0.0"), target("app", "app-v2.0.0")],
@@ -1360,6 +1373,12 @@ mod publisher_tests {
                 }
                 let listed = mock.list_releases_call_count();
                 assert_eq!(listed > 0, answer.lists, "{case}: {listed} listings");
+                assert!(
+                    mock.list_releases_calls()
+                        .iter()
+                        .all(|c| c.drafts_listed == Some(true)),
+                    "{case}: every listing carries the run's recorded answer"
+                );
                 assert_eq!(mock.delete_tag_call_count(), 0, "{case}");
             }
         }
@@ -1411,6 +1430,7 @@ mod publisher_tests {
             repo: "widget".into(),
             tag: "v1.0.0".into(),
             release_id: Some(42),
+            drafts_listed: None,
         };
         let mut evidence = PublishEvidence::new("github-release");
         evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
@@ -1537,6 +1557,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "v1.0.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-cli".into(),
@@ -1544,6 +1565,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "v1.0.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
             GithubReleaseTarget {
                 crate_name: "demo-helper".into(),
@@ -1551,6 +1573,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "v1.0.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
         ];
 
@@ -1592,6 +1615,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "alpha/v1.0.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
             GithubReleaseTarget {
                 crate_name: "beta".into(),
@@ -1599,6 +1623,7 @@ mod publisher_tests {
                 repo: "widget".into(),
                 tag: "beta/v1.0.0".into(),
                 release_id: None,
+                drafts_listed: None,
             },
         ];
 
@@ -1613,6 +1638,7 @@ mod publisher_tests {
             repo: "widget".into(),
             tag: tag.into(),
             release_id: Some(999), // sentinel — must be overwritten by capture
+            drafts_listed: None,
         }
     }
 
@@ -1698,6 +1724,7 @@ mod publisher_tests {
                         repo: "widget".into(),
                         tag: "v1.0.0".into(),
                         release_id: None,
+                        drafts_listed: None,
                     }],
                 },
             );
@@ -1783,6 +1810,39 @@ mod publisher_tests {
         );
     }
 
+    /// The answer the release stage recorded about its token's listing of
+    /// the draft reaches the rollback record on both paths: a run whose
+    /// release stage already ran, and a failed delegation.
+    #[test]
+    fn the_recorded_draft_listing_reaches_the_rollback_record() {
+        for held in [Some(true), Some(false), None] {
+            let mut ctx = TestContextBuilder::new()
+                .tag("v1.0.0")
+                .crates(vec![tripwire_release_crate()])
+                .build();
+            ctx.options.dry_run = true;
+            ctx.stage_outputs.release_stage_ran = true;
+            ctx.stage_outputs
+                .releases_written
+                .push(anodizer_core::context::WrittenRelease {
+                    crate_name: "demo".into(),
+                    owner: "acme".into(),
+                    repo: "widget".into(),
+                    tag: "v1.0.0".into(),
+                    url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
+                    draft: false,
+                    assets: 0,
+                    drafts_listed: held,
+                });
+            let evidence = GithubReleasePublisher::with_client(Arc::new(MockGitHubClient::new()))
+                .run(&mut ctx)
+                .expect("run");
+            let targets = decode_github_release_targets(&evidence.extra);
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].drafts_listed, held, "{held:?}");
+        }
+    }
+
     /// Multitrack shape — the one the family-scoped retention sweep and the
     /// double-create both bite hardest. Three tracks, one publisher dispatch:
     /// every track's id is captured and NONE of them is released a second
@@ -1855,6 +1915,7 @@ mod publisher_tests {
                         url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
                         draft: false,
                         assets: 0,
+                        drafts_listed: Some(false),
                     });
             }
             let mock = MockGitHubClient::new();
@@ -1877,6 +1938,7 @@ mod publisher_tests {
         let targets = decode_github_release_targets(&kept.extra);
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].release_id, Some(7));
+        assert_eq!(targets[0].drafts_listed, Some(false));
         assert!(kept.records_published_work());
 
         assert!(

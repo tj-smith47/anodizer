@@ -111,13 +111,41 @@ pub struct RollbackPass {
     /// current config no longer registers, a credential this run lacks, or a
     /// row with no recorded evidence. Empty when every row was withdrawn or
     /// retained by `retain_on_rollback`.
-    pub left_in_place: Vec<String>,
+    pub left_in_place: Vec<PassRow>,
     /// Each row whose rollback left nothing it could remove but answered a
     /// target absent without showing that the credential could have seen
     /// it, as `'<publisher>' (absence unproven)`. Its outcome is
     /// `RollbackFailed`; `anodizer tag rollback --force` accepts it once the
     /// operator has checked the target by hand.
-    pub unproven: Vec<String>,
+    pub unproven: Vec<PassRow>,
+}
+
+/// One row a [`RollbackPass`] did not withdraw: its text, and the crate the
+/// row was recorded for, so a caller can name the tag that crate released.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PassRow {
+    /// `'<publisher>[ (<crate>)]' (<outcome>)`.
+    pub text: String,
+    /// The row's crate; `None` for a row recorded for the whole run.
+    pub crate_name: Option<String>,
+}
+
+impl std::fmt::Display for PassRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl PartialEq<&str> for PassRow {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
+impl PartialEq<String> for PassRow {
+    fn eq(&self, other: &String) -> bool {
+        self.text == *other
+    }
 }
 
 /// Test-injectable variant of [`run`] returning only the written state.
@@ -209,8 +237,8 @@ pub(crate) fn pass_for_crates(
     let mut failed = 0usize;
     let mut by_design = 0usize;
     let mut not_found = 0usize;
-    let mut left_in_place: Vec<String> = Vec::new();
-    let mut unproven: Vec<String> = Vec::new();
+    let mut left_in_place: Vec<PassRow> = Vec::new();
+    let mut unproven: Vec<PassRow> = Vec::new();
 
     for i in target_indices {
         let (row, evidence) = {
@@ -229,7 +257,10 @@ pub(crate) fn pass_for_crates(
                 "skipped rollback for '{label}' — no evidence in prior report"
             ));
             failed += 1;
-            left_in_place.push(format!("'{label}' (no evidence in prior report)"));
+            left_in_place.push(PassRow {
+                text: format!("'{label}' (no evidence in prior report)"),
+                crate_name: row.crate_name.clone(),
+            });
             report.results[i].outcome =
                 PublisherOutcome::RollbackFailed("no evidence in prior report".into());
             continue;
@@ -265,14 +296,20 @@ pub(crate) fn pass_for_crates(
             RollbackDisposition::RolledBack => rolled_back += 1,
             RollbackDisposition::Failed => failed += 1,
             RollbackDisposition::Unproven => {
-                unproven.push(format!("'{label}' (absence unproven)"));
+                unproven.push(PassRow {
+                    text: format!("'{label}' (absence unproven)"),
+                    crate_name: row.crate_name.clone(),
+                });
             }
             RollbackDisposition::LeftByDesign => by_design += 1,
             RollbackDisposition::NotFound => not_found += 1,
             RollbackDisposition::Retained => {}
         }
         if let Some(why) = left_in_place_reason(&disposition) {
-            left_in_place.push(format!("'{label}' ({why})"));
+            left_in_place.push(PassRow {
+                text: format!("'{label}' ({why})"),
+                crate_name: row.crate_name.clone(),
+            });
         }
         report.results[i].outcome = outcome;
     }

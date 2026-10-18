@@ -1649,16 +1649,22 @@ mod live_http_tests {
         .expect("rollback restores snapshot");
 
         let entries = log.lock().expect("log");
-        assert_eq!(entries.len(), 2, "login + patch: {entries:?}");
+        assert_eq!(
+            entries.len(),
+            3,
+            "login + visibility read + patch: {entries:?}"
+        );
         assert_eq!(entries[0].method, "POST");
         assert_eq!(entries[0].path, "/v2/users/login/");
         let login: serde_json::Value = serde_json::from_str(&entries[0].body).expect("login json");
         assert_eq!(login["username"], "ci-bot");
         assert_eq!(login["password"], "rollback-pat");
 
-        assert_eq!(entries[1].method, "PATCH");
+        assert_eq!(entries[1].method, "GET");
         assert_eq!(entries[1].path, "/v2/repositories/myorg/myapp/");
-        let patch: serde_json::Value = serde_json::from_str(&entries[1].body).expect("patch json");
+        assert_eq!(entries[2].method, "PATCH");
+        assert_eq!(entries[2].path, "/v2/repositories/myorg/myapp/");
+        let patch: serde_json::Value = serde_json::from_str(&entries[2].body).expect("patch json");
         assert_eq!(patch["description"], "prior short");
         assert_eq!(patch["full_description"], "# Prior README");
     }
@@ -1791,15 +1797,17 @@ mod live_http_tests {
             let gets: Vec<_> = entries.iter().filter(|e| e.method == "GET").collect();
             assert_eq!(
                 gets.len(),
-                1,
-                "{case}: one GET, of the repository: {gets:?}"
+                2,
+                "{case}: the visibility read and the absence read, of the repository: {gets:?}"
             );
-            assert_eq!(gets[0].path, repo, "{case}");
-            assert_eq!(
-                gets[0].header("authorization"),
-                Some("Bearer jwt-back"),
-                "{case}: the GET sends the rollback token"
-            );
+            for get in &gets {
+                assert_eq!(get.path, repo, "{case}");
+                assert_eq!(
+                    get.header("authorization"),
+                    Some("Bearer jwt-back"),
+                    "{case}: the GET sends the rollback token"
+                );
+            }
             match (result, want) {
                 (Ok(RestoreOutcome::RepositoryGone), Want::Gone) => {}
                 (Ok(RestoreOutcome::Unproven(why)), Want::Unproven(prefix)) => {
@@ -1810,6 +1818,114 @@ mod live_http_tests {
                         .contains("yet a GET of the repository with the same token finds it"),
                     "{case}: {e:#}"
                 ),
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
+    }
+
+    /// The visibility a PATCH's 404 is read against is the live one when the
+    /// rollback token can read the repository before the PATCH: a repository
+    /// recorded public and made private since is absence unproven, and one
+    /// recorded private and made public since is gone. A visibility read the
+    /// token cannot get past (404, 403) falls back to the record.
+    #[test]
+    fn a_live_visibility_read_before_the_patch_overrides_the_recorded_one() {
+        const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        const FORBIDDEN: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        const PRIVATE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\n{\"is_private\":true}";
+        const PUBLIC: &str = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"is_private\":false}";
+        let cases: [(&str, Option<bool>, &str, Option<&str>); 5] = [
+            (
+                "recorded public, private now",
+                Some(false),
+                PRIVATE,
+                Some(
+                    "a GET with the same token before the PATCH read the repository as \
+                     private, and Docker Hub answers a GET of a private repository the token \
+                     cannot see with 404 as well",
+                ),
+            ),
+            ("recorded private, public now", Some(true), PUBLIC, None),
+            ("no record, public now", None, PUBLIC, None),
+            (
+                "recorded public, visibility read 403",
+                Some(false),
+                FORBIDDEN,
+                None,
+            ),
+            (
+                "recorded private, visibility read 404",
+                Some(true),
+                NOT_FOUND,
+                Some("the release recorded the repository as private"),
+            ),
+        ];
+        for (case, recorded, first_get, unproven) in cases {
+            let repo = "/v2/repositories/myorg/myapp/";
+            let (addr, log) = spawn_scripted_responder(vec![
+                ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/v2/users/login/",
+                    response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: repo,
+                    response: first_get,
+                    times: Some(1),
+                },
+                ScriptedRoute {
+                    method: "PATCH",
+                    path_pattern: repo,
+                    response: NOT_FOUND,
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: repo,
+                    response: NOT_FOUND,
+                    times: None,
+                },
+            ]);
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .expect("client");
+            let target = DockerhubTarget {
+                target: "myorg/myapp".into(),
+                repo_url: format!("http://{addr}{repo}"),
+                namespace: "myorg".into(),
+                name: "myapp".into(),
+                username: "ci-bot".into(),
+                secret_env_var: "DOCKER_PASSWORD".into(),
+                snapshot_description: Some("prior".into()),
+                snapshot_full_description: None,
+                repository_private: recorded,
+            };
+            let mut env = MapEnvSource::new();
+            env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
+            env.set("DOCKER_PASSWORD", "pw");
+            let result = restore_dockerhub_target_with_env(
+                &client,
+                &fast_retry().to_policy(),
+                None,
+                &target,
+                &env,
+                anodizer_core::test_helpers::test_logger(),
+            );
+            let methods: Vec<String> = log
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|e| e.method.clone())
+                .collect();
+            assert_eq!(methods, ["POST", "GET", "PATCH", "GET"], "{case}");
+            match (result, unproven) {
+                (Ok(RestoreOutcome::RepositoryGone), None) => {}
+                (Ok(RestoreOutcome::Unproven(why)), Some(prefix)) => {
+                    assert!(why.starts_with(prefix), "{case}: {why}")
+                }
                 (got, _) => panic!("{case}: {got:?}"),
             }
         }

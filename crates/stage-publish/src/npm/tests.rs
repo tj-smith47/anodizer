@@ -1896,6 +1896,43 @@ fn the_burn_probe_names_every_package_the_optional_deps_layout_publishes() {
                 ..opt_cfg()
             },
         ),
+        (
+            "the npm page's unscoped platform_name_template",
+            NpmConfig {
+                scope: None,
+                metapackage: Some("myapp".into()),
+                bin: Some("myapp".into()),
+                libc_aware: false,
+                platform_name_template: Some("myapp-{{ Os }}-{{ NpmCpu }}".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "the npm page's git-cliff platform_name_template",
+            NpmConfig {
+                scope: None,
+                metapackage: Some("git-cliff".into()),
+                bin: None,
+                libc_aware: false,
+                platform_name_template: Some("git-cliff-{{ Os }}-{{ NpmCpu }}".into()),
+                targets: Some(vec![
+                    "x86_64-unknown-linux-gnu".into(),
+                    "x86_64-pc-windows-msvc".into(),
+                    "x86_64-apple-darwin".into(),
+                ]),
+                ..Default::default()
+            },
+        ),
+        (
+            "a scoped template reading every target variable",
+            NpmConfig {
+                platform_name_template: Some(
+                    "{{ .Os }}-{{ .Arch }}-{{ NpmOs }}-{{ NpmCpu }}-{{ NpmLibc }}-{{ Amd64 }}"
+                        .into(),
+                ),
+                ..opt_cfg()
+            },
+        ),
     ];
     for (label, cfg) in cases {
         let mut want = published(&cfg);
@@ -1940,14 +1977,22 @@ fn the_burn_probe_names_every_package_the_optional_deps_layout_publishes() {
         ["demo"]
     );
 
-    // A name only a release run can render fails closed, naming why.
+    // A name only a release run can render fails closed, naming why and the
+    // variable the render could not read.
     let unresolvable = [
         (
             NpmConfig {
-                platform_name_template: Some("{{ .Os }}-pkg".into()),
+                platform_name_template: Some("{{ .Env.PKG_PREFIX }}-{{ .Os }}".into()),
                 ..opt_cfg()
             },
-            "platform_name_template",
+            "reads [Env], which only a release run provides",
+        ),
+        (
+            NpmConfig {
+                platform_name_template: Some("demo-{{ .Os }}-{{ .Version }}".into()),
+                ..opt_cfg()
+            },
+            "its platform_name_template reads [Version], which only a release run provides",
         ),
         (
             NpmConfig {
@@ -1960,6 +2005,7 @@ fn the_burn_probe_names_every_package_the_optional_deps_layout_publishes() {
     ];
     for (cfg, needle) in unresolvable {
         let err = static_published_names(&ctx.config, "demo", &cfg).unwrap_err();
+        assert!(!err.contains('\n'), "one line: {err}");
         assert!(err.contains(needle), "{needle}: {err}");
     }
 }

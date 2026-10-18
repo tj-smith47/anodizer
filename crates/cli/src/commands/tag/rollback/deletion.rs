@@ -17,12 +17,15 @@ use anyhow::{Result, bail};
 /// it carries (it may be a human's draft or a prior reversible release) — that
 /// state is never destroyed. When an owned release cannot be confirmed gone,
 /// the tag is KEPT (both remote and local) so the rollback stays retryable
-/// rather than orphaning the release under a deleted tag.
+/// rather than orphaning the release under a deleted tag. `drafts_listed`
+/// holds, per tag, what the release run recorded about its token's listing
+/// of the draft ([`recorded_draft_listings`]).
 pub(super) fn delete_tags(
     cwd: &std::path::Path,
     gh_binary: &std::path::Path,
     deletable: &[String],
     attributed: &std::collections::HashSet<String>,
+    drafts_listed: &std::collections::HashMap<String, bool>,
     opts: &RollbackOpts,
     log: &StageLogger,
 ) {
@@ -44,7 +47,14 @@ pub(super) fn delete_tags(
             continue;
         }
         if !opts.no_push {
-            match delete_release_at_tag(cwd, gh_binary, tag, attributed.contains(tag), log) {
+            match delete_release_at_tag(
+                cwd,
+                gh_binary,
+                tag,
+                attributed.contains(tag),
+                drafts_listed.get(tag).copied(),
+                log,
+            ) {
                 ReleaseCleanup::Cleared => {}
                 ReleaseCleanup::Retained => {
                     log.warn(&format!(
@@ -87,6 +97,42 @@ pub(super) fn delete_tags(
     }
 }
 
+/// What the release runs recorded, per tag, about whether their token's
+/// releases listing held the draft (`drafts_listed` on each
+/// `github-release` target). Two records of one tag that disagree read as
+/// `false`, the answer that proves nothing.
+pub(super) fn recorded_draft_listings(
+    cwd: &std::path::Path,
+    config: &anodizer_core::config::Config,
+    log: &StageLogger,
+) -> std::collections::HashMap<String, bool> {
+    let dist = super::guard::resolve_dist_dir(cwd, config);
+    let mut out = std::collections::HashMap::new();
+    for summary in super::registry_probe::collect_run_summaries(&dist, log) {
+        for target in summary
+            .results
+            .iter()
+            .filter(|r| {
+                r.name == anodizer_stage_release::publisher::GithubReleasePublisher::PUBLISHER_NAME
+            })
+            .filter_map(|r| match r.evidence.as_ref().map(|e| &e.extra) {
+                Some(anodizer_core::PublishEvidenceExtra::GithubRelease(g)) => {
+                    Some(&g.github_release_targets)
+                }
+                _ => None,
+            })
+            .flatten()
+        {
+            if let Some(held) = target.drafts_listed {
+                out.entry(target.tag.clone())
+                    .and_modify(|seen: &mut bool| *seen &= held)
+                    .or_insert(held);
+            }
+        }
+    }
+    out
+}
+
 /// Whether the tag delete may proceed after the release-cleanup attempt.
 pub(super) enum ReleaseCleanup {
     /// No release remained that this rollback owns — none existed, it was an
@@ -105,6 +151,10 @@ pub(super) enum ReleaseCleanup {
 
 /// Clean up the GitHub release at `tag` for a rollback.
 ///
+/// `drafts_listed` is what the release run recorded about its token's
+/// listing of the draft, which a fine-grained or App user token needs before
+/// a 404 reads as an absence.
+///
 /// `attributed` is true when a run summary ties this tag to the attempt being
 /// rolled back (or `--force` overrode the guard): only then is the release
 /// deleted, because only then does anodizer know the release belongs to the
@@ -121,6 +171,7 @@ pub(super) fn delete_release_at_tag(
     gh_binary: &std::path::Path,
     tag: &str,
     attributed: bool,
+    drafts_listed: Option<bool>,
     log: &StageLogger,
 ) -> ReleaseCleanup {
     let (owner, repo) = match git::resolve_github_slug_in(None, None, cwd) {
@@ -142,7 +193,7 @@ pub(super) fn delete_release_at_tag(
             // repository or its drafts, so the release is absent only when the
             // same credential lists the releases and the tag is not among them.
             if git::github_http_status(&e) == Some(404) {
-                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, None) {
+                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, drafts_listed) {
                     Ok(listed) if !listed.iter().any(|(_, listed_tag)| listed_tag == tag) => {
                         log.verbose(&format!(
                             "no GitHub release exists at {tag} — nothing to clean up"

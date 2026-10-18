@@ -245,7 +245,14 @@ fn release_one_crate(
         &artifact_entries,
     )?;
 
-    if let Some((release_url, download_base, repo_owner, repo_name)) = backend_result {
+    if let Some(BackendRelease {
+        url: release_url,
+        download_base,
+        owner: repo_owner,
+        repo: repo_name,
+        drafts_listed,
+    }) = backend_result
+    {
         ctx.stage_outputs
             .releases_written
             .push(anodizer_core::context::WrittenRelease {
@@ -255,6 +262,7 @@ fn release_one_crate(
                 tag: tag.clone(),
                 url: release_url.clone(),
                 draft: recorded_as_draft(ctx.token_type, flags.draft),
+                drafts_listed,
                 // The planned count, whether this pass uploaded or found the
                 // assets already attached: a `--publish-only` pass re-touching
                 // a live release skips the uploads an earlier run made, and
@@ -690,7 +698,16 @@ fn dispatch_to_scm_backend(
     release_mode: &str,
     flags: &ResolvedReleaseFlags,
     artifact_entries: &[(std::path::PathBuf, Option<String>)],
-) -> Result<Option<(String, String, String, String)>> {
+) -> Result<Option<BackendRelease>> {
+    let untracked = |written: Option<(String, String, String, String)>| {
+        written.map(|(url, download_base, owner, repo)| BackendRelease {
+            url,
+            download_base,
+            owner,
+            repo,
+            drafts_listed: None,
+        })
+    };
     match ctx.token_type {
         ScmTokenType::GitLab => {
             warn_unsupported_nightly_retention(log, "GitLab", flags);
@@ -710,13 +727,13 @@ fn dispatch_to_scm_backend(
                 use_existing_draft: flags.use_existing_draft,
                 replace_existing_artifacts: flags.replace_existing_artifacts,
             };
-            Ok(gitlab::run_gitlab_backend(
+            Ok(untracked(gitlab::run_gitlab_backend(
                 &gitlab_env,
                 crate_cfg,
                 release_cfg,
                 &gitlab_spec,
                 artifact_entries,
-            )?)
+            )?))
         }
 
         ScmTokenType::Gitea => {
@@ -739,13 +756,13 @@ fn dispatch_to_scm_backend(
                 use_existing_draft: flags.use_existing_draft,
                 replace_existing_artifacts: flags.replace_existing_artifacts,
             };
-            Ok(gitea::run_gitea_backend(
+            Ok(untracked(gitea::run_gitea_backend(
                 &gitea_env,
                 crate_cfg,
                 release_cfg,
                 &gitea_spec,
                 artifact_entries,
-            )?)
+            )?))
         }
 
         ScmTokenType::GitHub => {
@@ -785,6 +802,20 @@ fn dispatch_to_scm_backend(
             )?)
         }
     }
+}
+
+/// What a forge backend wrote for one crate's release.
+#[derive(Debug)]
+pub(crate) struct BackendRelease {
+    /// The release page URL.
+    pub(crate) url: String,
+    /// The base the release's download URLs are built from.
+    pub(crate) download_base: String,
+    pub(crate) owner: String,
+    pub(crate) repo: String,
+    /// Whether the token's releases listing held the release while it was a
+    /// draft (GitHub only; `None` when not asked).
+    pub(crate) drafts_listed: Option<bool>,
 }
 
 /// Whether the release written is a draft nobody can download from yet.
