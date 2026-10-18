@@ -1323,6 +1323,81 @@ fn a_top_level_cask_is_published_only_in_the_pass_of_the_crate_whose_downloads_i
     }
 }
 
+/// A top-level cask and the top-level `aur_sources` belong to one crate, so
+/// the `skip:` of that crate's workspace leaves them out in every mode: in
+/// the crate's own pass when the crates tag separately, in the one run of
+/// the publisher when they share a tag (where the other crate's work still
+/// runs), and for the whole run with a single crate, whose workspace's list
+/// is the run's `--skip`.
+#[test]
+fn a_workspace_skip_leaves_out_its_crates_top_level_cask_and_aur_sources_in_every_config_mode() {
+    use anodizer_core::log::LogLevel;
+    use anodizer_core::test_helpers::tag_families::in_workspaces;
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |c| c.release = Some(Default::default()));
+        let owner = config.release_owner_crate_name().to_string();
+        config.homebrew_casks = Some(vec![anodizer_core::config::HomebrewCaskConfig {
+            name: Some("demo".to_string()),
+            ids: Some(vec![owner.clone()]),
+            ..Default::default()
+        }]);
+        config.aur_sources = Some(vec![anodizer_core::config::AurSourceConfig {
+            description: Some("a thing".to_string()),
+            ..Default::default()
+        }]);
+        let config = in_workspaces(config, &owner, &["homebrew", "upstream-aur"]);
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        if mode == "single" {
+            ctx.options.skip_stages = ctx.config.workspace_skip_shared();
+            assert!(
+                ctx.publisher_deselected("homebrew") && ctx.publisher_deselected("upstream-aur"),
+                "{mode}"
+            );
+            continue;
+        }
+        let mut darwin = artifact(&owner, "demo-darwin.tar.gz");
+        darwin.target = Some("aarch64-apple-darwin".to_string());
+        ctx.artifacts.add(darwin);
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        let mut attempts = 0;
+        let mut pushed = Vec::new();
+        anodizer_core::crate_scope::for_each_publish_pass(&mut ctx, |ctx| {
+            let log = ctx.logger("publish-test");
+            let before = ctx.skip_memento.snapshot().len();
+            if !ctx.publisher_deselected("homebrew") {
+                crate::homebrew::publish_top_level_homebrew_casks(ctx, &log).expect("casks");
+            }
+            if !ctx.publisher_deselected("upstream-aur") {
+                pushed.extend(
+                    crate::aur_source::publish_top_level_aur_sources(ctx, &log).expect("aur"),
+                );
+            }
+            attempts += ctx.skip_memento.snapshot().len() - before;
+            Ok(())
+        })
+        .expect("passes");
+        assert_eq!((attempts, pushed.len()), (0, 0), "{mode}");
+        if mode == "lockstep" {
+            let status = capture.printed_messages(LogLevel::Status);
+            for line in [
+                "skipped homebrew for crate 'core' — workspace 'core' skips homebrew",
+                "skipped upstream-aur for crate 'core' — workspace 'core' skips upstream-aur",
+            ] {
+                assert!(status.iter().any(|m| m == line), "{mode}: {status:?}");
+            }
+        }
+    }
+}
+
 /// An npm, PyPI or homebrew-core entry with no `ids` belongs to the crate
 /// whose artifacts it packs. Here `core` is a library whose build is skipped
 /// and `app` builds the binary, so `app`'s pass publishes every entry,

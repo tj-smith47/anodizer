@@ -19,7 +19,7 @@ workspace with per-crate [package].version
 add governance or secrets boundary                → wrap any of above with D
 ```
 
-When `.anodizer.yaml` contains a non-empty `workspaces:` block, that wins over `[workspace.package].version` — it is the authoritative signal for per-crate-with-grouping intent.
+When `.anodizer.yaml` contains a non-empty `workspaces:` block, or a `crates:` list whose templates name more than one tag prefix (`core-v`, `cli-v`), that wins over `[workspace.package].version`: the crates tag on their own cadences.
 
 ## Building blocks
 
@@ -858,7 +858,7 @@ permissions:
 
 **Bash loops invoking `anodizer tag --crate X` repeatedly.** Calling `anodizer tag` once per crate in a shell loop duplicates the change-detection logic, creates one bump commit and tag push per crate, and can trigger N downstream release runs. `anodizer tag` without `--crate` handles the entire workspace in one atomic commit + push.
 
-**`[workspace.package].version` set "just in case" when crates are per-crate-versioned.** Before the per-crate detection fix, setting a shared workspace version caused all crates to be treated as lockstep even when individual `[package].version` fields were present. The current detection order is: `.anodizer.yaml workspaces:` first, then `[workspace.package].version`, then per-crate `[package].version`. Setting `[workspace.package].version` on a per-crate workspace forces lockstep behavior regardless of what the individual `[package].version` fields say.
+**`[workspace.package].version` set "just in case" when crates are per-crate-versioned.** The detection order is: `.anodizer.yaml` `workspaces:` first, then a `crates:` list whose templates name more than one tag prefix, then `[workspace.package].version`, then per-crate `[package].version`. Setting `[workspace.package].version` beside crates that share one tag prefix forces lockstep behavior regardless of what the individual `[package].version` fields say. A crate tagged on its own cadence that inherits the shared version (`version.workspace = true`) is refused by `anodizer tag`; give it a `version` of its own.
 
 **`tag.skip_ci_on_bump: true` with an `on: push: tags:` release.** GitHub suppresses tag-push triggers when the tag target commit's message contains `[skip ci]`. Since the version-sync bump commit *is* the tag target, enabling `skip_ci_on_bump` under a tag-push-triggered release silently skips the release entirely. Only enable it with a `workflow_run`-triggered release, where the completed CI run is the trigger (see below).
 

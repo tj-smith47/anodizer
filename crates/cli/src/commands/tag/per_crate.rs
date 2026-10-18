@@ -223,6 +223,35 @@ pub(crate) fn run_group_tag_hooks(
     run_hooks(hooks, label, HookRunContext::new(dry_run, log, Some(&tv)))
 }
 
+/// Refuse to tag a crate on its own cadence when its manifest inherits
+/// `[workspace.package].version`: a literal written there would end the
+/// inheritance, and the shared field moves every other member, so the tag
+/// would name a version cargo does not build. A bump to the version the
+/// workspace already holds changes nothing and passes.
+pub(crate) fn refuse_an_inherited_version_bump(
+    workspace_root: &Path,
+    crate_name: &str,
+    crate_path: &str,
+    new_version: &str,
+) -> Result<()> {
+    let crate_dir = workspace_root.join(crate_path);
+    if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir)
+        && inherited != new_version
+    {
+        anyhow::bail!(
+            "cannot tag crate '{crate_name}' at {new_version}: {}",
+            anodizer_core::config::inherited_version_conflict(
+                &anodizer_core::path_util::display_under_root(
+                    workspace_root,
+                    &crate_dir.join("Cargo.toml"),
+                ),
+                &inherited,
+            )
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn run_per_crate_tag(
     dispatch: PerCrateDispatch,
     opts: &TagOpts,
@@ -274,6 +303,13 @@ pub(crate) fn run_per_crate_tag(
             if !all_new_tags.contains(t) {
                 all_new_tags.push(t.clone());
             }
+        }
+    }
+
+    // Refused in a dry run too, before any tag exists.
+    for r in &tag_results {
+        for (name, (path, version)) in r.crate_names.iter().zip(r.version_updates.iter()) {
+            refuse_an_inherited_version_bump(&workspace_root, name, path, version)?;
         }
     }
 

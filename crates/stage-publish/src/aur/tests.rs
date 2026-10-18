@@ -4,6 +4,71 @@ use super::*;
 
 // generate_pkgbuild tests
 
+/// The version in a source URL is written through `pkgver`: `${pkgver}` for a
+/// stable version, `${pkgver//_/-}` for a prerelease whose pkgver
+/// (`1.3.0_rc.1`) differs from the version its files carry (`1.3.0-rc.1`).
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "bash expands the written URL, as makepkg does"
+)]
+fn the_url_version_is_written_through_pkgver_for_a_stable_and_a_prerelease() {
+    for (version, url, expected) in [
+        (
+            "1.0.0",
+            "https://example.com/mytool-1.0.0-linux-amd64.tar.gz",
+            "https://example.com/mytool-${pkgver}-linux-amd64.tar.gz",
+        ),
+        (
+            "1.3.0-rc.1",
+            "https://example.com/mytool-1.3.0-rc.1-linux-amd64.tar.gz",
+            "https://example.com/mytool-${pkgver//_/-}-linux-amd64.tar.gz",
+        ),
+    ] {
+        let pkgver = aur_pkgver(version);
+        let pkgbuild = generate_pkgbuild(&PkgbuildParams {
+            name: "mytool",
+            version: &pkgver,
+            pkgrel: 1,
+            description: "A great tool",
+            url: "https://github.com/org/mytool",
+            license: &["MIT".to_string()],
+            maintainers: &[],
+            contributors: &[],
+            depends: &[],
+            optdepends: &[],
+            conflicts: &[],
+            provides: &[],
+            replaces: &[],
+            backup: &[],
+            sources: &[AurSource::new("x86_64", url, "deadbeef1234")],
+            binary_name: "mytool",
+            install_template: None,
+            extra_install_lines: &[],
+            install_file: None,
+        })
+        .unwrap();
+        assert!(pkgbuild.contains(&format!("pkgver={pkgver}")), "{pkgbuild}");
+        assert!(
+            pkgbuild.contains(&format!("::{expected}\")")),
+            "{version}: {pkgbuild}"
+        );
+        if cfg!(unix) {
+            let script = format!("pkgver={pkgver}; printf '%s' \"{expected}\"");
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .expect("bash runs");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), url, "{version}");
+        }
+    }
+    assert_eq!(
+        pkgver_in("widget-1.3.0-rc.1", "1.3.0_rc.1"),
+        "widget-${pkgver//_/-}"
+    );
+    assert_eq!(pkgver_in("widget-1.3.0", ""), "widget-1.3.0");
+}
+
 #[test]
 fn test_generate_pkgbuild_basic() {
     let pkgbuild = generate_pkgbuild(&PkgbuildParams {

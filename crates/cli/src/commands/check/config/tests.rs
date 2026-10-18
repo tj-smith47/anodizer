@@ -2909,7 +2909,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 36;
+const MESSAGE_BUILDING_BODIES: usize = 37;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -3882,9 +3882,15 @@ fn the_membership_errors_quoted_in_the_docs_are_what_the_guard_produces() {
         &mut produced,
     );
 
+    // The page's first Error line is `anodizer tag`'s, held by
+    // `a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused`.
     let monorepo = quoted_error_lines("advanced/monorepo.md");
-    assert_eq!(monorepo, produced[..1], "the monorepo page's Error lines");
-    assert_eq!(monorepo.len(), 1, "the errors the monorepo page quotes");
+    assert_eq!(
+        monorepo[1..],
+        produced[..1],
+        "the monorepo page's Error lines"
+    );
+    assert_eq!(monorepo.len(), 2, "the errors the monorepo page quotes");
 
     let resilience = quoted_error_lines("advanced/release-resilience.md");
     assert_eq!(
@@ -4509,4 +4515,59 @@ fn the_lines_quoted_in_the_upx_docs_are_what_check_config_and_the_stage_print() 
 
     assert_eq!(quoted_warning_lines("builds/upx.md").len(), 2);
     assert_eq!(quoted_error_lines("builds/upx.md").len(), 2);
+}
+
+/// A crate tagged on its own cadence whose manifest inherits
+/// `[workspace.package].version` is warned about with the line `anodizer tag`
+/// refuses it with; a lockstep pair and a crate with its own version are not.
+#[test]
+fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"app\"]\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for (name, version) in [
+        ("core", "version.workspace = true"),
+        ("app", "version = \"0.5.0\""),
+    ] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(
+            root.join(format!("{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\n{version}\n"),
+        )
+        .unwrap();
+    }
+    let crate_at = |name: &str, template: &str| CrateConfig {
+        path: name.to_string(),
+        ..make_crate(name, template, None)
+    };
+    let mut warnings = Vec::new();
+    check_inherited_versions(
+        &make_config(vec![
+            crate_at("core", "core-v{{ Version }}"),
+            crate_at("app", "app-v{{ Version }}"),
+        ]),
+        root,
+        &mut warnings,
+    );
+    assert_eq!(
+        warnings,
+        [format!(
+            "crate 'core' is tagged on its own cadence: {}",
+            anodizer_core::config::inherited_version_conflict("core/Cargo.toml", "0.1.0")
+        )]
+    );
+    let mut lockstep = Vec::new();
+    check_inherited_versions(
+        &make_config(vec![
+            crate_at("core", "v{{ Version }}"),
+            crate_at("app", "v{{ Version }}"),
+        ]),
+        root,
+        &mut lockstep,
+    );
+    assert!(lockstep.is_empty(), "{lockstep:?}");
 }

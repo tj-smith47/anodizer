@@ -929,25 +929,31 @@ fn detect_repo_shape_single_crate_config_returns_single() {
 }
 
 #[test]
-fn detect_repo_shape_lockstep_workspace_wins_over_per_crate_config() {
-    // [workspace.package].version is authoritative — even when the
-    // anodizer config has multiple flat crates, a lockstep workspace
-    // returns Lockstep so the operator's Cargo-level intent wins.
-    let config = anodizer_core::config::Config {
-        project_name: "ws".to_string(),
-        crates: vec![
-            crate_cfg("a", "crates/a", "a-v{{ .Version }}"),
-            crate_cfg("b", "crates/b", "b-v{{ .Version }}"),
-        ],
-        ..Default::default()
-    };
+fn detect_repo_shape_per_crate_templates_beside_a_workspace_version_tag_separately() {
+    // A `[workspace.package].version` beside crates whose templates name
+    // distinct prefixes is not lockstep: the lockstep bump would cut a tag no
+    // crate's template makes and rewrite each literal member. Templates that
+    // name one prefix (or none) keep the lockstep shape.
     let ws = WorkspaceInfo {
         workspace_package_version: Some("0.1.0".to_string()),
         members: vec![],
     };
     let root = empty_root();
-    let shape = detect_repo_shape(root.path(), Some(&config), Some(&ws));
-    assert!(matches!(shape, RepoShape::Lockstep));
+    let config = |a: &str, b: &str| anodizer_core::config::Config {
+        project_name: "ws".to_string(),
+        crates: vec![crate_cfg("a", "crates/a", a), crate_cfg("b", "crates/b", b)],
+        ..Default::default()
+    };
+    let distinct = config("a-v{{ .Version }}", "b-v{{ .Version }}");
+    match detect_repo_shape(root.path(), Some(&distinct), Some(&ws)) {
+        RepoShape::PerCrate(groups) => assert_eq!(groups.len(), 2),
+        _ => panic!("distinct prefixes beside a workspace version must tag separately"),
+    }
+    let shared = config("v{{ .Version }}", "v{{ .Version }}");
+    assert!(matches!(
+        detect_repo_shape(root.path(), Some(&shared), Some(&ws)),
+        RepoShape::Lockstep
+    ));
 }
 
 #[test]

@@ -274,6 +274,12 @@ pub(crate) fn publish_top_level_aur_sources_into(
         );
         return Ok(());
     }
+    if let Some(reason) =
+        anodizer_core::crate_scope::owned_entry_left_out(ctx, &owner, "upstream-aur")
+    {
+        log.status(&reason);
+        return Ok(());
+    }
     let mut scope = anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &owner)?;
     let ctx: &mut Context = &mut scope;
 

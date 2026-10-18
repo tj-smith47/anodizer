@@ -277,7 +277,7 @@ impl WorkspaceRunSkip {
     pub fn reason(&self, name: &str) -> Option<String> {
         self.tokens
             .iter()
-            .any(|t| t == name)
-            .then(|| format!("skipped {name} — {} skips {name}", self.source))
+            .find(|t| super::skip_entry_covers(t, name))
+            .map(|listed| format!("skipped {name} — {} skips {listed}", self.source))
     }
 }

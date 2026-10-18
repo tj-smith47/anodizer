@@ -85,7 +85,11 @@ pub(super) fn run_cargo_publish_simulation(
     let checker = factory.cargo(policy, ctx.retry_deadline());
     let index_query = |krate: &str, version: &str| checker.check(krate, version, log);
 
-    run_cargo_publish_simulation_with(ctx, log, report, &index_query, dry_run_runner);
+    // The crates whose workspace's `skip:` leaves them out of cargo are not
+    // simulated, as the cargo publisher leaves them out.
+    anodizer_core::crate_scope::with_selection_for_publisher(ctx, "cargo", |ctx| {
+        run_cargo_publish_simulation_with(ctx, log, report, &index_query, dry_run_runner)
+    });
 }
 
 /// [`run_cargo_publish_simulation`] with the index query and dry-run runner
@@ -539,6 +543,52 @@ pub(super) fn first_nonempty_line(stderr: &str) -> String {
 
 // Rollback-scope + publisher-preflight extension
 
+/// One publisher's preflight in [`run_publisher_preflight_extension`]: its
+/// rollback scope, then its own live check when `live_publisher_preflight`.
+fn preflight_one_publisher(
+    ctx: &anodizer_core::context::Context,
+    p: &dyn anodizer_core::Publisher,
+    report: &mut PreflightReport,
+    live_publisher_preflight: bool,
+) {
+    if p.config_fully_inactive(ctx) {
+        return;
+    }
+
+    // rollback scope check
+    if let Some(label) = p.missing_rollback_scope(ctx) {
+        let msg = crate::scope::warn_scope_unavailable_msg("preflight", p.name(), label);
+        if ctx.options.strict {
+            report.blockers.push(msg);
+        } else {
+            report.warnings.push(msg);
+        }
+    }
+
+    // publisher self-check
+    if !live_publisher_preflight {
+        return;
+    }
+    let checked = {
+        let _scope = anodizer_core::retry::PublisherRetryScope::enter(p.name());
+        p.preflight(ctx)
+    };
+    match checked {
+        Ok(anodizer_core::PreflightCheck::Pass) => {}
+        Ok(anodizer_core::PreflightCheck::Warning(msg)) => {
+            report.warnings.push(format!("{}: {}", p.name(), msg));
+        }
+        Ok(anodizer_core::PreflightCheck::Blocker(msg)) => {
+            report.blockers.push(format!("{}: {}", p.name(), msg));
+        }
+        Err(err) => {
+            report
+                .blockers
+                .push(format!("{}: preflight error: {:#}", p.name(), err));
+        }
+    }
+}
+
 /// Go through the trait-based publisher registry and report two classes of
 /// resilience concerns into the report:
 ///
@@ -556,7 +606,7 @@ pub(super) fn first_nonempty_line(stderr: &str) -> String {
 ///    All publishers currently return `Pass`; the wiring is here so
 ///    future per-publisher preflight logic flows through the same channel.
 pub(super) fn run_publisher_preflight_extension(
-    ctx: &anodizer_core::context::Context,
+    ctx: &mut anodizer_core::context::Context,
     report: &mut PreflightReport,
     // Publisher `preflight()` hooks can perform live credential / repo probes
     // (cargo/npm token validity, GitHub-repo write scope, AUR ssh auth). The
@@ -574,45 +624,14 @@ pub(super) fn run_publisher_preflight_extension(
         // deselected (`--skip`/`--publishers`), nightly-skipped or
         // `skip: true` publisher can manufacture a false Blocker against an
         // irreversible door that never opens this run.
-        if ctx.publisher_deselected(p.name())
-            || (ctx.is_nightly() && p.skips_on_nightly())
-            || p.config_fully_inactive(ctx)
-        {
+        if ctx.publisher_deselected(p.name()) || (ctx.is_nightly() && p.skips_on_nightly()) {
             continue;
         }
-
-        // rollback scope check
-        if let Some(label) = p.missing_rollback_scope(ctx) {
-            let msg = crate::scope::warn_scope_unavailable_msg("preflight", p.name(), label);
-            if ctx.options.strict {
-                report.blockers.push(msg);
-            } else {
-                report.warnings.push(msg);
-            }
-        }
-
-        // publisher self-check
-        if !live_publisher_preflight {
-            continue;
-        }
-        let checked = {
-            let _scope = anodizer_core::retry::PublisherRetryScope::enter(p.name());
-            p.preflight(ctx)
-        };
-        match checked {
-            Ok(anodizer_core::PreflightCheck::Pass) => {}
-            Ok(anodizer_core::PreflightCheck::Warning(msg)) => {
-                report.warnings.push(format!("{}: {}", p.name(), msg));
-            }
-            Ok(anodizer_core::PreflightCheck::Blocker(msg)) => {
-                report.blockers.push(format!("{}: {}", p.name(), msg));
-            }
-            Err(err) => {
-                report
-                    .blockers
-                    .push(format!("{}: preflight error: {}", p.name(), err));
-            }
-        }
+        // A crate its workspace's `skip:` leaves out of the publisher is out
+        // of the selection its checks read, as the publish stage leaves it out.
+        anodizer_core::crate_scope::with_selection_for_publisher(ctx, p.name(), |ctx| {
+            preflight_one_publisher(ctx, p.as_ref(), report, live_publisher_preflight)
+        });
     }
 
     // The GitHub release check runs as the github-release publisher's own

@@ -4326,8 +4326,8 @@ fn a_skip_a_workspace_puts_in_the_run_names_the_workspace_in_every_run_shape() {
         assert_eq!(run_skip.source, source, "{shape}");
         assert_eq!(run_skip.tokens, ["cargo", "publish"], "{shape}");
         assert_eq!(
-            workspace_run_skip(run_skip.clone(), &[]).tokens,
-            ["cargo", "publish", "announce"],
+            workspace_run_skip(run_skip.clone(), &[]).reason("announce"),
+            Some(format!("skipped announce — {source} skips publish")),
             "{shape}: a workspace that skips publish skips announce with it"
         );
         for (operator, line, reason) in [

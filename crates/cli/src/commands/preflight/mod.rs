@@ -100,7 +100,7 @@ type SourcedStageRequirements = Vec<(String, Vec<anodizer_core::EnvRequirement>)
 struct GatedStage {
     stage: &'static str,
     gate: StageGate,
-    requirements: fn(&Context, PreflightScope) -> SourcedStageRequirements,
+    requirements: fn(&mut Context, PreflightScope) -> SourcedStageRequirements,
 }
 
 /// The common [`GATED_STAGES`] row shape: one `stage:<name>` source fed by
@@ -275,18 +275,29 @@ const GATED_STAGES: &[GatedStage] = &[
     // `--skip` (denylist) are excluded so their secrets/tools cannot gate a
     // run that will never invoke them — `publisher_deselected` is the same
     // predicate the publish dispatch layer uses, keeping preflight and
-    // dispatch in lockstep across every config mode.
+    // dispatch in lockstep across every config mode. A crate whose
+    // workspace's `skip:` leaves it out of a publisher is left out of the
+    // selection that publisher's requirements read, as the publish stage
+    // leaves it out (`with_selection_for_publisher`).
     GatedStage {
         stage: "publish",
         gate: StageGate::Skip,
         requirements: |ctx, _scope| {
             anodizer_stage_publish::registry::all_publishers()
                 .into_iter()
-                .filter(|publisher| !ctx.publisher_deselected(publisher.name()))
-                .map(|publisher| {
-                    (
-                        format!("publish:{}", publisher.name()),
-                        publisher.requirements(ctx),
+                .filter_map(|publisher| {
+                    if ctx.publisher_deselected(publisher.name()) {
+                        return None;
+                    }
+                    anodizer_core::crate_scope::with_selection_for_publisher(
+                        ctx,
+                        publisher.name(),
+                        |ctx| {
+                            (
+                                format!("publish:{}", publisher.name()),
+                                publisher.requirements(ctx),
+                            )
+                        },
                     )
                 })
                 .collect()
@@ -300,7 +311,7 @@ const GATED_STAGES: &[GatedStage] = &[
 /// all publishable crates: the stage/publisher derivations read the full
 /// crate universe, so one pass covers single-crate, lockstep, and
 /// per-crate modes alike.
-pub fn collect_requirements(ctx: &Context, scope: PreflightScope) -> Vec<SourcedRequirement> {
+pub fn collect_requirements(ctx: &mut Context, scope: PreflightScope) -> Vec<SourcedRequirement> {
     let mut out: Vec<SourcedRequirement> = Vec::new();
     // Computed once per collection pass: the reduced-scope stage membership
     // derives from the pipeline builders (see `included_stage_set`).
@@ -364,10 +375,15 @@ pub fn collect_requirements(ctx: &Context, scope: PreflightScope) -> Vec<Sourced
                 continue;
             }
             let source = format!("publish:{}", publisher.name());
+            let advisory = anodizer_core::crate_scope::with_selection_for_publisher(
+                ctx,
+                publisher.name(),
+                |ctx| publisher.advisory_requirements(ctx),
+            );
             out.extend(
-                publisher
-                    .advisory_requirements(ctx)
+                advisory
                     .into_iter()
+                    .flatten()
                     .map(|r| SourcedRequirement::new_advisory(&source, r)),
             );
         }
@@ -633,7 +649,7 @@ fn log_preflight_warnings(report: &EnvPreflightReport, log: &StageLogger) {
 /// and log the full report. Returns the report; the caller decides whether
 /// a non-ok report aborts (release) or just exits non-zero (standalone).
 pub fn run_env_preflight(
-    ctx: &Context,
+    ctx: &mut Context,
     scope: PreflightScope,
     log: &StageLogger,
 ) -> EnvPreflightReport {

@@ -1646,3 +1646,161 @@ fn a_zero_padded_tag_is_the_bump_base_in_every_config_mode() {
         }
     }
 }
+
+/// A two-crate repository with a `[workspace.package].version` of 0.1.0,
+/// `app` at its own 0.5.0, `core` written as `core_version`, each crate in its
+/// own tag family (`workspaces:` or a flat `crates:` list), both tagged, and
+/// one `fix:` commit touching `core`.
+fn separately_tagged_beside_a_workspace_version(root: &Path, workspaces: bool, core_version: &str) {
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for (name, version) in [("core", core_version), ("app", "version = \"0.5.0\"")] {
+        fs::create_dir_all(root.join(format!("{name}/src"))).unwrap();
+        fs::write(
+            root.join(format!("{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(root.join(format!("{name}/src/lib.rs")), "").unwrap();
+    }
+    let crates = |indent: &str| {
+        ["core", "app"]
+            .iter()
+            .map(|n| {
+                format!(
+                    "{indent}- name: {n}\n{indent}  path: {n}\n{indent}  tag_template: \"{n}-v{{{{ Version }}}}\"\n"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let yaml = if workspaces {
+        let c = crates("      ");
+        format!(
+            "project_name: proj\nworkspaces:\n  - name: core\n    crates:\n{}  - name: app\n    crates:\n{}",
+            c[0], c[1]
+        )
+    } else {
+        format!("project_name: proj\ncrates:\n{}", crates("  ").concat())
+    };
+    fs::write(root.join(".anodizer.yaml"), yaml).unwrap();
+    git_init(root);
+    git_add_commit(root, "init");
+    run_git(root, &["tag", "core-v0.1.0"]);
+    run_git(root, &["tag", "app-v0.5.0"]);
+    fs::write(root.join("core/src/lib.rs"), "// fixed\n").unwrap();
+    git_add_commit(root, "fix: core thing");
+}
+
+fn tag_tree(root: &Path) -> (Vec<String>, Vec<String>) {
+    let out = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(root).args(["tag", "-l"]);
+            cmd
+        },
+        "git",
+    );
+    let tags = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let manifests = ["Cargo.toml", "core/Cargo.toml", "app/Cargo.toml"]
+        .iter()
+        .map(|m| fs::read_to_string(root.join(m)).unwrap())
+        .collect();
+    (tags, manifests)
+}
+
+/// A crate tagged on its own cadence whose manifest inherits
+/// `[workspace.package].version` is refused before any tag exists, under a
+/// `workspaces:` config and a flat `crates:` list, by a bare `tag`, by
+/// `--crate`, and by each in a dry run; the line is the one the monorepo page
+/// quotes, and nothing is tagged or written.
+#[test]
+fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refused() {
+    let quoted: Vec<String> =
+        anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md")
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("Error "))
+            .map(str::to_string)
+            .collect();
+    assert_eq!(
+        quoted.len(),
+        2,
+        "the errors the monorepo page quotes: {quoted:?}"
+    );
+    for workspaces in [true, false] {
+        for args in [
+            &["tag"][..],
+            &["tag", "--dry-run"],
+            &["tag", "--crate", "core"],
+            &["tag", "--crate", "core", "--dry-run"],
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let root = tmp.path();
+            separately_tagged_beside_a_workspace_version(
+                root,
+                workspaces,
+                "version.workspace = true",
+            );
+            let before = tag_tree(root);
+            let out = anodizer()
+                .current_dir(root)
+                .env("NO_COLOR", "1")
+                .args(args)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "workspaces={workspaces} {args:?}: {text}"
+            );
+            let errors: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.trim_start().strip_prefix("Error "))
+                .collect();
+            assert_eq!(
+                errors,
+                [quoted[0].as_str()],
+                "workspaces={workspaces} {args:?}: {text}"
+            );
+            assert_eq!(tag_tree(root), before, "workspaces={workspaces} {args:?}");
+        }
+    }
+}
+
+/// Per-crate templates beside a `[workspace.package].version` tag each crate in
+/// its own family: no shared `v*` tag, and `app`'s own 0.5.0 is not rewritten
+/// to the shared 0.1.0.
+#[test]
+fn per_crate_templates_beside_a_workspace_version_tag_each_crate_in_its_own_family() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    separately_tagged_beside_a_workspace_version(root, false, "version = \"0.1.0\"");
+    let out = anodizer().current_dir(root).args(["tag"]).output().unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    let (tags, manifests) = tag_tree(root);
+    assert_eq!(tags, ["app-v0.5.0", "core-v0.1.0", "core-v0.1.1"], "{text}");
+    assert!(
+        manifests[0].contains("version = \"0.1.0\""),
+        "{}",
+        manifests[0]
+    );
+    assert!(
+        manifests[1].contains("version = \"0.1.1\""),
+        "{}",
+        manifests[1]
+    );
+    assert!(
+        manifests[2].contains("version = \"0.5.0\""),
+        "{}",
+        manifests[2]
+    );
+}

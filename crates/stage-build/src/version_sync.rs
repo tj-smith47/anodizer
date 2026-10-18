@@ -31,14 +31,24 @@ pub fn sync_version(
         .parse::<toml_edit::DocumentMut>()
         .with_context(|| format!("failed to parse {shown}"))?;
 
-    // `version.workspace = true` takes the workspace's version, which the
-    // workspace's own bump writes; a literal here would end the inheritance.
+    // `version.workspace = true` takes the workspace's version: writing a
+    // literal here would end the inheritance, and writing the workspace's
+    // field would move every other member that inherits it.
     if doc
         .get("package")
         .and_then(|p| p.get("version"))
         .and_then(|v| v.get("workspace"))
         .is_some()
     {
+        if let Some(inherited) =
+            anodizer_core::config::inherited_package_version(&root.join(crate_path))
+            && inherited != version
+        {
+            anyhow::bail!(
+                "cannot set the version to {version}: {}",
+                anodizer_core::config::inherited_version_conflict(&shown, &inherited)
+            );
+        }
         log.verbose(&format!(
             "{shown} inherits its version from the workspace; left as written"
         ));
@@ -367,18 +377,62 @@ mod tests {
     /// true`, on a real run and a dry run alike.
     #[test]
     fn an_inheriting_member_is_left_as_written() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("crates/core")).unwrap();
-        let manifest = "[package]\nname = \"core\"\nversion.workspace = true\n";
-        std::fs::write(root.join("crates/core/Cargo.toml"), manifest).unwrap();
-        for dry_run in [false, true] {
-            sync_version(root, "crates/core", "1.3.0", dry_run, &test_logger()).unwrap();
-            assert_eq!(
-                std::fs::read_to_string(root.join("crates/core/Cargo.toml")).unwrap(),
-                manifest,
-                "dry_run={dry_run}"
-            );
+        for form in ["version.workspace = true", "version = { workspace = true }"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            std::fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"crates/core\"]\n[workspace.package]\nversion = \"1.3.0\"\n",
+            )
+            .unwrap();
+            std::fs::create_dir_all(root.join("crates/core")).unwrap();
+            let manifest = format!("[package]\nname = \"core\"\n{form}\n");
+            std::fs::write(root.join("crates/core/Cargo.toml"), &manifest).unwrap();
+            for dry_run in [false, true] {
+                sync_version(root, "crates/core", "1.3.0", dry_run, &test_logger()).unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(root.join("crates/core/Cargo.toml")).unwrap(),
+                    manifest,
+                    "{form}, dry_run={dry_run}"
+                );
+            }
+        }
+    }
+
+    /// A bump of an inheriting member to a version the workspace does not
+    /// hold is refused in both modes: a literal would end the inheritance,
+    /// and leaving the manifest alone would build the old version under the
+    /// new tag.
+    #[test]
+    fn an_inheriting_member_bumped_past_the_workspace_version_is_refused() {
+        for form in ["version.workspace = true", "version = { workspace = true }"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let workspace =
+                "[workspace]\nmembers = [\"core\"]\n[workspace.package]\nversion = \"0.1.0\"\n";
+            std::fs::write(root.join("Cargo.toml"), workspace).unwrap();
+            std::fs::create_dir_all(root.join("core")).unwrap();
+            let manifest = format!("[package]\nname = \"core\"\n{form}\n");
+            std::fs::write(root.join("core/Cargo.toml"), &manifest).unwrap();
+            for dry_run in [false, true] {
+                let err = sync_version(root, "core", "0.1.1", dry_run, &test_logger()).unwrap_err();
+                assert_eq!(
+                    format!("{err:#}"),
+                    "cannot set the version to 0.1.1: core/Cargo.toml takes its version from \
+                     [workspace.package].version (0.1.0) through `version.workspace = true`, so \
+                     a bump of this crate alone cannot change the version cargo builds; write \
+                     the crate's own `version = \"0.1.0\"` in core/Cargo.toml",
+                    "{form}, dry_run={dry_run}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.join("core/Cargo.toml")).unwrap(),
+                    manifest
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+                    workspace
+                );
+            }
         }
     }
 

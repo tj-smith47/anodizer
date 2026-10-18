@@ -453,6 +453,11 @@ pub fn validate_publisher_schemas(
     // crate's scope over its own artifacts, so a top-level entry is rendered
     // here as each pass renders it.
     anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| {
+        // A pass whose crate's workspace skips `publish` publishes nothing,
+        // so its templates are not checked, as the publish stage skips it.
+        if ctx.should_skip("publish") {
+            return Ok(());
+        }
         for validator in validators() {
             let publisher = validator.publisher();
             // A publisher excluded by `--skip` / `--publishers` never dispatches, so

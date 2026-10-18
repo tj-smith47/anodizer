@@ -1900,10 +1900,23 @@ fn snapshot_auto_skip_is_subset_of_upstream_stages() {
 #[test]
 fn compute_skip_stages_skipping_publish_implies_announce() {
     let got = compute_skip_stages(vec!["publish".to_string()], &[], false);
-    assert!(
-        got.contains(&"announce".to_string()),
-        "skipping publish must imply skipping announce, got: {got:?}"
+    let ctx = Context::new(
+        anodizer_core::config::Config::default(),
+        anodizer_core::context::ContextOptions {
+            skip_stages: got,
+            ..Default::default()
+        },
     );
+    for implied in [
+        "announce",
+        anodizer_core::context::CUSTOM_PUBLISHERS,
+        anodizer_core::context::MILESTONE_CLOSE,
+    ] {
+        assert!(
+            ctx.should_skip(implied),
+            "skipping publish must imply skipping {implied}"
+        );
+    }
 }
 
 #[test]
@@ -3102,7 +3115,9 @@ fn a_workspace_skip_is_applied_or_named_in_every_config_mode() {
 /// workspace's `skip:`, lends neither its tag nor its URL, and a run that
 /// released nothing renders the run's own variables with an empty
 /// `ReleaseURL`. `ProjectName` is the config's `project_name` throughout,
-/// and a single crate and a lockstep workspace render their one tag.
+/// and a single crate and a lockstep workspace render their one tag. An
+/// owner whose `release.skip` holds in the config is left out by the
+/// `before:` lane too, which runs before the release stage records it.
 #[test]
 fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
     use anodizer_core::config::{HookEntry, HooksConfig};
@@ -3115,6 +3130,7 @@ fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
     enum Case {
         OnlyAppReleases,
         OwnerReleaseSkipped,
+        OwnerReleaseSkipInConfig,
         OwnerWorkspaceSkipsRelease,
         NothingReleased,
     }
@@ -3124,6 +3140,7 @@ fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
         for case in [
             Case::OnlyAppReleases,
             Case::OwnerReleaseSkipped,
+            Case::OwnerReleaseSkipInConfig,
             Case::OwnerWorkspaceSkipsRelease,
             Case::NothingReleased,
         ] {
@@ -3144,6 +3161,12 @@ fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
             let mut config = scope_mode_config(mode, |c| {
                 if c.name == "app" || !matches!(case, Case::OnlyAppReleases) {
                     c.release = Some(Default::default());
+                }
+                if c.name == "core" && matches!(case, Case::OwnerReleaseSkipInConfig) {
+                    c.release = Some(anodizer_core::config::ReleaseConfig {
+                        skip: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                        ..Default::default()
+                    });
                 }
             });
             if matches!(case, Case::OwnerWorkspaceSkipsRelease) {
@@ -3168,6 +3191,9 @@ fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
             let (log, capture) = StageLogger::with_capture("release", Verbosity::Quiet);
             let config = ctx.config.clone();
             crate::commands::helpers::run_root_before_hooks(&ctx, &config, false, &log).unwrap();
+            if matches!(case, Case::OwnerReleaseSkipInConfig) {
+                ctx.stage_outputs.release_skipped_crates = vec!["core".to_string()];
+            }
             crate::commands::helpers::run_root_after_hooks(&ctx, &config, false, &log).unwrap();
             crate::commands::helpers::finish_with_always_hooks(&ctx, Ok(()), &log).unwrap();
             super::on_error::fire_release_on_error(&ctx, &anyhow::anyhow!("boom"), &log);
@@ -3237,4 +3263,65 @@ fn the_root_hook_line_quoted_in_the_hooks_docs_is_what_the_after_lane_renders() 
     let rendered = anodizer_core::template::render(&hook, &vars).unwrap();
     assert_eq!(rendered, expected.trim());
     assert_eq!(capture.warn_count(), 0);
+}
+
+/// The custom publishers leave out the artifacts of a crate whose workspace
+/// skips `publish`, naming it once, when the crates tag separately; a run
+/// whose crates share one tag hands every artifact on, and a run whose every
+/// crate is left out runs no custom publisher.
+#[test]
+fn custom_publishers_leave_out_the_artifacts_of_a_crate_whose_workspace_skips_publish_in_every_config_mode()
+ {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, in_workspaces, scope_mode_config,
+    };
+    for mode in SCOPE_MODES {
+        for skipped in [vec!["core"], vec!["core", "app"]] {
+            let mut config = scope_mode_config(mode, |_| {});
+            let names: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            config = in_workspaces(config, "", &[]);
+            for ws in config.workspaces.as_mut().unwrap() {
+                if skipped.contains(&ws.name.as_str()) {
+                    ws.skip = vec!["publish".to_string()];
+                }
+            }
+            let mut ctx = Context::new(config, ContextOptions::default());
+            for name in &names {
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Archive,
+                    name: format!("{name}.tar.gz"),
+                    path: format!("dist/{name}.tar.gz").into(),
+                    target: Some("x86_64-unknown-linux-gnu".into()),
+                    crate_name: name.clone(),
+                    metadata: Default::default(),
+                    size: None,
+                });
+            }
+            let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+                "test",
+                anodizer_core::log::Verbosity::Normal,
+            );
+            let kept = super::pipeline_run::custom_publisher_artifacts(&ctx, &log)
+                .map(|a| a.into_iter().map(|a| a.crate_name).collect::<Vec<_>>());
+            let lines = capture.printed_messages(anodizer_core::log::LogLevel::Status);
+            let line = |c: &str| {
+                format!("skipped custom publishers for crate '{c}' — workspace '{c}' skips publish")
+            };
+            match (mode, skipped.len()) {
+                ("per-crate", 1) => {
+                    assert_eq!(kept, Some(vec!["app".to_string()]), "{mode}");
+                    assert_eq!(lines, [line("core")], "{mode}");
+                }
+                ("per-crate", _) => {
+                    assert_eq!(kept, None, "{mode}");
+                    assert_eq!(lines, [line("core"), line("app")], "{mode}");
+                }
+                _ => {
+                    assert_eq!(kept, Some(names.clone()), "{mode} {skipped:?}");
+                    assert!(lines.is_empty(), "{mode}: {lines:?}");
+                }
+            }
+        }
+    }
 }

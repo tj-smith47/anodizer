@@ -101,29 +101,13 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
     Ok(())
 }
 
-/// Whether `crate_name`'s `release.skip` renders truthy in its own scope.
-/// The guard runs before the release stage, so the stage's record of the
-/// crates it skipped is still empty; once that stage ran, the record is read
-/// instead.
+/// Whether `crate_name`'s release is skipped by its config
+/// ([`anodizer_core::crate_scope::release_skipped_by_config`]). The guard
+/// runs before the release stage, so the stage's record of the crates it
+/// skipped is still empty; once that stage ran, the record is read instead.
 fn release_skip_configured(ctx: &Context, crate_name: &str) -> bool {
-    if ctx.stage_outputs.release_stage_ran {
-        return false;
-    }
-    let Some(skip) = ctx
-        .config
-        .find_crate(crate_name)
-        .and_then(|c| c.release.as_ref())
-        .and_then(|r| r.skip.as_ref())
-    else {
-        return false;
-    };
-    // An unrenderable skip keeps the crate, so the guard renders its
-    // templates and reports what the stage would hit.
-    let Ok(vars) = anodizer_core::crate_scope::crate_scoped_vars(ctx, crate_name) else {
-        return false;
-    };
-    skip.try_evaluates_to_true(|t| anodizer_core::template::render(t, &vars))
-        .unwrap_or(false)
+    !ctx.stage_outputs.release_stage_ran
+        && anodizer_core::crate_scope::release_skipped_by_config(ctx, crate_name).is_some()
 }
 
 /// Whether the run knows the tag of any selected crate, so an empty

@@ -358,7 +358,7 @@ shape. The config signal is the only thing you set:
 | Shape | Config signal | Tag behavior | Changelog shape |
 |-------|---------------|--------------|-----------------|
 | **Single** | one crate, or no config | one `v*` tag | one flat section |
-| **Lockstep** | `[workspace.package].version` in root `Cargo.toml` | one shared `v*` tag | one flat section |
+| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, and the `crates:` templates name at most one tag prefix | one shared `v*` tag | one flat section |
 | **Flat-aggregate** | flat `crates:` list, every `tag_template` resolves to the **same** prefix, per-crate `[package].version` | one shared `v*` tag | one flat section |
 | **Multi-track** | flat `crates:` list (or `workspaces:`) with **distinct** tag prefixes (`core-v`, `cli-v`) | per-crate tags | `### <crate>` subsection per track |
 

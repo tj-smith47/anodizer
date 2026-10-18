@@ -147,8 +147,9 @@ config governs both:
 The refresh follows the same per-mode file placement as the bump itself:
 
 - **Single-crate** — one root `CHANGELOG.md` at the repo root.
-- **Lockstep** — `[workspace.package].version` in the root `Cargo.toml`: one
-  shared `v*` tag and one flat section per release.
+- **Lockstep** — `[workspace.package].version` in the root `Cargo.toml`, with
+  `crates:` templates that name at most one tag prefix: one shared `v*` tag
+  and one flat section per release.
 - **Flat-aggregate** — a flat `crates:` list whose members all share one
   `tag_template` prefix: treated exactly like lockstep — one shared `v*` tag,
   one flat section — even though each crate carries its own `[package].version`.

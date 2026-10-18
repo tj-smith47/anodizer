@@ -89,11 +89,24 @@ impl Context {
     /// artifact (source archive, source RPM, install script, templated file,
     /// whole-project SBOM) builds and registers nothing. See
     /// [`crate::config::Config::runs_repository_level_artifacts`].
+    ///
+    /// When the run acts on the owner but skips its release (its workspace's
+    /// `skip:` or its `release.skip`), the artifact is still built for the
+    /// publishers that take it, and a warning says no release uploads it.
     pub fn skip_repository_level(&self, log: &crate::log::StageLogger, what: &str) -> bool {
         if self
             .config
             .runs_repository_level_artifacts(&self.options.selected_crates)
         {
+            let owner = self.config.release_owner_crate_name();
+            if !self.config.crate_universe().is_empty()
+                && crate::crate_scope::release_skipped_by_config(self, owner).is_some()
+            {
+                log.warn(&format!(
+                    "no release in this run uploads the {what} of crate '{owner}', whose \
+                     release is skipped"
+                ));
+            }
             return false;
         }
         log.verbose(&format!(

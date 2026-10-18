@@ -34,7 +34,25 @@ fn resolve_milestone_for_close(
     // a GitLab release run doesn't accidentally pick up a crate's GitHub block.
     let (owner, repo_name) = resolve_milestone_repo(milestone_cfg, &ctx.config, ctx.token_type);
     let mut targets = Vec::new();
-    for name in names {
+    for (name, crates) in names {
+        // A milestone every crate of which a workspace's `skip: [publish]`
+        // leaves out is not closed, as `--skip=publish` closes none.
+        let left_out: Vec<String> = crates
+            .iter()
+            .filter_map(|c| {
+                anodizer_core::crate_scope::workspace_leaves_out(
+                    ctx,
+                    c,
+                    anodizer_core::context::MILESTONE_CLOSE,
+                )
+            })
+            .collect();
+        if !crates.is_empty() && left_out.len() == crates.len() {
+            for reason in &left_out {
+                log.status(reason);
+            }
+            continue;
+        }
         if name.is_empty() {
             ctx.strict_guard(
                 log,
@@ -61,22 +79,32 @@ fn resolve_milestone_for_close(
     Ok(targets)
 }
 
-/// The milestone names a run renders from `template`. When the selected
-/// crates release in more than one tag family, the run's `Tag` names only the
-/// first family's release, so each family whose tag HEAD carries
+/// The milestone names a run renders from `template`, each with the
+/// selected crates it closes for. When the selected crates release in more
+/// than one tag family, the run's `Tag` names only the first family's
+/// release, so each family whose tag HEAD carries
 /// (`Context::head_family_tags`) gets its own name, rendered with that tag as
 /// written and the version text it spells. Otherwise the run's `Tag`
-/// and `Version` render the one name.
-fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
+/// and `Version` render the one name, for every selected crate.
+fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<(String, Vec<String>)>> {
     let config = &ctx.config;
     let monorepo_prefix = config.monorepo_tag_prefix();
     let mut families: Vec<(String, String)> = Vec::new();
+    let mut family_crates: Vec<(String, String)> = Vec::new();
     for krate in config.selected_crates(&ctx.options.selected_crates) {
         let family = krate.tag_family_template();
+        family_crates.push((family.clone(), krate.name.clone()));
         if !families.iter().any(|(f, _)| f == &family) {
             families.push((family, krate.name.clone()));
         }
     }
+    let crates_of = |family: Option<&String>| -> Vec<String> {
+        family_crates
+            .iter()
+            .filter(|(f, _)| family.is_none_or(|family| f == family))
+            .map(|(_, c)| c.clone())
+            .collect()
+    };
     let mut head_tags = Vec::new();
     if families.len() > 1 {
         for (family, crate_name) in &families {
@@ -89,7 +117,7 @@ fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
         let name = ctx
             .render_template(template)
             .context("milestone: render name_template")?;
-        return Ok(vec![name]);
+        return Ok(vec![(name, crates_of(None))]);
     }
     head_tags
         .into_iter()
@@ -97,10 +125,12 @@ fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
             // The family's first crate gives the name every variable the
             // release anchors for that tag, `PreviousTag` and `CrateName`
             // included.
+            let crates = crates_of(Some(family));
             if let Some(crate_cfg) = config.find_crate(crate_name) {
                 let vars = anodizer_core::crate_scope::crate_vars_for_tag(ctx, crate_cfg, &tag)?;
                 return anodizer_core::template::render(template, &vars)
-                    .with_context(|| format!("milestone: render name_template for tag '{tag}'"));
+                    .with_context(|| format!("milestone: render name_template for tag '{tag}'"))
+                    .map(|name| (name, crates));
             }
             let siblings = config.sibling_tag_families_of(family);
             let version =
@@ -109,6 +139,7 @@ fn milestone_names(template: &str, ctx: &Context) -> Result<Vec<String>> {
                     .unwrap_or_default();
             ctx.render_template_for_version(template, &version, &tag)
                 .with_context(|| format!("milestone: render name_template for tag '{tag}'"))
+                .map(|name| (name, crates))
         })
         .collect()
 }
@@ -132,7 +163,7 @@ pub(super) fn preflight_milestones(
     // A run that skips publish closes nothing, but the names still resolve
     // here so a broken block fails before the build, not in the run that
     // publishes.
-    let closes = !ctx.should_skip("publish");
+    let closes = !ctx.should_skip(anodizer_core::context::MILESTONE_CLOSE);
     for milestone_cfg in milestones {
         for target in resolve_milestone_for_close(milestone_cfg, ctx, log)? {
             if !closes {
@@ -1108,7 +1139,11 @@ mod tests {
             let log = ctx.logger("milestone");
             let config = ctx.config.clone();
             crate::commands::helpers::record_head_family_tags(&mut ctx, &config, &log);
-            let names = milestone_names("{{ Tag }}", &ctx).expect("names render");
+            let names: Vec<String> = milestone_names("{{ Tag }}", &ctx)
+                .expect("names render")
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
             assert_eq!(names, expected, "{mode}");
         }
     }
@@ -1132,14 +1167,100 @@ mod tests {
             let log = ctx.logger("milestone");
             let config = ctx.config.clone();
             crate::commands::helpers::record_head_family_tags(&mut ctx, &config, &log);
-            let names =
+            let names: Vec<String> =
                 milestone_names("{{ .Tag }} m{{ .Major }}.{{ .Minor }} {{ .Version }}", &ctx)
-                    .expect("names render");
+                    .expect("names render")
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
             let expected: Vec<&str> = match mode {
                 "per-crate" => vec!["core-v1.0.0 m1.0 1.0.0", "app-v2.0.0 m2.0 2.0.0"],
                 _ => vec!["v1.0.0 m1.0 1.0.0"],
             };
             assert_eq!(names, expected, "{mode}");
+        }
+    }
+
+    /// A workspace whose `skip:` lists `publish` closes no milestone of its
+    /// crates, and preflight promises none, as `--skip=publish` closes none:
+    /// per crate when the crates tag separately; a lockstep run closes its
+    /// one milestone, as it publishes once.
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn a_workspace_that_skips_publish_closes_no_milestone_of_its_crates_in_every_config_mode() {
+        use anodizer_core::config::WorkspaceConfig;
+        use anodizer_core::log::{LogCapture, LogLevel, Verbosity};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
+            let mut config = scope_mode_config(mode, |c| {
+                c.release = Some(ReleaseConfig {
+                    github: Some(ScmRepoConfig {
+                        owner: "o".into(),
+                        name: "r".into(),
+                        token: None,
+                    }),
+                    ..Default::default()
+                })
+            });
+            let crates = std::mem::take(&mut config.crates);
+            config.workspaces = Some(
+                crates
+                    .into_iter()
+                    .map(|c| WorkspaceConfig {
+                        name: format!("w{}", c.name),
+                        skip: if c.name == "core" {
+                            vec!["publish".into()]
+                        } else {
+                            vec![]
+                        },
+                        crates: vec![c],
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            let capture = LogCapture::new();
+            let log = StageLogger::new("milestone", Verbosity::Normal)
+                .with_capture_handle(capture.clone());
+            let milestones = vec![MilestoneConfig {
+                close: Some(true),
+                name_template: Some("{{ Tag }}".into()),
+                ..Default::default()
+            }];
+            preflight_milestones(&milestones, &mut ctx, &log).expect("preflight");
+            close_milestones(&milestones, &mut ctx, true, &log).expect("close");
+            let expected: Vec<&str> = match mode {
+                "per-crate" => vec![
+                    "skipped milestone close for crate 'core' — workspace 'wcore' skips publish",
+                    "will close milestone 'app-v2.0.0' on o/r",
+                    "skipped milestone close for crate 'core' — workspace 'wcore' skips publish",
+                    "(dry-run) would close milestone 'app-v2.0.0' on o/r",
+                ],
+                "lockstep" => vec![
+                    "will close milestone 'v1.0.0' on o/r",
+                    "(dry-run) would close milestone 'v1.0.0' on o/r",
+                ],
+                _ => vec![
+                    "will close milestone 'v1.0.0' on o/r",
+                    "(dry-run) would close milestone 'v1.0.0' on o/r",
+                ],
+            };
+            assert_eq!(
+                capture.printed_messages(LogLevel::Status),
+                expected,
+                "{mode}"
+            );
         }
     }
 

@@ -111,9 +111,16 @@ impl ReconcileReport {
             if ctx.publisher_deselected(p.name()) {
                 continue;
             }
-            let probed = {
-                let _scope = anodizer_core::retry::PublisherRetryScope::enter(p.name());
-                p.reconcile(ctx)
+            // A crate its workspace's `skip:` leaves out of the publisher is
+            // not probed, and a publisher that leaves out every crate has no
+            // row, as the publish stage does not run it.
+            let Some(probed) =
+                anodizer_core::crate_scope::with_selection_for_publisher(ctx, p.name(), |ctx| {
+                    let _scope = anodizer_core::retry::PublisherRetryScope::enter(p.name());
+                    p.reconcile(ctx)
+                })
+            else {
+                continue;
             };
             let state = probed.unwrap_or_else(|err| ReconcileState::Unknown {
                 reason: format!("probe failed: {err:#}"),

@@ -7,6 +7,26 @@ pub(crate) fn aur_pkgver(version: &str) -> String {
     version.replace('-', "_")
 }
 
+/// `text` (a source URL, an archive's top-level directory) with the release
+/// version in it written through `pkgver`, so a pkgver bump moves it with the
+/// version. `pkgver` is the AUR form ([`aur_pkgver`]): where it equals the
+/// version, the version becomes `${pkgver}`; a prerelease's pkgver
+/// (`1.3.0_rc.1`) differs from the version the release names its files with
+/// (`1.3.0-rc.1`), so that version becomes `${pkgver//_/-}`, which bash
+/// expands back to it (a semver version holds no `_`). An empty version
+/// matches between every character, so it is left alone.
+pub(crate) fn pkgver_in(text: &str, pkgver: &str) -> String {
+    if pkgver.is_empty() {
+        return text.to_string();
+    }
+    let version = pkgver.replace('_', "-");
+    if version == pkgver {
+        text.replace(pkgver, "${pkgver}")
+    } else {
+        text.replace(&version, "${pkgver//_/-}")
+    }
+}
+
 // PkgbuildParams
 
 /// Parameters for generating an Arch Linux PKGBUILD file.
@@ -258,16 +278,7 @@ pub(crate) fn generate_pkgbuild(params: &PkgbuildParams<'_>) -> Result<String> {
     let quoted_arches: Vec<String> = arches.iter().map(|a| q(a)).collect();
     ctx.insert("arches", &quoted_arches);
 
-    // The version inside a URL becomes `${pkgver}` so a pkgver bump moves the
-    // download with it. An empty version matches between every character, so
-    // it is left alone.
-    let pkgver_url = |url: &str| {
-        if params.version.is_empty() {
-            url.to_string()
-        } else {
-            url.replace(params.version, "${pkgver}")
-        }
-    };
+    let pkgver_url = |url: &str| pkgver_in(url, params.version);
     let sources: Vec<std::collections::HashMap<&str, String>> = params
         .sources
         .iter()

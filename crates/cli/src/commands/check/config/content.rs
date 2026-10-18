@@ -644,3 +644,32 @@ pub(super) fn check_shared_repository_latest(config: &Config, warnings: &mut Vec
 pub(super) fn check_entry_owners(config: &Config, errors: &mut Vec<String>) {
     errors.extend(anodizer_stage_publish::packed_entries::unownable_entry_errors(config));
 }
+
+/// Warn on a crate tagged on its own cadence whose manifest inherits
+/// `[workspace.package].version`: `anodizer tag` refuses to bump it, since the
+/// tag would move and the version cargo builds would not.
+pub(super) fn check_inherited_versions(
+    config: &Config,
+    base_dir: &Path,
+    warnings: &mut Vec<String>,
+) {
+    if !config.crates_tag_separately() {
+        return;
+    }
+    for c in config.crate_universe() {
+        let crate_dir = base_dir.join(&c.path);
+        if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) {
+            warnings.push(format!(
+                "crate '{}' is tagged on its own cadence: {}",
+                c.name,
+                anodizer_core::config::inherited_version_conflict(
+                    &anodizer_core::path_util::display_under_root(
+                        base_dir,
+                        &crate_dir.join("Cargo.toml"),
+                    ),
+                    &inherited,
+                )
+            ));
+        }
+    }
+}

@@ -197,6 +197,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // custom-tag fall-through below. The per-crate engine ignores
     // `custom_tag`, so a `FlatAggregate` WITH a custom tag stays out of the
     // group dispatch.
+    let crates_tag_separately = matches!(repo_shape, RepoShape::PerCrate(_));
     let mut is_flat_aggregate = false;
     let dispatch_groups: Option<Vec<Vec<CrateConfig>>> = if opts.crate_name.is_none() {
         match repo_shape {
@@ -651,6 +652,17 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     let old_tag_str = old_tag_str.as_str();
 
     log.verbose(&format!("{} → {}", old_tag_str, new_tag));
+
+    if crates_tag_separately
+        && let (Some(name), Some(path)) = (opts.crate_name.as_deref(), crate_path.as_deref())
+    {
+        super::per_crate::refuse_an_inherited_version_bump(
+            &workspace_root_path,
+            name,
+            path,
+            &new_version,
+        )?;
+    }
 
     // When version_sync is enabled for this crate, update the Cargo.toml
     // version and commit before tagging so the tagged commit has the correct

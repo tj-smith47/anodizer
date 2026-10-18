@@ -276,16 +276,7 @@ pub(super) fn generate_source_pkgbuild(
         lines.push(format!("install={}", install_file));
     }
 
-    // The version inside the URL and the prefix becomes `${pkgver}` so a
-    // pkgver bump moves them with it; an empty version matches everywhere and
-    // is left alone.
-    let pkgver = |text: &str| {
-        if version.is_empty() {
-            text.to_string()
-        } else {
-            text.replace(version, "${pkgver}")
-        }
-    };
+    let pkgver = |text: &str| crate::aur::pkgver_in(text, version);
     lines.push(format!(
         "source=(\"{}::{}\")",
         source_alias("${pkgname}", "${pkgver}", source.format),

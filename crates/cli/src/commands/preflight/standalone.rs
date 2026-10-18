@@ -249,6 +249,24 @@ pub fn run(opts: PreflightOpts) -> Result<()> {
         ctx_opts,
         &log,
     )?;
+    // The workspaces' `skip:` lists reach preflight through the same reader
+    // the release uses, so a skipped publisher asks for no credential here
+    // either. Preflight has no `--workspace`; the release prints the warning
+    // for an entry a run of several workspaces cannot apply.
+    let workspace_skip = crate::commands::helpers::workspace_skips_for_run(
+        &mut ctx.config,
+        None,
+        &[],
+        "preflight",
+        |_| false,
+        &log,
+    )?;
+    crate::commands::helpers::merge_skip_stages(
+        &mut ctx.options.skip_stages,
+        &workspace_skip.tokens,
+    );
+    ctx.options.workspace_run_skip =
+        crate::commands::helpers::workspace_run_skip(workspace_skip, &opts.skip);
     anodizer_stage_publish::packed_entries::refuse_unownable_entries(&ctx.config)?;
     seed_planned_version(&mut ctx, opts.config_override.as_deref(), &log)?;
 

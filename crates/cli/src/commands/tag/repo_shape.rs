@@ -31,7 +31,9 @@ pub(crate) enum RepoShape {
 ///    Top-level `crates:` entries not in any group join as [`prefix_groups`]:
 ///    each shared-prefix subset is one aggregate group, the rest are
 ///    singleton groups (independent tracks).
-/// 2. If `[workspace.package].version` is set → `Lockstep`.
+/// 2. If `[workspace.package].version` is set → `Lockstep`, unless the flat
+///    `crates:` list's templates name more than one explicit tag prefix: those
+///    crates tag separately, so the shape falls through to step 3.
 /// 3. If anodizer config has `crates:` with >1 entry, group by extracted
 ///    prefix ([`prefix_groups`]):
 ///    - the WHOLE list sharing ONE explicit tag prefix → `FlatAggregate`
@@ -90,7 +92,11 @@ pub(crate) fn detect_repo_shape(
             .flatten()
             .is_some_and(|ws| ws.workspace_package_version.is_some())
     };
-    if lockstep {
+    // Crates whose templates name more than one tag prefix tag on cadences
+    // of their own, so `[workspace.package].version` cannot be their one
+    // version: the lockstep bump would cut a tag no crate's template makes
+    // and rewrite each literal member to the shared version.
+    if lockstep && !preloaded_config.is_some_and(names_several_tag_prefixes) {
         return RepoShape::Lockstep;
     }
 
@@ -122,6 +128,19 @@ pub(crate) fn detect_repo_shape(
     }
 
     RepoShape::Single
+}
+
+/// Whether a flat `crates:` list's templates yield more than one distinct
+/// explicit tag prefix. A crate with no extractable prefix names none.
+fn names_several_tag_prefixes(config: &anodizer_core::config::Config) -> bool {
+    let mut prefixes: Vec<String> = config
+        .crates
+        .iter()
+        .filter_map(|c| git::extract_tag_prefix(c.tag_template.as_deref().unwrap_or("")))
+        .collect();
+    prefixes.sort();
+    prefixes.dedup();
+    prefixes.len() > 1
 }
 
 /// The shared-root aggregate's own selectable name — `project_name` — when

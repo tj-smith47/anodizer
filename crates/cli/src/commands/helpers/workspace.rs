@@ -322,20 +322,13 @@ pub fn workspace_skips_for_run(
 }
 
 /// The entries a workspace put in the run's `--skip` set and the operator's
-/// own `--skip` does not hold, with `announce` when the workspace skips
-/// `publish` (a release skips announce with publish).
+/// own `--skip` does not hold. What each entry implies is read from
+/// `anodizer_core::context::SKIP_IMPLICATIONS` where the list is asked.
 pub fn workspace_run_skip(
     mut from_workspace: WorkspaceRunSkip,
     operator_skip: &[String],
 ) -> WorkspaceRunSkip {
     from_workspace.tokens.retain(|t| !operator_skip.contains(t));
-    let announce = "announce".to_string();
-    if from_workspace.tokens.iter().any(|t| t == "publish")
-        && !operator_skip.contains(&announce)
-        && !from_workspace.tokens.contains(&announce)
-    {
-        from_workspace.tokens.push(announce);
-    }
     from_workspace
 }
 
@@ -362,8 +355,7 @@ pub fn warn_workspace_skips_not_applied_per_crate(
             let why = if !anodizer_core::context::workspace_skip_applies_per_crate(token) {
                 format!("{token} acts on every crate at once")
             } else if !separately
-                && !["release", "github-release"].contains(&token.as_str())
-                && !anodizer_core::crate_scope::publishes_each_crate(token)
+                && !anodizer_core::crate_scope::workspace_skip_applies_in_every_mode(token)
             {
                 format!("the crates share one tag, so {token} runs once for all of them")
             } else {

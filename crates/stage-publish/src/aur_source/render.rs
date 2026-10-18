@@ -474,6 +474,10 @@ pub(crate) fn render_top_level_aur_source(
         Some(ref v) if !v.is_empty() => v.clone(),
         _ => return Ok(Vec::new()),
     };
+    let owner = ctx.config.release_owner_crate_name();
+    if anodizer_core::crate_scope::owned_entry_left_out(ctx, owner, "upstream-aur").is_some() {
+        return Ok(Vec::new());
+    }
 
     let project_name = ctx
         .template_vars()

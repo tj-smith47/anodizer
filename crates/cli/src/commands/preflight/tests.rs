@@ -34,12 +34,12 @@ publish:
         crates: vec![ws_crate],
         ..Default::default()
     };
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![top])
         .workspaces(vec![ws])
         .build();
 
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     assert!(
         reqs.iter().any(|r| r.source == "publish:scoop"),
         "top-level crate's scoop requirements missing: {reqs:?}"
@@ -79,19 +79,19 @@ publish:
                 )
         })
     };
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![crate_from_yaml(yaml)])
         .build();
     assert!(
-        ruby_advisory(&collect_requirements(&ctx, PreflightScope::Full)),
+        ruby_advisory(&collect_requirements(&mut ctx, PreflightScope::Full)),
         "unfiltered run must carry homebrew's advisory ruby"
     );
-    let deselected = TestContextBuilder::new()
+    let mut deselected = TestContextBuilder::new()
         .crates(vec![crate_from_yaml(yaml)])
         .publisher_allowlist(vec!["npm".to_string()])
         .build();
     assert!(
-        !ruby_advisory(&collect_requirements(&deselected, PreflightScope::Full)),
+        !ruby_advisory(&collect_requirements(&mut deselected, PreflightScope::Full)),
         "a --publishers allowlist excluding homebrew must drop its advisory ruby"
     );
 }
@@ -108,11 +108,11 @@ publish:
     repository: { owner: o, name: bucket }
 "#,
     );
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![top])
         .skip_stages(vec!["publish".to_string()])
         .build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     assert!(
         !reqs.iter().any(|r| r.source.starts_with("publish:")),
         "publisher requirements survived --skip=publish: {reqs:?}"
@@ -131,8 +131,8 @@ publish:
 /// merging), so a crate-less config demands no token.
 #[test]
 fn empty_config_yields_no_publisher_requirements() {
-    let ctx = TestContextBuilder::new().build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let mut ctx = TestContextBuilder::new().build();
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     assert!(
         !reqs.iter().any(|r| r.source.starts_with("publish:")),
         "unconfigured publishers contributed requirements: {reqs:?}"
@@ -140,8 +140,8 @@ fn empty_config_yields_no_publisher_requirements() {
 
     // And the inverse: a crate WITH a release block demands the ladder.
     let top = crate_from_yaml("name: top\nrelease: { github: { owner: o, name: r } }");
-    let ctx = TestContextBuilder::new().crates(vec![top]).build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let mut ctx = TestContextBuilder::new().crates(vec![top]).build();
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     assert!(
         reqs.iter().any(|r| r.source == "publish:github-release"),
         "a configured release block must require the token ladder: {reqs:?}"
@@ -175,12 +175,12 @@ flatpaks:
         ))
     };
 
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![installer_yaml(
             "x86_64-pc-windows-msvc, aarch64-apple-darwin",
         )])
         .build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     let tool = |reqs: &[SourcedRequirement], source: &str, name: &str| {
         reqs.iter().any(|r| {
             r.source == source
@@ -211,10 +211,10 @@ flatpaks:
         "no linux target configured — flatpak must contribute nothing: {reqs:?}"
     );
 
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![installer_yaml("x86_64-unknown-linux-gnu")])
         .build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     for absent in ["stage:msi", "stage:nsis", "stage:dmg", "stage:pkg"] {
         assert!(
             !reqs.iter().any(|r| r.source == absent),
@@ -251,7 +251,7 @@ fn notarize_requirements_follow_active_entries() {
         }]),
         ..Default::default()
     });
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     assert!(
         reqs.iter().any(|r| {
             r.source == "stage:notarize"
@@ -306,7 +306,7 @@ fn announce_requirements_derive_from_announcer_config() {
     });
 
     for scope in [PreflightScope::Full, PreflightScope::PublishOnly] {
-        let reqs = collect_requirements(&ctx, scope);
+        let reqs = collect_requirements(&mut ctx, scope);
         let announce_env = |var: &str| {
             reqs.iter().any(|r| {
                 r.source == "stage:announce"
@@ -343,7 +343,7 @@ fn announce_requirements_derive_from_announcer_config() {
         .skip_stages(vec!["announce".to_string()])
         .build();
     skipped.config.announce = ctx.config.announce.clone();
-    let reqs = collect_requirements(&skipped, PreflightScope::Full);
+    let reqs = collect_requirements(&mut skipped, PreflightScope::Full);
     assert!(
         !reqs.iter().any(|r| r.source == "stage:announce"),
         "--skip=announce must drop announce requirements: {reqs:?}"
@@ -370,7 +370,7 @@ publish:
         .publisher_allowlist(vec!["npm".to_string()])
         .build();
     ctx.config.npms = Some(vec![anodizer_core::config::NpmConfig::default()]);
-    let reqs = collect_requirements(&ctx, PreflightScope::PublishOnly);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::PublishOnly);
 
     let publisher_sources: Vec<&str> = reqs
         .iter()
@@ -449,7 +449,7 @@ publish:
         }
     });
 
-    let reqs = collect_requirements(&ctx, PreflightScope::PublishOnly);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::PublishOnly);
     let has = |source: &str| reqs.iter().any(|r| r.source == source);
     // Count the `stage:sign` cosign tool demands. Both slices use cosign,
     // so the COUNT distinguishes "neither slice ran" (0), "one slice ran"
@@ -506,7 +506,7 @@ publish:
         .publisher_allowlist(vec!["npm".to_string(), "github-release".to_string()])
         .build();
     keep_one.config.npms = ctx.config.npms.clone();
-    let reqs = collect_requirements(&keep_one, PreflightScope::PublishOnly);
+    let reqs = collect_requirements(&mut keep_one, PreflightScope::PublishOnly);
     assert!(
         reqs.iter().any(|r| r.source == "stage:release"),
         "selecting github-release must keep the release requirement: {reqs:?}"
@@ -538,7 +538,7 @@ publish:
   cargo: {}
 "#,
     );
-    let ctx = TestContextBuilder::new()
+    let mut ctx = TestContextBuilder::new()
         .crates(vec![top])
         .signs(vec![anodizer_core::config::SignConfig {
             artifacts: Some("all".to_string()),
@@ -551,7 +551,7 @@ publish:
             ..Default::default()
         }])
         .build();
-    let reqs = collect_requirements(&ctx, PreflightScope::Full);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
     let cosign_sign_reqs = reqs
         .iter()
         .filter(|r| {
@@ -590,7 +590,7 @@ publish:
         .skip_stages(vec!["npm".to_string()])
         .build();
     ctx.config.npms = Some(vec![anodizer_core::config::NpmConfig::default()]);
-    let reqs = collect_requirements(&ctx, PreflightScope::PublishOnly);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::PublishOnly);
     let has = |source: &str| reqs.iter().any(|r| r.source == source);
 
     assert!(
@@ -627,7 +627,7 @@ publish:
         .skip_stages(vec!["npm".to_string()])
         .build();
     ctx.config.npms = Some(vec![anodizer_core::config::NpmConfig::default()]);
-    let reqs = collect_requirements(&ctx, PreflightScope::PublishOnly);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::PublishOnly);
 
     assert!(
         !reqs.iter().any(|r| r.source == "publish:npm"),
@@ -663,7 +663,7 @@ publish:
         ..Default::default()
     });
 
-    let reqs = collect_requirements(&ctx, PreflightScope::AnnounceOnly);
+    let reqs = collect_requirements(&mut ctx, PreflightScope::AnnounceOnly);
     assert!(
         reqs.iter().all(|r| r.source == "stage:announce"),
         "announce-only scope must collect only announce requirements: {reqs:?}"
@@ -699,8 +699,8 @@ builds:
     targets: [aarch64-unknown-linux-gnu]
 "#,
     );
-    let ctx = TestContextBuilder::new().crates(vec![krate]).build();
-    let full = collect_requirements(&ctx, PreflightScope::Full);
+    let mut ctx = TestContextBuilder::new().crates(vec![krate]).build();
+    let full = collect_requirements(&mut ctx, PreflightScope::Full);
     let build_tools: Vec<&str> = full
         .iter()
         .filter(|r| r.source == "stage:build")
@@ -1377,5 +1377,48 @@ fn a_cosign_key_load_detail_is_redacted_before_it_is_printed() {
             !msgs.iter().any(|(_, m)| m.contains("hunter2-key-password")),
             "the password leaked into the log: {msgs:?}"
         );
+    }
+}
+
+/// A workspace's publisher skip drops that publisher's requirements for its
+/// crates, as the release skips it: per-crate tags, a lockstep pair and a
+/// single crate. Another workspace's crate still asks for its own.
+#[test]
+fn a_workspace_publisher_skip_asks_for_no_credential_for_its_crates_in_every_config_mode() {
+    for (core_tag, app) in [
+        ("core-v{{ Version }}", Some("app-v{{ Version }}")),
+        ("v{{ Version }}", Some("v{{ Version }}")),
+        ("v{{ Version }}", None),
+    ] {
+        let core = crate_from_yaml(&format!(
+            "name: core\npath: core\ntag_template: \"{core_tag}\"\npublish:\n  cargo: {{}}\n"
+        ));
+        let mut workspaces = vec![anodizer_core::config::WorkspaceConfig {
+            name: "wcore".to_string(),
+            skip: vec!["cargo".to_string()],
+            crates: vec![core],
+            ..Default::default()
+        }];
+        if let Some(app_tag) = app {
+            workspaces.push(anodizer_core::config::WorkspaceConfig {
+                name: "wapp".to_string(),
+                crates: vec![crate_from_yaml(&format!(
+                    "name: app\npath: app\ntag_template: \"{app_tag}\"\npublish:\n  scoop:\n    repository: {{ owner: o, name: bucket }}\n"
+                ))],
+                ..Default::default()
+            });
+        }
+        let mut ctx = TestContextBuilder::new().workspaces(workspaces).build();
+        let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
+        assert!(
+            !reqs.iter().any(|r| r.source == "publish:cargo"),
+            "{core_tag}: cargo asked for a credential its workspace skips: {reqs:?}"
+        );
+        if app.is_some() {
+            assert!(
+                reqs.iter().any(|r| r.source == "publish:scoop"),
+                "{core_tag}: the other workspace's scoop requirement is missing: {reqs:?}"
+            );
+        }
     }
 }

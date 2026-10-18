@@ -622,9 +622,45 @@ pub fn release_owner_vars(ctx: &Context) -> Result<crate::template::TemplateVars
     Ok(vars)
 }
 
+/// Why the release stage skips `crate_name`'s release, read from the config
+/// alone so a step that runs before the stage (the `before:` hooks, the
+/// prepublish guard) and one that runs after it agree: the crate's workspace
+/// lists `release` or `github-release` in its `skip:`, its `release.skip`
+/// renders truthy in its own scope, or a nightly run sets
+/// `nightly.publish_release: false`. The lines are the stage's own. `None`
+/// for a crate with no `release:` block and for a skip that does not render.
+pub fn release_skipped_by_config(ctx: &Context, crate_name: &str) -> Option<String> {
+    if let Some(reason) = ["release", "github-release"]
+        .iter()
+        .find_map(|stage| ctx.workspace_skip_reason(crate_name, stage))
+    {
+        return Some(reason);
+    }
+    let release = ctx.config.find_crate(crate_name)?.release.as_ref()?;
+    if let Some(skip) = release.skip.as_ref() {
+        // A literal `skip: true` needs no scope; a template that cannot get
+        // one (a crate with no release tag) reads as not skipped.
+        let vars = crate_scoped_vars(ctx, crate_name);
+        if skip
+            .try_evaluates_to_true(|t| match &vars {
+                Ok(vars) => crate::template::render(t, vars),
+                Err(e) => Err(anyhow::anyhow!("{e:#}")),
+            })
+            .unwrap_or(false)
+        {
+            return Some(format!("release skipped for crate '{crate_name}'"));
+        }
+    }
+    (ctx.is_nightly() && ctx.config.nightly.as_ref().and_then(|n| n.publish_release) == Some(false))
+        .then(|| {
+            format!("release skipped for crate '{crate_name}' (nightly.publish_release: false)")
+        })
+}
+
 /// The crate a root hook reports when the crates tag separately: among the
 /// selected crates holding their own release tag whose release this run
-/// does not skip (by its workspace's `skip:` or its own `release.skip`),
+/// does not skip ([`release_skipped_by_config`], read before the release
+/// stage runs as well as after it),
 /// the release owner ([`crate::config::Config::release_owner_crate_name`])
 /// when it is one of them, else the first of them with a `release:` block
 /// in repository order, else the first of them. `None` when the crates
@@ -639,9 +675,7 @@ pub fn root_hook_crate(ctx: &Context) -> Option<String> {
         .map(|(name, _)| name)
         .filter(|c| {
             !ctx.stage_outputs.release_skipped_crates.contains(c)
-                && ["release", "github-release"]
-                    .iter()
-                    .all(|stage| ctx.workspace_skip_reason(c, stage).is_none())
+                && release_skipped_by_config(ctx, c).is_none()
         })
         .collect();
     let owner = ctx.config.release_owner_crate_name();

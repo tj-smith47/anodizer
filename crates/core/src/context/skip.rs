@@ -217,6 +217,36 @@ fn dedup_preserving_order<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a s
     items.filter(|s| seen.insert(*s)).collect()
 }
 
+/// The custom publishers (`publishers:`), skipped by a `publish` entry.
+pub const CUSTOM_PUBLISHERS: &str = "custom publishers";
+
+/// The milestone close (`milestones[].close`), skipped by a `publish` entry.
+pub const MILESTONE_CLOSE: &str = "milestone close";
+
+/// What one skip entry skips beside its own name. A run-wide `--skip`, the
+/// `--workspace` overlay's list, the entries every workspace lists and one
+/// workspace's list read crate by crate all go through
+/// [`skip_entry_covers`], so `skip: [publish]` in a workspace skips what
+/// `--skip=publish` skips.
+///
+/// `verify-release` is not implied by `publish`: the release stage still
+/// creates the GitHub release, which verify-release checks, and its landing
+/// checks read only the publishers that ran. The post-publish checks run
+/// inside each publisher, so a skipped publisher runs none.
+pub const SKIP_IMPLICATIONS: &[(&str, &[&str])] = &[
+    ("publish", &["announce", CUSTOM_PUBLISHERS, MILESTONE_CLOSE]),
+    ("release", &["github-release"]),
+];
+
+/// Whether the skip entry `listed` skips `name`: the same name, or a name
+/// [`SKIP_IMPLICATIONS`] lists under it.
+pub fn skip_entry_covers(listed: &str, name: &str) -> bool {
+    listed == name
+        || SKIP_IMPLICATIONS
+            .iter()
+            .any(|(entry, implied)| *entry == listed && implied.contains(&name))
+}
+
 /// Whether a workspace's `skip:` entry `token` is honoured crate by crate in
 /// a run that spans several workspaces (no `--workspace` overlay): the
 /// release, publish and announce stages and every publisher run per crate
@@ -236,24 +266,24 @@ pub fn workspace_skip_applies_per_crate(token: &str) -> bool {
 
 impl Context {
     /// Whether `stage_name` (or a publisher name — the skip list is unified) is
-    /// in the operator's `--skip` denylist.
+    /// in the operator's `--skip` denylist, itself or through an entry that
+    /// implies it ([`skip_entry_covers`]).
     pub fn should_skip(&self, stage_name: &str) -> bool {
-        self.options.skip_stages.iter().any(|s| s == stage_name)
+        self.options
+            .skip_stages
+            .iter()
+            .any(|s| skip_entry_covers(s, stage_name))
     }
 
     /// Why `stage_name` does not run for `crate_name` when the workspace
     /// declaring the crate lists it in its `skip:`, or `None`. A run that
     /// spans several workspaces applies no overlay, so each workspace's list
     /// is read per crate here; after an overlay the list is in the run's
-    /// `--skip` set ([`Self::should_skip`]) and this is `None`. A workspace
-    /// that skips `publish` skips `announce` with it, as `--skip=publish`
-    /// does.
+    /// `--skip` set ([`Self::should_skip`]) and this is `None`. An entry
+    /// skips what [`skip_entry_covers`] says it does, as on `--skip`.
     pub fn workspace_skip_reason(&self, crate_name: &str, stage_name: &str) -> Option<String> {
         let ws = self.config.workspace_declaring(crate_name)?;
-        let listed = ws
-            .skip
-            .iter()
-            .find(|s| *s == stage_name || (stage_name == "announce" && *s == "publish"))?;
+        let listed = ws.skip.iter().find(|s| skip_entry_covers(s, stage_name))?;
         Some(format!(
             "skipped {stage_name} for crate '{crate_name}' — workspace '{}' skips {listed}",
             ws.name
@@ -323,7 +353,7 @@ impl Context {
     /// holds is the operator's choice and is reported as such.
     pub fn workspace_skipped(&self, name: &str) -> Option<String> {
         let applied = self.workspace_skip.as_ref()?;
-        if !applied.tokens.iter().any(|t| t == name) {
+        if !applied.tokens.iter().any(|t| skip_entry_covers(t, name)) {
             return None;
         }
         self.workspace_skip_reason(&applied.crate_name, name)

@@ -103,7 +103,7 @@ pub fn run(opts: ToolsOpts) -> Result<()> {
         snapshot: true,
         ..Default::default()
     };
-    let (_config, ctx) =
+    let (_config, mut ctx) =
         super::helpers::init_merge_stage_ctx(opts.config_override.as_deref(), ctx_opts, &log)?;
 
     let scope = if opts.publish_only {
@@ -111,7 +111,7 @@ pub fn run(opts: ToolsOpts) -> Result<()> {
     } else {
         PreflightScope::Full
     };
-    let requirements = collect_requirements(&ctx, scope);
+    let requirements = collect_requirements(&mut ctx, scope);
     let tools = Tools {
         schema_version: SCHEMA_VERSION,
         tools: tool_requirements(&requirements),
@@ -243,9 +243,9 @@ builds:
 "#,
         )
         .expect("crate config yaml");
-        let ctx = TestContextBuilder::new().crates(vec![krate]).build();
+        let mut ctx = TestContextBuilder::new().crates(vec![krate]).build();
 
-        let reqs = collect_requirements(&ctx, PreflightScope::Full);
+        let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
         let tools = Tools {
             schema_version: SCHEMA_VERSION,
             tools: tool_requirements(&reqs),
@@ -301,9 +301,9 @@ publish:
 "#,
         )
         .expect("crate config yaml");
-        let ctx = TestContextBuilder::new().crates(vec![krate]).build();
+        let mut ctx = TestContextBuilder::new().crates(vec![krate]).build();
 
-        let reqs = collect_requirements(&ctx, PreflightScope::Full);
+        let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
         let tools = Tools {
             schema_version: SCHEMA_VERSION,
             tools: tool_requirements(&reqs),
@@ -344,9 +344,9 @@ publish:
 "#,
         )
         .expect("crate config yaml");
-        let ctx = TestContextBuilder::new().crates(vec![krate]).build();
+        let mut ctx = TestContextBuilder::new().crates(vec![krate]).build();
 
-        let reqs = collect_requirements(&ctx, PreflightScope::Full);
+        let reqs = collect_requirements(&mut ctx, PreflightScope::Full);
         let tools = Tools {
             schema_version: SCHEMA_VERSION,
             tools: tool_requirements(&reqs),

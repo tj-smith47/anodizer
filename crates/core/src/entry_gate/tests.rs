@@ -232,11 +232,6 @@ fn an_artifact_of_a_crate_outside_the_run_selection_is_not_admitted() {
 const GATE_SITES: &[(&str, &str, &str)] = &[
     ("stage-announce/src/helpers.rs", "is_enabled", CRATE_SCOPE),
     ("stage-announce/src/lib.rs", "env_requirements", CRATE_SCOPE),
-    (
-        "stage-announce/src/render_check.rs",
-        "release_skip_configured",
-        CRATE_SCOPE,
-    ),
     ("stage-appbundle/src/lib.rs", "run", CRATE_SCOPE),
     (
         "stage-appimage/src/lib.rs",

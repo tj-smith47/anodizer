@@ -14,6 +14,8 @@ Anodizer generates Arch Linux `PKGBUILD` and `.SRCINFO` files and pushes them to
 
 **Version form:** the tag's version as written, with each `-` written as `_`, which pacman refuses in a `pkgver`: a tag `v2024.01.15` sends `2024.01.15`, and `v1.3.0-rc.1` sends `1.3.0_rc.1`.
 
+The version inside a source URL is written through `pkgver`, so a later pkgver moves the download with it: `${pkgver}` for a stable version, and `${pkgver//_/-}` for a prerelease, which bash expands back to the `1.3.0-rc.1` the release's file names carry.
+
 ## Classification
 
 | Package type | Group | Required (default) | Rollback | Token scope |

@@ -48,6 +48,7 @@ TAG_FAMILY_RAW_OK=(
     "crates/core/src/config/accessors.rs::populate_derived_tag_templates — WRITES the field (derived repo-level family)"
     "crates/cli/src/commands/tag/repo_shape.rs::prefix_groups — shape detection asks what a shared namespace was DECLARED as; the <name>-v fallback is never shared"
     "crates/cli/src/commands/tag/repo_shape.rs::shared_tag_prefix — same: a declared-prefix question"
+    "crates/cli/src/commands/tag/repo_shape.rs::names_several_tag_prefixes — same: whether the DECLARED templates name more than one prefix decides lockstep vs per-crate"
     "crates/cli/src/commands/check/config/structure.rs::check_workspaces — validates the operator's WRITTEN template"
     "crates/cli/src/commands/check/config/structure.rs::check_top_level_tag_templates — validates the operator's WRITTEN template"
     "crates/stage-release/src/github/spec.rs::contains — NightlyRetentionFamily's own &str field, not CrateConfig"

@@ -192,8 +192,9 @@ pub(crate) const SNAPSHOT_AUTO_SKIP: &[&str] =
     &["publish", "snapcraft-publish", "blob", "announce"];
 
 /// Merge CLI / workspace / snapshot-implied skip stages into one list.
-/// Snapshot mode auto-skips [`SNAPSHOT_AUTO_SKIP`]. Skipping `publish`
-/// implies skipping `announce`.
+/// Snapshot mode auto-skips [`SNAPSHOT_AUTO_SKIP`]. What an entry implies
+/// (`publish` skips `announce`) is read by `Context::should_skip` from
+/// `anodizer_core::context::SKIP_IMPLICATIONS`.
 pub(crate) fn compute_skip_stages(
     mut skip_stages: Vec<String>,
     workspace_skip: &[String],
@@ -202,11 +203,6 @@ pub(crate) fn compute_skip_stages(
     helpers::merge_skip_stages(&mut skip_stages, workspace_skip);
     if snapshot {
         helpers::merge_skip_stages(&mut skip_stages, SNAPSHOT_AUTO_SKIP);
-    }
-    if skip_stages.contains(&"publish".to_string())
-        && !skip_stages.contains(&"announce".to_string())
-    {
-        skip_stages.push("announce".to_string());
     }
     skip_stages
 }

@@ -539,7 +539,8 @@ fn source_archive(owner: &str, project: &str, version: &str, tag: &str) -> Artif
 }
 
 /// The default source is the archive the release uploaded: its URL, with the
-/// version replaced by `${pkgver}` when it appears verbatim, and its checksum.
+/// version written through `pkgver` (`${pkgver//_/-}` for this prerelease),
+/// and its checksum.
 /// The PKGBUILD `pkgver` carries the `Version` var with hyphens underscored.
 #[test]
 fn render_inner_default_url_from_https_giturl() {
@@ -557,10 +558,10 @@ fn render_inner_default_url_from_https_giturl() {
     let render = render_aur_source_inner(&ctx, &cfg, "mytool", false, "aur_source", &quiet_log())
         .expect("render ok");
     assert_eq!(render.pkg_name, "mytool");
-    // The hyphenated version differs from pkgver, so the URL stays literal.
+    // pkgver spells the dash as `_`, so the URL names it through `${pkgver//_/-}`.
     assert!(
         render.rendered.pkgbuild.contains(
-            "source=(\"${pkgname}_${pkgver}.tar.gz::https://github.com/myorg/mytool/releases/download/v1.2.3-rc1/mytool-1.2.3-rc1.tar.gz\")"
+            "source=(\"${pkgname}_${pkgver}.tar.gz::https://github.com/myorg/mytool/releases/download/v${pkgver//_/-}/mytool-${pkgver//_/-}.tar.gz\")"
         ),
         "default source must be the uploaded source archive:\n{}",
         render.rendered.pkgbuild

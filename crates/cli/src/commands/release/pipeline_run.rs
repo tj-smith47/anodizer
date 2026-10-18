@@ -290,21 +290,22 @@ pub(crate) fn run_post_pipeline(
     // `--prepare` (and `--skip=publish`) skips every stage that writes to an
     // external system; custom publishers and the milestone close are two
     // such writes that run here, after the stage pipeline.
-    let publish_skipped = ctx.should_skip("publish");
+    // A workspace's `skip: [publish]` leaves its crates out of both, as
+    // `--skip=publish` leaves out every crate (`SKIP_IMPLICATIONS`).
+    use anodizer_core::context::{CUSTOM_PUBLISHERS, MILESTONE_CLOSE};
     if let Some(ref publishers) = config.publishers
         && !publishers.is_empty()
     {
-        if publish_skipped {
-            log.status("custom publishers skipped — publish skipped");
-        } else {
+        if ctx.should_skip(CUSTOM_PUBLISHERS) {
+            log.status(&skipped_after_pipeline(ctx, CUSTOM_PUBLISHERS));
+        } else if let Some(artifacts) = custom_publisher_artifacts(ctx, log) {
             let selected = select_custom_publishers(ctx, publishers, log);
             if !selected.is_empty() {
                 log.status("running custom publishers...");
-                let crate_vars =
-                    crate::commands::publisher::artifact_crate_vars(ctx, ctx.artifacts.all())?;
+                let crate_vars = crate::commands::publisher::artifact_crate_vars(ctx, &artifacts)?;
                 let ran = crate::commands::publisher::run_publishers_in_crate_scopes(
                     &selected,
-                    ctx.artifacts.all(),
+                    &artifacts,
                     ctx.template_vars(),
                     &crate_vars,
                     dry_run,
@@ -322,8 +323,8 @@ pub(crate) fn run_post_pipeline(
     if let Some(ref milestones) = config.milestones {
         if ctx.is_nightly() {
             log.status("milestone close skipped — nightly run");
-        } else if publish_skipped {
-            log.status("milestone close skipped — publish skipped");
+        } else if ctx.should_skip(MILESTONE_CLOSE) {
+            log.status(&skipped_after_pipeline(ctx, MILESTONE_CLOSE));
         } else {
             milestones::close_milestones(milestones, ctx, dry_run, log)?;
         }
@@ -333,6 +334,50 @@ pub(crate) fn run_post_pipeline(
         RootAfterHooks::Fire => run_post_pipeline_after_hooks_only(ctx, config, dry_run, log),
         RootAfterHooks::Defer => Ok(()),
     }
+}
+
+/// The line for a step after the pipeline that the run's `--skip` set
+/// skips: the workspace that put the entry there, or the operator's own
+/// `--skip=publish`.
+fn skipped_after_pipeline(ctx: &Context, what: &str) -> String {
+    ctx.options
+        .workspace_run_skip
+        .reason(what)
+        .unwrap_or_else(|| format!("{what} skipped — publish skipped"))
+}
+
+/// The artifacts the custom publishers hand on: every artifact but those of
+/// a crate whose workspace skips `publish`
+/// ([`anodizer_core::crate_scope::workspace_leaves_out`]), each crate left
+/// out named once. `None` when every artifact belongs to such a crate, so
+/// the custom publishers do not run.
+pub(super) fn custom_publisher_artifacts(
+    ctx: &Context,
+    log: &StageLogger,
+) -> Option<Vec<anodizer_core::artifact::Artifact>> {
+    use anodizer_core::context::CUSTOM_PUBLISHERS;
+    let mut left_out: Vec<String> = Vec::new();
+    let kept: Vec<_> = ctx
+        .artifacts
+        .all()
+        .iter()
+        .filter(|a| {
+            let Some(reason) = anodizer_core::crate_scope::workspace_leaves_out(
+                ctx,
+                &a.crate_name,
+                CUSTOM_PUBLISHERS,
+            ) else {
+                return true;
+            };
+            if !left_out.contains(&reason) {
+                log.status(&reason);
+                left_out.push(reason);
+            }
+            false
+        })
+        .cloned()
+        .collect();
+    (left_out.is_empty() || !kept.is_empty()).then_some(kept)
 }
 
 /// Run only the user-defined `after:` hooks, honoring `--skip=after` via the

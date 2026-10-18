@@ -124,6 +124,38 @@ pub fn package_version(crate_dir: &Path) -> Option<String> {
     string_field(package, &WorkspacePackage::resolve(crate_dir), "version")
 }
 
+/// The `[workspace.package].version` the crate at `crate_dir` takes through
+/// `version.workspace = true`, or `None` when its manifest writes a version of
+/// its own, writes none, or cannot be read.
+///
+/// A member that inherits the shared version has no version of its own to
+/// bump, so a crate tagged on a cadence of its own cannot inherit it
+/// ([`inherited_version_conflict`]).
+pub fn inherited_package_version(crate_dir: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
+    let doc = toml::from_str::<Value>(&content).ok()?;
+    let version = doc.get("package")?.as_table()?.get("version")?;
+    if !is_workspace_inherited(version) {
+        return None;
+    }
+    WorkspacePackage::resolve(crate_dir).string("version")
+}
+
+/// The one statement of why a crate bumped alone cannot inherit the
+/// workspace's version. `anodizer tag`, the build stage's `version_sync` and
+/// `anodizer check config` each put their own subject in front of it.
+///
+/// `manifest` is the member's manifest as the user's config spells it
+/// (repo-relative), `inherited` the shared `[workspace.package].version`.
+pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
+    format!(
+        "{manifest} takes its version from [workspace.package].version ({inherited}) \
+         through `version.workspace = true`, so a bump of this crate alone cannot change \
+         the version cargo builds; write the crate's own `version = \"{inherited}\"` in \
+         {manifest}"
+    )
+}
+
 /// The workspace root's `[workspace.package]` table, resolved once so
 /// `{ workspace = true }` field inheritance can be honoured.
 struct WorkspacePackage {

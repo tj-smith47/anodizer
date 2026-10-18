@@ -635,7 +635,12 @@ fn run_preflight_inner(
     // opened minutes earlier is still pending; without this guard the npm job
     // blocks on `winget (pr-pending)` — a door it does not touch. Mirrors the
     // identical `publisher_deselected` filter the rollback-scope gate applies.
-    let probe = |name: &str| !ctx.publisher_deselected(name);
+    // A crate its workspace's `skip:` leaves out of a publisher is not
+    // probed for it either, as the publish stage leaves it out.
+    let probe = |crate_name: &str, name: &str| {
+        !ctx.publisher_deselected(name)
+            && anodizer_core::crate_scope::publisher_leaves_out(ctx, crate_name, name).is_none()
+    };
 
     for krate in &crates {
         if !anodizer_core::config::crate_is_selected(selected, &krate.name) {
@@ -653,7 +658,7 @@ fn run_preflight_inner(
             .unwrap_or_else(|| version.clone());
 
         // cargo
-        if publish.cargo.is_some() && probe("cargo") {
+        if publish.cargo.is_some() && probe(&krate.name, "cargo") {
             // crates.io and the Chocolatey feed answer for the normalized
             // version (`2024.1.15` for a tag `v2024.01.15`); winget and AUR
             // keep the version as the manifests write it.
@@ -671,7 +676,7 @@ fn run_preflight_inner(
 
         // chocolatey
         if let Some(ref choco_cfg) = publish.chocolatey
-            && probe("chocolatey")
+            && probe(&krate.name, "chocolatey")
         {
             let source = choco_cfg
                 .source_repo
@@ -696,7 +701,7 @@ fn run_preflight_inner(
 
         // winget
         if let Some(ref winget_cfg) = publish.winget
-            && probe("winget")
+            && probe(&krate.name, "winget")
         {
             let winget_cfg =
                 crate::winget::derive_winget_config(ctx, log, winget_cfg, &krate.name)?;
@@ -719,7 +724,7 @@ fn run_preflight_inner(
 
         // aur
         if let Some(ref aur_cfg) = publish.aur
-            && probe("aur")
+            && probe(&krate.name, "aur")
         {
             let pkg_name = aur_cfg
                 .name

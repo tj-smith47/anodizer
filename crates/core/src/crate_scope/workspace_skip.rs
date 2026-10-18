@@ -71,6 +71,39 @@ pub fn publishes_each_crate(token: &str) -> bool {
     PublisherKind::all().any(|k| k.token() == token && k.publishes_each_crate())
 }
 
+/// Whether a workspace's `skip:` entry for `name` leaves that workspace's
+/// crates out whatever the tag mode: `release`, `github-release` and a
+/// publisher that publishes each crate on its own. Every other entry leaves
+/// them out only when the crates tag separately; a run whose crates share one
+/// tag runs it once for all of them.
+pub fn workspace_skip_applies_in_every_mode(name: &str) -> bool {
+    ["release", "github-release"].contains(&name) || publishes_each_crate(name)
+}
+
+/// Why `name` (a stage, a publisher, or a name a skip entry implies such as
+/// [`crate::context::CUSTOM_PUBLISHERS`]) leaves out `crate_name` because
+/// the workspace declaring the crate lists it, or an entry implying it, in
+/// its `skip:`; `None` when it does not. The one reader of a workspace's
+/// list for a step that runs outside the publish passes, so the custom
+/// publishers, the milestone close and preflight leave out the crates the
+/// passes leave out.
+pub fn workspace_leaves_out(ctx: &Context, crate_name: &str, name: &str) -> Option<String> {
+    if !workspace_skip_applies_in_every_mode(name) && !crates_tagged_separately(ctx) {
+        return None;
+    }
+    ctx.workspace_skip_reason(crate_name, name)
+}
+
+/// Why the publisher `token` leaves out a repository-level entry owned by
+/// `owner` (a top-level cask, the top-level `aur_sources`): the workspace of
+/// the crate the entry is published under ([`super::owned_entry_crate`])
+/// lists the publisher. A run whose crates share one tag runs the publisher
+/// once, so the entry is held to its own crate's workspace here, as a
+/// separately tagged run holds it in that crate's pass.
+pub fn owned_entry_left_out(ctx: &Context, owner: &str, token: &str) -> Option<String> {
+    workspace_leaves_out(ctx, super::owned_entry_crate(ctx, owner), token)
+}
+
 /// What [`narrow_selection_for`] did to the run's crate selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceNarrowing {
@@ -98,19 +131,57 @@ pub fn narrow_selection_for(ctx: &mut Context, token: &str) -> WorkspaceNarrowin
     if !publishes_each_crate(token) {
         return WorkspaceNarrowing::Unchanged;
     }
+    narrow_selection_by(ctx, |ctx, c| workspace_leaves_out(ctx, c, token))
+}
+
+/// Why a run with no publish passes (preflight) leaves `crate_name` out of
+/// the publisher `name`: the crate's workspace lists the publisher, or lists
+/// `publish` while the crates tag separately, which is what the crate's
+/// publish pass skips ([`super::for_each_publish_pass`]).
+pub fn publisher_leaves_out(ctx: &Context, crate_name: &str, name: &str) -> Option<String> {
+    workspace_leaves_out(ctx, crate_name, name)
+        .or_else(|| workspace_leaves_out(ctx, crate_name, "publish"))
+}
+
+/// Run `body` with the run's crate selection narrowed to the crates the
+/// publisher `name` does not leave out ([`publisher_leaves_out`]), and
+/// restore the selection after it. `None` when the publisher leaves out
+/// every selected crate, so it does not run.
+pub fn with_selection_for_publisher<T>(
+    ctx: &mut Context,
+    name: &str,
+    body: impl FnOnce(&mut Context) -> T,
+) -> Option<T> {
+    let run_selection = ctx.options.selected_crates.clone();
+    let narrowing = narrow_selection_by(ctx, |ctx, c| publisher_leaves_out(ctx, c, name));
+    let result = match narrowing {
+        WorkspaceNarrowing::AllSkipped(_) => None,
+        _ => Some(body(ctx)),
+    };
+    ctx.options.selected_crates = run_selection;
+    result
+}
+
+/// Leave out of the run's crate selection every selected crate for which
+/// `leaves_out` gives a reason.
+fn narrow_selection_by(
+    ctx: &mut Context,
+    leaves_out: impl Fn(&Context, &str) -> Option<String>,
+) -> WorkspaceNarrowing {
     let selected: Vec<String> = ctx
         .config
         .selected_crates(&ctx.options.selected_crates)
         .into_iter()
         .map(|c| c.name.clone())
         .collect();
-    let (skipped, kept): (Vec<String>, Vec<String>) = selected
-        .into_iter()
-        .partition(|c| ctx.workspace_skip_reason(c, token).is_some());
-    let reasons: Vec<String> = skipped
-        .iter()
-        .filter_map(|c| ctx.workspace_skip_reason(c, token))
-        .collect();
+    let mut reasons = Vec::new();
+    let mut kept = Vec::new();
+    for c in selected {
+        match leaves_out(ctx, &c) {
+            Some(reason) => reasons.push(reason),
+            None => kept.push(c),
+        }
+    }
     if reasons.is_empty() {
         WorkspaceNarrowing::Unchanged
     } else if kept.is_empty() {

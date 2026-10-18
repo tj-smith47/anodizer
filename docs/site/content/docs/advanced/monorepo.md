@@ -16,13 +16,29 @@ the config signal:
 | Shape | Config signal | Tag behavior | Changelog shape |
 |-------|---------------|--------------|-----------------|
 | **Single** | one crate, or no config | one `v*` tag | one flat section |
-| **Lockstep** | `[workspace.package].version` in root `Cargo.toml` | one shared `v*` tag | one flat section |
+| **Lockstep** | `[workspace.package].version` in root `Cargo.toml`, and the `crates:` templates name at most one tag prefix | one shared `v*` tag | one flat section |
 | **Lockstep, `crates:` with no `tag_template`** | `[workspace.package].version` plus a `crates:` list whose members omit `tag_template` | one shared `v*` tag — the family is [derived](#crate-level-defaults) from the lockstep signal, so `anodizer tag` cuts one `v1.2.3` for the whole family | one flat section |
 | **Flat-aggregate** | flat `crates:` list, every `tag_template` resolves to the **same** prefix, per-crate `[package].version` | one shared `v*` tag | one flat section |
-| **Multi-track** | flat `crates:` list (or `workspaces:`) with **distinct** tag prefixes (`core-v`, `cli-v`) | per-crate tags | `### <crate>` subsection per track |
+| **Multi-track** | flat `crates:` list (or `workspaces:`) with **distinct** tag prefixes (`core-v`, `cli-v`), with or without a `[workspace.package].version` | per-crate tags | `### <crate>` subsection per track |
 
 Lockstep and flat-aggregate ship the whole workspace under one version; the
-multi-track shape lets each crate release on its own cadence. See
+multi-track shape lets each crate release on its own cadence. A
+`[workspace.package].version` beside templates with distinct prefixes does not
+make the repository lockstep: `anodizer tag` bumps each crate in its own family
+and never rewrites a crate's own `version` to the shared one.
+
+A multi-track crate needs its own `version` in its `Cargo.toml`. One that
+inherits `version.workspace = true` cannot move without moving every member
+that inherits the shared field, so `anodizer tag` refuses it before any tag
+exists, in a dry run too, and `anodizer check config` warns about it:
+
+```text
+$ anodizer tag
+   • running auto-tag (per-crate)
+       Error cannot tag crate 'core' at 0.1.1: core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through `version.workspace = true`, so a bump of this crate alone cannot change the version cargo builds; write the crate's own `version = "0.1.0"` in core/Cargo.toml
+```
+
+See
 [Changelog → Workspace shapes](@/docs/more/changelog.md#workspace-shapes-at-a-glance)
 for the changelog side, including the flat-aggregate
 [coherence rule](@/docs/more/changelog.md#package-version-agreement-across-members)
@@ -202,7 +218,7 @@ Each workspace's crates produce their own tags (`core-v0.3.5`, `v0.3.5`) and the
 |---|---|
 | listed by every workspace | to the whole run, as `--skip` |
 | `release`, `github-release` | to that workspace's crates, in every mode |
-| a publisher that publishes each crate on its own (`cargo`, `homebrew`, `scoop`, `nix`, `aur`, `upstream-aur`, `krew`, `chocolatey`, `winget`, `blob`, `snapcraft-publish`) | to that workspace's crates, in every mode, in a run of one crate or of several, under `--crate` too |
+| a publisher that publishes each crate on its own (`cargo`, `homebrew`, `scoop`, `nix`, `aur`, `upstream-aur`, `krew`, `chocolatey`, `winget`, `blob`, `snapcraft-publish`) | to that workspace's crates, in every mode, in a run of one crate or of several, under `--crate` too; a top-level `homebrew_casks` or `aur_sources` entry is left out when the crate whose artifacts it packs is |
 | `publish`, `announce`, any other publisher (`npm`, `pypi`, `dockerhub`, …) | to that workspace's crates when the crates tag separately; a run whose crates share one tag publishes and announces once, and warns |
 | any other stage (`sign`, `archive`, …) | not applied: the stage acts on every crate at once, and the run warns |
 
@@ -212,7 +228,7 @@ With the config above, a run that releases `my-core` and `my-cli` together sends
 skipped announce for crate 'my-core' — workspace 'core' skips announce
 ```
 
-A publisher prints the same line for each crate it leaves out, and its row in the run report reads `skipped-workspace` for a publish pass in which it leaves out every crate. An entry the run skips as a whole (under `--workspace`, or listed by every workspace) names the workspace too, `skipped cargo — workspace 'core' skips cargo`, or `skipped cargo — every workspace skips cargo` when several list it, and its row reads `skipped-workspace`. An entry you also pass with `--skip` reads `excluded via --skip`. A workspace that skips `publish` skips `announce` for its crates too, as `--skip=publish` does: `skipped announce for crate 'my-core' — workspace 'core' skips publish`.
+A publisher prints the same line for each crate it leaves out, and its row in the run report reads `skipped-workspace` for a publish pass in which it leaves out every crate. An entry the run skips as a whole (under `--workspace`, or listed by every workspace) names the workspace too, `skipped cargo — workspace 'core' skips cargo`, or `skipped cargo — every workspace skips cargo` when several list it, and its row reads `skipped-workspace`. An entry you also pass with `--skip` reads `excluded via --skip`. A workspace that skips `publish` skips for its crates what `--skip=publish` skips for the run: `announce`, the custom publishers (which leave that crate's artifacts out) and the milestone close (`skipped milestone close for crate 'my-core' — workspace 'core' skips publish`), each under the same rule as `publish` itself. One that skips `release` skips `github-release` too. `anodizer preflight` reads the same lists, so a skipped publisher asks for no credential and plans no check for the crates it leaves out.
 
 ## Key features
 
@@ -342,7 +358,12 @@ See [GitHub Releases](@/docs/publish/github.md) for the host rules.
 The repository-level assets (the source archive, whole-project SBOMs, the
 source RPM, install scripts and templated files) upload with the **release
 owner**: the first crate with a `release:` block, else the first crate
-declared, else `project_name`. In the config above that is `my-core`. Per-artifact
+declared, else `project_name`. In the config above that is `my-core`. When
+the run skips the owner's release (its `release.skip`, or a workspace `skip:`
+naming `release`), these artifacts are still built for the publishers that
+take them, and the run warns
+`no release in this run uploads the source archive of crate 'my-core', whose release is skipped`.
+Per-artifact
 assets (archives, packages, an SBOM about one archive) upload with their own
 crate's release, and [verify-release](@/docs/advanced/verify-release.md)
 expects each one where it was uploaded.
