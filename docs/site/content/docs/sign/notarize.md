@@ -40,6 +40,7 @@ notarize:
 | `password` | string | none | Password for the .p12 certificate (template) |
 | `entitlements` | string | none | Path to entitlements XML file (template) |
 | `timestamp_url` | string | `http://timestamp.apple.com/ts01` | RFC-3161 timestamp service URL passed to `rcodesign sign --timestamp-url`. Override when running behind a corporate proxy or when Apple's service is unreachable. |
+| `timeout` | duration | `10m` | The longest one `rcodesign sign` run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming `notarize.macos[i].sign.timeout`; a run killed at the limit is not tried again. Zero is refused when the config loads. |
 
 #### Notarize config (`notarize`, optional)
 
@@ -50,7 +51,7 @@ Omit this block to sign without notarizing.
 | `issuer_id` | string | none | App Store Connect API key issuer UUID (template) |
 | `key` | string | none | Path to .p8 key file or base64 contents (template) |
 | `key_id` | string | none | API key ID (template) |
-| `timeout` | string | `10m` | Timeout for notarization polling, passed to `rcodesign notary-submit --max-wait` when `wait` is `true`. Maximum `20m` — the App Store Connect token lifetime is derived from it and Apple rejects tokens that live longer, so a larger value fails config validation. |
+| `timeout` | string | `10m` | Timeout for notarization polling, passed to `rcodesign notary-submit --max-wait` when `wait` is `true`. Maximum `20m` — the App Store Connect token lifetime is derived from it and Apple rejects tokens that live longer, so a larger value fails config validation. Zero is refused when the config loads. |
 | `wait` | bool | `false` | Whether to wait for notarization to complete |
 
 ## Native mode (codesign + xcrun)
@@ -85,6 +86,7 @@ notarize:
 | `keychain` | string | none | Path to Keychain file (template) |
 | `options` | list | none | Options for codesign (e.g., `["runtime"]`). DMG only |
 | `entitlements` | string | none | Path to entitlements XML (template). DMG only |
+| `timeout` | duration | `10m` | The longest one `codesign` (DMG) or `productsign` (PKG) run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming `notarize.macos_native[i].sign.timeout`. Zero is refused when the config loads. |
 
 #### Notarize config (`notarize`, required)
 
@@ -95,7 +97,7 @@ Native mode always notarizes: an entry with no `notarize` block, or with no
 |-------|------|---------|-------------|
 | `profile_name` | string | none | `notarytool` stored credentials profile name (template). Required. |
 | `wait` | bool | `false` | Whether to wait for notarization to complete. Stapling runs only when this is `true`. |
-| `timeout` | string | `10m` | Duration passed to `xcrun notarytool submit --timeout` (for example `30m`). Read as written; it is not a template. |
+| `timeout` | string | `10m` | Duration passed to `xcrun notarytool submit --timeout` (for example `30m`). Read as written; it is not a template. It is also the longest one `xcrun stapler staple` run may take: a run still going at the limit is killed with its whole process tree, and the stage fails naming `notarize.macos_native[i].notarize.timeout`. Zero is refused when the config loads. |
 
 ## Behavior
 

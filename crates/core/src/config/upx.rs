@@ -34,14 +34,17 @@ pub struct UpxConfig {
     /// its job's 60-minute limit killed it. A step that holds the CPU that long
     /// on a hosted runner can trip GitHub's abuse detection and get the
     /// account's Actions disabled. Use `compress: best` with `lzma: true`
-    /// instead. `check config` warns on `brute: true`, and `--strict` refuses
-    /// it unless the entry sets `timeout`.
+    /// instead. `--brute` or `--ultra-brute` written in `args` is the same
+    /// setting. `check config` warns on an entry the release runs with
+    /// either, and `--strict` refuses it unless the entry sets `timeout`.
     pub brute: Option<bool>,
     /// The longest one UPX run may take, as a duration (`"10m"`, `"90s"`). A
     /// run still going at the limit is killed with its whole process tree and
     /// the stage fails naming this key. Default: `10m`, about 16 times what
     /// `--best --lzma` takes on a 50 MB binary and well under a hosted
     /// runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,
 }
 
@@ -49,29 +52,75 @@ impl UpxConfig {
     /// The limit one UPX run is held to when `timeout` is unset.
     pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-    /// The `check config` warning for an entry that sets `brute: true`, named
-    /// by its place in the `upx:` list.
-    pub fn brute_warning(&self, index: usize) -> Option<String> {
-        (self.brute == Some(true)).then(|| {
-            format!(
-                "upx[{index}]: brute: true runs upx --brute, which was still running after \
-                 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s; \
-                 a step that holds the CPU until the job's time limit can get the account's \
-                 GitHub Actions disabled, so use compress: best and lzma: true"
-            )
-        })
+    /// The UPX flag that makes this entry try every method and filter, and
+    /// the setting it comes from: `brute: true` passes `--brute`, and an
+    /// `args` item that is exactly `--brute` or `--ultra-brute` before any
+    /// `--` passes that flag. UPX takes only those two exact spellings
+    /// (no abbreviation, no `=value`, case-sensitive), and reads an item
+    /// after `--` as a file name.
+    pub fn brute_flag(&self) -> Option<(String, &'static str)> {
+        if self.brute == Some(true) {
+            return Some(("brute: true".to_string(), "--brute"));
+        }
+        self.args
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .find_map(|arg| match arg.as_str() {
+                "--brute" => Some("--brute"),
+                "--ultra-brute" => Some("--ultra-brute"),
+                _ => None,
+            })
+            .map(|flag| (format!("args {flag}"), flag))
     }
 
-    /// The refusal `--strict` gives an entry that sets `brute: true` and
-    /// leaves `timeout` to its default.
+    /// How a check that runs before the release reads this entry's
+    /// `enabled`: `None` when the release never runs it (unset or false),
+    /// `Some("")` when it always does, and `Some("if enabled, ")` when a
+    /// template decides at release time.
+    pub fn release_runs_clause(&self) -> Option<&'static str> {
+        match self.enabled.as_ref()? {
+            flag if flag.is_template() => Some("if enabled, "),
+            flag => flag.as_bool().then_some(""),
+        }
+    }
+
+    /// The `check config` warning for an entry the release runs with brute
+    /// compression, named by its place in the `upx:` list.
+    pub fn brute_warning(&self, index: usize) -> Option<String> {
+        let clause = self.release_runs_clause()?;
+        let (source, flag) = self.brute_flag()?;
+        Some(format!(
+            "upx[{index}]: {clause}{source} runs upx {flag}; upx --brute was still running after \
+             1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s, and \
+             a step that holds the CPU until the job's time limit can get the account's GitHub \
+             Actions disabled, so use compress: best and lzma: true"
+        ))
+    }
+
+    /// The refusal `--strict` gives an entry the release runs with brute
+    /// compression and whose `timeout` is left to its default.
     pub fn brute_strict_refusal(&self, index: usize) -> Option<String> {
-        (self.brute == Some(true) && self.timeout.is_none()).then(|| {
-            format!(
-                "upx[{index}]: brute: true needs an explicit upx[{index}].timeout under --strict, \
-                 since a step that holds the CPU until the job's time limit can get the \
-                 account's GitHub Actions disabled"
-            )
-        })
+        if self.timeout.is_some() {
+            return None;
+        }
+        let clause = self.release_runs_clause()?;
+        let (source, _) = self.brute_flag()?;
+        Some(format!(
+            "upx[{index}]: {clause}{source} needs an explicit upx[{index}].timeout under \
+             --strict, since a step that holds the CPU until the job's time limit can get the \
+             account's GitHub Actions disabled"
+        ))
+    }
+
+    /// The refusal a strict release gives an entry it is about to run: the
+    /// stage has already read `enabled`, so the message carries no
+    /// "if enabled" clause.
+    pub fn brute_strict_refusal_at_run(&self, index: usize) -> Option<String> {
+        Self {
+            enabled: Some(StringOrBool::Bool(true)),
+            ..self.clone()
+        }
+        .brute_strict_refusal(index)
     }
 }
 

@@ -487,8 +487,11 @@ fn log_msi_dry_run(
     rendered_extensions: &[String],
 ) {
     log.status(&format!(
-        "(dry-run) would build MSI {} (WiX {:?}) for crate {} target {:?}",
-        msi_filename, wix_version, crate_name, target
+        "(dry-run) would build MSI {} (WiX {:?}) for crate {}{}",
+        msi_filename,
+        wix_version,
+        crate_name,
+        anodizer_core::target::target_clause(target)
     ));
     if let Some(ts) = rendered_mod_timestamp {
         log.status(&format!("(dry-run) would apply mod_timestamp={ts}"));
@@ -716,8 +719,9 @@ fn execute_msi_build(
         &mut command,
         log,
         &format!(
-            "building {} for crate {crate_name} target {target:?}",
-            msi_path.display()
+            "building {} for crate {crate_name}{}",
+            msi_path.display(),
+            anodizer_core::target::target_clause(target)
         ),
     )?;
     // WiX rejects a non-numeric Product/@Version with CNDL0108 (and the
@@ -747,8 +751,9 @@ fn execute_msi_build(
             &mut command,
             log,
             &format!(
-                "linking {} for crate {crate_name} target {target:?}",
-                msi_path.display()
+                "linking {} for crate {crate_name}{}",
+                msi_path.display(),
+                anodizer_core::target::target_clause(target)
             ),
         )?;
     }

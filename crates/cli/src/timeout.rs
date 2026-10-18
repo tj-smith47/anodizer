@@ -2,18 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anodizer_core::config::{HumanDuration, parse_humantime_duration};
-use anyhow::{Result, bail};
+use anodizer_core::config::{HumanDuration, parse_time_limit};
+use anyhow::Result;
 
 /// Parse a `--timeout` value with the duration grammar every config duration
 /// field uses (`90m`, `3h`, `2d`, `1h30m`, `500ms`, at most one year). A zero
-/// timeout is refused, since it would abort the run before it starts.
+/// timeout is refused, as it is on every tool's `timeout` field, since it
+/// would abort the run before it starts.
 pub fn parse_timeout(s: &str) -> Result<Duration> {
-    let d = parse_humantime_duration(s).map_err(anyhow::Error::msg)?;
-    if d.is_zero() {
-        bail!("timeout duration must be greater than zero");
-    }
-    Ok(d)
+    parse_time_limit(s).map_err(anyhow::Error::msg)
 }
 
 /// Run a closure with a timeout. If the closure does not complete within the

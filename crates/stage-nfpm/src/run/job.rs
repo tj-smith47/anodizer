@@ -171,8 +171,9 @@ pub(crate) fn compute_pkg_filename(
     let pkg_filename = if let Some(tmpl) = &nfpm_cfg.file_name_template {
         let rendered = ctx.render_template(tmpl).with_context(|| {
             format!(
-                "nfpm: render file_name_template for crate {} target {:?}",
-                crate_name, target
+                "nfpm: render file_name_template for crate {}{}",
+                crate_name,
+                anodizer_core::target::target_clause(target)
             )
         })?;
         if !ext.is_empty() && rendered.ends_with(ext) {
@@ -307,8 +308,10 @@ pub(crate) fn execute_nfpm_jobs(
             &mut cmd,
             &thread_log,
             &thread_log.redact(&format!(
-                "packing {} for crate {} target {:?}",
-                job.format, job.crate_name, job.target
+                "packing {} for crate {}{}",
+                job.format,
+                job.crate_name,
+                anodizer_core::target::target_clause(job.target.as_deref())
             )),
         )?;
         // Older nfpm binaries report an unregistered packager for msix; point

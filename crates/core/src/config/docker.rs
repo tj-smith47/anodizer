@@ -164,12 +164,18 @@ pub struct DockerV2Config {
     /// `podman` command runs. `check config` does not check the host.
     #[serde(rename = "use")]
     pub use_backend: Option<String>,
-    /// The longest one build attempt may take, as a duration (`"30m"`,
+    /// The longest one build attempt may take, as a duration (`"60m"`,
     /// `"2h"`). A build still going at the limit is killed with its whole
-    /// process tree, and the attempt is retried while the run's
-    /// `retry.max_elapsed` budget lasts. Default: `30m`, half a 60-minute job
-    /// limit, so a stalled build ends while the job can still report it; a
+    /// process tree, and the failure names this key. Default: `60m`; a
     /// multi-arch build under QEMU that needs longer sets it.
+    /// A build killed at the limit is tried again only while
+    /// `retry.max_elapsed`, counted from the start of the build, leaves room
+    /// for the next attempt: with the defaults (`timeout: 60m`,
+    /// `retry.max_elapsed: 15m`) a killed build is not tried again, and a
+    /// config that wants another attempt sets `retry.max_elapsed` above
+    /// `timeout` plus the retry delay.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,
     // No `skip_push` field — use the canonical `skip:` to suppress
     // the publish step (matches every other publisher / pipe in anodizer).
@@ -177,7 +183,7 @@ pub struct DockerV2Config {
 
 impl DockerV2Config {
     /// The limit one build attempt is held to when `timeout` is unset.
-    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 }
 
 // DockerDigestConfig

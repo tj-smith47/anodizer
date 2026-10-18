@@ -121,7 +121,7 @@ appimages:
 | `os` | list | `["linux"]` | Target OS filter |
 | `arch` | list | all | Target architecture filter |
 | `skip` | string/bool | none | Skip this config (alias: `disable`) |
-| `timeout` | duration | `10m` | The longest one linuxdeploy run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
+| `timeout` | duration | `10m` | The longest one linuxdeploy run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ### `appdir_extra` entries
 

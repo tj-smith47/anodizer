@@ -124,8 +124,9 @@ pub(super) fn compute_msi_filename(
     let name_tmpl = msi_cfg.name.as_deref().unwrap_or(&default_name);
     let rendered = ctx.render_template(name_tmpl).with_context(|| {
         format!(
-            "msi: render name template for crate {} target {:?}",
-            crate_name, target
+            "msi: render name template for crate {}{}",
+            crate_name,
+            anodizer_core::target::target_clause(target)
         )
     })?;
     if rendered.to_lowercase().ends_with(".msi") {

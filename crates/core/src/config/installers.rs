@@ -57,6 +57,8 @@ pub struct DmgConfig {
     /// 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool
     /// that makes one pass over the artifact, and well under a hosted runner's
     /// job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 
@@ -120,6 +122,8 @@ pub struct MsiConfig {
     /// and the stage fails naming this key. Default: `10m`, about 16 times what
     /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
     /// pass over the artifact, and well under a hosted runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 
@@ -184,6 +188,8 @@ pub struct PkgConfig {
     /// key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a
     /// 50 MB binary, for a tool that makes one pass over the artifact, and well
     /// under a hosted runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 
@@ -244,6 +250,8 @@ pub struct NsisConfig {
     /// and the stage fails naming this key. Default: `10m`, about 16 times what
     /// `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one
     /// pass over the artifact, and well under a hosted runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 
@@ -340,6 +348,8 @@ pub struct FlatpakConfig {
     /// whole process tree, and the stage fails naming this key. Default: `30m`,
     /// since a build can first fetch its runtime and SDK, and well under a
     /// hosted runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 

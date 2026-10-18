@@ -304,8 +304,9 @@ pub(crate) fn render_output_filename(
     let name_template = flatpak_cfg.name_template.as_deref().unwrap_or(default_name);
     let rendered = ctx.render_template(name_template).with_context(|| {
         format!(
-            "flatpak: render name template for crate {} target {:?}",
-            crate_name, target
+            "flatpak: render name template for crate {}{}",
+            crate_name,
+            anodizer_core::target::target_clause(target.as_deref())
         )
     })?;
     let output_name = if rendered.to_lowercase().ends_with(".flatpak") {
@@ -385,8 +386,10 @@ pub(crate) fn dry_run_artifact(
     output_path: PathBuf,
 ) -> Artifact {
     log.status(&format!(
-        "(dry-run) would create Flatpak bundle {} for crate {} target {:?}",
-        output_name, crate_name, target
+        "(dry-run) would create Flatpak bundle {} for crate {}{}",
+        output_name,
+        crate_name,
+        anodizer_core::target::target_clause(target.as_deref())
     ));
 
     if let Some(ts) = &flatpak_cfg.mod_timestamp {
@@ -535,8 +538,10 @@ pub(crate) fn run_flatpak_job(
         &mut command,
         &thread_log,
         &format!(
-            "building {} for crate {} target {:?}",
-            job.output_name, job.crate_name, job.target
+            "building {} for crate {}{}",
+            job.output_name,
+            job.crate_name,
+            anodizer_core::target::target_clause(job.target.as_deref())
         ),
     )?;
 
@@ -550,8 +555,10 @@ pub(crate) fn run_flatpak_job(
         &mut command,
         &thread_log,
         &format!(
-            "bundling {} for crate {} target {:?}",
-            job.output_name, job.crate_name, job.target
+            "bundling {} for crate {}{}",
+            job.output_name,
+            job.crate_name,
+            anodizer_core::target::target_clause(job.target.as_deref())
         ),
     )?;
 
@@ -583,8 +590,10 @@ pub(crate) fn run_flatpak_job(
     }
 
     thread_log.status(&format!(
-        "created Flatpak bundle {} for crate {} target {:?}",
-        job.output_name, job.crate_name, job.target
+        "created Flatpak bundle {} for crate {}{}",
+        job.output_name,
+        job.crate_name,
+        anodizer_core::target::target_clause(job.target.as_deref())
     ));
 
     let mut metadata = HashMap::from([("format".to_string(), "flatpak".to_string())]);

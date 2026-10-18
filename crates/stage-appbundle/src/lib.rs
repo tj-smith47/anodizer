@@ -479,8 +479,9 @@ impl Stage for AppBundleStage {
 
                         let app_name = ctx.render_template(name_template).with_context(|| {
                             format!(
-                                "appbundle: render name template for crate {} target {:?}",
-                                krate.name, target
+                                "appbundle: render name template for crate {}{}",
+                                krate.name,
+                                anodizer_core::target::target_clause(target.as_deref())
                             )
                         })?;
 
@@ -549,8 +550,10 @@ impl Stage for AppBundleStage {
 
                         if dry_run {
                             log.status(&format!(
-                                "(dry-run) would create app bundle {} for crate {} target {:?}",
-                                app_name, krate.name, target
+                                "(dry-run) would create app bundle {} for crate {}{}",
+                                app_name,
+                                krate.name,
+                                anodizer_core::target::target_clause(target.as_deref())
                             ));
 
                             new_artifacts.push(Artifact {
@@ -691,8 +694,10 @@ impl Stage for AppBundleStage {
                         }
 
                         log.status(&format!(
-                            "created app bundle {} for crate {} target {:?}",
-                            app_name, krate.name, target
+                            "created app bundle {} for crate {}{}",
+                            app_name,
+                            krate.name,
+                            anodizer_core::target::target_clause(target.as_deref())
                         ));
 
                         new_artifacts.push(Artifact {

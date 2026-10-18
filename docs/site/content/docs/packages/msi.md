@@ -98,7 +98,7 @@ The WiX version is determined in this order:
 | `skip` | bool or string | `false` | Skip this MSI config. Accepts a bool or a template string. The older spelling `disable` still loads, with a deprecation warning. |
 | `hooks.pre` | list | | Commands to run before the WiX build. |
 | `hooks.post` | list | | Commands to run after the WiX build. Receives `ArtifactPath`, `ArtifactName`, and `ArtifactExt`. |
-| `timeout` | duration | `10m` | The longest one WiX tool run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
+| `timeout` | duration | `10m` | The longest one WiX tool run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ## Template variables in `.wxs`
 

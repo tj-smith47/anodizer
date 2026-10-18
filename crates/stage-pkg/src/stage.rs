@@ -63,8 +63,9 @@ pub fn render_pkg_fields(
 ) -> Result<RenderedPkgFields> {
     let identifier = ctx.render_template(identifier_template).with_context(|| {
         format!(
-            "pkg: render identifier template for crate {} target {:?}",
-            crate_name, target
+            "pkg: render identifier template for crate {}{}",
+            crate_name,
+            anodizer_core::target::target_clause(target)
         )
     })?;
 
@@ -74,8 +75,9 @@ pub fn render_pkg_fields(
         .unwrap_or("/usr/local/bin");
     let install_location = ctx.render_template(install_location_raw).with_context(|| {
         format!(
-            "pkg: render install_location template for crate {} target {:?}",
-            crate_name, target
+            "pkg: render install_location template for crate {}{}",
+            crate_name,
+            anodizer_core::target::target_clause(target)
         )
     })?;
 
@@ -85,8 +87,9 @@ pub fn render_pkg_fields(
         .map(|s| {
             ctx.render_template(s).with_context(|| {
                 format!(
-                    "pkg: render scripts template for crate {} target {:?}",
-                    crate_name, target
+                    "pkg: render scripts template for crate {}{}",
+                    crate_name,
+                    anodizer_core::target::target_clause(target)
                 )
             })
         })
@@ -98,8 +101,9 @@ pub fn render_pkg_fields(
         .map(|ts| {
             ctx.render_template(ts).with_context(|| {
                 format!(
-                    "pkg: render mod_timestamp template for crate {} target {:?}",
-                    crate_name, target
+                    "pkg: render mod_timestamp template for crate {}{}",
+                    crate_name,
+                    anodizer_core::target::target_clause(target)
                 )
             })
         })
@@ -374,8 +378,9 @@ impl Stage for PkgStage {
                         let pkg_filename =
                             ctx.render_template(name_template).with_context(|| {
                                 format!(
-                                    "pkg: render name template for crate {} target {:?}",
-                                    krate.name, target
+                                    "pkg: render name template for crate {}{}",
+                                    krate.name,
+                                    anodizer_core::target::target_clause(target.as_deref())
                                 )
                             })?;
 
@@ -411,8 +416,9 @@ impl Stage for PkgStage {
                         if dry_run {
                             log.status(&format!(
                                 "(dry-run) would run: pkgbuild --identifier {identifier} \
-                             --version {version} for crate {} target {:?}",
-                                krate.name, target
+                             --version {version} for crate {}{}",
+                                krate.name,
+                                anodizer_core::target::target_clause(target.as_deref())
                             ));
 
                             new_artifacts.push(Artifact {
@@ -567,10 +573,10 @@ impl Stage for PkgStage {
                                     &mut command,
                                     &log,
                                     &format!(
-                                        "building {} for crate {} target {:?}",
+                                        "building {} for crate {}{}",
                                         pkg_path.display(),
                                         krate.name,
-                                        target
+                                        anodizer_core::target::target_clause(target.as_deref())
                                     ),
                                 )?;
 
@@ -585,8 +591,8 @@ impl Stage for PkgStage {
                             }
                             PkgBuilder::Linux => {
                                 log.status(&format!(
-                                    "assembling flat .pkg (Linux xar/mkbom/cpio/gzip) for crate {} target {:?}",
-                                    krate.name, target
+                                    "assembling flat .pkg (Linux xar/mkbom/cpio/gzip) for crate {}{}",
+                                    krate.name, anodizer_core::target::target_clause(target.as_deref())
                                 ));
                                 build_flat_pkg_linux(
                                     staging_dir,

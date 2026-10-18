@@ -4355,16 +4355,24 @@ fn check_config_lines(yaml: &str, strict: bool) -> Vec<String> {
 
 #[test]
 fn brute_compression_warns_and_a_strict_run_refuses_it_without_a_timeout() {
-    let warning = "upx[1]: brute: true runs upx --brute, which was still running after 1000 s on \
-                   a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step \
-                   that holds the CPU until the job's time limit can get the account's GitHub \
-                   Actions disabled, so use compress: best and lzma: true";
-    let refusal = "upx[1]: brute: true needs an explicit upx[1].timeout under --strict, since a \
-                   step that holds the CPU until the job's time limit can get the account's \
-                   GitHub Actions disabled";
-    let yaml = |brute: &str, timeout: &str| {
+    let warning = |clause: &str, source: &str, flag: &str| {
         format!(
-            "project_name: app\nupx:\n  - enabled: true\n    compress: best\n  - enabled: true\n{brute}{timeout}"
+            "Warning upx[1]: {clause}{source} runs upx {flag}; upx --brute was still running \
+             after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s, \
+             and a step that holds the CPU until the job's time limit can get the account's \
+             GitHub Actions disabled, so use compress: best and lzma: true"
+        )
+    };
+    let refusal = |clause: &str, source: &str| {
+        format!(
+            "Error upx[1]: {clause}{source} needs an explicit upx[1].timeout under --strict, \
+             since a step that holds the CPU until the job's time limit can get the account's \
+             GitHub Actions disabled"
+        )
+    };
+    let yaml = |enabled: &str, brute: &str, timeout: &str| {
+        format!(
+            "project_name: app\nupx:\n  - enabled: true\n    compress: best\n  - compress: best\n{enabled}{brute}{timeout}"
         )
     };
     let warnings_and_errors = |yaml: &str, strict: bool| -> Vec<String> {
@@ -4373,33 +4381,73 @@ fn brute_compression_warns_and_a_strict_run_refuses_it_without_a_timeout() {
             .filter(|l| !l.starts_with("• "))
             .collect()
     };
+    let failed = "Error config validation failed with 1 error".to_string();
 
-    for brute in ["", "    brute: false\n"] {
+    // No brute flag, or one after `--` (a file name to UPX), or a spelling
+    // UPX does not take: nothing to say.
+    for brute in [
+        "",
+        "    brute: false\n",
+        "    args: [\"--\", \"--brute\"]\n",
+        "    args: [\"--brut\", \"--BRUTE\", \"--brute=1\"]\n",
+    ] {
         for strict in [false, true] {
             assert_eq!(
-                warnings_and_errors(&yaml(brute, ""), strict),
+                warnings_and_errors(&yaml("    enabled: true\n", brute, ""), strict),
                 Vec::<String>::new(),
                 "{brute:?} strict={strict}"
             );
         }
     }
-    let brute = "    brute: true\n";
-    assert_eq!(
-        warnings_and_errors(&yaml(brute, ""), false),
-        vec![format!("Warning {warning}")]
-    );
-    assert_eq!(
-        warnings_and_errors(&yaml(brute, ""), true),
-        vec![
-            format!("Warning {warning}"),
-            format!("Error {refusal}"),
-            "Error config validation failed with 1 error".to_string(),
-        ]
-    );
-    assert_eq!(
-        warnings_and_errors(&yaml(brute, "    timeout: 2h\n"), true),
-        vec![format!("Warning {warning}")]
-    );
+
+    for (brute, source, flag) in [
+        ("    brute: true\n", "brute: true", "--brute"),
+        (
+            "    args: [\"-v\", \"--brute\"]\n",
+            "args --brute",
+            "--brute",
+        ),
+        (
+            "    args: [\"--ultra-brute\"]\n",
+            "args --ultra-brute",
+            "--ultra-brute",
+        ),
+    ] {
+        // An entry the release never runs is left alone.
+        for enabled in ["", "    enabled: false\n", "    enabled: \"false\"\n"] {
+            for strict in [false, true] {
+                assert_eq!(
+                    warnings_and_errors(&yaml(enabled, brute, ""), strict),
+                    Vec::<String>::new(),
+                    "{enabled:?} {brute:?} strict={strict}"
+                );
+            }
+        }
+        for (enabled, clause) in [
+            ("    enabled: true\n", ""),
+            ("    enabled: \"{{ not IsSnapshot }}\"\n", "if enabled, "),
+        ] {
+            assert_eq!(
+                warnings_and_errors(&yaml(enabled, brute, ""), false),
+                vec![warning(clause, source, flag)],
+                "{enabled:?} {brute:?}"
+            );
+            assert_eq!(
+                warnings_and_errors(&yaml(enabled, brute, ""), true),
+                vec![
+                    warning(clause, source, flag),
+                    refusal(clause, source),
+                    failed.clone()
+                ],
+                "{enabled:?} {brute:?}"
+            );
+            assert_eq!(
+                warnings_and_errors(&yaml(enabled, brute, "    timeout: 2h\n"), true),
+                vec![warning(clause, source, flag)],
+                "{enabled:?} {brute:?}"
+            );
+        }
+    }
 }
 
 /// The upx page quotes the brute-compression warning and the strict refusal

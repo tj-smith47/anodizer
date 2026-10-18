@@ -156,6 +156,21 @@ impl std::fmt::Display for CreateFailure {
 /// the run's `retry:` policy. Any other completed process is returned as-is
 /// for `check_output` to judge; a spawn failure, and an attempt that outlived
 /// `limit`, is returned at once.
+/// Detaches whatever is mounted at `/Volumes/<vol_name>`. Unbounded: hdiutil
+/// unmounts one volume and returns, and a run with nothing mounted fails at
+/// once, which is not an error here.
+fn detach_stale_mount(vol_name: &str, log: &anodizer_core::log::StageLogger) {
+    let mount_path = format!("/Volumes/{vol_name}");
+    let detach = Command::new("hdiutil")
+        .args(["detach", "-force", &mount_path])
+        .recorded_output();
+    if let Ok(out) = detach
+        && out.status.success()
+    {
+        log.verbose(&format!("detached stale mount at {mount_path}"));
+    }
+}
+
 fn create_image(
     cmd_args: &[String],
     policy: &anodizer_core::retry::RetryPolicy,
@@ -577,8 +592,9 @@ impl Stage for DmgStage {
                         let dmg_filename =
                             ctx.render_template(name_template).with_context(|| {
                                 format!(
-                                    "dmg: render name template for crate {} target {:?}",
-                                    krate.name, target
+                                    "dmg: render name template for crate {}{}",
+                                    krate.name,
+                                    anodizer_core::target::target_clause(target.as_deref())
                                 )
                             })?;
 
@@ -636,11 +652,11 @@ impl Stage for DmgStage {
                                 if !staged_names.insert(binary_name.as_str()) {
                                     anyhow::bail!(
                                         "dmg: duplicate filename '{}' in staging dir for crate \
-                                     '{}' target {:?}; two source binaries resolve to the \
+                                     '{}'{}; two source binaries resolve to the \
                                      same name",
                                         binary_name,
                                         krate.name,
-                                        target
+                                        anodizer_core::target::target_clause(target.as_deref())
                                     );
                                 }
                             }
@@ -648,8 +664,10 @@ impl Stage for DmgStage {
 
                         if dry_run {
                             log.status(&format!(
-                                "(dry-run) would create DMG {} for crate {} target {:?}",
-                                dmg_filename, krate.name, target
+                                "(dry-run) would create DMG {} for crate {}{}",
+                                dmg_filename,
+                                krate.name,
+                                anodizer_core::target::target_clause(target.as_deref())
                             ));
 
                             new_artifacts.push(Artifact {
@@ -753,15 +771,7 @@ impl Stage for DmgStage {
                         // creating a new image. Silent best-effort — a non-zero exit
                         // (e.g. nothing mounted) is not an error.
                         if tool == DmgTool::Hdiutil {
-                            let mount_path = format!("/Volumes/{vol_name}");
-                            let detach = Command::new("hdiutil")
-                                .args(["detach", "-force", &mount_path])
-                                .recorded_output();
-                            if let Ok(out) = detach
-                                && out.status.success()
-                            {
-                                log.verbose(&format!("detached stale mount at {mount_path}"));
-                            }
+                            detach_stale_mount(&vol_name, &log);
                         }
 
                         // Build and run the command. hdiutil needs an explicit
@@ -793,10 +803,10 @@ impl Stage for DmgStage {
                             deadline,
                             &limit,
                             &format!(
-                                "creating {} for crate {} target {:?}",
+                                "creating {} for crate {}{}",
                                 dmg_path.display(),
                                 krate.name,
-                                target
+                                anodizer_core::target::target_clause(target.as_deref())
                             ),
                             &log,
                         )?;

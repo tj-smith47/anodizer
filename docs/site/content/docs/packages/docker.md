@@ -117,7 +117,7 @@ crates:
           post:
             - cmd: echo "built {{ Images | join(sep=',') }}"
         use: buildx                     # optional; "buildx" (default) | "podman" (Linux-only)
-        timeout: 30m                    # optional; one build attempt's limit (default 30m)
+        timeout: 90m                    # optional; one build attempt's limit (default 60m)
 ```
 
 ## Authentication
@@ -182,7 +182,7 @@ image. There is no `replace_existing_*` flag — registry semantics handle it.
 | `sbom` | bool/template | `false` | Add `--sbom=true` to buildx |
 | `hooks` | object | none | `pre:` / `post:` hooks; see Hooks below |
 | `use` | string | `buildx` | Backend: `buildx` or `podman` (Linux-only) |
-| `timeout` | duration | `30m` | The longest one build attempt may take (`"30m"`, `"2h"`). A build still going at the limit is killed with its whole process tree and retried while the run's `retry.max_elapsed` budget lasts; the failure names this key. Raise it for a multi-arch build under QEMU |
+| `timeout` | duration | `60m` | The longest one build attempt may take (`"60m"`, `"2h"`). A build still going at the limit is killed with its whole process tree, and the failure names this key. Raise it for a multi-arch build under QEMU. A build killed at the limit is tried again only while `retry.max_elapsed`, counted from the start of the build, leaves room for the next attempt: with the defaults (`timeout: 60m`, `retry.max_elapsed: 15m`) a killed build is not tried again, and a config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the retry delay. Zero is refused when the config loads |
 
 ## Auto-injected OCI labels
 

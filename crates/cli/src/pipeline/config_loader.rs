@@ -507,7 +507,7 @@ fn load_yaml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
     // field Config struct.
     let path_display = path.display().to_string();
     anodizer_core::config::deserialize_on_worker(move || {
-        serde_yaml_ng::from_value::<Config>(merged)
+        serde_path_to_error::deserialize::<_, Config>(merged)
             .with_context(|| format!("failed to deserialize config: {}", path_display))
             .map_err(anodizer_core::error_class::deterministic)
     })
@@ -538,7 +538,11 @@ fn load_toml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
         let path_display = path.display().to_string();
         let content_owned = content.to_string();
         return anodizer_core::config::deserialize_on_worker(move || {
-            toml::from_str::<Config>(&content_owned)
+            toml::Deserializer::parse(&content_owned)
+                .map_err(anyhow::Error::from)
+                .and_then(|de| {
+                    serde_path_to_error::deserialize::<_, Config>(de).map_err(anyhow::Error::from)
+                })
                 .with_context(|| format!("failed to deserialize TOML config: {}", path_display))
                 .map_err(anodizer_core::error_class::deterministic)
         });
@@ -575,7 +579,7 @@ fn load_toml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
 
     let path_display = path.display().to_string();
     anodizer_core::config::deserialize_on_worker(move || {
-        serde_yaml_ng::from_value::<Config>(merged)
+        serde_path_to_error::deserialize::<_, Config>(merged)
             .with_context(|| format!("failed to deserialize config: {}", path_display))
             .map_err(anodizer_core::error_class::deterministic)
     })
@@ -2228,5 +2232,231 @@ crates:
 
         let cfg = load_repo_config(tmp.path()).expect("must load the config under base");
         assert_eq!(cfg.project_name, "loaded-from-base");
+    }
+
+    /// One step of a path into the config: a mapping key or the first item of
+    /// a list.
+    #[derive(Clone)]
+    enum Step {
+        Key(String),
+        Item,
+    }
+
+    /// The def a `{"$ref": "#/definitions/X"}` names.
+    fn ref_name(node: &serde_json::Value) -> Option<&str> {
+        node.get("$ref")?.as_str()?.strip_prefix("#/definitions/")
+    }
+
+    /// Whether a property schema is a `HumanDuration`, alone or beside `null`.
+    fn is_duration(node: &serde_json::Value) -> bool {
+        ref_name(node) == Some("HumanDuration")
+            || ["anyOf", "oneOf", "allOf"].iter().any(|k| {
+                node.get(*k)
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|arms| arms.iter().any(is_duration))
+            })
+    }
+
+    /// Every path from the root of the schema to a `timeout` that is a
+    /// `HumanDuration`, with the def that holds it.
+    fn duration_timeouts(
+        defs: &serde_json::Map<String, serde_json::Value>,
+        node: &serde_json::Value,
+        path: &mut Vec<Step>,
+        open: &mut Vec<String>,
+        holder: &str,
+        out: &mut Vec<(Vec<Step>, String)>,
+    ) {
+        if let Some(name) = ref_name(node) {
+            if open.iter().any(|o| o == name) {
+                return;
+            }
+            if let Some(def) = defs.get(name) {
+                open.push(name.to_string());
+                duration_timeouts(defs, def, path, open, name, out);
+                open.pop();
+            }
+            return;
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            for arm in node
+                .get(key)
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                duration_timeouts(defs, arm, path, open, holder, out);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            path.push(Step::Item);
+            duration_timeouts(defs, items, path, open, holder, out);
+            path.pop();
+        }
+        if let Some(extra) = node.get("additionalProperties").filter(|v| v.is_object()) {
+            path.push(Step::Key("k".into()));
+            duration_timeouts(defs, extra, path, open, holder, out);
+            path.pop();
+        }
+        for (key, prop) in node
+            .get("properties")
+            .and_then(|v| v.as_object())
+            .into_iter()
+            .flatten()
+        {
+            path.push(Step::Key(key.clone()));
+            if key == "timeout" && is_duration(prop) {
+                out.push((path.clone(), holder.to_string()));
+            } else {
+                duration_timeouts(defs, prop, path, open, holder, out);
+            }
+            path.pop();
+        }
+    }
+
+    fn spell(path: &[Step]) -> String {
+        let mut out = String::new();
+        for step in path {
+            match step {
+                Step::Key(k) => {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push_str(k);
+                }
+                Step::Item => out.push_str("[0]"),
+            }
+        }
+        out
+    }
+
+    fn nest(path: &[Step], leaf: serde_yaml_ng::Value) -> serde_yaml_ng::Value {
+        match path.split_first() {
+            None => leaf,
+            Some((Step::Item, rest)) => serde_yaml_ng::Value::Sequence(vec![nest(rest, leaf)]),
+            Some((Step::Key(k), rest)) => {
+                let mut map = serde_yaml_ng::Mapping::new();
+                map.insert(k.as_str().into(), nest(rest, leaf));
+                serde_yaml_ng::Value::Mapping(map)
+            }
+        }
+    }
+
+    /// The defs whose `timeout` is no time limit on a tool, each with its
+    /// reason. Zero there is a value the field accepts.
+    const NOT_A_TOOL_LIMIT: &[(&str, &str)] = &[(
+        "PostPublishPollConfig",
+        "a polling budget: zero checks the upstream state once and stops",
+    )];
+
+    /// Every `timeout:` that bounds a tool is read through
+    /// `deserialize_time_limit`, so `0s` fails the load naming the key, at
+    /// every place the schema lets the field be written: top level, under
+    /// `crates[]`, under `workspaces[].crates[]` and under `defaults`.
+    #[test]
+    fn a_zero_timeout_is_refused_at_load_naming_its_key_wherever_it_is_written() {
+        let schema = anodizer_core::config::config_schema();
+        let defs = schema["definitions"].as_object().expect("definitions");
+        let mut found = Vec::new();
+        duration_timeouts(
+            defs,
+            &schema,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            "Config",
+            &mut found,
+        );
+        for (holder, _) in NOT_A_TOOL_LIMIT {
+            assert!(
+                found.iter().any(|(_, h)| h == holder),
+                "stale NOT_A_TOOL_LIMIT entry {holder}"
+            );
+        }
+        found.retain(|(_, h)| !NOT_A_TOOL_LIMIT.iter().any(|(n, _)| n == h));
+
+        let tmp = TempDir::new().unwrap();
+        let mut holders = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeSet::new();
+        let mut wrong = Vec::new();
+        for (path, holder) in &found {
+            let key = spell(path);
+            let mut doc = match nest(path, "0s".into()) {
+                serde_yaml_ng::Value::Mapping(m) => m,
+                _ => unreachable!("a path starts at a key"),
+            };
+            doc.entry("project_name".into()).or_insert("test".into());
+            let file = tmp.path().join(format!("c{}.yaml", keys.len()));
+            fs::write(&file, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+            let msg = match load_config(&file) {
+                Ok(_) => "loaded".to_string(),
+                Err(e) => format!("{e:#}"),
+            };
+            let want = format!("{key}: {}", anodizer_core::config::ZERO_TIME_LIMIT);
+            if !msg.contains(&want) {
+                wrong.push(format!("{key}: {msg}"));
+            }
+            holders.insert(holder.clone());
+            keys.insert(key);
+        }
+        assert!(
+            wrong.is_empty(),
+            "a zero timeout loaded or did not name its key:\n{}",
+            wrong.join("\n")
+        );
+
+        // The tool limits the release runs, by the config type that holds them.
+        let expected: std::collections::BTreeSet<String> = [
+            "AppImageConfig",
+            "DmgConfig",
+            "DockerSignConfig",
+            "DockerV2Config",
+            "FlatpakConfig",
+            "MacOSNativeNotarizeConfig",
+            "MacOSNativeSignConfig",
+            "MacOSNotarizeApiConfig",
+            "MacOSSignConfig",
+            "MakeselfConfig",
+            "MsiConfig",
+            "NfpmConfig",
+            "NsisConfig",
+            "PkgConfig",
+            "SbomConfig",
+            "SignConfig",
+            "SnapcraftConfig",
+            "SourceConfig",
+            "SrpmConfig",
+            "UpxConfig",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(holders, expected, "the population of tool time limits");
+        for key in [
+            "upx[0].timeout",
+            "crates[0].nfpms[0].timeout",
+            "workspaces[0].crates[0].dockers_v2[0].timeout",
+            "defaults.nfpms.timeout",
+            "notarize.macos[0].sign.timeout",
+            "notarize.macos_native[0].sign.timeout",
+            "docker_signs[0].timeout",
+            "sboms[0].timeout",
+        ] {
+            assert!(keys.contains(key), "{key} is read: {keys:?}");
+        }
+
+        // The same refusal on a TOML config.
+        let file = tmp.path().join("anodizer.toml");
+        fs::write(
+            &file,
+            "project_name = \"test\"\n[[upx]]\ntimeout = \"0s\"\n",
+        )
+        .unwrap();
+        let msg = format!("{:#}", load_config(&file).expect_err("zero is refused"));
+        // toml puts its own line and caret between the key and the reason.
+        assert!(
+            msg.contains("upx[0].timeout: ")
+                && msg.contains(anodizer_core::config::ZERO_TIME_LIMIT),
+            "{msg}"
+        );
     }
 }

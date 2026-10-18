@@ -536,6 +536,37 @@ pub fn parse_humantime_duration(input: &str) -> Result<std::time::Duration, Stri
     Ok(total)
 }
 
+/// The refusal every time limit gives a zero duration: the config field
+/// that holds a tool's `timeout` and the `--timeout` flag alike. A zero limit
+/// ends the work before it starts.
+pub const ZERO_TIME_LIMIT: &str = "timeout duration must be greater than zero";
+
+/// Parse a time limit: [`parse_humantime_duration`]'s grammar, with a zero
+/// total refused ([`ZERO_TIME_LIMIT`]).
+pub fn parse_time_limit(input: &str) -> Result<std::time::Duration, String> {
+    let duration = parse_humantime_duration(input)?;
+    if duration.is_zero() {
+        return Err(ZERO_TIME_LIMIT.to_string());
+    }
+    Ok(duration)
+}
+
+/// `deserialize_with` for an optional `timeout` that bounds a tool run: the
+/// value is read by [`parse_time_limit`], so `timeout: 0s` fails the load.
+/// The loader names the key the value was written under.
+pub fn deserialize_time_limit<'de, D>(deserializer: D) -> Result<Option<HumanDuration>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(HumanDuration(duration)) = Option::<HumanDuration>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if duration.is_zero() {
+        return Err(serde::de::Error::custom(ZERO_TIME_LIMIT));
+    }
+    Ok(Some(HumanDuration(duration)))
+}
+
 /// A value that can be either a `u32` or a string parsed as octal/decimal.
 ///
 /// Used by `NfpmConfig.umask` (and any future field specified

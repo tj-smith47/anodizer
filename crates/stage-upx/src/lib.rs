@@ -110,8 +110,11 @@ impl Stage for UpxStage {
             }
 
             validate_compress(upx_cfg.compress.as_deref())?;
-            if ctx.is_strict()
-                && let Some(refusal) = upx_cfg.brute_strict_refusal(index)
+            // A per-crate `enabled` is read below; the entry is refused there
+            // once some crate turns it on.
+            if !per_crate_flag
+                && ctx.is_strict()
+                && let Some(refusal) = upx_cfg.brute_strict_refusal_at_run(index)
             {
                 anyhow::bail!("{refusal}");
             }
@@ -181,6 +184,13 @@ impl Stage for UpxStage {
             }
             if matching_artifacts.is_empty() && !disabled_crates.is_empty() {
                 continue;
+            }
+            if per_crate_flag
+                && !matching_artifacts.is_empty()
+                && ctx.is_strict()
+                && let Some(refusal) = upx_cfg.brute_strict_refusal_at_run(index)
+            {
+                anyhow::bail!("{refusal}");
             }
 
             if matching_artifacts.is_empty() {
@@ -291,11 +301,20 @@ impl Stage for UpxStage {
                 }
                 cmd.args(&upx_cfg.args);
                 cmd.arg(artifact_path);
+                let temp = upx_temp_file(artifact_path);
+                let temp_was_there = temp.as_deref().is_some_and(std::path::Path::exists);
                 let output = limit.capture(
                     &mut cmd,
                     &thread_log,
                     &format!("compressing {artifact_str}"),
-                )?;
+                );
+                if !temp_was_there
+                    && !output.as_ref().is_ok_and(|o| o.status.success())
+                    && let Some(temp) = &temp
+                {
+                    let _ = std::fs::remove_file(temp);
+                }
+                let output = output?;
 
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -409,6 +428,15 @@ pub fn env_requirements(
 }
 
 // Tests
+
+/// The file upx writes the compressed binary to before it replaces the
+/// artifact: the artifact's name with its extension replaced by `upx`
+/// (`app` and `app.exe` both write `app.upx`). A run killed at its limit
+/// leaves it behind; `None` when that name is the artifact's own.
+fn upx_temp_file(artifact: &std::path::Path) -> Option<std::path::PathBuf> {
+    let temp = artifact.with_extension("upx");
+    (temp != artifact).then_some(temp)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1412,6 +1440,41 @@ crates: []
         }
 
         #[test]
+        #[cfg(unix)]
+        fn a_killed_or_failed_upx_run_leaves_no_temp_file_beside_the_artifact() {
+            for (body, timeout) in [
+                ("exec sleep 30", Some(Duration::from_millis(300))),
+                ("exit 1", None),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let artifact = tmp.path().join("myapp");
+                std::fs::write(&artifact, b"0123456789").unwrap();
+                let temp = tmp.path().join("myapp.upx");
+                let tools = FakeToolDir::new();
+                tools
+                    .tool("upx")
+                    .script(format!("printf x > '{}'\n{body}", temp.display()))
+                    .install();
+                let mut ctx = ctx_for(&tools, &artifact, timeout);
+                UpxStage.run(&mut ctx).expect_err("the run fails");
+                assert!(!temp.exists(), "{body}: upx's temp file was left behind");
+                assert_eq!(std::fs::read(&artifact).unwrap(), b"0123456789");
+            }
+
+            // A file of that name the run did not write is left alone.
+            let tmp = tempfile::tempdir().unwrap();
+            let artifact = tmp.path().join("myapp");
+            std::fs::write(&artifact, b"0123456789").unwrap();
+            let temp = tmp.path().join("myapp.upx");
+            std::fs::write(&temp, b"mine").unwrap();
+            let tools = FakeToolDir::new();
+            tools.tool("upx").exit(1).install();
+            let mut ctx = ctx_for(&tools, &artifact, None);
+            UpxStage.run(&mut ctx).expect_err("the run fails");
+            assert_eq!(std::fs::read(&temp).unwrap(), b"mine");
+        }
+
+        #[test]
         fn a_upx_run_inside_its_timeout_passes_and_sends_the_same_args() {
             let tmp = tempfile::tempdir().unwrap();
             let artifact = tmp.path().join("myapp");
@@ -1474,6 +1537,39 @@ crates: []
         }
 
         #[test]
+        fn a_strict_run_refuses_a_brute_flag_written_in_args() {
+            let tmp = tempfile::tempdir().unwrap();
+            let artifact = tmp.path().join("myapp");
+            std::fs::write(&artifact, b"0123456789").unwrap();
+            let tools = FakeToolDir::new();
+            tools.tool("upx").install();
+
+            for flag in ["--brute", "--ultra-brute"] {
+                let mut ctx = ctx_for(&tools, &artifact, None);
+                ctx.config.upx[0].args = vec!["-q".to_string(), flag.to_string()];
+                ctx.options.strict = true;
+                let err = format!("{:#}", UpxStage.run(&mut ctx).unwrap_err());
+                assert_eq!(
+                    err,
+                    format!(
+                        "upx[0]: args {flag} needs an explicit upx[0].timeout under --strict, \
+                         since a step that holds the CPU until the job's time limit can get the \
+                         account's GitHub Actions disabled"
+                    )
+                );
+            }
+            assert!(!tools.was_called("upx"), "a refused entry runs nothing");
+
+            // After `--` UPX reads the item as a file name, so it brutes nothing.
+            let mut ctx = ctx_for(&tools, &artifact, None);
+            ctx.config.upx[0].args = vec!["--".to_string(), "--brute".to_string()];
+            ctx.options.strict = true;
+            UpxStage
+                .run(&mut ctx)
+                .expect("an item after -- is no brute flag");
+        }
+
+        #[test]
         fn the_default_upx_timeout_is_ten_minutes() {
             assert_eq!(UpxConfig::DEFAULT_TIMEOUT, Duration::from_secs(600));
         }
@@ -1529,6 +1625,58 @@ crates: []
                 Vec::new()
             };
             assert_eq!(compressed, expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_strict_run_refuses_brute_only_when_some_crate_enables_the_entry_in_every_config_mode() {
+        use anodizer_core::config::StringOrBool;
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let refusal = "upx[0]: brute: true needs an explicit upx[0].timeout under --strict, \
+                       since a step that holds the CPU until the job's time limit can get the \
+                       account's GitHub Actions disabled";
+        for (gate, enables_app) in [
+            (r#"{{ eq .Version "2.0.0" }}"#, true),
+            (r#"{{ eq .Version "9.9.9" }}"#, false),
+        ] {
+            for mode in SCOPE_MODES {
+                let repo = two_family_repo();
+                let mut config = scope_mode_config(mode, |_| {});
+                config.upx = vec![UpxConfig {
+                    enabled: Some(StringOrBool::String(gate.to_string())),
+                    brute: Some(true),
+                    ..Default::default()
+                }];
+                let mut ctx = scope_mode_ctx(
+                    repo.path(),
+                    config,
+                    ContextOptions {
+                        dry_run: true,
+                        strict: true,
+                        ..Default::default()
+                    },
+                );
+                for krate in ["app", "core"] {
+                    ctx.artifacts.add(Artifact {
+                        kind: ArtifactKind::Binary,
+                        name: krate.to_string(),
+                        path: repo.path().join(format!("dist/{krate}")),
+                        target: Some("x86_64-unknown-linux-gnu".to_string()),
+                        crate_name: krate.to_string(),
+                        metadata: Default::default(),
+                        size: None,
+                    });
+                }
+                let outcome = UpxStage.run(&mut ctx);
+                if enables_app && mode == "per-crate" {
+                    assert_eq!(format!("{:#}", outcome.unwrap_err()), refusal, "{mode}");
+                } else {
+                    outcome.unwrap_or_else(|e| panic!("{mode} {gate}: {e:#}"));
+                }
+            }
         }
     }
 }

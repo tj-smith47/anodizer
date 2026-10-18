@@ -113,6 +113,8 @@ pub struct SnapcraftConfig {
     /// process tree, and the stage fails naming this key. Default: `30m`, since
     /// a pack can first fetch its base and build its parts, and well under a
     /// hosted runner's job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 

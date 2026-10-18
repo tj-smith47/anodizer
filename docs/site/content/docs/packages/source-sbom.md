@@ -88,7 +88,7 @@ This produces a `tar.gz` archive named `<project>-<version>.tar.gz` containing a
 | `name_template` | string | `{{ ProjectName }}-{{ Version }}` | Archive filename without extension (supports templates) |
 | `prefix_template` | string | none (no prefix) | Directory prefix inside the archive (supports templates) |
 | `files` | list | none | Extra files to include beyond git-tracked files |
-| `timeout` | duration | `10m` | The longest one git archive run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
+| `timeout` | duration | `10m` | The longest one git archive run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ### Generation process
 
@@ -191,7 +191,7 @@ When no `cmd` or `args` are specified, anodizer uses built-in mode. It locates `
 | `artifacts` | string | `"archive"` | Which artifact type to catalog: `source`, `archive`, `binary`, `package`, `diskimage`, `installer`, `any` |
 | `ids` | list | none | Filter to only catalog artifacts matching these IDs |
 | `skip` | bool or template | `false` | Skip this config when the value, or what a template renders, is `true` or `1` (any letter case). `disable` is accepted as an alias |
-| `timeout` | duration | `10m` | The longest one SBOM tool run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
+| `timeout` | duration | `10m` | The longest one SBOM tool run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ### Built-in mode
 

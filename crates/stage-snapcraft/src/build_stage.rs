@@ -412,10 +412,10 @@ fn process_snap_target(
 
     if dry_run {
         log.status(&format!(
-            "(dry-run) would run: snapcraft pack --output {} for crate {} target {:?}",
+            "(dry-run) would run: snapcraft pack --output {} for crate {}{}",
             snap_path.display(),
             crate_name,
-            target,
+            anodizer_core::target::target_clause(target.as_deref()),
         ));
         new_artifacts.push(Artifact {
             kind: ArtifactKind::Snap,

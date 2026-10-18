@@ -135,7 +135,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 | `archlinux` | object | none | Archlinux-specific block |
 | `ipk` | object | none | IPK (OpenWrt) block |
 | `msix` | object | none | MSIX (Windows) block (see [MSIX packages](#msix-packages)) |
-| `timeout` | duration | `10m` | The longest one nfpm run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key |
+| `timeout` | duration | `10m` | The longest one nfpm run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ## Vendor
 

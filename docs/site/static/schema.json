@@ -1213,7 +1213,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one linuxdeploy run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one linuxdeploy run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -5503,7 +5503,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one hdiutil attempt may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one hdiutil attempt may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -5950,7 +5950,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.",
+          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -6147,7 +6147,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one build attempt may take, as a duration (`\"30m\"`, `\"2h\"`). A build still going at the limit is killed with its whole process tree, and the attempt is retried while the run's `retry.max_elapsed` budget lasts. Default: `30m`, half a 60-minute job limit, so a stalled build ends while the job can still report it; a multi-arch build under QEMU that needs longer sets it.",
+          "description": "The longest one build attempt may take, as a duration (`\"60m\"`, `\"2h\"`). A build still going at the limit is killed with its whole process tree, and the failure names this key. Default: `60m`; a multi-arch build under QEMU that needs longer sets it. A build killed at the limit is tried again only while `retry.max_elapsed`, counted from the start of the build, leaves room for the next attempt: with the defaults (`timeout: 60m`, `retry.max_elapsed: 15m`) a killed build is not tried again, and a config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the retry delay. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -6538,7 +6538,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one flatpak-builder or bundle run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit.",
+          "description": "The longest one flatpak-builder or bundle run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -8928,7 +8928,7 @@
           ]
         },
         "timeout": {
-          "description": "Timeout for `xcrun notarytool submit --timeout`. Humantime-style string (e.g. `\"10m\"`, `\"15s\"`, `\"1h\"`). Default: `\"10m\"`.",
+          "description": "Timeout for `xcrun notarytool submit --timeout`. Humantime-style string (e.g. `\"10m\"`, `\"15s\"`, `\"1h\"`). Default: `\"10m\"`. It is also the longest one `xcrun stapler staple` run may take: a run still going at the limit is killed with its whole process tree and the stage fails naming this key. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -8988,6 +8988,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "timeout": {
+          "description": "The longest one `codesign` (DMG mode) or `productsign` (PKG mode) run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -9099,7 +9111,7 @@
           ]
         },
         "timeout": {
-          "description": "Timeout for notarization status polling. Humantime-style string (e.g. `\"10m\"`, `\"15s\"`). Default when omitted: `\"10m\"`, maximum `\"20m\"`. The App Store Connect token lifetime is derived from this value and Apple rejects a token that lives longer, so a larger timeout fails config validation.",
+          "description": "Timeout for notarization status polling. Humantime-style string (e.g. `\"10m\"`, `\"15s\"`). Default when omitted: `\"10m\"`, maximum `\"20m\"`. The App Store Connect token lifetime is derived from this value and Apple rejects a token that lives longer, so a larger timeout fails config validation. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -9147,6 +9159,18 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "timeout": {
+          "description": "The longest one `rcodesign sign` run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key; a run killed at the limit is not tried again. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "timestamp_url": {
@@ -9380,7 +9404,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one makeself run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one makeself run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -10154,7 +10178,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one WiX tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one WiX tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -10679,7 +10703,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one nfpm run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one nfpm run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -12598,7 +12622,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one makensis run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one makensis run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -12804,7 +12828,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -14335,7 +14359,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one SBOM tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a scanner reads each artifact once, so this is about 16 times what `upx --best --lzma` takes on a 50 MB binary, and well under a hosted runner's job limit.",
+          "description": "The longest one SBOM tool run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a scanner reads each artifact once, so this is about 16 times what `upx --best --lzma` takes on a 50 MB binary, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -14893,7 +14917,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded.",
+          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -15683,7 +15707,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one snapcraft pack run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit.",
+          "description": "The longest one snapcraft pack run may take, as a duration (`\"30m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -15835,7 +15859,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one git archive run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one git archive run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -16148,7 +16172,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one rpmbuild run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit.",
+          "description": "The longest one rpmbuild run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -17004,7 +17028,7 @@
           "type": "string"
         },
         "brute": {
-          "description": "Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `check config` warns on `brute: true`, and `--strict` refuses it unless the entry sets `timeout`.",
+          "description": "Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `--brute` or `--ultra-brute` written in `args` is the same setting. `check config` warns on an entry the release runs with either, and `--strict` refuses it unless the entry sets `timeout`.",
           "default": null,
           "type": [
             "boolean",
@@ -17075,7 +17099,7 @@
           }
         },
         "timeout": {
-          "description": "The longest one UPX run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, about 16 times what `--best --lzma` takes on a 50 MB binary and well under a hosted runner's job limit.",
+          "description": "The longest one UPX run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, about 16 times what `--best --lzma` takes on a 50 MB binary and well under a hosted runner's job limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {

@@ -409,8 +409,11 @@ pub(super) fn check_checksum_algorithms(config: &Config, warnings: &mut Vec<Stri
     }
 }
 
-/// `brute: true` on a `upx:` entry warns, and under `--strict` without an
-/// explicit `timeout` is an error.
+/// A `upx:` entry the release runs with brute compression (`brute: true`, or
+/// `--brute` / `--ultra-brute` in its `args`) warns, and under `--strict`
+/// without an explicit `timeout` is an error. An entry whose `enabled` is
+/// unset or false never runs and is left alone; a templated one is worded
+/// "if enabled".
 pub(super) fn check_upx_brute(
     config: &Config,
     strict: bool,

@@ -129,11 +129,19 @@ pub struct MacOSSignConfig {
     /// Defaults to Apple's public timestamp service. Override when running
     /// behind a corporate proxy or when Apple's service is unreachable.
     pub timestamp_url: Option<String>,
+    /// The longest one `rcodesign sign` run may take, as a duration (`"10m"`,
+    /// `"90s"`). A run still going at the limit is killed with its whole
+    /// process tree and the stage fails naming this key; a run killed at the
+    /// limit is not tried again. Default: `10m`, a signature and a timestamp
+    /// request take seconds. Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
+    pub timeout: Option<HumanDuration>,
 }
 
 crate::redact::debug_redacted!(MacOSSignConfig {
     entitlements,
     timestamp_url,
+    timeout,
 } redact {
     certificate,
     password,
@@ -145,6 +153,9 @@ impl MacOSSignConfig {
     /// `notarize.macos[*].sign.timestamp_url` when running behind a corporate
     /// proxy or when Apple's service is unreachable.
     pub const DEFAULT_TIMESTAMP_URL: &'static str = "http://timestamp.apple.com/ts01";
+
+    /// Default limit on one `rcodesign sign` run (10 minutes).
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
     /// Resolve the timestamp URL, ignoring whitespace-only overrides and
     /// falling back to [`Self::DEFAULT_TIMESTAMP_URL`].
@@ -172,6 +183,8 @@ pub struct MacOSNotarizeApiConfig {
     /// `"20m"`. The App Store Connect token lifetime is derived from this
     /// value and Apple rejects a token that lives longer, so a larger
     /// timeout fails config validation.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,
     /// Whether to wait for notarization to complete. Default: `false`;
     /// `timeout` applies only while waiting.
@@ -467,6 +480,18 @@ pub struct MacOSNativeSignConfig {
     pub options: Option<Vec<String>>,
     /// Path to entitlements XML file. Only used for DMGs. Templates allowed.
     pub entitlements: Option<String>,
+    /// The longest one `codesign` (DMG mode) or `productsign` (PKG mode) run
+    /// may take, as a duration (`"10m"`, `"90s"`). A run still going at the
+    /// limit is killed with its whole process tree and the stage fails naming
+    /// this key. Default: `10m`, a signature and a timestamp request take
+    /// seconds. Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
+    pub timeout: Option<HumanDuration>,
+}
+
+impl MacOSNativeSignConfig {
+    /// Default limit on one `codesign` or `productsign` run (10 minutes).
+    pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 }
 
 /// Native notarization configuration for `xcrun notarytool`.
@@ -479,7 +504,12 @@ pub struct MacOSNativeNotarizeConfig {
     /// ticket. Default: `false`.
     pub wait: Option<bool>,
     /// Timeout for `xcrun notarytool submit --timeout`. Humantime-style
-    /// string (e.g. `"10m"`, `"15s"`, `"1h"`). Default: `"10m"`.
+    /// string (e.g. `"10m"`, `"15s"`, `"1h"`). Default: `"10m"`. It is also
+    /// the longest one `xcrun stapler staple` run may take: a run still going
+    /// at the limit is killed with its whole process tree and the stage fails
+    /// naming this key.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,
 }
 
@@ -487,6 +517,10 @@ impl MacOSNativeNotarizeConfig {
     /// Default notarization wait window. Aligns with the cross-platform
     /// rcodesign path (a 10-minute wait window).
     pub const DEFAULT_TIMEOUT: &'static str = "10m";
+
+    /// Default limit on one `xcrun stapler staple` run: [`Self::DEFAULT_TIMEOUT`]
+    /// as a duration.
+    pub const DEFAULT_STAPLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
     /// Resolve `wait`, falling back to `false`. The native xcrun path
     /// prints a "submit only" message and does not poll when `wait`
@@ -507,6 +541,14 @@ impl MacOSNativeNotarizeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_staple_default_is_the_notarize_default() {
+        assert_eq!(
+            crate::config::parse_time_limit(MacOSNativeNotarizeConfig::DEFAULT_TIMEOUT),
+            Ok(MacOSNativeNotarizeConfig::DEFAULT_STAPLE_TIMEOUT)
+        );
+    }
 
     // Renders a template to itself (Tera would leave literals unchanged); used
     // to drive `should_skip` without a real engine.

@@ -44,8 +44,8 @@ impl Stage for SbomStage {
         }
 
         let configs: Vec<SbomConfig> = ctx.config.sboms.clone();
-        for sbom_cfg in &configs {
-            run_sbom(ctx, &dist, sbom_cfg)?;
+        for (index, sbom_cfg) in configs.iter().enumerate() {
+            run_sbom(ctx, &dist, index, sbom_cfg)?;
         }
 
         Ok(())
@@ -53,7 +53,7 @@ impl Stage for SbomStage {
 }
 
 /// Run a single SBOM config — external command or built-in mode.
-fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()> {
+fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig) -> Result<()> {
     let log = ctx.logger("sbom");
     let project_name = ctx.config.project_name.clone();
     let version = ctx
@@ -371,7 +371,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
 
         let output = anodizer_core::run::ToolLimit::new(
             cmd.to_string(),
-            format!("sboms[{id}].timeout"),
+            format!("sboms[{index}].timeout"),
             sbom_cfg.timeout.as_ref(),
             SbomConfig::DEFAULT_TIMEOUT,
         )

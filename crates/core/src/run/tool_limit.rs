@@ -19,6 +19,27 @@ use crate::log::StageLogger;
 
 use super::exec::{capture_with_stdin_timeout, run_capture_timeout, run_checked_timeout};
 
+/// The error a tool run that outlived its [`ToolLimit`] fails with. Its text
+/// is [`ToolLimit::timeout_message`]. A caller that retries a failed run asks
+/// [`is_tool_timeout`] first: the same work under the same limit would be
+/// killed again, so a timeout is final.
+#[derive(Debug)]
+pub struct ToolTimedOut(String);
+
+impl std::fmt::Display for ToolTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolTimedOut {}
+
+/// Whether `e`, or any cause in its chain, is a [`ToolTimedOut`].
+#[must_use]
+pub fn is_tool_timeout(e: &anyhow::Error) -> bool {
+    e.chain().any(|link| link.is::<ToolTimedOut>())
+}
+
 /// The limit one tool run is held to, and the names its timeout error prints.
 #[derive(Debug, Clone)]
 pub struct ToolLimit {
@@ -129,7 +150,7 @@ impl ToolLimit {
                     .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
             });
             if timed_out {
-                anyhow::anyhow!(self.timeout_message(what))
+                anyhow::Error::new(ToolTimedOut(self.timeout_message(what)))
             } else {
                 e.context(format!("{}: {what}", self.tool))
             }
@@ -247,283 +268,624 @@ mod tests {
     #[test]
     fn every_artifact_tool_spawn_runs_under_a_time_limit() {
         use crate::test_helpers::test_sources::{cached_regex, production_corpus};
-        const UNBOUNDED: &[(&str, &str, &str)] = &[
+        const UNBOUNDED: &[(&str, &str, usize, &str)] = &[
+            (
+                "cli/src/commands/publisher.rs",
+                "run_publishers_in_crate_scopes",
+                1,
+                "runs the user's own publisher command, held to the run's --timeout",
+            ),
+            (
+                "core/src/docker_detect.rs",
+                "buildx_available",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/hooks.rs",
+                "run_hooks_inner",
+                1,
+                "runs a hook the user wrote, held to the run's --timeout",
+            ),
+            (
+                "core/src/cargo_package.rs",
+                "package_workspace",
+                1,
+                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+            ),
+            (
+                "core/src/cargo_package.rs",
+                "package_one",
+                1,
+                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+            ),
+            (
+                "core/src/determinism_runner.rs",
+                "run_build_pipeline_subprocess",
+                1,
+                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+            ),
+            (
+                "core/src/determinism_runner.rs",
+                "prefetch_deps_with",
+                1,
+                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+            ),
+            (
+                "core/src/docker_build.rs",
+                "oci_build_fixture",
+                1,
+                "the determinism harness (`anodizer check determinism`), outside a release, held to the harness's own run",
+            ),
+            (
+                "core/src/partial.rs",
+                "run_rustc_vv",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/cargo_lock.rs",
+                "cargo_update_workspace",
+                1,
+                "cargo update after `anodizer tag` bumps the version, a lockfile rewrite",
+            ),
+            (
+                "core/src/harness_signing.rs",
+                "gpg_on_path_is_msys",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/harness_signing.rs",
+                "provision_cosign",
+                2,
+                "generates a throwaway signing key for the determinism harness",
+            ),
+            (
+                "core/src/harness_signing.rs",
+                "provision_apk",
+                1,
+                "generates a throwaway signing key for the determinism harness",
+            ),
+            (
+                "core/src/harness_signing.rs",
+                "provision_gpg",
+                5,
+                "generates a throwaway signing key for the determinism harness",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "recorded_output",
+                2,
+                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "recorded_status",
+                2,
+                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "run_checked",
+                2,
+                "the ShellCommand runner: a script the user wrote, held to the run's --timeout as every hook is",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "runs",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "tool_version",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/tool_detect.rs",
+                "tool_runs_with_args",
+                1,
+                "a probe that reports a version or a state and returns at once",
+            ),
+            (
+                "core/src/git/github_api.rs",
+                "gh_api_get_with_binary_with_env",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/github_api.rs",
+                "gh_api_delete_with_binary",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/github_api.rs",
+                "gh_api_get_paginated_with_binary",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/github_api.rs",
+                "gh_api_post_with_binary",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/github_api.rs",
+                "gh_is_available",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/mailmap.rs",
+                "canonical_author_email_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/position.rs",
+                "tag_position_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/position.rs",
+                "rev_parse_verify_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/position.rs",
+                "head_is_at_tag",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/position.rs",
+                "get_tags_at_sha_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/mutate.rs",
+                "delete_local_tag_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/mutate.rs",
+                "delete_remote_tag_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/tags/discover.rs",
+                "list_tags_with_prefix",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/status.rs",
+                "check_git_available",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/worktree.rs",
+                "add",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/worktree.rs",
+                "drop",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/mod.rs",
+                "git_output_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/rollback.rs",
+                "read_git_identity",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/rollback.rs",
+                "revert_commit_in",
+                4,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/rollback.rs",
+                "push_branch_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/subjects.rs",
+                "changelog_regenerated_recorded_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/repo_state.rs",
+                "stage_and_commit_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/repo_state.rs",
+                "log_subjects_for_range",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/repo_state.rs",
+                "add_path_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/repo_state.rs",
+                "commit_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/commits/repo_state.rs",
+                "paths_changed_since_tag_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "core/src/git/remote.rs",
+                "has_remote_in",
+                1,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "stage-dmg/src/lib.rs",
+                "detach_stale_mount",
+                1,
+                "hdiutil detach of a mount a failed run left behind, which returns at once",
+            ),
+            (
+                "stage-publish/src/util/commit.rs",
+                "commit_and_push_with_opts",
+                5,
+                "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
+            ),
+            (
+                "stage-sign/src/lib.rs",
+                "docker_sign_at_the_terminal",
+                1,
+                "a signer that may prompt on the terminal anodizer holds, where a timed child in a group of its own would be stopped reading it; the operator is there to end it",
+            ),
             (
                 "stage-appimage/src/lib.rs",
                 "run_harvest",
+                1,
                 "runs a script the user wrote, held to the run's --timeout as every hook is",
             ),
             (
                 "stage-archive/src/completions_gen.rs",
                 "run_generate",
+                1,
                 "runs a script the user wrote, held to the run's --timeout as every hook is",
             ),
             (
                 "stage-blob/src/kms.rs",
                 "preflight_kms_cli_with_binary",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-blob/src/kms.rs",
                 "run_kms_cli_with_stdin",
+                1,
                 "a cloud KMS call over the network that encrypts a few bytes",
             ),
             (
                 "stage-blob/src/kms.rs",
                 "encrypt_with_kms",
+                1,
                 "a cloud KMS call over the network that encrypts a few bytes",
             ),
             (
                 "stage-build/src/run_helpers.rs",
                 "run_sequential",
+                1,
                 "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
             ),
             (
                 "stage-build/src/run_helpers.rs",
                 "run_parallel",
+                1,
                 "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
             ),
             (
                 "stage-build/src/workspace.rs",
                 "ensure_targets_installed",
+                1,
                 "rustup downloading a target's standard library",
             ),
             (
                 "stage-build/src/universal.rs",
                 "build_universal_binary",
+                1,
                 "lipo joins two finished binaries, a copy that takes seconds",
             ),
             (
                 "stage-build/src/command.rs",
                 "zig_available",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-changelog/src/github_native.rs",
                 "generate_release_notes",
+                1,
                 "one GitHub API call through gh",
             ),
             (
                 "stage-changelog/src/fetch/mod.rs",
                 "run_git_log",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-docker/src/promote.rs",
                 "promote_one",
+                1,
                 "a registry copy over the network, retried by the stage",
             ),
             (
                 "stage-docker/src/run/manifest.rs",
                 "process_docker_manifest",
+                1,
                 "a registry manifest push over the network, retried by the stage",
             ),
             (
                 "stage-docker/src/detect.rs",
                 "docker_supports_provenance",
+                2,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-docker/src/detect.rs",
                 "is_docker_daemon_available",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-docker/src/detect.rs",
                 "probe_buildx_version",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-docker/src/detect.rs",
                 "check_buildx_driver",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-notarize/src/retry.rs",
                 "run_with_retry",
-                "Apple's notary service over the network; the wait is held to notarize's own timeout",
-            ),
-            (
-                "stage-notarize/src/retry.rs",
-                "run_status_with_retry",
-                "Apple's notary service over the network; the wait is held to notarize's own timeout",
-            ),
-            (
-                "stage-notarize/src/run.rs",
-                "run_native_dmg",
-                "codesign and notarytool on a finished bundle; the notary wait is held to notarize's own timeout",
-            ),
-            (
-                "stage-notarize/src/run.rs",
-                "run_native_pkg",
-                "productsign and notarytool on a finished package; the notary wait is held to notarize's own timeout",
+                1,
+                "rcodesign notary-submit sends the artifact to Apple's notary service over the network; the wait is held to notarize's own timeout",
             ),
             (
                 "stage-publish/src/nix/publish/build.rs",
                 "run_formatter",
+                1,
                 "formats one generated nix file",
             ),
             (
                 "stage-publish/src/cargo/retry.rs",
                 "run_cargo_publish_with_retry",
+                1,
                 "an upload to the crates.io registry, retried by the publisher",
             ),
             (
                 "stage-publish/src/cargo/publisher.rs",
                 "rollback",
+                1,
                 "a cargo yank, one registry call",
             ),
             (
                 "stage-publish/src/schema_validation/nfpm.rs",
                 "check_deb_control",
+                1,
                 "reads the control fields of a finished package",
             ),
             (
                 "stage-publish/src/schema_validation/nfpm.rs",
                 "check_rpm_control",
+                1,
                 "reads the header of a finished package",
             ),
             (
                 "stage-publish/src/schema_validation/mod.rs",
                 "run_external_validator",
+                1,
                 "validates one generated manifest file",
             ),
             (
                 "stage-publish/src/pypi/sdist.rs",
                 "build_sdist",
+                1,
                 "maturin packs the source tree into a tarball, with no compile",
             ),
             (
                 "stage-publish/src/npm/promote.rs",
                 "dist_tag_add",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/npm/promote.rs",
                 "capture",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/npm/publish.rs",
                 "run_npm_publish",
+                1,
                 "an upload to the npm registry",
             ),
             (
                 "stage-publish/src/npm/auth.rs",
                 "version_already_published",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/npm/unpublish.rs",
                 "run_npm_unpublish",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/npm/unpublish.rs",
                 "confirm_absent",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/npm/unpublish.rs",
                 "package_visible_to_token",
+                1,
                 "one npm registry call",
             ),
             (
                 "stage-publish/src/util/git_revert.rs",
                 "git_succeeds",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-publish/src/util/git_revert.rs",
                 "git_stdout",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-publish/src/util/git_revert.rs",
                 "revert_commit_in",
+                3,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-publish/src/util/cmd.rs",
                 "run_git_in_envs",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-publish/src/util/cmd.rs",
                 "run_git_in_redacted",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-publish/src/preflight/simulation.rs",
                 "run_cargo_dry_run_with_binary",
+                1,
                 "compiles the project, which takes as long as the code needs; the run's --timeout holds it",
             ),
             (
                 "stage-sbom/src/builtin.rs",
                 "get_repo_root",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-sign/src/process/mod.rs",
                 "run_at_the_terminal",
+                1,
                 "a signer that may prompt on the terminal anodizer holds, where a timed child in a group of its own would be stopped reading it; the operator is there to end it",
             ),
             (
                 "stage-sign/src/helpers.rs",
                 "default_sign_cmd",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-sign/src/verify.rs",
                 "derive_cosign_public_key",
+                1,
                 "cosign prints the public half of a key file",
             ),
             (
                 "stage-sign/src/keyload.rs",
                 "verify_cosign_key_loads_with_env",
+                1,
                 "cosign prints the public half of a key file",
             ),
             (
                 "stage-source/src/archive.rs",
                 "get_repo_root",
+                1,
                 "a git command over the checkout, which takes seconds",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "emulation_probe_failure",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "docker_available",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "probe_mount_strategy",
+                1,
                 "a probe that reports a version or a state and returns at once",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "run_smoke_bind",
+                1,
                 "runs the released binary's own smoke command in a container, after every artifact is built and published",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "run_smoke_copy",
+                2,
                 "runs the released binary's own smoke command in a container, after every artifact is built and published",
             ),
             (
                 "stage-verify-release/src/smoke.rs",
                 "run_smoke_copy_inner",
+                2,
                 "runs the released binary's own smoke command in a container, after every artifact is built and published",
             ),
         ];
-        let spawn = cached_regex(
-            r"\b(run_checked|run_checked_with_stdin|run_capture|recorded_output|recorded_status|recorded_spawn|run_checked_timeout|run_capture_timeout|run_checked_with_stdin_timeout)\s*\(".to_string(),
+        // A spawn with no bound of its own: the run helpers without a
+        // timeout, the recorded spawns, and a `Command`'s own `.output()`,
+        // `.status()` and `.spawn()` in a body that builds a command (a
+        // response's `.status()` elsewhere is no spawn).
+        let unbounded_helper = cached_regex(
+            r"\b(run_checked|run_checked_with_stdin|run_capture|recorded_output|recorded_status|recorded_spawn)\s*\(".to_string(),
         );
-        let bounded = cached_regex(
-            r"ToolLimit|\b(run_checked_timeout|run_capture_timeout|run_checked_with_stdin_timeout|run_git_in_timeout)\s*\(|\.(capture|capture_with_stdin|checked)\s*\(".to_string(),
+        let command_method = cached_regex(r"\.(output|status|spawn)\s*\(\s*\)".to_string());
+        let builds_command = cached_regex(
+            r"Command::new\s*\(|\b(command|command_for_env|command_in|git_command|git_command_in|shell_command)\s*\(".to_string(),
         );
         let name = cached_regex(r"\bfn\s+(\w+)".to_string());
         // The CPU-bound tools over an artifact, each held to a ToolLimit.
@@ -554,6 +916,21 @@ mod tests {
                 "wix, candle, light",
             ),
             ("stage-nfpm/src/run/job.rs", "execute_nfpm_jobs", "nfpm"),
+            (
+                "stage-notarize/src/retry.rs",
+                "run_status_with_retry",
+                "rcodesign sign",
+            ),
+            (
+                "stage-notarize/src/run.rs",
+                "run_native_dmg",
+                "codesign, xcrun stapler",
+            ),
+            (
+                "stage-notarize/src/run.rs",
+                "run_native_pkg",
+                "productsign, xcrun stapler",
+            ),
             ("stage-nsis/src/lib.rs", "run", "makensis"),
             (
                 "stage-pkg/src/build.rs",
@@ -593,10 +970,14 @@ mod tests {
         let limit_run = cached_regex(r"\.(capture|capture_with_stdin|checked)\s*\(".to_string());
         let mut limited_hits = vec![0usize; LIMITED.len()];
         let mut offenders = Vec::new();
-        let mut hits = vec![0usize; UNBOUNDED.len()];
+        let mut counted = vec![None::<usize>; UNBOUNDED.len()];
+        let mut miscounted = Vec::new();
         for source in production_corpus() {
             let path = source.path.display().to_string().replace('\\', "/");
-            if !path.contains("/stage-") {
+            if path.contains("/core/src/run/")
+                || path.contains("/test_helpers/")
+                || path.contains("/xtask/")
+            {
                 continue;
             }
             for body in &source.bodies {
@@ -612,37 +993,277 @@ mod tests {
                 {
                     limited_hits[at] += 1;
                 }
-                if !spawn.is_match(&code) {
-                    continue;
+                let mut spawns = unbounded_helper.find_iter(&code).count();
+                if builds_command.is_match(&code) {
+                    spawns += command_method.find_iter(&code).count();
                 }
-                if bounded.is_match(&code) {
+                if spawns == 0 {
                     continue;
                 }
                 match UNBOUNDED
                     .iter()
-                    .position(|(file, f, _)| path.ends_with(file) && *f == function)
+                    .position(|(file, f, _, _)| path.ends_with(file) && *f == function)
                 {
-                    Some(at) => hits[at] += 1,
-                    None => offenders.push(format!("{path}: fn {function}")),
+                    Some(at) => {
+                        *counted[at].get_or_insert(0) += spawns;
+                    }
+                    None => offenders.push(format!("{path}: fn {function} ({spawns} unbounded)")),
                 }
             }
         }
-        assert!(
-            offenders.is_empty(),
-            "run each tool under anodizer_core::run::ToolLimit, or list the body in UNBOUNDED \
-             with its reason: {offenders:#?}"
-        );
-        for ((file, function, _), hits) in UNBOUNDED.iter().zip(&hits) {
-            assert!(
-                *hits > 0,
-                "{file}: fn {function} spawns nothing unbounded; remove the entry"
-            );
+        for ((file, function, expected, _), counted) in UNBOUNDED.iter().zip(&counted) {
+            match counted {
+                None => miscounted.push(format!(
+                    "{file}: fn {function} spawns nothing unbounded; remove the entry"
+                )),
+                Some(n) if n != expected => miscounted.push(format!(
+                    "{file}: fn {function} holds {n} unbounded spawns, the entry says {expected}; \
+                     bound the new one with a ToolLimit or state it in the entry"
+                )),
+                Some(_) => {}
+            }
         }
+        assert!(
+            offenders.is_empty() && miscounted.is_empty(),
+            "run each tool under anodizer_core::run::ToolLimit, or list the body in UNBOUNDED \
+             with its count and reason: {offenders:#?}\n{miscounted:#?}"
+        );
         for ((file, function, tool), hits) in LIMITED.iter().zip(&limited_hits) {
             assert!(
                 *hits > 0,
                 "{file}: fn {function} no longer runs {tool} through its ToolLimit"
             );
         }
+    }
+
+    /// The text between the parenthesis at `open` and the one that closes it,
+    /// string literals read whole.
+    fn call_args(code: &str, open: usize) -> &str {
+        let bytes = code.as_bytes();
+        let mut depth = 0usize;
+        let mut i = open;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &code[open + 1..i];
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        &code[open + 1..]
+    }
+
+    /// The top-level arguments of a call, split at its commas.
+    fn split_args(args: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut depth = 0i32;
+        let mut cur = String::new();
+        let mut in_str = false;
+        let mut escaped = false;
+        for c in args.chars() {
+            if in_str {
+                cur.push(c);
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(cur.trim().to_string());
+                    cur.clear();
+                    continue;
+                }
+                _ => {}
+            }
+            cur.push(c);
+        }
+        if !cur.trim().is_empty() {
+            out.push(cur.trim().to_string());
+        }
+        out
+    }
+
+    /// Every timeout key a `ToolLimit` names is the path an operator writes,
+    /// with the entry's index in its brackets (`docker_signs[0].timeout`,
+    /// never the entry's id), followed for a crate's own entry by the crate.
+    #[test]
+    fn every_timeout_key_names_its_entry_by_its_index() {
+        use crate::test_helpers::test_sources::{cached_regex, production_corpus};
+        // A key held in a variable, and where its text is written.
+        const KEY_VARIABLES: &[(&str, &str, &str)] = &[
+            (
+                "stage-sign/src/process/sign_configs.rs",
+                "timeout_key",
+                r#""{}[{sign_idx}].timeout","#,
+            ),
+            (
+                "stage-sign/src/process/authenticode.rs",
+                "timeout_key",
+                "timeout_key: &str,",
+            ),
+        ];
+        // One entry list per key, each the config path of a `timeout` field.
+        const ROOTS: &[&str] = &[
+            "appimages",
+            "binary_signs",
+            "dmgs",
+            "docker_signs",
+            "dockers_v2",
+            "flatpaks",
+            "makeselfs",
+            "msis",
+            "nfpms",
+            "notarize.macos",
+            "notarize.macos_native",
+            "nsis",
+            "pkgs",
+            "sboms",
+            "signs",
+            "snapcrafts",
+            "source",
+            "srpms",
+            "upx",
+        ];
+        let new_call = cached_regex(r"ToolLimit::new\s*\(".to_string());
+        let key = cached_regex(
+            r#"^(format!\()?"(?P<root>[a-z_0-9]+(\.[a-z_]+)?|\{\})(\[\{(?P<index>entry|index|idx|sign_idx|sign_index|params\.idx|\}|)\}?\])?(?P<field>(\.[a-z_]+)*)\.timeout( \(crate '\{[a-z_.]*\}'\))?""#
+                .to_string(),
+        );
+        let mut roots = std::collections::BTreeSet::new();
+        let mut offenders = Vec::new();
+        let mut held = vec![false; KEY_VARIABLES.len()];
+        for source in production_corpus() {
+            let path = source.path.display().to_string().replace('\\', "/");
+            let code = crate::test_helpers::test_sources::without_comments(&source.text);
+            for (at, (file, _, written)) in KEY_VARIABLES.iter().enumerate() {
+                if path.ends_with(file) && code.contains(written) {
+                    held[at] = true;
+                }
+            }
+            for call in new_call.find_iter(&code) {
+                let args = split_args(call_args(&code, call.end() - 1));
+                let Some(arg) = args.get(1) else {
+                    offenders.push(format!("{path}: ToolLimit::new with no key"));
+                    continue;
+                };
+                let arg = arg.trim_start_matches('&');
+                if let Some((_, name, _)) = KEY_VARIABLES.iter().find(|(file, name, _)| {
+                    path.ends_with(file) && arg.trim_end_matches(".clone()") == *name
+                }) {
+                    let _ = name;
+                    continue;
+                }
+                match key.captures(arg) {
+                    Some(c) => {
+                        let root = &c["root"];
+                        if root != "{}" {
+                            roots.insert(root.to_string());
+                        }
+                        if c.name("index").is_none() && !matches!(root, "source" | "srpms") {
+                            offenders.push(format!("{path}: {arg} names no index"));
+                        }
+                        if root == "notarize.macos" || root == "notarize.macos_native" {
+                            roots.insert(root.to_string());
+                        }
+                    }
+                    None => offenders.push(format!("{path}: {arg}")),
+                }
+            }
+        }
+        // The two sign keys come from one variable whose root is chosen by
+        // the slice: `signs` or `binary_signs`.
+        roots.insert("signs".to_string());
+        roots.insert("binary_signs".to_string());
+        assert!(
+            offenders.is_empty(),
+            "spell each key as its config path, the entry's index in the brackets: {offenders:#?}"
+        );
+        for ((file, name, written), held) in KEY_VARIABLES.iter().zip(&held) {
+            assert!(held, "{file}: {name} is no longer written as {written}");
+        }
+        assert_eq!(
+            roots.iter().map(String::as_str).collect::<Vec<_>>(),
+            ROOTS,
+            "the keys a ToolLimit names"
+        );
+    }
+
+    /// A tool's work and key are printed in the timeout line as they are
+    /// handed to the limit, so neither is built with `{:?}`, which prints
+    /// `Some("…")` for a target and quotes a string.
+    #[test]
+    fn no_tool_limit_message_is_built_with_debug_formatting() {
+        use crate::test_helpers::test_sources::{cached_regex, production_corpus};
+        let call = cached_regex(
+            r"(ToolLimit::new|\.capture|\.capture_with_stdin|\.checked)\s*\(|\b\w+\s*\("
+                .to_string(),
+        );
+        let limit_word = cached_regex(r"\blimit\b|ToolLimit".to_string());
+        let mut offenders = Vec::new();
+        let mut read = 0usize;
+        for source in production_corpus() {
+            let path = source.path.display().to_string().replace('\\', "/");
+            for body in &source.bodies {
+                let code = crate::test_helpers::test_sources::without_comments(body);
+                if !limit_word.is_match(&code) {
+                    continue;
+                }
+                for m in call.find_iter(&code) {
+                    let args = call_args(&code, m.end() - 1);
+                    let named = m.as_str().starts_with("ToolLimit")
+                        || m.as_str().starts_with(".capture")
+                        || m.as_str().starts_with(".checked");
+                    // A helper that forwards the message takes the limit as
+                    // an argument of its own (`&limit`, `&job.limit`).
+                    let forwards = split_args(args).iter().any(|a| {
+                        let a = a.trim().trim_start_matches('&');
+                        a == "limit" || a.ends_with(".limit") || a.ends_with("_limit")
+                    });
+                    if !named && !forwards {
+                        continue;
+                    }
+                    read += 1;
+                    if args.contains(":?}") || args.contains("Some(") {
+                        offenders.push(format!(
+                            "{path}: {}",
+                            args.split_whitespace().collect::<Vec<_>>().join(" ")
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            read > 40,
+            "read {read} limit calls; the scan stopped seeing them"
+        );
+        offenders.sort();
+        offenders.dedup();
+        assert!(
+            offenders.is_empty(),
+            "print a target through anodizer_core::target::target_clause and every other \
+             value with Display: {offenders:#?}"
+        );
     }
 }

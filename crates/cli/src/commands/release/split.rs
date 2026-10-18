@@ -657,17 +657,17 @@ pub fn load_split_contexts_into(
                 // jobs produced artifacts at the same path. Error loudly so
                 // the operator can see which per-target subdir rule broke.
                 anyhow::bail!(
-                    "merge: artifact path collision: '{}' from split job '{}' (crate={}, target={:?}) \
-                     also claimed by split job '{}' (crate={}, target={:?}). \
+                    "merge: artifact path collision: '{}' from split job '{}' (crate {}{}) \
+                     also claimed by split job '{}' (crate {}{}). \
                      Expected per-target subdirectory isolation (e.g. dist/<target>/); \
                      check your `no_unique_dist_dir` / `split.subdir` config.",
                     sa.path,
                     prior_ctx.display(),
                     prior_crate,
-                    prior_target,
+                    anodizer_core::target::target_clause(prior_target.as_deref()),
                     ctx_file.display(),
                     sa.crate_name,
-                    sa.target,
+                    anodizer_core::target::target_clause(sa.target.as_deref()),
                 );
             }
             seen_paths.insert(

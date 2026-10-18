@@ -211,8 +211,9 @@ pub(crate) fn compute_snap_filename(
         .unwrap_or(DEFAULT_SNAP_NAME_TEMPLATE);
     let render_result = ctx.render_template(tmpl).with_context(|| {
         format!(
-            "snapcraft: render name_template for crate {} target {:?}",
-            krate_name, target
+            "snapcraft: render name_template for crate {}{}",
+            krate_name,
+            anodizer_core::target::target_clause(target)
         )
     });
     ctx.template_vars_mut()

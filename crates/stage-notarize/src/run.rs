@@ -234,7 +234,20 @@ pub(super) fn run_cross_platform(
             // to fail the whole release. Wrap in the 3-attempt 30s
             // exponential retry.
             let label = format!("rcodesign sign for {}", artifact.name());
-            let status = run_status_with_retry(&sign_args, &label, log, NOTARIZE_INITIAL_DELAY)?;
+            let limit = anodizer_core::run::ToolLimit::new(
+                "rcodesign",
+                format!("notarize.macos[{idx}].sign.timeout"),
+                sign.timeout.as_ref(),
+                anodizer_core::config::MacOSSignConfig::DEFAULT_TIMEOUT,
+            );
+            let status = run_status_with_retry(
+                &sign_args,
+                &label,
+                &limit,
+                &format!("signing {}", artifact.name()),
+                log,
+                NOTARIZE_INITIAL_DELAY,
+            )?;
             if !status.success() {
                 bail!(
                     "notarize: rcodesign sign failed for {} (exit code: {:?})",
@@ -341,6 +354,8 @@ struct NativeSignParams<'a> {
     profile_name: &'a str,
     wait: bool,
     timeout: Option<&'a str>,
+    sign_timeout: Option<&'a anodizer_core::config::HumanDuration>,
+    staple_timeout: Option<&'a anodizer_core::config::HumanDuration>,
     ids: &'a Option<Vec<String>>,
     skip_gate: Option<SkipGate<'a>>,
 }
@@ -436,6 +451,8 @@ pub(super) fn run_native(
         profile_name: &profile_name,
         wait,
         timeout: timeout.as_deref(),
+        sign_timeout: sign.timeout.as_ref(),
+        staple_timeout: notarize.timeout.as_ref(),
         ids: &ids,
         skip_gate: per_crate_skip.then_some(&skip_gate as SkipGate<'_>),
     };
@@ -444,6 +461,26 @@ pub(super) fn run_native(
         MacOSNativeArtifactKind::Dmg => run_native_dmg(ctx, &params, dry_run, log),
         MacOSNativeArtifactKind::Pkg => run_native_pkg(ctx, &params, dry_run, log),
     }
+}
+
+/// The limit on one `codesign` / `productsign` run of `macos_native[idx]`.
+fn sign_limit(tool: &str, params: &NativeSignParams) -> anodizer_core::run::ToolLimit {
+    anodizer_core::run::ToolLimit::new(
+        tool,
+        format!("notarize.macos_native[{}].sign.timeout", params.idx),
+        params.sign_timeout,
+        anodizer_core::config::MacOSNativeSignConfig::DEFAULT_TIMEOUT,
+    )
+}
+
+/// The limit on one `xcrun stapler staple` run of `macos_native[idx]`.
+fn staple_limit(params: &NativeSignParams) -> anodizer_core::run::ToolLimit {
+    anodizer_core::run::ToolLimit::new(
+        "xcrun stapler",
+        format!("notarize.macos_native[{}].notarize.timeout", params.idx),
+        params.staple_timeout,
+        anodizer_core::config::MacOSNativeNotarizeConfig::DEFAULT_STAPLE_TIMEOUT,
+    )
 }
 
 fn run_native_dmg(
@@ -507,10 +544,13 @@ fn run_native_dmg(
         if dry_run {
             log.status(&format!("(dry-run) would run: {}", codesign_args.join(" ")));
         } else {
-            let label = format!("codesign for {}", bundle.name());
             let mut cmd = anodizer_core::tool_detect::command(&codesign_args[0]);
             cmd.args(&codesign_args[1..]);
-            anodizer_core::run::run_checked(&mut cmd, log, &label)?;
+            sign_limit("codesign", params).checked(
+                &mut cmd,
+                log,
+                &format!("signing {}", bundle.name()),
+            )?;
         }
     }
 
@@ -611,10 +651,9 @@ fn run_native_dmg(
 
                 log.status(&format!("stapling {}", dmg.name()));
 
-                let staple_label = format!("xcrun stapler staple for {}", dmg.name());
                 let mut cmd = anodizer_core::tool_detect::command(staple_args[0]);
                 cmd.args(&staple_args[1..]);
-                anodizer_core::run::run_checked(&mut cmd, log, &staple_label)?;
+                staple_limit(params).checked(&mut cmd, log, &format!("stapling {}", dmg.name()))?;
             }
         }
     }
@@ -693,10 +732,13 @@ fn run_native_pkg(
         if dry_run {
             log.status(&format!("(dry-run) would run: {}", sign_args.join(" ")));
         } else {
-            let label = format!("productsign for {}", pkg.name());
             let mut cmd = anodizer_core::tool_detect::command(&sign_args[0]);
             cmd.args(&sign_args[1..]);
-            anodizer_core::run::run_checked(&mut cmd, log, &label)?;
+            sign_limit("productsign", params).checked(
+                &mut cmd,
+                log,
+                &format!("signing {}", pkg.name()),
+            )?;
 
             // Replace the original with the signed version
             std::fs::rename(&signed_path, pkg_path.as_ref()).with_context(|| {
@@ -760,10 +802,9 @@ fn run_native_pkg(
 
                 log.status(&format!("stapling {}", pkg.name()));
 
-                let staple_label = format!("xcrun stapler staple for {}", pkg.name());
                 let mut cmd = anodizer_core::tool_detect::command(staple_args[0]);
                 cmd.args(&staple_args[1..]);
-                anodizer_core::run::run_checked(&mut cmd, log, &staple_label)?;
+                staple_limit(params).checked(&mut cmd, log, &format!("stapling {}", pkg.name()))?;
             }
         }
     }
@@ -962,6 +1003,7 @@ mod tests {
                     keychain: Some("/path/to/kc".to_string()),
                     options: opts,
                     entitlements: Some("ent.xml".to_string()),
+                    ..Default::default()
                 }),
                 notarize: Some(MacOSNativeNotarizeConfig {
                     profile_name: Some("my-profile".to_string()),
@@ -1099,11 +1141,9 @@ mod tests {
         let err = NotarizeStage.run(&mut ctx).unwrap_err();
         drop(_g);
 
-        assert!(err.to_string().contains("codesign for"), "got: {err}");
-        assert!(
-            err.to_string().contains("failed with exit code"),
-            "got: {err}"
-        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains("codesign: signing MyApp.app"), "got: {msg}");
+        assert!(msg.contains("failed with exit code"), "got: {msg}");
         // notarytool must not run after a codesign failure.
         assert!(
             !tools.was_called("xcrun"),
@@ -1161,15 +1201,129 @@ mod tests {
         let err = NotarizeStage.run(&mut ctx).unwrap_err();
         drop(_g);
 
+        let msg = format!("{err:#}");
         assert!(
-            err.to_string().contains("xcrun stapler staple for"),
-            "got: {err}"
+            msg.contains("xcrun stapler: stapling MyApp.dmg"),
+            "got: {msg}"
         );
-        assert!(
-            err.to_string().contains("failed with exit code"),
-            "got: {err}"
-        );
+        assert!(msg.contains("failed with exit code"), "got: {msg}");
         assert_eq!(tools.call_count("xcrun"), 2, "submit then staple both ran");
+    }
+
+    fn timed_out(err: &anyhow::Error, tool: &str, what: &str, key: &str) {
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{tool}: {what} did not finish within 300ms and was killed; raise {key} if it \
+                 needs longer (a step that holds the CPU until the job's time limit can get the \
+                 account's GitHub Actions disabled)"
+            )
+        );
+    }
+
+    fn short() -> Option<anodizer_core::config::HumanDuration> {
+        Some(anodizer_core::config::HumanDuration(
+            std::time::Duration::from_millis(300),
+        ))
+    }
+
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_codesign_or_stapler_run_past_its_timeout_is_killed_and_names_the_key() {
+        // codesign holds the CPU: killed at sign.timeout.
+        let tools = FakeToolDir::new();
+        tools.tool("codesign").sleeps(30).install();
+        tools.tool("xcrun").stdout("  status: Accepted\n").install();
+        let work = TempDir::new().unwrap();
+        let mut config = native_dmg_config(true, None);
+        let native = &mut config
+            .notarize
+            .as_mut()
+            .unwrap()
+            .macos_native
+            .as_mut()
+            .unwrap()[0];
+        native.sign.as_mut().unwrap().timeout = short();
+        let mut ctx = dmg_ctx(config, &work);
+        let _g = tools.activate();
+        let started = std::time::Instant::now();
+        let err = NotarizeStage.run(&mut ctx).unwrap_err();
+        drop(_g);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        timed_out(
+            &err,
+            "codesign",
+            "signing MyApp.app",
+            "notarize.macos_native[0].sign.timeout",
+        );
+        assert!(!tools.was_called("xcrun"));
+
+        // stapler holds the CPU: killed at notarize.timeout.
+        let tools = FakeToolDir::new();
+        tools.tool("codesign").install();
+        tools
+            .tool("xcrun")
+            .script(
+                "case \"$1\" in\n\
+                 notarytool) printf '  status: Accepted\\n'; exit 0;;\n\
+                 stapler) exec sleep 30;;\n\
+                 esac",
+            )
+            .install();
+        let work = TempDir::new().unwrap();
+        let mut config = native_dmg_config(true, None);
+        let native = &mut config
+            .notarize
+            .as_mut()
+            .unwrap()
+            .macos_native
+            .as_mut()
+            .unwrap()[0];
+        native.notarize.as_mut().unwrap().timeout = short();
+        let mut ctx = dmg_ctx(config, &work);
+        let _g = tools.activate();
+        let started = std::time::Instant::now();
+        let err = NotarizeStage.run(&mut ctx).unwrap_err();
+        drop(_g);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        timed_out(
+            &err,
+            "xcrun stapler",
+            "stapling MyApp.dmg",
+            "notarize.macos_native[0].notarize.timeout",
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn a_productsign_run_past_its_timeout_is_killed_and_names_the_key() {
+        let tools = FakeToolDir::new();
+        tools.tool("productsign").sleeps(30).install();
+        tools.tool("xcrun").stdout("  status: Accepted\n").install();
+        let work = TempDir::new().unwrap();
+        let mut config = native_pkg_config(true);
+        let native = &mut config
+            .notarize
+            .as_mut()
+            .unwrap()
+            .macos_native
+            .as_mut()
+            .unwrap()[0];
+        native.sign.as_mut().unwrap().timeout = short();
+        let mut ctx = pkg_ctx(config, &work);
+        let _g = tools.activate();
+        let started = std::time::Instant::now();
+        let err = NotarizeStage.run(&mut ctx).unwrap_err();
+        drop(_g);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let what = format!("signing {}", ctx.artifacts.all()[0].name());
+        timed_out(
+            &err,
+            "productsign",
+            &what,
+            "notarize.macos_native[0].sign.timeout",
+        );
+        assert!(!tools.was_called("xcrun"));
     }
 
     fn native_pkg_config(wait: bool) -> Config {
@@ -1278,11 +1432,9 @@ mod tests {
         let err = NotarizeStage.run(&mut ctx).unwrap_err();
         drop(_g);
 
-        assert!(err.to_string().contains("productsign for"), "got: {err}");
-        assert!(
-            err.to_string().contains("failed with exit code"),
-            "got: {err}"
-        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains("productsign: signing"), "got: {msg}");
+        assert!(msg.contains("failed with exit code"), "got: {msg}");
         assert!(
             !tools.was_called("xcrun"),
             "notarytool must not run after sign failure"

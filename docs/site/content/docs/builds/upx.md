@@ -34,11 +34,11 @@ supports the following fields:
 | `binary` | string | `"upx"` | Path or name of the UPX executable |
 | `compress` | string | none | Compression level: `"1"` through `"9"`, or `"best"` (maps to `--best`) |
 | `lzma` | bool | `false` | Enable LZMA compression (`--lzma` flag) |
-| `brute` | bool | `false` | Brute-force compression (`--brute` flag). It can run for longer than a hosted runner's job limit; see [Brute-force compression](#brute-force-compression) and use `compress: best` with `lzma: true` instead. |
+| `brute` | bool | `false` | Brute-force compression (`--brute` flag; `--brute` or `--ultra-brute` in `args` is the same setting). It can run for longer than a hosted runner's job limit; see [Brute-force compression](#brute-force-compression) and use `compress: best` with `lzma: true` instead. |
 | `args` | list of strings | `[]` | Additional raw arguments passed to UPX after all other flags |
 | `targets` | list of glob patterns | none | Only compress binaries built for matching target triples. Omit to compress all targets. |
 | `required` | bool | `false` | When `true`, fail the build if the UPX binary is not found. When `false`, skip with a warning. |
-| `timeout` | duration | `10m` | The longest one UPX run may take (`"90s"`, `"10m"`, `"1h"`). A run still going at the limit is killed with its whole process tree and the stage fails. See [Time limit](#time-limit). |
+| `timeout` | duration | `10m` | The longest one UPX run may take (`"90s"`, `"10m"`, `"1h"`). A run still going at the limit is killed with its whole process tree and the stage fails. Zero is refused when the config loads. See [Time limit](#time-limit). |
 
 The `enabled` field must be explicitly set to `true` (or a template that
 renders `true` or `1`, in any letter case (see [bool-or-template values](@/docs/general/templates.md#bool-or-template-values))) for the config to take effect. An omitted or `null` `enabled`
@@ -135,6 +135,10 @@ the binary, the limit and the key that raises it:
 upx: compressing dist/app did not finish within 10m and was killed; raise upx[0].timeout if it needs longer (a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled)
 ```
 
+A killed run leaves no `<name>.upx` temporary file beside the binary.
+`timeout: 0s` (or any spelling of zero) is refused when the config loads,
+naming the key, since a zero limit would kill every run at once.
+
 ```yaml
 upx:
   - enabled: true
@@ -146,7 +150,10 @@ upx:
 ## Brute-force compression
 
 `brute: true` passes `--brute`, which makes UPX try every compression method
-and filter in turn. Measured on a 50 MB x86_64 binary:
+and filter in turn; `--ultra-brute` tries more still. Writing `--brute` or
+`--ultra-brute` in `args` (before any `--`, after which UPX reads an item as
+a file name) is the same setting, and the checks below treat it alike.
+Measured on a 50 MB x86_64 binary:
 
 | Flags | Time |
 |-------|------|
@@ -155,13 +162,17 @@ and filter in turn. Measured on a 50 MB x86_64 binary:
 
 On the cfgd nightly run 38874612969 (2026-10-16) the aarch64 `--brute` run
 went from 09:13 until the job's 60-minute `timeout-minutes` killed it at
-09:34. A step that holds the CPU until the job's time limit can trip
-GitHub's abuse detection and get the account's GitHub Actions disabled,
-which happened to the account that ran it. Use `compress: best` with
+09:34. The account's GitHub Actions were disabled after that run; GitHub
+gave no reason, so the run is not confirmed as the cause. A step that holds
+the CPU until the job's time limit can trip GitHub's abuse detection and get
+an account's GitHub Actions disabled. Use `compress: best` with
 `lzma: true`; the extra bytes `--brute` saves are rarely worth a release
 that does not finish.
 
-`anodizer check config` warns on every entry that sets `brute: true`:
+`anodizer check config` warns on every entry the release runs with brute
+compression. An entry whose `enabled` is unset or false never runs and gets
+no warning; one whose `enabled` is a template gets the same line opening
+with `if enabled,`:
 
 ```yaml
 upx:
@@ -172,7 +183,7 @@ upx:
 ```text
 $ anodizer check config
    • validating configuration
-     Warning upx[0]: brute: true runs upx --brute, which was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
+     Warning upx[0]: brute: true runs upx --brute; upx --brute was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s, and a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
    • Config is valid.
 ```
 
@@ -182,12 +193,15 @@ so a strict run never leaves brute compression to the default limit:
 ```text
 $ anodizer check config --strict
    • validating configuration
-     Warning upx[0]: brute: true runs upx --brute, which was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s; a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
+     Warning upx[0]: brute: true runs upx --brute; upx --brute was still running after 1000 s on a 50 MB binary that compress: best with lzma: true packs in 37.7 s, and a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled, so use compress: best and lzma: true
        Error upx[0]: brute: true needs an explicit upx[0].timeout under --strict, since a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled
        Error config validation failed with 1 error
 ```
 
-A strict `anodizer release` refuses the entry the same way before UPX runs.
+A strict `anodizer release` refuses an entry it is about to run the same
+way, before UPX runs. It has read `enabled` by then, so its line has no
+`if enabled,`; an entry whose templated `enabled` is read per crate is
+refused once some crate turns it on.
 
 ## Target filtering
 

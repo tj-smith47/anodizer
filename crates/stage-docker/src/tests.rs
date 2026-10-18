@@ -8556,10 +8556,10 @@ fn limited_build_job(
 }
 
 #[test]
-fn the_default_docker_build_timeout_is_thirty_minutes() {
+fn the_default_docker_build_timeout_is_sixty_minutes() {
     assert_eq!(
         anodizer_core::config::DockerV2Config::DEFAULT_TIMEOUT,
-        Duration::from_secs(30 * 60)
+        Duration::from_secs(60 * 60)
     );
     let cfg: anodizer_core::config::DockerV2Config =
         serde_yaml_ng::from_str("dockerfile: Dockerfile\ntimeout: 2h\n").unwrap();
@@ -8631,4 +8631,32 @@ fn a_docker_build_inside_its_timeout_passes_and_sends_the_same_args() {
 
     assert_eq!(bounded.calls("podman"), unbounded.calls("podman"));
     assert_eq!(bounded.calls("podman"), vec![vec!["build".to_string()]]);
+}
+
+/// The sentence the docker page and the configuration reference state about
+/// a killed build and `retry.max_elapsed`, with both defaults read from their
+/// constants. A default build killed at its limit has used more than the
+/// default budget, so it is not tried again.
+#[test]
+fn the_docs_state_how_the_build_timeout_meets_the_retry_budget() {
+    use anodizer_core::config::DockerV2Config;
+    use anodizer_core::retry::DEFAULT_MAX_ELAPSED;
+    let minutes = |d: Duration| {
+        assert_eq!(d.as_secs() % 60, 0, "a whole number of minutes");
+        format!("{}m", d.as_secs() / 60)
+    };
+    assert!(DockerV2Config::DEFAULT_TIMEOUT > DEFAULT_MAX_ELAPSED);
+    let sentence = format!(
+        "A build killed at the limit is tried again only while `retry.max_elapsed`, counted \
+         from the start of the build, leaves room for the next attempt: with the defaults \
+         (`timeout: {}`, `retry.max_elapsed: {}`) a killed build is not tried again, and a \
+         config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the \
+         retry delay.",
+        minutes(DockerV2Config::DEFAULT_TIMEOUT),
+        minutes(DEFAULT_MAX_ELAPSED),
+    );
+    for page in ["packages/docker.md", "reference/configuration.md"] {
+        let text = anodizer_core::test_helpers::docs_pages::read_docs_page(page);
+        assert!(text.contains(&sentence), "{page} states: {sentence}");
+    }
 }

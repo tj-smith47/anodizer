@@ -166,6 +166,8 @@ fn notarize_backoff(initial_delay: std::time::Duration, attempt: u32) -> std::ti
 pub(super) fn run_status_with_retry(
     args: &[String],
     label: &str,
+    limit: &anodizer_core::run::ToolLimit,
+    what: &str,
     log: &anodizer_core::log::StageLogger,
     initial_delay: std::time::Duration,
 ) -> Result<std::process::ExitStatus> {
@@ -180,8 +182,12 @@ pub(super) fn run_status_with_retry(
             // `run_capture` pipes both streams (rcodesign's chatter never leaks
             // to the default log — shown only at `-v`), earns the liveness
             // heartbeat, and returns the raw Output; take just the exit status.
-            match anodizer_core::run::run_capture(&mut build_command_from_args(args), log, label) {
+            match limit.capture(&mut build_command_from_args(args), log, what) {
                 Ok(output) if output.status.success() => RetryStep::Done(output.status),
+                // The next attempt would be killed at the same limit.
+                Err(e) if anodizer_core::run::is_tool_timeout(&e) => {
+                    RetryStep::Fail(NotarizeTerminal::Spawn(e))
+                }
                 Ok(output) => RetryStep::Retry {
                     error: NotarizeTerminal::Exited(output.status),
                     delay: notarize_backoff(initial_delay, attempt),

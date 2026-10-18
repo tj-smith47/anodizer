@@ -60,6 +60,8 @@ pub struct SourceConfig {
     /// 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool
     /// that makes one pass over the artifact, and well under a hosted runner's
     /// job limit.
+    /// Zero is refused when the config loads.
+    #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<crate::config::HumanDuration>,
 }
 

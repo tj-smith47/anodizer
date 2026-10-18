@@ -379,8 +379,9 @@ impl Stage for NsisStage {
                             anodizer_core::template::render(name_template, &name_vars)
                                 .with_context(|| {
                                     format!(
-                                        "nsis: render name template for crate {} target {:?}",
-                                        krate.name, target
+                                        "nsis: render name template for crate {}{}",
+                                        krate.name,
+                                        anodizer_core::target::target_clause(target.as_deref())
                                     )
                                 })?;
 
@@ -429,8 +430,10 @@ impl Stage for NsisStage {
 
                         if dry_run {
                             log.status(&format!(
-                                "(dry-run) would create NSIS installer {} for crate {} target {:?}",
-                                exe_filename, krate.name, target
+                                "(dry-run) would create NSIS installer {} for crate {}{}",
+                                exe_filename,
+                                krate.name,
+                                anodizer_core::target::target_clause(target.as_deref())
                             ));
 
                             if let Some(ts) = &nsis_cfg.mod_timestamp {
@@ -549,8 +552,9 @@ impl Stage for NsisStage {
                             anodizer_core::template::render(&script_content, &name_vars)
                                 .with_context(|| {
                                     format!(
-                                        "nsis: render script for crate {} target {:?}",
-                                        krate.name, target
+                                        "nsis: render script for crate {}{}",
+                                        krate.name,
+                                        anodizer_core::target::target_clause(target.as_deref())
                                     )
                                 })?;
 
@@ -607,10 +611,10 @@ impl Stage for NsisStage {
                             &mut command,
                             &log,
                             &format!(
-                                "building {} for crate {} target {:?}",
+                                "building {} for crate {}{}",
                                 exe_path.display(),
                                 krate.name,
-                                target
+                                anodizer_core::target::target_clause(target.as_deref())
                             ),
                         )?;
 

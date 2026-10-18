@@ -399,6 +399,8 @@ pub(crate) const COSIGN_TRANSIENT_RETRY: anodizer_core::retry::RetryPolicy =
 /// exists for the ambiguous network/TUF/flock class, and mis-classifying a
 /// transient failure as deterministic would break signing outright, while
 /// mis-classifying a deterministic failure as transient only costs time.
+/// A run killed at its `timeout:` fast-fails too: the next attempt holds the
+/// CPU for the same limit and is killed again.
 pub(crate) fn retry_transient(
     policy: &anodizer_core::retry::RetryPolicy,
     log: &StageLogger,
@@ -418,7 +420,10 @@ pub(crate) fn retry_transient(
                     .root_cause()
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
-                if unspawnable || is_deterministic_sign_failure(&e) {
+                if unspawnable
+                    || anodizer_core::run::is_tool_timeout(&e)
+                    || is_deterministic_sign_failure(&e)
+                {
                     RetryStep::Fail(e)
                 } else {
                     let cause = e.root_cause().to_string();

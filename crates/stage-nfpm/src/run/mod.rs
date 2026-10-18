@@ -430,8 +430,9 @@ fn process_nfpm_format(
 
     if dry_run {
         log.status(&format!(
-            "(dry-run) would run: nfpm pkg --packager {format} for crate {} target {:?}",
-            crate_name, target
+            "(dry-run) would run: nfpm pkg --packager {format} for crate {}{}",
+            crate_name,
+            anodizer_core::target::target_clause(target.as_deref())
         ));
         new_artifacts.push(Artifact {
             kind: artifact_kind_for_format(format),

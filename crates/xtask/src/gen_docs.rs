@@ -607,11 +607,17 @@ const SECOND_LEVEL_SECTIONS: &[(&str, &str, &str)] = &[
         "MacOSSignNotarizeConfig",
         "notarize",
     ),
+    ("notarize.macos[].sign", "MacOSSignNotarizeConfig", "sign"),
     ("notarize.macos_native", "NotarizeConfig", "macos_native"),
     (
         "notarize.macos_native[].notarize",
         "MacOSNativeSignNotarizeConfig",
         "notarize",
+    ),
+    (
+        "notarize.macos_native[].sign",
+        "MacOSNativeSignNotarizeConfig",
+        "sign",
     ),
 ];
 

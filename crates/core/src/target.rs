@@ -17,6 +17,13 @@ pub const DEFAULT_TARGETS: &[&str] = &[
     "aarch64-unknown-linux-gnu",
 ];
 
+/// ` target <triple>` for a message naming the target an artifact is built
+/// for, or nothing for an artifact with no target, so a message never
+/// prints `Some("…")` or a quoted triple.
+pub fn target_clause(target: Option<&str>) -> String {
+    target.map(|t| format!(" target {t}")).unwrap_or_default()
+}
+
 /// The one Rust-arch-token → anodizer-arch-vocabulary table: Go arch names,
 /// except the mips family, which keeps the Rust spellings (`mipsel` /
 /// `mips64el`, never Go's `mipsle` / `mips64le`). The mips exception exists
@@ -348,6 +355,40 @@ pub fn os_arch_with_default(target: Option<&str>, default_os: &str) -> (String, 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_target_clause_names_the_triple_or_nothing() {
+        assert_eq!(
+            target_clause(Some("x86_64-unknown-linux-gnu")),
+            " target x86_64-unknown-linux-gnu"
+        );
+        assert_eq!(target_clause(None), "");
+    }
+
+    /// No production message prints a target with `{:?}`, which renders
+    /// `Some("x86_64-unknown-linux-gnu")` or a quoted triple; it goes through
+    /// `target_clause`.
+    #[test]
+    fn no_production_message_prints_a_target_with_debug_formatting() {
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans, production_corpus};
+        let debug_target = cached_regex(
+            r"target[ =:]+\{[a-z_.]*:\?\}|\{(target|[a-z_]+\.target):\?\}".to_string(),
+        );
+        let mut offenders = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.display().to_string().replace('\\', "/");
+            for span in literal_spans(&source.text) {
+                let literal = &source.text[span];
+                if debug_target.is_match(literal) {
+                    offenders.push(format!("{path}: {literal}"));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "print the target through target_clause: {offenders:#?}"
+        );
+    }
     use super::*;
 
     #[test]

@@ -969,8 +969,8 @@ pub(crate) fn render_launcher_js(cfg: &NpmConfig, command: &str, target: &str) -
     // JSON-encode the user-supplied `bins` key/value into JS string literals so
     // a quote/backslash/backtick in a command or target name can never produce
     // broken or injectable JS (mirrors the TARGETS encoding in postinstall.js).
-    let command_js = serde_json::to_string(command).unwrap_or_else(|_| format!("{command:?}"));
-    let target_js = serde_json::to_string(target).unwrap_or_else(|_| format!("{target:?}"));
+    let command_js = serde_json::Value::from(command).to_string();
+    let target_js = serde_json::Value::from(target).to_string();
     format!(
         r#"#!/usr/bin/env node
 // SPDX-License-Identifier: MIT

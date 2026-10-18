@@ -899,6 +899,7 @@ crates: []
                     keychain: Some("/path/to/kc".to_string()),
                     options: Some(vec!["runtime".to_string()]),
                     entitlements: Some("ent.xml".to_string()),
+                    timeout: None,
                 }),
                 notarize: Some(MacOSNativeNotarizeConfig {
                     profile_name: Some("my-profile".to_string()),
@@ -1555,6 +1556,62 @@ crates: []
     }
 
     #[cfg(unix)]
+    fn echo_limit() -> anodizer_core::run::ToolLimit {
+        anodizer_core::run::ToolLimit::new(
+            "sh",
+            "notarize.macos[0].sign.timeout",
+            None,
+            anodizer_core::config::MacOSSignConfig::DEFAULT_TIMEOUT,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_rcodesign_sign_past_its_timeout_is_killed_once_and_names_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tally = tmp.path().join("attempts");
+        let args = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("echo x >> '{}'; sleep 30", tally.display()),
+        ];
+        let limit = anodizer_core::run::ToolLimit::new(
+            "rcodesign",
+            "notarize.macos[0].sign.timeout",
+            Some(&anodizer_core::config::HumanDuration(
+                std::time::Duration::from_millis(300),
+            )),
+            anodizer_core::config::MacOSSignConfig::DEFAULT_TIMEOUT,
+        );
+        let (log, _cap) = anodizer_core::log::StageLogger::with_capture(
+            "notarize-test",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        let started = std::time::Instant::now();
+        let err = crate::retry::run_status_with_retry(
+            &args,
+            "rcodesign sign for app",
+            &limit,
+            "signing app",
+            &log,
+            std::time::Duration::ZERO,
+        )
+        .expect_err("the run is killed at its limit");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(
+            format!("{err:#}"),
+            "rcodesign: signing app did not finish within 300ms and was killed; raise \
+             notarize.macos[0].sign.timeout if it needs longer (a step that holds the CPU \
+             until the job's time limit can get the account's GitHub Actions disabled)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tally).unwrap().lines().count(),
+            1,
+            "a timeout is not tried again"
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn test_run_status_with_retry_prints_child_output_only_at_verbose() {
         use crate::retry::run_status_with_retry;
@@ -1570,9 +1627,15 @@ crates: []
             "notarize-test",
             anodizer_core::log::Verbosity::Normal,
         );
-        let status =
-            run_status_with_retry(&args, "echo-cmd", &quiet_log, std::time::Duration::ZERO)
-                .unwrap();
+        let status = run_status_with_retry(
+            &args,
+            "echo-cmd",
+            &echo_limit(),
+            "signing app",
+            &quiet_log,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         assert!(status.success());
         assert!(
             quiet_cap
@@ -1587,9 +1650,15 @@ crates: []
             "notarize-test",
             anodizer_core::log::Verbosity::Verbose,
         );
-        let status =
-            run_status_with_retry(&args, "echo-cmd", &verbose_log, std::time::Duration::ZERO)
-                .unwrap();
+        let status = run_status_with_retry(
+            &args,
+            "echo-cmd",
+            &echo_limit(),
+            "signing app",
+            &verbose_log,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
         assert!(status.success());
         assert!(
             verbose_cap

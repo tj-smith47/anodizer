@@ -482,6 +482,45 @@ mod missing_output_warning {
     }
 
     #[test]
+    fn a_signer_past_its_timeout_is_not_retried() {
+        let dir = FakeToolDir::new();
+        dir.tool("slow-signer").sleeps(30).install();
+        let job = SignJob {
+            cmd: dir.tool_path("slow-signer").to_string_lossy().into_owned(),
+            limit: Some(anodizer_core::run::ToolLimit::new(
+                "slow-signer",
+                "signs[0].timeout",
+                Some(&anodizer_core::config::HumanDuration(
+                    std::time::Duration::from_millis(300),
+                )),
+                anodizer_core::config::SignConfig::DEFAULT_TIMEOUT,
+            )),
+            ..job_registering(&noop_signer(), &[])
+        };
+        let (log, cap) = StageLogger::with_capture("sign", Verbosity::Normal);
+        let mut attempts = 0;
+        let started = std::time::Instant::now();
+        let err = crate::process::retry_transient(
+            &crate::process::COSIGN_TRANSIENT_RETRY,
+            &log,
+            "app.tar.gz",
+            &mut || {
+                attempts += 1;
+                execute_sign_job(&job, &log)
+            },
+        )
+        .expect_err("the signer times out");
+        assert_eq!(attempts, 1, "a timeout is final: {err:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(anodizer_core::run::is_tool_timeout(&err), "{err:#}");
+        assert_eq!(cap.warn_count(), 0, "no retry warning for a timeout");
+        assert!(
+            format!("{err:#}").contains("raise signs[0].timeout if it needs longer"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
     fn sign_job_with_no_new_artifacts_never_warns() {
         // The in-place Authenticode shape registers nothing, so there is no
         // output path to miss.
