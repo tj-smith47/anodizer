@@ -47,6 +47,7 @@ pub use base_tera::ruby_escape_str;
 pub use guard::{Residual, assert_no_unrendered, assert_no_unrendered_logged};
 pub use render::{
     extract_artifact_ext, reads_a_variable_value, render, render_recorded_url, render_url,
+    root_variables,
 };
 pub use static_render::{parse_static, render_static};
 pub use vars::{

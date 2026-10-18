@@ -23,19 +23,20 @@ pub(crate) fn run(
     log.verbose(&format!("loading config from {}", path.display()));
     let mut config = pipeline::load_config_logged(&path, &log)?;
 
-    // Auto-infer project_name from Cargo.toml when not set in config so
-    // check validates the same project_name the release pipeline would see.
-    helpers::infer_project_name(&mut config, &log);
+    // The checkout the checks read (tags, manifests, the remote) is the one
+    // holding the config, whichever directory the command was started from.
+    let root = helpers::config_root(&path);
+    helpers::infer_project_name(&mut config, &log, &root);
     // The release repository is checked as the pipeline would see it: a
     // token-only block is valid when the remote names the repository.
-    helpers::auto_detect_github(&mut config, &log, false)?;
+    helpers::auto_detect_github(&mut config, &log, false, &root)?;
 
     // The raw whole-file pass belongs to the no-flag form only: a
     // `--workspace` run validates the OVERLAID config below, so a sibling
     // workspace's error (out of this run's scope) never fails it.
     if workspace.is_none() {
         log.status("validating configuration");
-        run_checks_in(&config, true, strict, &log, Path::new("."))?;
+        run_checks_in(&config, true, strict, &log, &root)?;
     }
 
     // Resolve the overlaid config ONCE when `--workspace` is given: both the
@@ -81,7 +82,7 @@ pub(crate) fn run(
             "validating resolved config for workspace '{}'",
             ws_name
         ));
-        run_checks_in(resolved, true, strict, &log, Path::new("."))?;
+        run_checks_in(resolved, true, strict, &log, &root)?;
     }
 
     Ok(())
@@ -90,7 +91,7 @@ pub(crate) fn run(
 /// Core validation logic. `check_env` controls whether env/tool checks are run
 /// (so tests can skip them). `base_dir` is the on-disk root the Cargo
 /// workspace membership guard ([`check_workspace_membership`]) reads from;
-/// production callers pass `Path::new(".")`, tests pass a hermetic tempdir
+/// production callers pass the config's directory, tests pass a hermetic tempdir
 /// (or a sentinel path with no `Cargo.toml`, which no-ops the guard).
 #[cfg(test)]
 pub fn run_checks(
@@ -104,7 +105,7 @@ pub fn run_checks(
 
 /// The validation behind `check config`. `check_env` runs the env and tool
 /// checks; `base_dir` is the root the Cargo workspace membership guard reads
-/// (`Path::new(".")` in production). Under `strict` (the global `--strict`) a
+/// (the config's directory in production). Under `strict` (the global `--strict`) a
 /// warning a strict run refuses is an error.
 pub fn run_checks_in(
     config: &Config,

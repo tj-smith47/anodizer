@@ -1433,6 +1433,36 @@ fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
             });
         }
         AppImageStage.run(&mut ctx).expect("appimage stage");
+        let skipped: &[&str] = if mode == "per-crate" { &["core"] } else { &[] };
+        let skip_lines: Vec<String> = cap
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
+            .collect();
+        let want_lines: Vec<String> = skipped
+            .iter()
+            .map(|c| {
+                format!(
+                    "skipped appimage[default] for crate '{c}' — `skip` condition evaluated truthy"
+                )
+            })
+            .collect();
+        assert_eq!(skip_lines, want_lines, "{mode}");
+        let summary: Vec<String> = ctx
+            .skip_memento
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.stage == "appimage")
+            .map(|e| format!("{} — {}", e.label, e.reason))
+            .collect();
+        let want_summary: Vec<String> = skipped
+            .iter()
+            .map(|c| {
+                format!("appimage[default] for crate '{c}' — `skip` condition evaluated truthy")
+            })
+            .collect();
+        assert_eq!(summary, want_summary, "{mode}");
         let created = cap
             .all_messages()
             .into_iter()

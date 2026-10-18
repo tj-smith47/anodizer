@@ -479,7 +479,13 @@ fn collect_config_jobs(
             },
         )?;
         for crate_name in &skipped {
-            log.verbose(&format!("appimage config skipped for crate '{crate_name}'"));
+            anodizer_core::entry_gate::report_crate_skip(
+                ctx,
+                log,
+                "appimage",
+                &format!("appimage[{id}]"),
+                crate_name,
+            );
         }
         if kept.is_empty() && !skipped.is_empty() {
             return Ok(());

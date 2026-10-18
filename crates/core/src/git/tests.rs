@@ -4,14 +4,20 @@ use super::remote::{
 };
 use super::semver::{compare_prerelease, parse_semver, parse_semver_tag};
 use super::tags::{
-    create_tag_local_only, filter_ignored_tags, find_latest_tag_matching,
-    find_latest_tag_matching_with_prefix, find_previous_tag, find_previous_tag_with_prefix,
-    get_all_semver_tags, is_nightly_tag, list_remote_tag_names_in, strip_monorepo_prefix,
-    tag_is_signed,
+    create_tag_local_only, filter_ignored_tags, find_latest_tag_matching_in,
+    find_latest_tag_matching_with_prefix_in, find_previous_tag_in,
+    find_previous_tag_with_prefix_in, get_all_semver_tags_in, is_nightly_tag,
+    list_remote_tag_names_in, strip_monorepo_prefix, tag_is_signed,
 };
 use crate::redact::redact_url_credentials;
 use crate::test_helpers::CwdGuard;
 use crate::test_helpers::env::EnvGuard;
+
+/// The directory a `CwdGuard` moved the test into: the repository the
+/// readers below are pointed at.
+fn here() -> std::path::PathBuf {
+    std::env::current_dir().expect("current dir")
+}
 
 #[test]
 fn test_parse_semver() {
@@ -1028,7 +1034,7 @@ fn find_latest_tag_skips_stranded_nightly_tags_unconditionally() {
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
-    let result = find_latest_tag_matching("v{{ .Version }}", None, None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", None, None).unwrap();
     assert_eq!(result, Some("v0.5.0".to_string()));
 }
 
@@ -1042,7 +1048,7 @@ fn test_find_latest_tag_none_config_unchanged_behavior() {
     // Change to the temp repo so git commands work.
     let _cwd = CwdGuard::new(dir).unwrap();
 
-    let result = find_latest_tag_matching("v{{ .Version }}", None, None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", None, None).unwrap();
     assert_eq!(result, Some("v2.0.0".to_string()));
 }
 
@@ -1063,7 +1069,7 @@ fn test_get_all_semver_tags_ignore_tags() {
         ignore_tags: Some(vec!["v3.0.0".to_string()]),
         ..Default::default()
     };
-    let tags = get_all_semver_tags("v", Some(&gc), None).unwrap();
+    let tags = get_all_semver_tags_in(&here(), "v", Some(&gc), None).unwrap();
     assert_eq!(tags, vec!["v2.0.0".to_string(), "v1.0.0".to_string()]);
 }
 
@@ -1080,7 +1086,7 @@ fn test_get_all_semver_tags_ignore_tag_prefixes() {
         ignore_tag_prefixes: Some(vec!["v3.".to_string()]),
         ..Default::default()
     };
-    let tags = get_all_semver_tags("v", Some(&gc), None).unwrap();
+    let tags = get_all_semver_tags_in(&here(), "v", Some(&gc), None).unwrap();
     // "v3.0.0" is excluded by prefix; only v2, v1 survive, ordered desc.
     assert_eq!(tags, vec!["v2.0.0".to_string(), "v1.0.0".to_string()]);
 }
@@ -1102,7 +1108,7 @@ fn test_find_latest_tag_empty_ignore_prefix_excludes_all() {
         ignore_tag_prefixes: Some(vec![String::new()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(
         result, None,
         "empty ignore_tag_prefixes must exclude every tag in find_latest"
@@ -1130,7 +1136,8 @@ fn test_smartsemver_empty_ignore_prefix_is_skipped() {
     };
     // Releasing v3.0.0 → previous is v2.0.0; the empty prefix is skipped, so
     // it does NOT swallow the candidate list.
-    let result = find_previous_tag_with_prefix("v3.0.0", Some(&gc), None, None).unwrap();
+    let result =
+        find_previous_tag_with_prefix_in(&here(), "v3.0.0", Some(&gc), None, None).unwrap();
     assert_eq!(
         result,
         Some("v2.0.0".to_string()),
@@ -1181,7 +1188,8 @@ fn test_smartsemver_skips_candidate_on_the_current_tags_commit() {
         tag_sort: Some("smartsemver".to_string()),
         ..Default::default()
     };
-    let result = find_previous_tag_with_prefix("v0.2.0", Some(&gc), None, None).unwrap();
+    let result =
+        find_previous_tag_with_prefix_in(&here(), "v0.2.0", Some(&gc), None, None).unwrap();
     assert_eq!(
         result,
         Some("v0.1.0".to_string()),
@@ -1206,7 +1214,8 @@ fn test_smartsemver_keeps_co_located_tag_when_no_other_candidate() {
         tag_sort: Some("smartsemver".to_string()),
         ..Default::default()
     };
-    let result = find_previous_tag_with_prefix("v3.0.0", Some(&gc), None, None).unwrap();
+    let result =
+        find_previous_tag_with_prefix_in(&here(), "v3.0.0", Some(&gc), None, None).unwrap();
     assert_eq!(
         result,
         Some("v2.0.0".to_string()),
@@ -1223,7 +1232,7 @@ fn test_get_all_semver_tags_no_config_unchanged() {
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
-    let tags = get_all_semver_tags("v", None, None).unwrap();
+    let tags = get_all_semver_tags_in(&here(), "v", None, None).unwrap();
     assert_eq!(tags, vec!["v2.0.0".to_string(), "v1.0.0".to_string()]);
 }
 
@@ -1240,7 +1249,7 @@ fn test_find_latest_tag_ignore_tags_exact_match() {
         ignore_tags: Some(vec!["v3.0.0".to_string()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v2.0.0".to_string()));
 }
 
@@ -1257,7 +1266,7 @@ fn test_find_latest_tag_ignore_tags_multiple() {
         ignore_tags: Some(vec!["v3.0.0".to_string(), "v2.0.0".to_string()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v1.0.0".to_string()));
 }
 
@@ -1283,17 +1292,18 @@ fn test_find_latest_tag_ignore_tag_prefixes() {
     };
     // The "v{{ .Version }}" template only matches v1.0.0, v2.0.0.
     // Without filtering, nightly tags don't match anyway, so latest = v2.0.0.
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v2.0.0".to_string()));
 
     // Now test with a template that would match nightly tags too:
     // Use a nightly template. Without ignore_tag_prefixes, nightly-v4.0.0 wins.
-    let result_nightly = find_latest_tag_matching("nightly-v{{ .Version }}", None, None).unwrap();
+    let result_nightly =
+        find_latest_tag_matching_in(&here(), "nightly-v{{ .Version }}", None, None).unwrap();
     assert_eq!(result_nightly, Some("nightly-v4.0.0".to_string()));
 
     // With ignore_tag_prefixes filtering out "nightly-", all nightly tags are excluded.
     let result_filtered =
-        find_latest_tag_matching("nightly-v{{ .Version }}", Some(&gc), None).unwrap();
+        find_latest_tag_matching_in(&here(), "nightly-v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result_filtered, None);
 }
 
@@ -1310,7 +1320,7 @@ fn test_find_latest_tag_ignore_all_returns_none() {
         ignore_tags: Some(vec!["v1.0.0".to_string(), "v2.0.0".to_string()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, None);
 }
 
@@ -1329,7 +1339,7 @@ fn test_find_latest_tag_ignore_tags_and_prefixes_combined() {
         ignore_tag_prefixes: Some(vec!["v3".to_string()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v1.0.0".to_string()));
 }
 
@@ -1355,7 +1365,8 @@ fn test_find_latest_tag_with_prefixed_template() {
         ignore_tags: Some(vec!["myapp-v3.0.0".to_string()]),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("myapp-v{{ .Version }}", Some(&gc), None).unwrap();
+    let result =
+        find_latest_tag_matching_in(&here(), "myapp-v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result, Some("myapp-v2.0.0".to_string()));
 }
 
@@ -1370,8 +1381,9 @@ fn test_find_latest_tag_default_git_config_same_as_none() {
 
     // Default GitConfig has all fields None — should behave identically to None
     let gc = crate::config::GitConfig::default();
-    let with_default = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
-    let with_none = find_latest_tag_matching("v{{ .Version }}", None, None).unwrap();
+    let with_default =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
+    let with_none = find_latest_tag_matching_in(&here(), "v{{ .Version }}", None, None).unwrap();
     assert_eq!(with_default, with_none);
     assert_eq!(with_default, Some("v2.0.0".to_string()));
 }
@@ -1395,7 +1407,8 @@ fn test_find_latest_tag_prerelease_suffix_with_default_sort() {
     // v1.1.1-rc.1 is a prerelease of v1.1.1, which is > v1.1.0 but
     // SemVer says prereleases are < the release, so 1.1.1-rc.1 < 1.1.1.
     // But 1.1.1-rc.1 > 1.1.0 (different patch version), so it wins.
-    let result_no_suffix = find_latest_tag_matching("v{{ .Version }}", None, None).unwrap();
+    let result_no_suffix =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", None, None).unwrap();
     assert_eq!(
         result_no_suffix,
         Some("v1.1.1-rc.1".to_string()),
@@ -1412,7 +1425,7 @@ fn test_find_latest_tag_prerelease_suffix_with_default_sort() {
         prerelease_suffix: Some("-rc".to_string()),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(
         result,
         Some("v1.1.1-rc.1".to_string()),
@@ -1447,7 +1460,8 @@ fn test_find_latest_tag_prerelease_suffix_with_default_sort() {
     // meaning v1.1.1-rc.1 comes last. In descending sort (-version:refname),
     // v1.1.1-rc.1 would be first. But the key point is that git-delegated
     // sort IS being used (prerelease_suffix triggers it).
-    let result_both = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result_both =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert!(
         result_both.is_some(),
         "should find a tag with both release and rc present"
@@ -1475,13 +1489,14 @@ fn test_find_latest_tag_ignore_tags_template_rendered() {
 
     // Without template_vars, the raw string "{{ .Env.IGNORE_TAG }}" won't
     // match any tag, so v3.0.0 is still included.
-    let result_raw = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result_raw =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     assert_eq!(result_raw, Some("v3.0.0".to_string()));
 
     // With template_vars, the template is rendered to "v3.0.0" which
     // matches and excludes that tag.
     let result_rendered =
-        find_latest_tag_matching("v{{ .Version }}", Some(&gc), Some(&vars)).unwrap();
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), Some(&vars)).unwrap();
     assert_eq!(result_rendered, Some("v2.0.0".to_string()));
 }
 
@@ -1670,7 +1685,7 @@ fn test_find_previous_tag_with_ignore_tags() {
     let _cwd = CwdGuard::new(dir).unwrap();
 
     // Without ignore_tags, previous tag of v3.0.0 should be v2.0.0
-    let result = find_previous_tag("v3.0.0", None, None).unwrap();
+    let result = find_previous_tag_in(&here(), "v3.0.0", None, None).unwrap();
     assert_eq!(result, Some("v2.0.0".to_string()));
 
     // With v2.0.0 in ignore_tags, it should be excluded via --exclude
@@ -1679,7 +1694,7 @@ fn test_find_previous_tag_with_ignore_tags() {
         ignore_tags: Some(vec!["v2.0.0".to_string()]),
         ..Default::default()
     };
-    let result_filtered = find_previous_tag("v3.0.0", Some(&gc), None).unwrap();
+    let result_filtered = find_previous_tag_in(&here(), "v3.0.0", Some(&gc), None).unwrap();
     assert_eq!(result_filtered, Some("v1.0.0".to_string()));
 }
 
@@ -1694,7 +1709,7 @@ fn test_find_previous_tag_with_ignore_tag_prefixes() {
     let _cwd = CwdGuard::new(dir).unwrap();
 
     // Without filtering, previous tag of v3.0.0 is nightly-v2.0.0
-    let result = find_previous_tag("v3.0.0", None, None).unwrap();
+    let result = find_previous_tag_in(&here(), "v3.0.0", None, None).unwrap();
     assert_eq!(result, Some("nightly-v2.0.0".to_string()));
 
     // With ignore_tag_prefixes=["nightly-"], nightly-v2.0.0 is excluded
@@ -1703,7 +1718,7 @@ fn test_find_previous_tag_with_ignore_tag_prefixes() {
         ignore_tag_prefixes: Some(vec!["nightly-".to_string()]),
         ..Default::default()
     };
-    let result_filtered = find_previous_tag("v3.0.0", Some(&gc), None).unwrap();
+    let result_filtered = find_previous_tag_in(&here(), "v3.0.0", Some(&gc), None).unwrap();
     assert_eq!(result_filtered, Some("v1.0.0".to_string()));
 }
 
@@ -1716,7 +1731,7 @@ fn test_find_previous_tag_no_config_unchanged_behavior() {
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
-    let result = find_previous_tag("v2.0.0", None, None).unwrap();
+    let result = find_previous_tag_in(&here(), "v2.0.0", None, None).unwrap();
     assert_eq!(result, Some("v1.0.0".to_string()));
 }
 
@@ -1770,9 +1785,14 @@ fn test_find_latest_tag_with_monorepo_prefix_filters_and_returns_full_tag() {
 
     // With monorepo prefix "subproject1/", should only find subproject1 tags
     // and return the FULL tag (with prefix).
-    let result =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, Some("subproject1/"))
-            .unwrap();
+    let result = find_latest_tag_matching_with_prefix_in(
+        &here(),
+        "v{{ .Version }}",
+        None,
+        None,
+        Some("subproject1/"),
+    )
+    .unwrap();
     assert_eq!(
         result,
         Some("subproject1/v2.0.0".to_string()),
@@ -1790,9 +1810,14 @@ fn test_find_latest_tag_with_monorepo_prefix_semver_comparison_uses_stripped_tag
 
     let _cwd = CwdGuard::new(dir).unwrap();
 
-    let result =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, Some("myapp/"))
-            .unwrap();
+    let result = find_latest_tag_matching_with_prefix_in(
+        &here(),
+        "v{{ .Version }}",
+        None,
+        None,
+        Some("myapp/"),
+    )
+    .unwrap();
     assert_eq!(
         result,
         Some("myapp/v2.0.0".to_string()),
@@ -1810,9 +1835,14 @@ fn test_find_latest_tag_with_monorepo_prefix_no_matching_tags() {
     let _cwd = CwdGuard::new(dir).unwrap();
 
     // No tags start with "myapp/" so result should be None.
-    let result =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, Some("myapp/"))
-            .unwrap();
+    let result = find_latest_tag_matching_with_prefix_in(
+        &here(),
+        "v{{ .Version }}",
+        None,
+        None,
+        Some("myapp/"),
+    )
+    .unwrap();
     assert_eq!(result, None);
 }
 
@@ -1827,8 +1857,10 @@ fn test_find_latest_tag_with_monorepo_prefix_none_behaves_like_original() {
 
     // Without monorepo prefix, should behave exactly like find_latest_tag_matching.
     let result_with_prefix =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, None).unwrap();
-    let result_original = find_latest_tag_matching("v{{ .Version }}", None, None).unwrap();
+        find_latest_tag_matching_with_prefix_in(&here(), "v{{ .Version }}", None, None, None)
+            .unwrap();
+    let result_original =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", None, None).unwrap();
     assert_eq!(result_with_prefix, result_original);
     assert_eq!(result_with_prefix, Some("v2.0.0".to_string()));
 }
@@ -1844,16 +1876,27 @@ fn test_find_latest_tag_with_monorepo_prefix_and_prerelease() {
 
     // The three tags share one commit, which git's version sort orders:
     // the rc above its release unless the suffix setting says otherwise.
-    let result =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", None, None, Some("svc/")).unwrap();
+    let result = find_latest_tag_matching_with_prefix_in(
+        &here(),
+        "v{{ .Version }}",
+        None,
+        None,
+        Some("svc/"),
+    )
+    .unwrap();
     assert_eq!(result, Some("svc/v1.1.0-rc.1".to_string()));
     let suffix = crate::config::GitConfig {
         prerelease_suffix: Some("-".to_string()),
         ..Default::default()
     };
-    let result =
-        find_latest_tag_matching_with_prefix("v{{ .Version }}", Some(&suffix), None, Some("svc/"))
-            .unwrap();
+    let result = find_latest_tag_matching_with_prefix_in(
+        &here(),
+        "v{{ .Version }}",
+        Some(&suffix),
+        None,
+        Some("svc/"),
+    )
+    .unwrap();
     assert_eq!(
         result,
         Some("svc/v1.1.0".to_string()),
@@ -2050,7 +2093,7 @@ fn test_find_latest_tag_semver_mode_orders_by_semver() {
         tag_sort: Some("semver".to_string()),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     // v1.2.0-beta.1 has the highest M.m.p tuple even though it's a prerelease.
     assert_eq!(result, Some("v1.2.0-beta.1".to_string()));
 }
@@ -2071,7 +2114,7 @@ fn test_find_latest_tag_semver_mode_ignores_prerelease_suffix_setting() {
         prerelease_suffix: Some("-rc".to_string()),
         ..Default::default()
     };
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     // SemVer: release v1.1.0 > prerelease v1.1.0-rc.1.
     assert_eq!(result, Some("v1.1.0".to_string()));
 }
@@ -2094,7 +2137,7 @@ fn test_find_latest_tag_smartsemver_returns_semver_highest() {
         ..Default::default()
     };
 
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), None).unwrap();
+    let result = find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), None).unwrap();
     // v1.2.0-beta.1 has the highest M.m.p tuple; no prerelease filtering here.
     assert_eq!(result, Some("v1.2.0-beta.1".to_string()));
 }
@@ -2115,7 +2158,8 @@ fn test_find_latest_tag_smartsemver_keeps_prereleases_for_prerelease_target() {
     let mut vars = crate::template::TemplateVars::new();
     vars.set("Version", "v1.2.0-beta.2");
 
-    let result = find_latest_tag_matching("v{{ .Version }}", Some(&gc), Some(&vars)).unwrap();
+    let result =
+        find_latest_tag_matching_in(&here(), "v{{ .Version }}", Some(&gc), Some(&vars)).unwrap();
     assert_eq!(
         result,
         Some("v1.2.0-beta.1".to_string()),
@@ -2140,7 +2184,7 @@ fn test_find_previous_tag_smartsemver_rc1_classified_as_prerelease() {
         tag_sort: Some("smartsemver".to_string()),
         ..Default::default()
     };
-    let result = find_previous_tag("v1.1.0", Some(&gc), None).unwrap();
+    let result = find_previous_tag_in(&here(), "v1.1.0", Some(&gc), None).unwrap();
     assert_eq!(
         result,
         Some("v1.0.0".to_string()),
@@ -2172,7 +2216,7 @@ fn test_find_previous_tag_smartsemver_skips_prerelease_predecessor() {
     };
 
     // No template vars — signal is derived from current_tag "v0.2.0" (release).
-    let result = find_previous_tag("v0.2.0", Some(&gc), None).unwrap();
+    let result = find_previous_tag_in(&here(), "v0.2.0", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v0.1.0".to_string()));
 }
 
@@ -2191,7 +2235,7 @@ fn test_find_previous_tag_smartsemver_keeps_prerelease_when_current_is_prereleas
     };
 
     // current_tag is a prerelease → filter is off → v0.2.0-beta.1 is found.
-    let result = find_previous_tag("v0.2.0-beta.2", Some(&gc), None).unwrap();
+    let result = find_previous_tag_in(&here(), "v0.2.0-beta.2", Some(&gc), None).unwrap();
     assert_eq!(result, Some("v0.2.0-beta.1".to_string()));
 }
 
@@ -2209,7 +2253,7 @@ fn test_find_previous_tag_smartsemver_release_tag_filters_prereleases() {
         tag_sort: Some("smartsemver".to_string()),
         ..Default::default()
     };
-    let result = find_previous_tag("v0.2.0", Some(&gc), None).unwrap();
+    let result = find_previous_tag_in(&here(), "v0.2.0", Some(&gc), None).unwrap();
     assert_eq!(
         result,
         Some("v0.1.0".to_string()),
@@ -2234,7 +2278,8 @@ fn test_find_previous_tag_smartsemver_monorepo_prefix() {
         ..Default::default()
     };
     let result =
-        find_previous_tag_with_prefix("svc/v0.2.0", Some(&gc), None, Some("svc/")).unwrap();
+        find_previous_tag_with_prefix_in(&here(), "svc/v0.2.0", Some(&gc), None, Some("svc/"))
+            .unwrap();
     assert_eq!(
         result,
         Some("svc/v0.1.0".to_string()),
@@ -2256,7 +2301,7 @@ fn test_find_previous_tag_smartsemver_early_dev_no_panic() {
         tag_sort: Some("smartsemver".to_string()),
         ..Default::default()
     };
-    let result = find_previous_tag("v0.0.0", Some(&gc), None).unwrap();
+    let result = find_previous_tag_in(&here(), "v0.0.0", Some(&gc), None).unwrap();
     assert_eq!(result, None);
 }
 
@@ -8442,5 +8487,186 @@ mod remote_time_limits {
             "{text}"
         );
         assert!(text.contains("did not exit within"), "{text}");
+    }
+}
+
+// Every git read takes the repository root from its caller
+
+mod git_reads_take_the_root {
+    use crate::test_helpers::test_sources::{production_corpus, without_comments};
+    use std::collections::BTreeSet;
+
+    /// The readers of `crate::git` that take a repository root: every
+    /// `pub` / `pub(crate)` / `pub(super)` function whose name ends in `_in`.
+    fn root_taking_readers() -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if !path.contains("crates/core/src/git/") {
+                continue;
+            }
+            for line in source.text.lines() {
+                let line = line.trim_start();
+                let Some(rest) = ["pub fn ", "pub(crate) fn ", "pub(super) fn "]
+                    .iter()
+                    .find_map(|p| line.strip_prefix(p))
+                else {
+                    continue;
+                };
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if name.ends_with("_in") {
+                    names.insert(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// The text of the argument list that opens at `open` (the index of `(`).
+    fn call_arguments(text: &str, open: usize) -> &str {
+        let mut depth = 0usize;
+        for (i, c) in text[open..].char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &text[open + 1..open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        &text[open + 1..]
+    }
+
+    /// The calls in `body` of a reader in `names` handed the process cwd as
+    /// a root: `std::env::current_dir()`, `Path::new(".")`,
+    /// `PathBuf::from(".")` or a bare `"."`.
+    fn cwd_rooted_calls(body: &str, names: &BTreeSet<String>) -> Vec<String> {
+        let text = without_comments(body);
+        let mut found = Vec::new();
+        for name in names {
+            let needle = format!("{name}(");
+            let mut from = 0;
+            while let Some(at) = text[from..].find(&needle) {
+                let start = from + at;
+                from = start + needle.len();
+                let before = text[..start].chars().next_back();
+                if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || text[..start].trim_end().ends_with("fn")
+                {
+                    continue;
+                }
+                let args = call_arguments(&text, start + name.len());
+                let cwd = args.contains("current_dir(")
+                    || args.contains("Path::new(\".\")")
+                    || args.contains("PathBuf::from(\".\")")
+                    || args
+                        .split(',')
+                        .any(|a| a.trim().trim_start_matches('&').starts_with("\".\""));
+                if cwd {
+                    found.push(format!(
+                        "{name}({})",
+                        args.split_whitespace().collect::<Vec<_>>().join(" ")
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    /// A git read in production code reads the repository the run is about
+    /// (`Context::project_dir`, the tag command's workspace root, the
+    /// directory holding the config), never the directory anodizer happened
+    /// to start in. The readers that read the cwd on their own are gone, so
+    /// a call with no root does not compile, and this test fails a reader
+    /// that is handed the cwd as its root and a cwd variant that comes back.
+    #[test]
+    fn every_git_read_takes_the_root_its_caller_names() {
+        let names = root_taking_readers();
+        assert!(
+            names.len() >= 60,
+            "only {} root-taking git readers found; a rename likely hid them from the scan",
+            names.len()
+        );
+
+        // `git_command` names no repository: its callers pass `-C <dir>` or
+        // set the command's directory, so it has no `_in` twin to replace it.
+        const NO_ROOT: &[&str] = &["git_command"];
+        let mut cwd_variants = Vec::new();
+        let mut cwd_calls = Vec::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.contains("crates/core/src/git/") {
+                for name in &names {
+                    let bare = name.trim_end_matches("_in");
+                    if NO_ROOT.contains(&bare) {
+                        continue;
+                    }
+                    for prefix in ["pub fn ", "pub(crate) fn ", "pub(super) fn "] {
+                        for open in ["(", "<"] {
+                            if source.text.contains(&format!("{prefix}{bare}{open}")) {
+                                cwd_variants.push(format!("{path}: {bare}"));
+                            }
+                        }
+                    }
+                }
+            }
+            for body in &source.bodies {
+                for call in cwd_rooted_calls(body, &names) {
+                    cwd_calls.push(format!("{path}: {call}"));
+                }
+            }
+        }
+        assert!(
+            cwd_variants.is_empty(),
+            "these git readers read the process cwd; take the root as an argument \
+             (the `_in` reader) instead:\n{}",
+            cwd_variants.join("\n")
+        );
+        assert!(
+            cwd_calls.is_empty(),
+            "these git reads are handed the process cwd as the repository; pass \
+             ctx.project_dir(), the workspace root or helpers::config_root:\n{}",
+            cwd_calls.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_git_read_handed_the_cwd_is_found_in_every_spelling() {
+        let names: BTreeSet<String> = ["get_all_semver_tags_in", "resolve_github_slug_in"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for body in [
+            "fn f() { let t = git::get_all_semver_tags_in(&std::env::current_dir()?, \"v\"); }",
+            "fn f() { get_all_semver_tags_in(Path::new(\".\"), p) }",
+            "fn f() { get_all_semver_tags_in(&PathBuf::from(\".\"), p) }",
+            "fn f() { get_all_semver_tags_in(\".\".as_ref(), p); get_all_semver_tags_in(&\".\", p) }",
+            "fn f() { resolve_github_slug_in(None, None, Path::new(\".\")) }",
+            "fn f() {\n    get_all_semver_tags_in(\n        &std::env::current_dir().unwrap(),\n        p,\n    )\n}",
+        ] {
+            assert!(
+                !cwd_rooted_calls(body, &names).is_empty(),
+                "not found in: {body}"
+            );
+        }
+        for body in [
+            "fn f() { get_all_semver_tags_in(&ctx.project_dir(), \"v\") }",
+            "fn f() { resolve_github_slug_in(None, None, &root) }",
+            "fn f() { my_get_all_semver_tags_in(Path::new(\".\"), p) }",
+            "pub fn get_all_semver_tags_in(root: &Path, p: &str) {}",
+            "fn f() { // get_all_semver_tags_in(Path::new(\".\"), p)\n }",
+            "fn f() { get_all_semver_tags_in(&root, \"./v\") }",
+        ] {
+            assert!(
+                cwd_rooted_calls(body, &names).is_empty(),
+                "reported in: {body}"
+            );
+        }
     }
 }

@@ -4,6 +4,7 @@ use super::*;
 /// explicit `--crate` list, or tags-at-HEAD default) and topologically sort it.
 pub(crate) fn resolve_selected_crates(
     opts: &ReleaseOpts,
+    repo_root: &Path,
     all_known_crates: &[CrateConfig],
     config: &Config,
     log: &StageLogger,
@@ -36,7 +37,7 @@ pub(crate) fn resolve_selected_crates(
         opts.crate_names.clone()
     } else {
         // Default: read tags pointing at HEAD and map each to a crate.
-        map_head_tags_to_crates(all_known_crates, config.git.as_ref(), log)?
+        map_head_tags_to_crates(repo_root, all_known_crates, config.git.as_ref(), log)?
     };
     Ok(topo_sort_selected(all_known_crates, &selected))
 }
@@ -56,11 +57,13 @@ pub(crate) fn resolve_selected_crates(
 /// Returns an empty vec when HEAD has no tags; the caller treats that as a
 /// no-op.
 pub(crate) fn map_head_tags_to_crates(
+    repo_root: &Path,
     all_known_crates: &[CrateConfig],
     git_config: Option<&anodizer_core::config::GitConfig>,
     log: &StageLogger,
 ) -> Result<Vec<String>> {
-    let head_tags = git::get_tags_at_head().with_context(|| "failed to read tags at HEAD")?;
+    let head_tags =
+        git::get_tags_at_head_in(repo_root).with_context(|| "failed to read tags at HEAD")?;
     if head_tags.is_empty() {
         // A dry run, snapshot or other tagless mode goes on over every crate,
         // so this line names only what the tags selected; the no-op line is
@@ -81,7 +84,7 @@ pub(crate) fn map_head_tags_to_crates(
 /// nightly filtering first, then tag→crate mapping. Everything that decides
 /// WHICH crates a tag list selects — including the filter step — lives here,
 /// so it is unit-testable without a git fixture; the wrapper above only adds
-/// the `git::get_tags_at_head()` read.
+/// the `git::get_tags_at_head_in` read.
 pub(crate) fn select_crates_for_head_tags(
     head_tags: &[String],
     all_known_crates: &[CrateConfig],
@@ -103,7 +106,7 @@ pub(crate) fn select_crates_for_head_tags(
 /// Split out of [`map_head_tags_to_crates`] so the selection logic — the
 /// lockstep tie-tier expansion that the whole `--publish-only` fix turns on
 /// — is unit-testable without a git fixture. The only thing the wrapper adds
-/// is reading `git::get_tags_at_head()`; everything that decides WHICH crates
+/// is reading `git::get_tags_at_head_in`; everything that decides WHICH crates
 /// a tag selects lives here.
 pub(crate) fn select_crates_for_tags(
     head_tags: &[String],
@@ -248,7 +251,8 @@ pub(crate) fn detect_changed_crates(
 
     for c in crates {
         let template = c.tag_family_template();
-        let latest_tag = git::find_latest_tag_matching_with_prefix(
+        let latest_tag = git::find_latest_tag_matching_with_prefix_in(
+            workspace_root,
             &template,
             git_config,
             None,

@@ -32,7 +32,12 @@ fn resolve_milestone_for_close(
     let names = milestone_names(milestone_cfg.resolved_name_template(), ctx)?;
     // Prefer `ctx.token_type` when choosing among mixed-provider configs so
     // a GitLab release run doesn't accidentally pick up a crate's GitHub block.
-    let (owner, repo_name) = resolve_milestone_repo(milestone_cfg, &ctx.config, ctx.token_type);
+    let (owner, repo_name) = resolve_milestone_repo(
+        milestone_cfg,
+        &ctx.config,
+        ctx.token_type,
+        &ctx.project_dir(),
+    );
     let mut targets = Vec::new();
     for (name, crates) in names {
         // A milestone every crate of which a workspace's `skip: [publish]`
@@ -366,6 +371,7 @@ fn resolve_milestone_repo(
     milestone_cfg: &anodizer_core::config::MilestoneConfig,
     config: &Config,
     token_type: ScmTokenType,
+    root: &std::path::Path,
 ) -> (String, String) {
     if let Some(ref repo_cfg) = milestone_cfg.repo
         && !repo_cfg.owner.is_empty()
@@ -407,7 +413,7 @@ fn resolve_milestone_repo(
 
     // Final fallback: infer from the `origin` git remote so a top-level
     // `milestones:` block works without per-crate release config.
-    if let Ok(slug) = anodizer_core::git::resolve_repo_slug(None, None) {
+    if let Ok(slug) = anodizer_core::git::resolve_repo_slug_in(None, None, root) {
         return (slug.owner().to_string(), slug.name().to_string());
     }
 
@@ -1454,7 +1460,12 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (owner, name) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitHub);
+        let (owner, name) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitHub,
+            std::path::Path::new("."),
+        );
         assert_eq!((owner.as_str(), name.as_str()), ("explicit", "override"));
     }
 
@@ -1478,7 +1489,12 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (owner, name) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitHub);
+        let (owner, name) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitHub,
+            std::path::Path::new("."),
+        );
         assert_eq!((owner.as_str(), name.as_str()), ("cowner", "cname"));
     }
 
@@ -1496,14 +1512,24 @@ mod tests {
         };
         let cfg = MilestoneConfig::default();
 
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitLab);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitLab,
+            std::path::Path::new("."),
+        );
         assert_eq!(
             (o.as_str(), n.as_str()),
             ("globwner", "glrepo"),
             "GitLab run must pick the gitlab block"
         );
 
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitHub);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitHub,
+            std::path::Path::new("."),
+        );
         assert_eq!(
             (o.as_str(), n.as_str()),
             ("ghowner", "ghrepo"),
@@ -1524,7 +1550,12 @@ mod tests {
             ..Default::default()
         };
         let cfg = MilestoneConfig::default();
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::Gitea);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::Gitea,
+            std::path::Path::new("."),
+        );
         assert_eq!((o.as_str(), n.as_str()), ("ghowner", "ghrepo"));
     }
 
@@ -1551,7 +1582,12 @@ mod tests {
             ..Default::default()
         };
         let cfg = MilestoneConfig::default();
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitLab);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitLab,
+            std::path::Path::new("."),
+        );
         assert_eq!(
             (o.as_str(), n.as_str()),
             ("match_owner", "match_repo"),
@@ -1581,7 +1617,12 @@ mod tests {
             ..Default::default()
         };
         let cfg = MilestoneConfig::default();
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::Gitea);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::Gitea,
+            std::path::Path::new("."),
+        );
         assert_eq!(
             (o.as_str(), n.as_str()),
             ("first_any_owner", "first_any_repo")
@@ -1599,7 +1640,12 @@ mod tests {
             ..Default::default()
         };
         let cfg = MilestoneConfig::default();
-        let (o, n) = resolve_milestone_repo(&cfg, &config, ScmTokenType::GitHub);
+        let (o, n) = resolve_milestone_repo(
+            &cfg,
+            &config,
+            ScmTokenType::GitHub,
+            std::path::Path::new("."),
+        );
         assert_eq!((o.as_str(), n.as_str()), ("", ""));
     }
 

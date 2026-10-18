@@ -1651,7 +1651,7 @@ fn map_head_tags_no_tags_at_head_is_noop() {
 
 /// Helper: drive the PRODUCTION selection pipeline
 /// (`select_crates_for_head_tags` — filter + tag→crate mapping, the whole
-/// body of `map_head_tags_to_crates` minus only the `git::get_tags_at_head()`
+/// body of `map_head_tags_to_crates` minus only the `git::get_tags_at_head_in(repo_root)`
 /// read). Tests pass a fixed tag list the way the wrapper would after reading
 /// HEAD, so dropping the ignore/nightly filter from the production wiring
 /// fails these tests.
@@ -2717,8 +2717,13 @@ fn release_requests_for_config(
     .expect("overlay the track's workspace");
     if detect {
         let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo).expect("enter the checkout");
-        crate::commands::helpers::auto_detect_github(&mut config, &log, false)
-            .expect("fill the release blocks from origin");
+        crate::commands::helpers::auto_detect_github(
+            &mut config,
+            &log,
+            false,
+            std::path::Path::new("."),
+        )
+        .expect("fill the release blocks from origin");
     }
 
     let tmp = tempfile::tempdir().unwrap();

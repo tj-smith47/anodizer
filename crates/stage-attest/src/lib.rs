@@ -388,7 +388,9 @@ impl Stage for AttestStage {
                     format!("evaluate skip expression for attest for crate {crate_name}")
                 })?
             {
-                log.status(&format!("attest for crate {crate_name} skipped"));
+                anodizer_core::entry_gate::report_crate_skip(
+                    ctx, &log, "attest", "attest", crate_name,
+                );
                 continue;
             }
             let mut scope = own_crate_scope(ctx, crate_name)?;

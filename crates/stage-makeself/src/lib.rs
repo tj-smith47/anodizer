@@ -617,7 +617,13 @@ fn collect_makeself_config_jobs(
             },
         )?;
         for crate_name in &skipped {
-            log.verbose(&format!("makeself config skipped for crate '{crate_name}'"));
+            anodizer_core::entry_gate::report_crate_skip(
+                ctx,
+                log,
+                "makeself",
+                &format!("makeself[{id}]"),
+                crate_name,
+            );
         }
         if kept.is_empty() && !skipped.is_empty() {
             return Ok(());
@@ -2564,6 +2570,32 @@ crates:
                 });
             }
             MakeselfStage.run(&mut ctx).expect("makeself stage");
+            let skipped: &[&str] = if mode == "per-crate" { &["core"] } else { &[] };
+            let skip_lines: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
+                .collect();
+            let want_lines: Vec<String> = skipped
+            .iter()
+            .map(|c| format!("skipped makeself[gated] for crate '{c}' — `skip` condition evaluated truthy"))
+            .collect();
+            assert_eq!(skip_lines, want_lines, "{mode}");
+            let summary: Vec<String> = ctx
+                .skip_memento
+                .snapshot()
+                .into_iter()
+                .filter(|e| e.stage == "makeself")
+                .map(|e| format!("{} — {}", e.label, e.reason))
+                .collect();
+            let want_summary: Vec<String> = skipped
+                .iter()
+                .map(|c| {
+                    format!("makeself[gated] for crate '{c}' — `skip` condition evaluated truthy")
+                })
+                .collect();
+            assert_eq!(summary, want_summary, "{mode}");
             let packaged = cap
                 .all_messages()
                 .into_iter()

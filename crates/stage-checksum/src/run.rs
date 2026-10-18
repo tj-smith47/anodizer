@@ -144,7 +144,9 @@ impl Stage for ChecksumStage {
                     format!("evaluate skip expression for checksum globally for crate {crate_name}")
                 })?
             {
-                log.status(&format!("checksum globally for crate {crate_name} skipped"));
+                anodizer_core::entry_gate::report_crate_skip(
+                    ctx, &log, "checksum", "checksum", crate_name,
+                );
                 continue;
             }
             let mut scope = own_crate_scope_if_tagged(ctx, crate_name)?;

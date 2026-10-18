@@ -3,11 +3,6 @@ use crate::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
-/// Get the current branch name.
-pub fn get_current_branch() -> Result<String> {
-    get_current_branch_in(&cwd_or_dot())
-}
-
 /// Return `true` when `name` looks like a branch (NOT an anodizer-shaped
 /// release tag). Tag shapes: `^v\d+\.\d+\.\d+` (lockstep
 /// `v1.2.3[-pre][+build]`) or `^<crate>-v\d+\.\d+\.\d+`
@@ -43,7 +38,7 @@ pub fn is_branchlike(name: &str) -> bool {
     !(lockstep.is_match(name) || per_crate.is_match(name))
 }
 
-/// Path-taking sibling of [`get_current_branch`].
+/// Get the current branch name of the repository at `cwd`.
 ///
 /// Handles detached-HEAD checkouts (e.g. `actions/checkout@v4` with `ref:`)
 /// by resolving the branch HEAD points at via `for-each-ref`, falling back
@@ -135,11 +130,6 @@ pub fn branches_containing_sha_in(cwd: &Path, sha: &str) -> Result<Vec<String>> 
 }
 
 /// Check if there are any commits since a given tag.
-pub fn has_commits_since_tag(tag: &str) -> Result<bool> {
-    has_commits_since_tag_in(&cwd_or_dot(), tag)
-}
-
-/// Path-taking sibling of [`has_commits_since_tag`].
 pub fn has_commits_since_tag_in(cwd: &Path, tag: &str) -> Result<bool> {
     let range = format!("{}..HEAD", tag);
     let output = git_output_in(
@@ -202,11 +192,6 @@ pub fn count_commits_since_last_tag_in(cwd: &Path, monorepo_prefix: Option<&str>
 }
 
 /// Get the short commit hash of HEAD.
-pub fn get_short_commit() -> Result<String> {
-    get_short_commit_in(&cwd_or_dot())
-}
-
-/// Path-taking sibling of [`get_short_commit`].
 pub fn get_short_commit_in(cwd: &Path) -> Result<String> {
     git_output_in(cwd, &["rev-parse", "--short", "HEAD"])
 }
@@ -242,21 +227,11 @@ pub fn short_commit_str(commit: &str) -> String {
 /// reused everywhere downstream). Used by the source-archive stage to
 /// produce deterministic archives across consecutive commits when
 /// `git_info` was not pre-populated by an earlier pipe.
-pub fn get_head_commit() -> Result<String> {
-    get_head_commit_in(&cwd_or_dot())
-}
-
-/// Path-taking sibling of [`get_head_commit`].
 pub fn get_head_commit_in(cwd: &Path) -> Result<String> {
     git_output_in(cwd, &["rev-parse", "HEAD"])
 }
 
 /// Check if there are changes in a path since a given tag.
-pub fn has_changes_since(tag: &str, path: &str) -> Result<bool> {
-    has_changes_since_in(&cwd_or_dot(), tag, path)
-}
-
-/// Path-taking sibling of [`has_changes_since`].
 pub fn has_changes_since_in(cwd: &Path, tag: &str, path: &str) -> Result<bool> {
     let output = git_output_in(
         cwd,
@@ -266,16 +241,7 @@ pub fn has_changes_since_in(cwd: &Path, tag: &str, path: &str) -> Result<bool> {
 }
 
 /// Get the last N commit messages that touched a path, as release signals
-/// (see [`get_last_commit_messages`]).
-pub fn get_last_commit_messages_path(
-    count: usize,
-    path: &str,
-    expand_squash_merges: bool,
-) -> Result<Vec<String>> {
-    get_last_commit_messages_path_in(&cwd_or_dot(), count, path, expand_squash_merges)
-}
-
-/// Path-taking sibling of [`get_last_commit_messages_path`].
+/// (see [`get_last_commit_messages_in`]).
 pub fn get_last_commit_messages_path_in(
     cwd: &Path,
     count: usize,
@@ -298,17 +264,7 @@ pub fn get_last_commit_messages_path_in(
 }
 
 /// Get the commit messages between two refs that touched a path, as release
-/// signals (see [`get_last_commit_messages`]).
-pub fn get_commit_messages_between_path(
-    from: &str,
-    to: &str,
-    path: &str,
-    expand_squash_merges: bool,
-) -> Result<Vec<String>> {
-    get_commit_messages_between_path_in(&cwd_or_dot(), from, to, path, expand_squash_merges)
-}
-
-/// Path-taking sibling of [`get_commit_messages_between_path`].
+/// signals (see [`get_last_commit_messages_in`]).
 pub fn get_commit_messages_between_path_in(
     cwd: &Path,
     from: &str,
@@ -338,11 +294,6 @@ pub fn get_commit_messages_between_path_in(
 /// that need idempotent bump-then-tag flows can use the boolean to decide
 /// whether to skip downstream commit-dependent work without inspecting git
 /// state separately.
-pub fn stage_and_commit(files: &[&str], message: &str) -> Result<bool> {
-    stage_and_commit_in(&cwd_or_dot(), files, message)
-}
-
-/// Path-taking sibling of [`stage_and_commit`].
 pub fn stage_and_commit_in(cwd: &Path, files: &[&str], message: &str) -> Result<bool> {
     let mut args = vec!["add", "--"];
     args.extend(files.iter().copied());
@@ -465,11 +416,6 @@ pub fn commit_in(workspace_root: &std::path::Path, message: &str, sign: bool) ->
 /// any of the named paths changed between `tag` and `HEAD`. Returns
 /// `Ok(false)` when git fails (e.g. not a git repo) so callers can treat
 /// the absence-of-info case as "no changes".
-pub fn paths_changed_since_tag(tag: &str, paths: &[&str]) -> Result<bool> {
-    paths_changed_since_tag_in(&cwd_or_dot(), tag, paths)
-}
-
-/// Path-taking sibling of [`paths_changed_since_tag`].
 pub fn paths_changed_since_tag_in(cwd: &Path, tag: &str, paths: &[&str]) -> Result<bool> {
     let mut args: Vec<String> = vec![
         "diff".to_string(),

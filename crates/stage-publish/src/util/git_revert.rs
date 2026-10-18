@@ -122,6 +122,7 @@ pub(crate) enum RevertOutcome {
 /// never an error.
 pub(crate) fn run_git_revert_and_push(
     target: &RevertTarget,
+    source_root: &Path,
     retry: &RetryPolicy,
     deadline: Option<Instant>,
     log: &StageLogger,
@@ -182,7 +183,7 @@ pub(crate) fn run_git_revert_and_push(
         )));
     }
 
-    revert_commit_in(repo_path, commit)?;
+    revert_commit_in(repo_path, commit, source_root)?;
     push_after_revert(repo_path, target.branch.as_deref(), retry, deadline, log)?;
     Ok(RevertOutcome::Reverted)
 }
@@ -301,7 +302,7 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
 /// runners without a global `~/.gitconfig` have no ambient identity for
 /// `git revert` to fall back on, and would otherwise fail every rollback
 /// with "Author identity unknown" (exit 128).
-fn revert_commit_in(path: &Path, commit: &str) -> Result<()> {
+fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()> {
     // Reject a dirty working tree up front. `git revert` would otherwise
     // either succeed against a clean tree or fail with a less actionable
     // "your local changes would be overwritten" message. The dirty-tree
@@ -328,7 +329,7 @@ fn revert_commit_in(path: &Path, commit: &str) -> Result<()> {
         );
     }
 
-    let (author_name, author_email) = super::commit::resolved_commit_identity();
+    let (author_name, author_email) = super::commit::resolved_commit_identity(source_root);
     let output = anodizer_core::git::git_command()
         .args(["revert", commit, "--no-edit"])
         .current_dir(path)
@@ -535,7 +536,8 @@ mod tests {
         // the bare remote. A fresh clone must then have HEAD as a revert
         // commit (subject starts with `Revert`).
         let outcome =
-            run_git_revert_and_push(&target, &TEST_PUSH_RETRY, None, &log).expect("revert+push ok");
+            run_git_revert_and_push(&target, Path::new("."), &TEST_PUSH_RETRY, None, &log)
+                .expect("revert+push ok");
         assert_eq!(outcome, RevertOutcome::Reverted);
 
         let verify_dir = tempfile::tempdir().expect("verify tempdir");
@@ -577,7 +579,8 @@ mod tests {
         let released = commit_file(work.path(), "formula.rb", "v1\n", "release 1.0.0");
         let later = commit_file(work.path(), "other.rb", "x\n", "unrelated later change");
         let target = target_for(&url, Some(&released));
-        let outcome = run_git_revert_and_push(&target, &TEST_PUSH_RETRY, None, &log).unwrap();
+        let outcome =
+            run_git_revert_and_push(&target, Path::new("."), &TEST_PUSH_RETRY, None, &log).unwrap();
         assert_eq!(outcome, RevertOutcome::Reverted);
         let subjects = subjects(&url);
         assert_eq!(subjects[0], "Revert \"release 1.0.0\"");
@@ -595,17 +598,28 @@ mod tests {
         let released = commit_file(work.path(), "formula.rb", "v1\n", "release 1.0.0");
         let before = subjects(&url);
 
-        let none =
-            run_git_revert_and_push(&target_for(&url, None), &TEST_PUSH_RETRY, None, &log).unwrap();
+        let none = run_git_revert_and_push(
+            &target_for(&url, None),
+            Path::new("."),
+            &TEST_PUSH_RETRY,
+            None,
+            &log,
+        )
+        .unwrap();
         assert!(
             matches!(&none, RevertOutcome::Unrecorded(why) if why.contains("names no pushed commit")),
             "{none:?}"
         );
 
         let gone = "0123456789abcdef0123456789abcdef01234567";
-        let absent =
-            run_git_revert_and_push(&target_for(&url, Some(gone)), &TEST_PUSH_RETRY, None, &log)
-                .unwrap();
+        let absent = run_git_revert_and_push(
+            &target_for(&url, Some(gone)),
+            Path::new("."),
+            &TEST_PUSH_RETRY,
+            None,
+            &log,
+        )
+        .unwrap();
         assert!(
             matches!(&absent, RevertOutcome::AlreadyUndone(why) if why.contains("is not in the repository")),
             "{absent:?}"
@@ -614,6 +628,7 @@ mod tests {
 
         let first = run_git_revert_and_push(
             &target_for(&url, Some(&released)),
+            Path::new("."),
             &TEST_PUSH_RETRY,
             None,
             &log,
@@ -622,6 +637,7 @@ mod tests {
         assert_eq!(first, RevertOutcome::Reverted);
         let again = run_git_revert_and_push(
             &target_for(&url, Some(&released)),
+            Path::new("."),
             &TEST_PUSH_RETRY,
             None,
             &log,
@@ -650,9 +666,14 @@ mod tests {
             anodizer_core::test_helpers::git_test_ok(work.path(), &args);
         }
         let side = head_of(work.path());
-        let outcome =
-            run_git_revert_and_push(&target_for(&url, Some(&side)), &TEST_PUSH_RETRY, None, &log)
-                .unwrap();
+        let outcome = run_git_revert_and_push(
+            &target_for(&url, Some(&side)),
+            Path::new("."),
+            &TEST_PUSH_RETRY,
+            None,
+            &log,
+        )
+        .unwrap();
         assert!(
             matches!(&outcome, RevertOutcome::AlreadyUndone(why) if why.contains("is not on master")),
             "{outcome:?}"
@@ -665,7 +686,7 @@ mod tests {
         // `revert_commit_in` directly: it must refuse and bail.
         let (_url, _bare, work) = init_bare_remote_with_one_commit();
         std::fs::write(work.path().join("stray"), "dirty\n").unwrap();
-        let err = revert_commit_in(work.path(), "HEAD")
+        let err = revert_commit_in(work.path(), "HEAD", Path::new("."))
             .expect_err("dirty tree should fail before revert runs");
         let msg = format!("{err:?}");
         assert!(
@@ -812,7 +833,7 @@ mod tests {
             .success()
         );
 
-        revert_commit_in(&repo_path, "HEAD").expect(
+        revert_commit_in(&repo_path, "HEAD", Path::new(".")).expect(
             "revert must succeed even with no ambient GIT_AUTHOR_*/GIT_COMMITTER_* env, \
              no global config, and no system config -- the fix must supply an explicit \
              identity on the git-revert child, or this fails with 'Author identity unknown'",

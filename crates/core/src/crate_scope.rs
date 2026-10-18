@@ -37,13 +37,16 @@ pub use release_skip::*;
 /// crate.
 const NAME_VARS: &[&str] = &["ProjectName", "Name", "CrateName"];
 
+/// The variable a crate's scope sets to the crate's recorded release URL.
+pub const RELEASE_URL_VAR: &str = "ReleaseURL";
+
 /// Every variable a crate's scope may set, restored when the scope ends:
 /// [`CRATE_TAG_VARS`](crate::release_tag::CRATE_TAG_VARS), the
-/// [`NAME_VARS`] and `ReleaseURL`.
+/// [`NAME_VARS`] and [`RELEASE_URL_VAR`].
 pub fn crate_scoped_var_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = crate::release_tag::CRATE_TAG_VARS.to_vec();
     names.extend_from_slice(NAME_VARS);
-    names.push("ReleaseURL");
+    names.push(RELEASE_URL_VAR);
     names
 }
 
@@ -160,11 +163,7 @@ pub fn resolve_crate_tag(ctx: &Context, crate_cfg: &CrateConfig) -> Option<Strin
             .ok()
             .filter(|rendered| rendered != &template);
     }
-    let repo = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let repo = ctx.project_dir();
     if let Some(tag) = tag_for_current_version(ctx, crate_cfg, &repo, monorepo_prefix) {
         return Some(tag);
     }
@@ -222,11 +221,7 @@ fn tag_for_current_version(
 /// ("version-sync/binstall", "a per-crate emission", …) so each call site
 /// keeps its context while the diagnosis wording stays in one place.
 pub fn no_matching_tag_error(ctx: &Context, crate_cfg: &CrateConfig, selected_for: &str) -> String {
-    let repo = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let repo = ctx.project_dir();
     let existing = crate::git::list_tags_with_prefix(&repo, "").unwrap_or_default();
     if existing.is_empty() {
         format!(

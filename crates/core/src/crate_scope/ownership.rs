@@ -46,10 +46,11 @@ impl EntryPacks {
 /// The order [`packing_entry_owner`] reads, as the resilience page states
 /// it (`advanced/release-resilience.md`, between its `packing-owner-order`
 /// markers); a test holds the page's list to these lines.
-pub const PACKING_OWNER_ORDER: [&str; 5] = [
+pub const PACKING_OWNER_ORDER: [&str; 6] = [
     "The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.",
     "Of those, the first that built an artifact the entry packs in this run.",
-    "Else, the first whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`.",
+    "Else, the first this run releases whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.",
+    "Else, the first whose config builds such an artifact, whether this run releases it or not.",
     "Else, the first crate the entry's `ids` names, when it names one.",
     "Else, the release owner.",
 ];
@@ -72,9 +73,12 @@ pub fn packing_entry_owner(ctx: &Context, ids: Option<&[String]>, packs: &EntryP
 /// - the ones owning a run artifact the entry packs and `ids` matches
 ///   ([`crate::artifact::matches_id_filter`]; inside a publish pass the
 ///   run's artifacts are the ones the pass set aside as well as its own);
-/// - else, before the builds ran, the ones whose config packs such an
-///   artifact ([`config_packing_owners`]), under the run's build `skip:`
-///   values;
+/// - else the ones this run releases ([`run_selection`]) whose config packs
+///   such an artifact, under the run's build `skip:` values: the artifacts
+///   the run plans, so a reader before the builds ran (preflight's plan, a
+///   reconcile) picks the owner the publish pass picks once they exist;
+/// - else the ones whose config packs such an artifact, released or not
+///   ([`config_packing_owners`]);
 /// - else the crates `ids` names.
 ///
 /// Empty when `ids` names no crate and no candidate packs anything. A crate
@@ -108,11 +112,17 @@ pub fn packing_entry_owners(
     if !packed.is_empty() {
         return packed;
     }
-    candidates.or_named(
-        candidates.config_owners(&ctx.config, packs.output, |krate, build| {
-            crate::build_plan::skipped_in(ctx, krate)(build)
-        }),
-    )
+    let skipped = |krate: &crate::config::CrateConfig, build: &crate::config::BuildConfig| {
+        crate::build_plan::skipped_in(ctx, krate)(build)
+    };
+    let released = ctx.config.selected_crates(run_selection(ctx));
+    let planned = candidates
+        .narrowed_to(|c| released.iter().any(|r| r.name == c.name))
+        .config_owners(&ctx.config, packs.output, skipped);
+    if !planned.is_empty() {
+        return planned;
+    }
+    candidates.or_named(candidates.config_owners(&ctx.config, packs.output, skipped))
 }
 
 /// [`packing_entry_owners`] from the config alone, for a reader with no run
@@ -227,6 +237,15 @@ impl<'a, 'i> OwnerCandidates<'a, 'i> {
                 named: true,
                 build_ids: None,
             }
+        }
+    }
+
+    /// The same candidates, keeping only the crates `keep` admits.
+    fn narrowed_to(&self, keep: impl Fn(&crate::config::CrateConfig) -> bool) -> Self {
+        OwnerCandidates {
+            crates: self.crates.iter().copied().filter(|c| keep(c)).collect(),
+            named: self.named,
+            build_ids: self.build_ids,
         }
     }
 

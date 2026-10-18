@@ -754,18 +754,8 @@ fn run_before_publish_entry_scoped(
 
     let mut ran = 0usize;
     for artifact in artifacts {
-        if !kind_filter.matches(artifact.kind) {
+        if !hook_filters_take(kind_filter, ids_filter, artifact) {
             continue;
-        }
-        if let Some(allow_ids) = ids_filter {
-            let id = artifact
-                .metadata
-                .get("id")
-                .map(String::as_str)
-                .unwrap_or("");
-            if !allow_ids.iter().any(|a| a == id) {
-                continue;
-            }
         }
 
         let mut vars = scopes
@@ -824,6 +814,68 @@ fn run_before_publish_entry_scoped(
         )); // status-ok: once-per-hook summary; per-artifact detail is verbose
     }
     Ok(())
+}
+
+/// Whether a per-artifact `before_publish:` hook with these filters takes
+/// `artifact`: its kind passes `artifacts:`, and its `id` metadata is one of
+/// `ids:` when the hook sets them.
+fn hook_filters_take(
+    kind: BeforePublishArtifactFilter,
+    ids: Option<&[String]>,
+    artifact: &Artifact,
+) -> bool {
+    let id = artifact
+        .metadata
+        .get("id")
+        .map(String::as_str)
+        .unwrap_or("");
+    kind.matches(artifact.kind) && ids.is_none_or(|ids| ids.iter().any(|a| a == id))
+}
+
+/// The crates whose artifacts a per-artifact `before_publish:` hook runs
+/// for, so a reader of its `if:` (`check config`, naming an untagged crate)
+/// reads the crates the stage would. With the run's artifacts registered,
+/// the crates of the artifacts the hook takes, through the stage's own
+/// filter. Before they exist: every crate for a hook with no `ids:` and no
+/// `artifacts:` filter, else the crates whose config builds what the
+/// filters take ([`crate::crate_scope::config_packing_owners`], `ids:`
+/// read as build ids, an `archive` or `binary` filter read as the archives
+/// or the binaries a crate builds). Empty for a `run_once` hook, which is
+/// bound to no artifact.
+pub fn before_publish_hook_crates(
+    ctx: &crate::context::Context,
+    hook: &config::StructuredHook,
+) -> Vec<String> {
+    use crate::crate_scope::{EntryPacks, PackedOutput};
+    if hook.run_once {
+        return Vec::new();
+    }
+    let kind = hook.artifacts.unwrap_or(BeforePublishArtifactFilter::All);
+    let ids = hook.ids.as_deref();
+    let registered = ctx.artifacts.all();
+    if !registered.is_empty() {
+        let mut crates: Vec<String> = Vec::new();
+        for a in registered {
+            if hook_filters_take(kind, ids, a) && !crates.contains(&a.crate_name) {
+                crates.push(a.crate_name.clone());
+            }
+        }
+        return crates;
+    }
+    let universe = ctx.config.repository_universe();
+    if ids.is_none() && kind == BeforePublishArtifactFilter::All {
+        return universe.iter().map(|c| c.name.clone()).collect();
+    }
+    let output = match kind {
+        BeforePublishArtifactFilter::Archive => PackedOutput::Archives,
+        BeforePublishArtifactFilter::Binary => PackedOutput::Binaries,
+        _ => PackedOutput::Anything,
+    };
+    let packs = EntryPacks {
+        artifact: |_| true,
+        output,
+    };
+    crate::crate_scope::config_packing_owners(&ctx.config, ids, &packs)
 }
 
 /// Bind per-artifact template variables onto `vars` for a single

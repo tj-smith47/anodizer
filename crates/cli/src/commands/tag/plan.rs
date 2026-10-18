@@ -257,7 +257,7 @@ pub(crate) fn plan_next_version(
         }));
     }
 
-    let prev_tag = find_previous_tag(&cfg, config.git.as_ref(), remote_tag_names.as_ref())?;
+    let prev_tag = find_previous_tag(&root, &cfg, config.git.as_ref(), remote_tag_names.as_ref())?;
     if let Some(ref tag) = prev_tag
         && !git::has_commits_since_tag_in(&root, tag)?
     {

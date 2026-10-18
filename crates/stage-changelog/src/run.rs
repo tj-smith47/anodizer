@@ -195,10 +195,13 @@ impl Stage for super::ChangelogStage {
                     )
                 })?
             {
-                log.status(&format!(
-                    "skipped changelog for crate '{}' — `skip` condition evaluated truthy",
-                    crate_cfg.name
-                ));
+                anodizer_core::entry_gate::report_crate_skip(
+                    ctx,
+                    &log,
+                    "changelog",
+                    "changelog",
+                    &crate_cfg.name,
+                );
                 continue;
             }
             rendered_any = true;
@@ -452,24 +455,19 @@ pub(crate) fn resolve_prev_tag(
     let candidate = match ctx.options.changelog_from.as_deref() {
         Some(from) if !from.trim().is_empty() => {
             let from = from.trim();
-            // Any directory inside the repo works: git resolves a ref repo-wide,
-            // so this validation is independent of the workspace root.
-            let cwd = std::env::current_dir()
-                .context("changelog: resolve current dir to validate --from ref")?;
-            anodizer_core::git::rev_verify_commit_in(&cwd, from).with_context(|| {
-                format!(
-                    "changelog: --from ref {:?} does not resolve to a commit \
+            anodizer_core::git::rev_verify_commit_in(&ctx.project_dir(), from).with_context(
+                || {
+                    format!(
+                        "changelog: --from ref {:?} does not resolve to a commit \
                      (check the tag/sha/branch name)",
-                    from
-                )
-            })?;
+                        from
+                    )
+                },
+            )?;
             Some(from.to_string())
         }
         _ => find_latest_tag_matching_with_prefix_in(
-            &ctx.options
-                .project_root
-                .clone()
-                .unwrap_or_else(|| std::path::PathBuf::from(".")),
+            &ctx.project_dir(),
             &crate_cfg.tag_family_template(),
             ctx.config.git.as_ref(),
             Some(ctx.template_vars()),
@@ -505,7 +503,8 @@ pub(crate) fn resolve_prev_tag(
             // track's tag cut from this very commit, which yields a range
             // spanning zero commits and an empty changelog.
             let family = crate_cfg.tag_family_template();
-            let prev = anodizer_core::git::find_previous_tag_in_family(
+            let prev = anodizer_core::git::find_previous_tag_in_family_in(
+                &ctx.project_dir(),
                 t,
                 &family,
                 ctx.config.git.as_ref(),

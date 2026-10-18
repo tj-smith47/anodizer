@@ -389,9 +389,7 @@ fn retain_unskipped<'a>(
         },
     )?;
     for crate_name in &skipped {
-        log.status(&format!(
-            "skipped {label} for crate '{crate_name}' — `skip` condition evaluated truthy"
-        ));
+        anodizer_core::entry_gate::report_crate_skip(ctx, log, "notarize", label, crate_name);
     }
     Ok((kept, !skipped.is_empty()))
 }

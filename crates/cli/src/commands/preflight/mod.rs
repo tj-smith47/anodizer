@@ -22,7 +22,6 @@
 //! implements `Publisher::requirements` — so the preflight checks cannot
 //! drift from what the stages actually read.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anodizer_core::context::Context;
@@ -838,11 +837,7 @@ fn reconcile_sweep(ctx: &Context, log: &StageLogger) -> ReconcileSweep {
         return ReconcileSweep::Applies;
     }
     let tag = git_info.tag.as_str();
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("."));
+    let root = ctx.project_dir();
     match anodizer_core::git::tag_position_in(&root, tag) {
         // A tag that does not exist is the version about to be cut; a tag AT
         // HEAD is the genuine resume / backfill / `--publish-only` case, where

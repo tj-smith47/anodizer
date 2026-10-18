@@ -37,7 +37,7 @@ pub(crate) fn load_crate_tag_info(
 
 /// The version `tag` carries as a tag of the family `anodizer tag` creates
 /// for `cfg` (`<tag_prefix><version>`), read through the same template
-/// matcher and parser as the base listing [`find_previous_tag`] picks from.
+/// matcher and parser as the base listing [`find_previous_tag_in`] picks from.
 pub(crate) fn tag_version(cfg: &ResolvedConfig, tag: &str) -> Option<git::SemVer> {
     git::family_tag_version(tag, &git::prefix_tag_template(&cfg.tag_prefix), None, &[])
 }
@@ -53,7 +53,8 @@ pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::S
     })
 }
 
-/// Find the previous tag for version derivation.
+/// Find the previous tag for version derivation, among the tags of the
+/// repository at `root`.
 ///
 /// When `remote_tags` is `Some` (an `origin`-style remote exists and its tag
 /// list was fetched), local candidates absent from the remote are dropped:
@@ -61,13 +62,14 @@ pub(crate) fn tag_base_version(cfg: &ResolvedConfig, tag: &str) -> Result<git::S
 /// as "previous" just because a clone still holds it. Remote-only tags are
 /// not added — commit-range scans against them could not resolve locally.
 pub(crate) fn find_previous_tag(
+    root: &Path,
     cfg: &ResolvedConfig,
     git_config: Option<&GitConfig>,
     remote_tags: Option<&std::collections::HashSet<String>>,
 ) -> Result<Option<String>> {
     let mut tags = match cfg.tag_context.as_str() {
-        "branch" => git::get_branch_semver_tags(&cfg.tag_prefix, git_config, None)?,
-        _ => git::get_all_semver_tags(&cfg.tag_prefix, git_config, None)?,
+        "branch" => git::get_branch_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
+        _ => git::get_all_semver_tags_in(root, &cfg.tag_prefix, git_config, None)?,
     };
     if let Some(remote) = remote_tags {
         tags.retain(|t| remote.contains(t));

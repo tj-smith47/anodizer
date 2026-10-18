@@ -105,8 +105,8 @@ const DEFAULT_COMMIT_AUTHOR_EMAIL: &str = "bot@anodizer.dev";
 
 /// Resolve the default commit identity used whenever no config-supplied
 /// author is in scope: the local `git config user.{name,email}` (read from
-/// the process's current directory — the source repo being released, not
-/// the publisher-owned repo a commit ends up in), falling back to the
+/// `source_root`, the repository being released, not the publisher-owned
+/// repository a commit ends up in), falling back to the
 /// built-in defaults above when unset.
 ///
 /// This is the single source of truth for that fallback chain, shared by
@@ -115,10 +115,10 @@ const DEFAULT_COMMIT_AUTHOR_EMAIL: &str = "bot@anodizer.dev";
 /// (`super::git_revert`), so a revert commit is authored identically to the
 /// forward publish commit it undoes rather than duplicating the default
 /// literals a second time and risking drift.
-pub(crate) fn resolved_commit_identity() -> (String, String) {
-    let name = anodizer_core::git::local_git_user_name()
+pub(crate) fn resolved_commit_identity(source_root: &std::path::Path) -> (String, String) {
+    let name = anodizer_core::git::local_git_user_name_in(source_root)
         .unwrap_or_else(|| DEFAULT_COMMIT_AUTHOR_NAME.to_string());
-    let email = anodizer_core::git::local_git_user_email()
+    let email = anodizer_core::git::local_git_user_email_in(source_root)
         .unwrap_or_else(|| DEFAULT_COMMIT_AUTHOR_EMAIL.to_string());
     (name, email)
 }
@@ -165,7 +165,7 @@ pub(crate) fn resolve_commit_opts(
         (None, None, None, false)
     };
 
-    let (default_name, default_email) = resolved_commit_identity();
+    let (default_name, default_email) = resolved_commit_identity(&ctx.project_dir());
     let name = match cfg_name {
         Some(raw) => super::template::render_or_warn(ctx, log, "commit_author.name", raw)?,
         None => default_name,

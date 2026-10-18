@@ -1385,7 +1385,7 @@ fn test_source_extra_files_with_info() {
 
 // 2026-05-08 second-opinion parity audit regressions (Q-src1, Q-src2)
 
-/// Q-src1 — `core::git::get_head_commit` resolves HEAD to the full SHA via
+/// Q-src1 — `core::git::get_head_commit_in` resolves HEAD to the full SHA via
 /// `git rev-parse HEAD`. Used by `SourceStage` when `ctx.git_info` was not
 /// pre-populated, replacing the previous literal `"HEAD"` string passed to
 /// `git archive`, pinned to the full commit.
@@ -1395,7 +1395,7 @@ fn test_source_extra_files_with_info() {
 /// safe under cargo's parallel-test default.
 #[test]
 fn test_get_head_commit_resolves_to_sha() {
-    let sha = match anodizer_core::git::get_head_commit() {
+    let sha = match anodizer_core::git::get_head_commit_in(&std::env::current_dir().unwrap()) {
         Ok(s) => s,
         Err(_) => {
             // Skip when the test runner is not inside a git repo (rare, but

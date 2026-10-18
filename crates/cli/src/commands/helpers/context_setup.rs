@@ -8,17 +8,18 @@ use anodizer_core::scm::{self, ScmTokenType};
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
-/// Auto-infer `project_name` from Cargo.toml when not set in config.
+/// Auto-infer `project_name` from the `Cargo.toml` in `root`, the
+/// repository the config belongs to ([`config_root`]), when the config sets
+/// none.
 ///
-/// The project name is inferred from Cargo.toml,
-/// go.mod, or the git remote. The Cargo.toml branch is mirrored here so
-/// every pipeline command (release, build, check, continue) resolves the
-/// project name consistently.
-pub fn infer_project_name(config: &mut Config, log: &StageLogger) {
+/// Every pipeline command (release, build, check, continue) resolves the
+/// project name through this one reader, so a run started from another
+/// directory names the project it releases.
+pub fn infer_project_name(config: &mut Config, log: &StageLogger, root: &Path) {
     if !config.project_name.is_empty() {
         return;
     }
-    if let Ok(cargo_toml) = std::fs::read_to_string("Cargo.toml")
+    if let Ok(cargo_toml) = std::fs::read_to_string(root.join("Cargo.toml"))
         && let Ok(doc) = cargo_toml.parse::<toml_edit::DocumentMut>()
         && let Some(name) = doc
             .get("package")
@@ -28,6 +29,25 @@ pub fn infer_project_name(config: &mut Config, log: &StageLogger) {
         config.project_name = name.to_string();
         log.verbose(&format!("inferred project_name '{}' from Cargo.toml", name));
     }
+}
+
+/// The repository a config file belongs to: its directory (canonicalized),
+/// or the current directory for a bare file name. Every git read a command
+/// makes before its context exists (the origin remote, the tags at HEAD)
+/// reads this directory, so a run started from another directory, or from
+/// inside another repository, reads the repository it releases.
+pub(crate) fn config_root(config_path: &Path) -> std::path::PathBuf {
+    crate::commands::release::resolve_project_root(config_path, None)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// [`config_root`] of the config `config_override` names, or of the one the
+/// search finds; the current directory when there is none, since the
+/// command that needs the config then fails on it with its own message.
+pub(crate) fn config_root_for(config_override: Option<&Path>) -> std::path::PathBuf {
+    crate::pipeline::find_config_with_logger(config_override, None)
+        .map(|path| config_root(&path))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
 /// Fill the repository identity of every crate's `release:` block from the
@@ -45,16 +65,22 @@ pub fn infer_project_name(config: &mut Config, log: &StageLogger) {
 /// an empty field is refused; under `snapshot` nothing publishes, so the
 /// block is tolerated with a warning and an offline snapshot build still
 /// runs.
-pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool) -> Result<()> {
-    let origin_host = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| git::detect_origin_remote_host_in(&cwd));
+///
+/// The remote is read in `root`, the repository the config belongs to
+/// ([`config_root`]), whichever directory the command was started from.
+pub fn auto_detect_github(
+    config: &mut Config,
+    log: &StageLogger,
+    snapshot: bool,
+    root: &Path,
+) -> Result<()> {
+    let origin_host = git::detect_origin_remote_host_in(root);
     let forge_hosts = ForgeHosts::from_config(config);
     // Resolved once each: the host-agnostic parse keeps a nested
     // `group/subgroup` owner for gitlab / gitea and reads an Enterprise
     // remote for the `github:` block; the github.com-only parse is what an
     // absent `github:` block has always been filled from.
-    let any_slug = git::resolve_repo_slug(None, None).ok();
+    let any_slug = git::resolve_repo_slug_in(None, None, root).ok();
     let slug_for = |forge: &str| -> Option<&git::RepoSlug> {
         let expected = forge_hosts.host(forge)?;
         (origin_host.as_deref() == Some(expected)).then_some(any_slug.as_ref()?)
@@ -63,7 +89,7 @@ pub fn auto_detect_github(config: &mut Config, log: &StageLogger, snapshot: bool
         github: if forge_hosts.github_is_enterprise {
             slug_for("github").cloned()
         } else {
-            git::resolve_github_slug(None, None).ok()
+            git::resolve_github_slug_in(None, None, root).ok()
         },
         gitlab: slug_for("gitlab").cloned(),
         gitea: slug_for("gitea").cloned(),
@@ -445,10 +471,11 @@ pub fn init_publish_stage_ctx(
     // the `--skip` / `--publishers` selection, so a deselected publisher's
     // advisory is suppressed.
     let mut config = crate::pipeline::load_config(&config_path)?;
+    let root = config_root(&config_path);
     if infer_project {
-        infer_project_name(&mut config, log);
+        infer_project_name(&mut config, log, &root);
     }
-    auto_detect_github(&mut config, log, false)?;
+    auto_detect_github(&mut config, log, false, &root)?;
 
     let mut ctx = Context::new(config.clone(), ctx_opts);
     crate::pipeline::emit_config_advisories_filtered(&config, log, |name| {
@@ -487,8 +514,9 @@ pub fn init_merge_stage_ctx(
     // Bare load: advisories emitted below once `ctx` carries the selection
     // (see `init_publish_stage_ctx`).
     let mut config = crate::pipeline::load_config(&config_path)?;
-    infer_project_name(&mut config, log);
-    auto_detect_github(&mut config, log, false)?;
+    let root = config_root(&config_path);
+    infer_project_name(&mut config, log, &root);
+    auto_detect_github(&mut config, log, false, &root)?;
     let mut ctx = Context::new(config.clone(), ctx_opts);
     crate::pipeline::emit_config_advisories_filtered(&config, log, |name| {
         ctx.publisher_deselected(name)

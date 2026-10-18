@@ -278,7 +278,7 @@ pub(crate) fn resolve_registry_owner(
     {
         return Some(owner);
     }
-    anodizer_core::git::resolve_github_slug(None, None)
+    anodizer_core::git::resolve_github_slug_in(None, None, &ctx.project_dir())
         .ok()
         .map(|slug| slug.owner().to_string())
 }

@@ -65,14 +65,14 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
         bail!("--output json requires --dry-run");
     }
 
-    // Dirty-tree guard.
-    if !opts.allow_dirty && !opts.dry_run && anodizer_core::git::is_git_dirty() {
-        bail!("working tree has uncommitted changes — commit them or pass --allow-dirty");
-    }
-
     let workspace_root =
         crate::commands::helpers::discover_workspace_root(opts.config_override.as_deref())
             .context("could not locate workspace root (no Cargo.toml found)")?;
+
+    // Dirty-tree guard, read in the workspace the bump rewrites.
+    if !opts.allow_dirty && !opts.dry_run && anodizer_core::git::is_git_dirty_in(&workspace_root) {
+        bail!("working tree has uncommitted changes — commit them or pass --allow-dirty");
+    }
 
     // The command's ONLY config load — threaded into the coherence guard,
     // the plan builder, and the pin enforcement below. Loading per consumer

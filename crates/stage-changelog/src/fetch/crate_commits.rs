@@ -34,11 +34,7 @@ pub(crate) fn build_login_enricher(
         .filter_map(|c| c.release.as_ref().and_then(|r| r.github.as_ref()))
         .map(|g| (g.owner.clone(), g.name.clone()))
         .find(|(o, n)| !o.is_empty() && !n.is_empty());
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = ctx.project_dir();
     let (owner, repo) = crate::enrich::derive_github_target(
         configured.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
         &root,

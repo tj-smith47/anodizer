@@ -1,5 +1,4 @@
 use crate::publisher_helpers::count_noun;
-use std::path::PathBuf;
 
 use anodizer_core::PublishEvidence;
 use anodizer_core::config::{SchemaEntry, SchemaMode, SchemastoreConfig};
@@ -124,11 +123,7 @@ pub(super) fn probe_remote_all_noop_from(
         None
     };
 
-    let project_root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("."));
+    let project_root = ctx.project_dir();
 
     for (entry, description) in effective {
         let plan = plan_schema_scoped(ctx, cfg, entry, description, Some(&catalog_json))?;
@@ -332,11 +327,7 @@ pub(super) fn run_real(
     let mut catalog_json = std::fs::read_to_string(&catalog_abs)
         .with_context(|| format!("schemastore: read {}", catalog_abs.display()))?;
 
-    let project_root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("."));
+    let project_root = ctx.project_dir();
 
     // Plans that produced a real change (Add/Update), in apply order — the
     // PR title/body/commit message are built from these so they distinguish

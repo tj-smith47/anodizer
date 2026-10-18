@@ -85,7 +85,8 @@ fn newest_tag_across_crates(
             continue;
         }
         seen_templates.push(template.clone());
-        let found = match git::find_latest_tag_matching_with_prefix(
+        let found = match git::find_latest_tag_matching_with_prefix_in(
+            &ctx.project_dir(),
             &template,
             config.git.as_ref(),
             Some(ctx.template_vars()),
@@ -137,7 +138,7 @@ pub fn family_tag_at_head(
     monorepo_prefix: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
     git::find_family_tag_at_head_in(
-        &std::env::current_dir()?,
+        &ctx.project_dir(),
         tag_template,
         config.git.as_ref(),
         Some(ctx.template_vars()),
@@ -191,7 +192,7 @@ pub fn resolve_git_context(
     log: &StageLogger,
 ) -> anyhow::Result<()> {
     // Warn on shallow clones where tag discovery may be incomplete.
-    if git::is_shallow_clone() {
+    if git::is_shallow_clone_in(&ctx.project_dir()) {
         log.warn(
             "shallow clone detected; tag discovery may be incomplete. \
              Use `git fetch --unshallow` in CI.",
@@ -283,7 +284,8 @@ pub fn resolve_git_context(
                     tag_source = git::TagSource::Head;
                     Ok(Some(tag.clone()))
                 }
-                None => git::find_latest_tag_matching_with_prefix(
+                None => git::find_latest_tag_matching_with_prefix_in(
+                    &ctx.project_dir(),
                     &crate_tag_template,
                     config.git.as_ref(),
                     Some(ctx.template_vars()),
@@ -338,14 +340,15 @@ pub fn resolve_git_context(
     // that tag out (the release pipeline never sets `changelog_preview`).
     let is_synthetic_tag = tag == "v0.0.0" && tag_override.is_none();
     if !is_synthetic_tag
-        && let Ok(false) = git::tag_points_at_head(&tag)
+        && let Ok(false) = git::tag_points_at_head_in(&ctx.project_dir(), &tag)
         && !ctx.options.snapshot
         && !ctx.options.nightly
         && !ctx.options.changelog_preview
         && !ctx.options.observe
         && !ctx.options.notify
     {
-        let head = git::get_short_commit().unwrap_or_else(|_| "unknown".to_string());
+        let head =
+            git::get_short_commit_in(&ctx.project_dir()).unwrap_or_else(|_| "unknown".to_string());
         // A dry run builds without a tag at HEAD (an untagged repository
         // falls back to v0.0.0 above), so a tag elsewhere is reported the
         // way a dirty tree is, and the run goes on.
@@ -364,7 +367,7 @@ pub fn resolve_git_context(
         }
     }
 
-    match git::detect_git_info(&tag, ctx.skip_validate()) {
+    match git::detect_git_info_in(&ctx.project_dir(), &tag, ctx.skip_validate()) {
         Ok(mut git_info) => {
             git_info.tag_source = tag_source;
             // Validate dirty working tree: error in non-snapshot/non-dry-run mode,
@@ -413,7 +416,8 @@ pub fn resolve_git_context(
                 // returns the most recent tag of ANY crate — e.g. `cfgd:
                 // csi-v0.3.4 -> 0.3.5` ends up in the nix/homebrew commit
                 // message because csi was the most recently tagged sibling.
-                git_info.previous_tag = git::find_previous_tag_in_family(
+                git_info.previous_tag = git::find_previous_tag_in_family_in(
+                    &ctx.project_dir(),
                     &tag,
                     &base_tag_template,
                     config.git.as_ref(),

@@ -25,8 +25,12 @@ use strum::IntoEnumIterator;
 
 /// Run `anodizer check determinism`: rebuild the configured stages the
 /// requested number of times and report which artifacts differ between runs.
+///
+/// The repository rebuilt is the one holding the config: `config_override`
+/// (`--config`), else the config the search finds in the current directory.
 pub(crate) fn run(
     args: CheckDeterminismArgs,
+    config_override: Option<&std::path::Path>,
     verbose: bool,
     debug: bool,
     quiet: bool,
@@ -62,7 +66,19 @@ pub(crate) fn run(
         );
     }
 
-    let repo_root = std::env::current_dir().context("resolving repo root")?;
+    let start = std::env::current_dir().context("resolving repo root")?;
+    let config_path = match config_override {
+        Some(path) => crate::pipeline::find_config_with_logger(Some(path), None),
+        None => crate::pipeline::find_config_in(&start),
+    };
+    let repo_root = match &config_path {
+        Ok(path) => {
+            let root = crate::commands::helpers::config_root(path);
+            refuse_a_config_the_rebuild_cannot_find(path, &root)?;
+            root
+        }
+        Err(_) => start,
+    };
 
     // SDE source — snapshot resolver under --snapshot (handles dirty
     // tree); HEAD commit timestamp otherwise. Both routes converge on
@@ -87,8 +103,10 @@ pub(crate) fn run(
     // pipeline's stage gates see. A raw config would miss a producer declared
     // only under `defaults:`, silently diverging the determinism stage set (and
     // its tool probes) from what the pipeline actually runs.
-    let repo_config = crate::pipeline::load_repo_config(&repo_root)
+    let repo_config = config_path
+        .as_ref()
         .ok()
+        .and_then(|path| crate::pipeline::load_config(path).ok())
         .map(|mut c| {
             anodizer_core::defaults_merge::apply_defaults(&mut c);
             c
@@ -401,6 +419,31 @@ mod stages;
 
 use resolve::*;
 use stages::*;
+
+/// Each rebuild runs `anodizer release` in a worktree of `root` and finds its
+/// config by the search, so a `--config` the search would not find there
+/// would be checked against another config than the one named.
+fn refuse_a_config_the_rebuild_cannot_find(
+    path: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<()> {
+    let found = crate::pipeline::find_config_in(root).ok();
+    let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize())
+    {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    match found {
+        Some(found) if same(&found, path) => Ok(()),
+        _ => anyhow::bail!(
+            "check determinism: each rebuild reads the config the search finds in {}, not {}; \
+             name the config with a file name the search finds ({})",
+            root.display(),
+            path.display(),
+            anodizer_core::config::CONFIG_CANDIDATES.join(", ")
+        ),
+    }
+}
 
 #[cfg(test)]
 mod tests;

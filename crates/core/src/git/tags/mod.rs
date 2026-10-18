@@ -26,11 +26,9 @@ mod tests;
 pub(crate) use crate::git::{git_output_in, has_remote_in};
 
 pub use discover::{
-    family_tag_versions_in, find_family_tag_at_head_in, find_latest_tag_matching,
-    find_latest_tag_matching_in, find_latest_tag_matching_with_prefix,
-    find_latest_tag_matching_with_prefix_in, get_all_semver_tags, get_all_semver_tags_in,
-    get_branch_semver_tags, get_branch_semver_tags_in, list_remote_tag_names_in,
-    list_tags_with_prefix,
+    family_tag_versions_in, find_family_tag_at_head_in, find_latest_tag_matching_in,
+    find_latest_tag_matching_with_prefix_in, get_all_semver_tags_in, get_branch_semver_tags_in,
+    list_remote_tag_names_in, list_tags_with_prefix,
 };
 pub use family::{
     compose_prefix, excluded_sibling_prefixes, extract_tag_prefix, family_tag_version,
@@ -40,8 +38,8 @@ pub use family::{
 };
 pub(crate) use family::{nightly_exclude_describe_args, per_crate_tag_family_template};
 pub use mutate::{
-    AtomicPushSpec, create_and_push_tag, create_and_push_tag_in, create_tag_local_only,
-    delete_local_tag_in, delete_remote_tag_in, push_branch_and_tags_atomic_in,
+    AtomicPushSpec, create_and_push_tag_in, create_tag_local_only, delete_local_tag_in,
+    delete_remote_tag_in, push_branch_and_tags_atomic_in,
 };
 // Production callers of these two sit inside `mutate` itself and reach them
 // directly; the module-level alias exists purely so test code can address them
@@ -49,12 +47,9 @@ pub use mutate::{
 #[cfg(test)]
 pub(crate) use mutate::{tag_create_flag, tag_is_signed};
 pub use position::{
-    RepositoryUnreadable, TagPosition, get_first_commit, get_first_commit_in, get_tags_at_head,
-    get_tags_at_head_in, get_tags_at_sha_in, head_is_at_tag, tag_points_at_head,
-    tag_points_at_head_in, tag_position_in,
+    RepositoryUnreadable, TagPosition, get_first_commit_in, get_tags_at_head_in,
+    get_tags_at_sha_in, head_is_at_tag, tag_points_at_head_in, tag_position_in,
 };
 pub use previous::{
-    find_previous_tag, find_previous_tag_in, find_previous_tag_in_family,
-    find_previous_tag_in_family_in, find_previous_tag_with_prefix,
-    find_previous_tag_with_prefix_in,
+    find_previous_tag_in, find_previous_tag_in_family_in, find_previous_tag_with_prefix_in,
 };

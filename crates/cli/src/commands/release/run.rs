@@ -98,15 +98,20 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         &log,
     )?;
 
-    helpers::infer_project_name(&mut config, &log);
-    helpers::auto_detect_github(&mut config, &log, opts.snapshot)?;
+    let root = helpers::config_root(&config_path);
+    helpers::infer_project_name(&mut config, &log, &root);
+    helpers::auto_detect_github(&mut config, &log, opts.snapshot, &root)?;
 
     apply_release_meta_overrides(&mut config, &opts)?;
     anodizer_stage_publish::packed_entries::refuse_unownable_entries(&config)?;
 
     let all_known_crates: Vec<CrateConfig> = config.crate_universe().into_iter().cloned().collect();
+    // The tags at HEAD are read from the config's repository, the same root the
+    // context reads below, so a run started from another directory selects the
+    // crates of the repository it releases.
+    let selection_root = helpers::config_root(&config_path);
     let selected_sorted = recover_crate_selection(
-        resolve_selected_crates(&opts, &all_known_crates, &config, &log),
+        resolve_selected_crates(&opts, &selection_root, &all_known_crates, &config, &log),
         &opts,
         &log,
     )?;
@@ -504,11 +509,7 @@ pub(crate) fn dispatch_release_modes(
 /// version and the tag another. A tag `anodizer tag` made moved the shared
 /// field with it; this catches a tag made by hand.
 pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(ctx: &Context) -> Result<()> {
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = ctx.project_dir();
     for crate_cfg in ctx.config.selected_crates(&ctx.options.selected_crates) {
         let Some(tag) = anodizer_core::release_tag::known_tag_for_crate(ctx, crate_cfg) else {
             continue;

@@ -1748,6 +1748,16 @@ crates: []
         block_skip: Option<&str>,
         entry_skip: Option<&str>,
     ) -> Vec<String> {
+        notarized_in_mode(mode, block_skip, entry_skip).0
+    }
+
+    /// The binaries signed, the per-crate skip lines printed and the skips
+    /// recorded for the summary, under `mode`.
+    fn notarized_in_mode(
+        mode: &str,
+        block_skip: Option<&str>,
+        entry_skip: Option<&str>,
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
         use anodizer_core::test_helpers::tag_families::{
             scope_mode_config, scope_mode_ctx, two_family_repo,
         };
@@ -1789,14 +1799,28 @@ crates: []
             });
         }
         NotarizeStage.run(&mut ctx).expect("notarize stage");
-        cap.all_messages()
-            .into_iter()
-            .filter_map(|(_, m)| {
+        let messages: Vec<String> = cap.all_messages().into_iter().map(|(_, m)| m).collect();
+        let signed = messages
+            .iter()
+            .filter_map(|m| {
                 m.strip_prefix("signing ")
                     .and_then(|r| r.strip_suffix(" with rcodesign"))
                     .map(str::to_string)
             })
-            .collect()
+            .collect();
+        let skip_lines = messages
+            .iter()
+            .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
+            .cloned()
+            .collect();
+        let summary = ctx
+            .skip_memento
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.stage == "notarize")
+            .map(|e| format!("{} — {}", e.label, e.reason))
+            .collect();
+        (signed, skip_lines, summary)
     }
 
     /// Per crate only `app` (2.0.0) is admitted; in single-crate and lockstep
@@ -1809,14 +1833,27 @@ crates: []
         }
     }
 
+    /// Each crate the entry's `skip` turns off prints one line and is
+    /// recorded for the summary.
     #[test]
     fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
         for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
-            assert_eq!(
-                signed_in_mode(mode, None, Some(r#"{{ ne .Version "2.0.0" }}"#)),
-                expected_app_only(mode),
-                "{mode}"
-            );
+            let (signed, lines, summary) =
+                notarized_in_mode(mode, None, Some(r#"{{ ne .Version "2.0.0" }}"#));
+            assert_eq!(signed, expected_app_only(mode), "{mode}");
+            let skipped: &[&str] = if mode == "per-crate" { &["core"] } else { &[] };
+            let want_lines: Vec<String> = skipped
+                .iter()
+                .map(|c| {
+                    format!("skipped macos[0] for crate '{c}' — `skip` condition evaluated truthy")
+                })
+                .collect();
+            let want_summary: Vec<String> = skipped
+                .iter()
+                .map(|c| format!("macos[0] for crate '{c}' — `skip` condition evaluated truthy"))
+                .collect();
+            assert_eq!(lines, want_lines, "{mode}");
+            assert_eq!(summary, want_summary, "{mode}");
         }
     }
 

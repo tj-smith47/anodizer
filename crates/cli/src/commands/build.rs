@@ -50,10 +50,9 @@ pub fn run(opts: BuildOpts) -> Result<()> {
     let mut skip_stages = opts.skip;
     helpers::merge_skip_stages(&mut skip_stages, &workspace_skip.tokens);
 
-    // Auto-infer project_name from Cargo.toml when not set in config.
-    helpers::infer_project_name(&mut config, &log);
-
-    helpers::auto_detect_github(&mut config, &log, true)?;
+    let root = helpers::config_root(&config_path);
+    helpers::infer_project_name(&mut config, &log, &root);
+    helpers::auto_detect_github(&mut config, &log, true, &root)?;
 
     log.status("building (snapshot)");
 

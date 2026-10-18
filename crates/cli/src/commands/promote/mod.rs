@@ -221,8 +221,9 @@ fn load_context(opts: &PromoteOpts, log: &StageLogger) -> Result<Context> {
     let config_path =
         crate::pipeline::find_config_with_logger(opts.config_override.as_deref(), Some(log))?;
     let mut config = crate::pipeline::load_config(&config_path)?;
-    crate::commands::helpers::infer_project_name(&mut config, log);
-    crate::commands::helpers::auto_detect_github(&mut config, log, false)?;
+    let root = crate::commands::helpers::config_root(&config_path);
+    crate::commands::helpers::infer_project_name(&mut config, log, &root);
+    crate::commands::helpers::auto_detect_github(&mut config, log, false, &root)?;
 
     let ctx_opts = ContextOptions {
         dry_run: opts.dry_run,

@@ -671,23 +671,28 @@ pub(super) fn check_untagged_crate_gates(
         let _ = publisher.config_fully_inactive(&ctx);
     }
     // A per-artifact `before_publish:` hook reads its `if:` in each
-    // artifact's crate scope, which an untagged crate does not have.
-    let hook_reads_version = config
+    // artifact's crate scope, which an untagged crate does not have; only
+    // the crates its `ids:` and `artifacts:` filters take are read.
+    let hook_crates: Vec<String> = config
         .before_publish
         .as_ref()
         .and_then(|c| c.hooks.as_ref())
         .into_iter()
         .flatten()
-        .any(|entry| match entry {
-            anodizer_core::config::HookEntry::Structured(h) => {
-                !h.run_once
-                    && anodizer_core::config::active_if_gate(h.if_condition.as_deref())
-                        .is_some_and(anodizer_core::entry_gate::template_reads_version)
+        .filter_map(|entry| match entry {
+            anodizer_core::config::HookEntry::Structured(h)
+                if anodizer_core::config::active_if_gate(h.if_condition.as_deref())
+                    .is_some_and(anodizer_core::entry_gate::template_reads_version) =>
+            {
+                Some(anodizer_core::hooks::before_publish_hook_crates(&ctx, h))
             }
-            anodizer_core::config::HookEntry::Simple(_) => false,
-        });
+            _ => None,
+        })
+        .flatten()
+        .collect();
     for krate in config.crate_universe() {
-        if hook_reads_version && anodizer_core::crate_scope::crate_tag_unresolved(&ctx, &krate.name)
+        if hook_crates.contains(&krate.name)
+            && anodizer_core::crate_scope::crate_tag_unresolved(&ctx, &krate.name)
         {
             anodizer_core::entry_gate::warn_untagged_once(&ctx, &krate.name);
         }
@@ -702,9 +707,20 @@ pub(super) fn check_untagged_crate_gates(
 /// Warn on a top-level publisher entry whose gate reads `.CrateName` in a
 /// config whose crates share one version, where the gate is read in the
 /// run's scope and `CrateName` is empty
-/// ([`anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings`]).
+/// ([`anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings`]),
+/// and name the owner a packed entry's `.CrateName` gate reads
+/// ([`anodizer_stage_publish::crate_name_gates::packed_owner_gate_notes`],
+/// through the owner function the plan and the publish read).
 pub(super) fn check_crate_name_gates(config: &Config, warnings: &mut Vec<String>) {
     warnings.extend(anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings(config));
+    let ctx = anodizer_core::context::Context::new(
+        config.clone(),
+        anodizer_core::context::ContextOptions {
+            quiet: true,
+            ..Default::default()
+        },
+    );
+    warnings.extend(anodizer_stage_publish::crate_name_gates::packed_owner_gate_notes(&ctx));
 }
 
 /// Warn on a config `anodizer tag` refuses for its version sources: crates

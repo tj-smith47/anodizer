@@ -555,11 +555,7 @@ fn single_pass_replace(template: &str, map: &[(&str, &str)]) -> String {
 /// `repo:`) rather than baking a non-GitHub slug into GitHub URLs that 404 at
 /// install time.
 fn default_repo(ctx: &Context) -> Option<String> {
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = ctx.project_dir();
     anodizer_core::git::resolve_github_slug_in(None, None, &root)
         .ok()
         .map(|slug| slug.slug().to_string())

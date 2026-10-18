@@ -435,6 +435,7 @@ mod tests {
 
     fn opts(dry_run: bool, force: bool) -> RollbackOpts {
         RollbackOpts {
+            config: None,
             sha: None,
             dry_run,
             no_push: false,

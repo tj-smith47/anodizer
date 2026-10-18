@@ -351,7 +351,13 @@ const AUTO_EXCLUDED_FILENAMES: &[&str] = &["Cargo.toml", "Cargo.lock"];
 /// auto-selects every candidate (no prompt). The config write preserves the
 /// file's existing comments and key order and is idempotent: already-enrolled
 /// paths are never re-added.
+///
+/// `config_override` is the `--config` path; without it the config is
+/// `.anodizer.yaml` in the current directory. The files are scanned in the
+/// repository holding the config, whichever directory the command was
+/// started from.
 pub fn enroll_version_files(
+    config_override: Option<&Path>,
     exclude: Vec<String>,
     yes: bool,
     verbose: bool,
@@ -360,18 +366,19 @@ pub fn enroll_version_files(
 ) -> Result<()> {
     let log = StageLogger::new("init", Verbosity::from_flags(quiet, verbose, debug));
 
-    let config_path = ".anodizer.yaml";
-    let config_file = Path::new(config_path);
+    let config_file = config_override.unwrap_or(Path::new(".anodizer.yaml"));
+    let config_path = config_file.display().to_string();
     if !config_file.exists() {
         anyhow::bail!(
             "no '{config_path}' found — run `anodizer init` to scaffold one before enrolling version files"
         );
     }
-    let config_text = std::fs::read_to_string(config_path)
+    let root = crate::commands::helpers::config_root(config_file);
+    let config_text = std::fs::read_to_string(config_file)
         .with_context(|| format!("failed to read {config_path}"))?;
 
     let already_enrolled = existing_version_files(config_file, &config_text)?;
-    let versions = scan_versions(Path::new("."))?;
+    let versions = scan_versions(&root)?;
     if versions.is_empty() {
         anyhow::bail!(
             "could not determine the current version to scan for (no readable [package].version or [workspace.package].version)"
@@ -383,12 +390,12 @@ pub fn enroll_version_files(
         versions.join(", ")
     ));
 
-    let tracked = anodizer_core::git::list_tracked_files_in(Path::new("."))
+    let tracked = anodizer_core::git::list_tracked_files_in(&root)
         .context("listing tracked files via `git ls-files`")?;
 
     let exclude_globs = compile_globs(&exclude)?;
     let candidates = discover_candidates(
-        Path::new("."),
+        &root,
         &tracked,
         &versions,
         &already_enrolled,
@@ -421,10 +428,11 @@ pub fn enroll_version_files(
     // before touching disk, and confirm every newly enrolled path is present
     // under `version_files`. Any line-editor edge case that produced invalid or
     // wrong YAML fails here as a clean error rather than a corrupted config.
-    validate_enrolled_yaml(config_file, &new_text, &added)
-        .context("refusing to write .anodizer.yaml: the enrolled config did not validate")?;
+    validate_enrolled_yaml(config_file, &new_text, &added).with_context(|| {
+        format!("refusing to write {config_path}: the enrolled config did not validate")
+    })?;
 
-    std::fs::write(config_path, &new_text)
+    std::fs::write(config_file, &new_text)
         .with_context(|| format!("failed to write {config_path}"))?;
 
     log.status(&format!(
@@ -1207,7 +1215,7 @@ path = "src/main.rs"
         let _cwd = anodizer_core::test_helpers::CwdGuard::new(tmp.path()).unwrap();
         let captured =
             anodizer_core::test_helpers::tracing_capture::capture_tracing_warnings(|| {
-                enroll_version_files(vec![], true, false, false, true).unwrap();
+                enroll_version_files(None, vec![], true, false, false, true).unwrap();
             });
 
         let warnings = captured
@@ -1216,6 +1224,43 @@ path = "src/main.rs"
         assert_eq!(warnings, 2, "captured:\n{captured}");
         let written = fs::read_to_string(".anodizer.yaml").unwrap();
         assert!(written.contains("- README.md"), "written:\n{written}");
+    }
+
+    /// `--config` names the repository the files are scanned in: started from
+    /// inside another repository, the enrollment reads and writes the
+    /// config's repository and leaves the current one alone.
+    #[test]
+    #[serial_test::serial(cwd)]
+    fn enroll_version_files_scans_the_repository_holding_the_config() {
+        let project = TempDir::new().unwrap();
+        write_file(
+            project.path(),
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        write_file(project.path(), "README.md", "app 0.1.0\n");
+        write_file(project.path(), ".anodizer.yaml", "project_name: app\n");
+        anodizer_core::test_helpers::init_git_repo(project.path());
+
+        let other = TempDir::new().unwrap();
+        write_file(
+            other.path(),
+            "Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"9.9.9\"\n",
+        );
+        write_file(other.path(), "NOTES.md", "other 9.9.9\n");
+        write_file(other.path(), ".anodizer.yaml", "project_name: other\n");
+        anodizer_core::test_helpers::init_git_repo(other.path());
+
+        let config = project.path().join(".anodizer.yaml");
+        let _cwd = anodizer_core::test_helpers::CwdGuard::new(other.path()).unwrap();
+        enroll_version_files(Some(&config), vec![], true, false, false, true).unwrap();
+
+        let written = fs::read_to_string(&config).unwrap();
+        assert!(written.contains("- README.md"), "written:\n{written}");
+        assert!(!written.contains("NOTES.md"), "written:\n{written}");
+        let untouched = fs::read_to_string(other.path().join(".anodizer.yaml")).unwrap();
+        assert_eq!(untouched, "project_name: other\n");
     }
 
     #[test]

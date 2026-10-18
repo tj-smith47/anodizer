@@ -40,26 +40,12 @@ use super::git_output_in;
 ///   - `"smartsemver"`: identical to `"semver"` for this function — pure SemVer
 ///     ordering with no prerelease filtering. The smartsemver prerelease filter
 ///     applies to
-///     [`find_previous_tag_with_prefix`](crate::git::find_previous_tag_with_prefix)
+///     [`find_previous_tag_with_prefix_in`](crate::git::find_previous_tag_with_prefix_in)
 ///     only, where `current_tag` determines whether prereleases should be
 ///     skipped.
 /// - `prerelease_suffix`: for the legacy `-version:*` modes, passed as
 ///   `-c versionsort.suffix=<suffix>` to git; setting it forces git-delegated
 ///   sort so the suffix takes effect.
-pub fn find_latest_tag_matching(
-    tag_template: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-) -> Result<Option<String>> {
-    find_latest_tag_matching_in(
-        &std::env::current_dir()?,
-        tag_template,
-        git_config,
-        template_vars,
-    )
-}
-
-/// Path-taking sibling of [`find_latest_tag_matching`].
 pub fn find_latest_tag_matching_in(
     cwd: &Path,
     tag_template: &str,
@@ -69,29 +55,13 @@ pub fn find_latest_tag_matching_in(
     find_latest_tag_matching_with_prefix_in(cwd, tag_template, git_config, template_vars, None)
 }
 
-/// Like [`find_latest_tag_matching`], but with optional monorepo prefix filtering.
+/// Like [`find_latest_tag_matching_in`], but with optional monorepo prefix filtering.
 ///
 /// When `monorepo_prefix` is `Some`:
 /// - Only tags starting with the prefix are considered.
 /// - The prefix is stripped before SemVer parsing (so `subproject1/v1.2.3`
 ///   parses as `v1.2.3` for version comparison).
 /// - The FULL tag (with prefix) is returned as the result.
-pub fn find_latest_tag_matching_with_prefix(
-    tag_template: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-    monorepo_prefix: Option<&str>,
-) -> Result<Option<String>> {
-    find_latest_tag_matching_with_prefix_in(
-        &std::env::current_dir()?,
-        tag_template,
-        git_config,
-        template_vars,
-        monorepo_prefix,
-    )
-}
-
-/// Path-taking sibling of [`find_latest_tag_matching_with_prefix`].
 pub fn find_latest_tag_matching_with_prefix_in(
     cwd: &Path,
     tag_template: &str,
@@ -326,15 +296,6 @@ fn collect_semver_tags_in(
 /// When `git_config` is provided, applies `ignore_tags` (glob match) and
 /// `ignore_tag_prefixes` (starts_with) filters. When `template_vars` is
 /// provided, both lists are template-rendered first.
-pub fn get_all_semver_tags(
-    prefix: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-) -> Result<Vec<String>> {
-    get_all_semver_tags_in(&std::env::current_dir()?, prefix, git_config, template_vars)
-}
-
-/// Path-taking sibling of [`get_all_semver_tags`].
 pub fn get_all_semver_tags_in(
     cwd: &Path,
     prefix: &str,
@@ -352,16 +313,7 @@ pub fn get_all_semver_tags_in(
 /// listed.
 ///
 /// Applies the same `ignore_tags` / `ignore_tag_prefixes` filters as
-/// [`get_all_semver_tags`].
-pub fn get_branch_semver_tags(
-    prefix: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-) -> Result<Vec<String>> {
-    get_branch_semver_tags_in(&std::env::current_dir()?, prefix, git_config, template_vars)
-}
-
-/// Path-taking sibling of [`get_branch_semver_tags`].
+/// [`get_all_semver_tags_in`].
 pub fn get_branch_semver_tags_in(
     cwd: &Path,
     prefix: &str,

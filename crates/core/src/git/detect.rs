@@ -111,25 +111,7 @@ pub fn head_commit_timestamp_in(repo: &Path) -> Result<i64> {
     Ok(head_commit_time_in(repo)?.timestamp)
 }
 
-/// Detect git info for a given tag.
-///
-/// When `skip_validate` is true and the tag is not valid semver, a warning is
-/// logged and a default `SemVer { 0, 0, 0 }` is used instead of returning an error.
-///
-/// When `snapshot` is true and the working directory is not inside a git
-/// repository, a synthetic `GitInfo` is returned (commit/branch/etc. left
-/// empty) so users can run `anodizer release --snapshot` from a fresh tarball
-/// or scratch directory without git ever having been initialized. Outside
-/// snapshot mode, the missing repo bubbles as an error.
-pub fn detect_git_info(tag: &str, skip_validate: bool) -> Result<GitInfo> {
-    detect_git_info_in(&std::env::current_dir()?, tag, skip_validate)
-}
-
 /// Detect git info for a given tag against a repository at `cwd`.
-///
-/// Path-taking sibling of [`detect_git_info`] so callers (tests, library
-/// consumers) can target an explicit repository without mutating the
-/// process-wide cwd.
 pub fn detect_git_info_in(cwd: &Path, tag: &str, skip_validate: bool) -> Result<GitInfo> {
     if !is_git_repo_in(cwd) {
         // Synthetic GitInfo for non-repo snapshot/scratch builds. Lets users

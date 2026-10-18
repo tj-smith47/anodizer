@@ -163,6 +163,7 @@ pub(crate) fn revert_label(target: &str, repo_url: &str) -> String {
 /// auth failure on target 1 must not skip targets 2..n.
 pub(crate) fn run_revert_targets_parallel(
     targets: &[RevertTarget],
+    source_root: &std::path::Path,
     publisher: &str,
     env_var_hint: Option<&str>,
     retry: &RetryPolicy,
@@ -190,7 +191,7 @@ pub(crate) fn run_revert_targets_parallel(
                 "reverting and pushing {} for {} ({})",
                 target.target, publisher, target.repo_url
             ));
-            let result = run_git_revert_and_push(target, retry, deadline, log);
+            let result = run_git_revert_and_push(target, source_root, retry, deadline, log);
             let mut st = lock_recover(&state, log, publisher);
             match result {
                 Ok(RevertOutcome::Reverted) => st.0.reverted += 1,
@@ -389,6 +390,7 @@ pub(crate) fn run_token_revert_rollback<T: TokenRevertTarget>(
     // inside a worker would silently restart the budget per target.
     let mut counts = run_revert_targets_parallel(
         &prepared,
+        &ctx.project_dir(),
         publisher,
         Some(env_hint),
         &ctx.retry_policy(),
@@ -578,6 +580,7 @@ mod tests {
 
         let counts = run_revert_targets_parallel(
             &[a, b, old],
+            std::path::Path::new("."),
             "homebrew",
             Some("HB"),
             &TEST_PUSH_RETRY,
@@ -633,8 +636,15 @@ mod tests {
     #[test]
     fn run_revert_targets_parallel_handles_empty_slice() {
         let log = StageLogger::new("test", Verbosity::Normal);
-        let counts =
-            run_revert_targets_parallel(&[], "homebrew", Some("X"), &TEST_PUSH_RETRY, None, &log);
+        let counts = run_revert_targets_parallel(
+            &[],
+            std::path::Path::new("."),
+            "homebrew",
+            Some("X"),
+            &TEST_PUSH_RETRY,
+            None,
+            &log,
+        );
         assert_eq!(counts, RevertCounts::default());
     }
 
@@ -655,6 +665,7 @@ mod tests {
 
         let counts = run_revert_targets_parallel(
             &targets,
+            std::path::Path::new("."),
             "homebrew",
             Some("HB"),
             &TEST_PUSH_RETRY,
@@ -722,6 +733,7 @@ mod tests {
 
         let counts = run_revert_targets_parallel(
             &targets,
+            std::path::Path::new("."),
             "scoop",
             Some("SCOOP_KEY"),
             &TEST_PUSH_RETRY,
@@ -772,8 +784,15 @@ mod tests {
             .map(|(i, (url, _, _))| target(&format!("c{i}"), url))
             .collect();
 
-        let counts =
-            run_revert_targets_parallel(&targets, "nix", None, &TEST_PUSH_RETRY, None, &log);
+        let counts = run_revert_targets_parallel(
+            &targets,
+            std::path::Path::new("."),
+            "nix",
+            None,
+            &TEST_PUSH_RETRY,
+            None,
+            &log,
+        );
         assert_eq!(
             counts.reverted, n,
             "every chunk's targets must be processed"

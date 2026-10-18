@@ -18,6 +18,7 @@ const RUN_TAGS: [&str; 2] = ["app-v2.0.0", "core-v1.0.0"];
 
 fn opts(force: bool) -> RollbackOpts {
     RollbackOpts {
+        config: None,
         sha: None,
         dry_run: false,
         no_push: true,

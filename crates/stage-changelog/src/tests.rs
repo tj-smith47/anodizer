@@ -6371,6 +6371,18 @@ fn a_templated_changelog_skip_reads_each_crates_version_in_every_config_mode() {
                 vec!["skipped changelog for crate 'core' — `skip` condition evaluated truthy"],
                 "{mode}"
             );
+            let summary: Vec<String> = ctx
+                .skip_memento
+                .snapshot()
+                .into_iter()
+                .filter(|e| e.stage == "changelog")
+                .map(|e| format!("{} — {}", e.label, e.reason))
+                .collect();
+            assert_eq!(
+                summary,
+                vec!["changelog for crate 'core' — `skip` condition evaluated truthy"],
+                "{mode}"
+            );
         } else {
             assert!(rendered.is_empty(), "{mode}: {rendered:?}");
             assert_eq!(

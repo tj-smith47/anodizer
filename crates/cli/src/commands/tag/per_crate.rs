@@ -76,7 +76,7 @@ pub(crate) fn compute_per_crate_tags(
             ..cfg.clone()
         };
 
-        let prev_tag = find_previous_tag(&group_cfg, git_config, remote_tags)?;
+        let prev_tag = find_previous_tag(workspace_root, &group_cfg, git_config, remote_tags)?;
 
         // Scan commits across all paths in the group.
         let mut all_messages: Vec<String> = Vec::new();
@@ -708,7 +708,7 @@ pub(crate) fn run_per_crate_tag(
         // `--push-dry-run` selects the atomic branch+tags push even without
         // `--push`, mirroring the single/lockstep path; the push leg below then
         // runs in preview mode via `push_dry`.
-        Some(git::get_current_branch()?)
+        Some(git::get_current_branch_in(&workspace_root)?)
     } else {
         None
     };

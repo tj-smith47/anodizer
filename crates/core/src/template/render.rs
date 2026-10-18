@@ -320,6 +320,51 @@ pub fn reads_a_variable_value(template: &str) -> bool {
         .any(|range| block_reads_a_variable(&template[range]))
 }
 
+/// The names `template` reads at the root of its context, each once in the
+/// order first read: `Version` in `{{ .Version }}`, `{{ Version }}` and
+/// `{{ $.Version }}`, and `Env` (never `Version`) in `{{ .Env.Version }}`.
+/// A field of a value (`.Var.Tag`, `(x).Major`) is not a root name, and the
+/// inside of a string literal (`{{ contains .ProjectName "Major" }}`) is
+/// text, so neither is read. A bare word is read as a name, so a function
+/// (`eq`, `contains`) is among them; a caller asks after the names it cares
+/// about.
+///
+/// ```
+/// use anodizer_core::template::root_variables;
+/// assert_eq!(root_variables(r#"{{ eq .Env.Version "1" }}"#), ["eq", "Env"]);
+/// assert_eq!(root_variables(r#"{{ contains .ProjectName "Major" }}"#), ["contains", "ProjectName"]);
+/// assert_eq!(root_variables("{% if Version %}{{ $.Tag }}{% endif %}"), ["if", "Version", "Tag", "endif"]);
+/// ```
+pub fn root_variables(template: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for range in crate::template::live_block_ranges(template) {
+        let block = crate::template::blank_string_literals(&template[range]);
+        let bytes = block.as_bytes();
+        let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut i = 0;
+        while i < bytes.len() {
+            if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_')
+                || (i > 0 && ident(bytes[i - 1]))
+            {
+                i += 1;
+                continue;
+            }
+            let end = (i..bytes.len())
+                .find(|&j| !ident(bytes[j]))
+                .unwrap_or(bytes.len());
+            let field_of_a_value = i >= 2
+                && bytes[i - 1] == b'.'
+                && (ident(bytes[i - 2]) || matches!(bytes[i - 2], b')' | b']'));
+            let word = &block[i..end];
+            if !field_of_a_value && !names.iter().any(|n| n == word) {
+                names.push(word.to_string());
+            }
+            i = end;
+        }
+    }
+    names
+}
+
 /// Render `template` against `vars`, routing all env reads (Env.X fallback,
 /// `envOrDefault` / `isEnvSet` fallback, SDE-aware `time(...)` /
 /// `now_format` filters) through the injected `host_env`.

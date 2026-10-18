@@ -4670,8 +4670,9 @@ fn check_config_names_each_untagged_crate_whose_entry_gate_reads_the_version_onc
     assert_eq!(
         warnings,
         vec![
-            "crate 'core' has no release tag, so a skip or if template on its entries is read \
-             as active rather than under another crate's version"
+            "crate 'core' has no release tag, so a skip or if template on its entries that \
+             reads the version or tag is read as active rather than under another crate's \
+             version; a template reading anything else is evaluated"
                 .to_string()
         ]
     );
@@ -4683,15 +4684,33 @@ fn check_config_names_each_untagged_crate_whose_entry_gate_reads_the_version_onc
     );
     assert!(warnings.is_empty(), "{warnings:?}");
     // A per-artifact before_publish hook whose `if` reads the version names
-    // the untagged crate too; a run_once hook reads the owner's scope.
-    for (run_once, named) in [(false, 1), (true, 0)] {
-        let mut config = scope_mode_config("per-crate", |_| {});
+    // the untagged crate when its `ids:` and `artifacts:` filters take that
+    // crate's artifacts, as the stage reads them; a run_once hook reads the
+    // owner's scope.
+    use anodizer_core::config::BeforePublishArtifactFilter as Kind;
+    for (run_once, ids, kind, named) in [
+        (false, None, None, 1),
+        (true, None, None, 0),
+        (false, Some("core-bin"), None, 1),
+        (false, Some("app-bin"), None, 0),
+        (false, None, Some(Kind::Binary), 1),
+    ] {
+        let mut config = scope_mode_config("per-crate", |c| {
+            c.builds = Some(vec![anodizer_core::config::BuildConfig {
+                id: Some(format!("{}-bin", c.name)),
+                binary: Some(c.name.clone()),
+                targets: Some(vec!["x86_64-unknown-linux-gnu".to_string()]),
+                ..Default::default()
+            }]);
+        });
         config.before_publish = Some(anodizer_core::config::HooksConfig {
             hooks: Some(vec![anodizer_core::config::HookEntry::Structured(
                 anodizer_core::config::StructuredHook {
                     cmd: "echo hook".to_string(),
                     if_condition: Some(r#"{{ eq .Version "9.9.9" }}"#.to_string()),
                     run_once,
+                    ids: ids.map(|id: &str| vec![id.to_string()]),
+                    artifacts: kind,
                     ..Default::default()
                 },
             )]),
@@ -4699,7 +4718,11 @@ fn check_config_names_each_untagged_crate_whose_entry_gate_reads_the_version_onc
         });
         let mut warnings = Vec::new();
         check_untagged_crate_gates(&config, repo.path(), &mut warnings);
-        assert_eq!(warnings.len(), named, "run_once {run_once}: {warnings:?}");
+        assert_eq!(
+            warnings.len(),
+            named,
+            "run_once {run_once}, ids {ids:?}, artifacts {kind:?}: {warnings:?}"
+        );
         if named == 1 {
             assert!(warnings[0].starts_with("crate 'core' has no release tag"));
         }

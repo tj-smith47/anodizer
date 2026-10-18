@@ -166,11 +166,7 @@ impl Context {
         // crate's tags so per-crate workspace runs count since the right
         // tag (not the nearest tag from another subproject).
         let nightly_build = if self.git_info.is_some() {
-            let root = self
-                .options
-                .project_root
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("."));
+            let root = self.project_dir();
             let monorepo_prefix = self.config.monorepo_tag_prefix();
             crate::git::count_commits_since_last_tag_in(&root, monorepo_prefix).unwrap_or(0)
         } else {

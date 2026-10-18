@@ -35,34 +35,7 @@ pub(crate) fn tag_is_signed(cwd: &Path, tag: &str) -> Result<bool> {
         || body.contains("-----BEGIN SSH SIGNATURE-----"))
 }
 
-/// Create an annotated tag and push it if an `origin` remote exists.
-///
-/// When `sign` is true the tag is created with `git tag -s` (signed) instead
-/// of `git tag -a`; the signing key/method come from the user's git config.
-pub fn create_and_push_tag(
-    tag: &str,
-    message: &str,
-    dry_run: bool,
-    sign: bool,
-    log: &crate::log::StageLogger,
-    strict: bool,
-) -> Result<()> {
-    create_and_push_tag_in(
-        &std::env::current_dir()?,
-        tag,
-        message,
-        dry_run,
-        sign,
-        log,
-        strict,
-    )
-}
-
 /// Create an annotated tag in `cwd` and push it if an `origin` remote exists.
-///
-/// Path-taking sibling of [`create_and_push_tag`] so callers (notably the
-/// GitHub-API tag fallback path and tests) can drive tagging against an
-/// explicit repository without mutating the process cwd.
 pub fn create_and_push_tag_in(
     cwd: &Path,
     tag: &str,

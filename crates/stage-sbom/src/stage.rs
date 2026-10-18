@@ -223,9 +223,13 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
             }
         }
         for crate_name in &gated {
-            log.status(&format!(
-                "skipped sbom[{id}] for crate '{crate_name}' — `skip` condition evaluated truthy"
-            ));
+            anodizer_core::entry_gate::report_crate_skip(
+                ctx,
+                &log,
+                "sbom",
+                &format!("sbom[{id}]"),
+                crate_name,
+            );
         }
         if kept.is_empty() && !gated.is_empty() {
             return Ok(());

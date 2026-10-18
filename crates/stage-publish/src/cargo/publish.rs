@@ -37,11 +37,7 @@ pub(crate) fn changelog_provenance_recorded(
     changelog_rel_path: &str,
     log: &StageLogger,
 ) -> bool {
-    let repo = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let repo = ctx.project_dir();
     match anodizer_core::git::changelog_regenerated_recorded_in(
         &repo,
         crate_name,
@@ -99,11 +95,7 @@ pub(crate) fn crate_changelog_rel_path(crate_path: &str) -> String {
 /// message lists the dirty paths and prescribes re-running from a clean tag
 /// checkout.
 pub(super) fn ensure_publish_tree_clean(ctx: &Context, log: &StageLogger) -> Result<()> {
-    let repo = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let repo = ctx.project_dir();
     let porcelain = match anodizer_core::git::git_status_porcelain_result_in(&repo) {
         Ok(out) => out,
         // An errored `git status` (non-repo cwd, git absent, locked index)

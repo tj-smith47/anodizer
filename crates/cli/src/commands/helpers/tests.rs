@@ -2446,7 +2446,7 @@ fn auto_detect_github_leaves_github_none_without_remote() {
             }],
             ..Default::default()
         };
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         assert!(
             config.crates[0].release.as_ref().unwrap().github.is_none(),
             "with no detectable remote, the missing github block must stay None"
@@ -2493,7 +2493,7 @@ fn auto_detect_github_fills_workspace_crates_from_remote() {
             }]),
             ..Default::default()
         };
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         let top = config.crates[0].release.as_ref().unwrap();
         let top_gh = top
             .github
@@ -2569,7 +2569,7 @@ fn the_recorded_repository_crates_carry_the_detected_repository_in_either_order(
             let mut config = config.clone();
             let log = quiet_log();
             if detect_first {
-                auto_detect_github(&mut config, &log, false).unwrap();
+                auto_detect_github(&mut config, &log, false, std::path::Path::new(".")).unwrap();
             }
             crate::commands::helpers::apply_workspace_scope(
                 &mut config,
@@ -2579,7 +2579,7 @@ fn the_recorded_repository_crates_carry_the_detected_repository_in_either_order(
             )
             .unwrap();
             if !detect_first {
-                auto_detect_github(&mut config, &log, false).unwrap();
+                auto_detect_github(&mut config, &log, false, std::path::Path::new(".")).unwrap();
             }
             let recorded: Vec<(String, String, String, Option<String>)> = config
                 .repository_universe()
@@ -2693,7 +2693,8 @@ fn auto_detect_github_keeps_an_explicit_block_and_its_token() {
                     }]),
                     ..Default::default()
                 };
-                auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+                auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new("."))
+                    .unwrap();
                 assert_eq!(
                     read(config.crates[0].release.as_ref().unwrap(), forge),
                     ("other-org".to_string(), "mirror".to_string(), token()),
@@ -2745,11 +2746,21 @@ fn auto_detect_github_refuses_an_unfilled_block_without_a_remote() {
                 ..Default::default()
             }
         };
-        auto_detect_github(&mut build("gitlab", "", "12345"), &quiet_log(), false)
-            .expect("a gitlab project id with no namespace is not refused");
+        auto_detect_github(
+            &mut build("gitlab", "", "12345"),
+            &quiet_log(),
+            false,
+            std::path::Path::new("."),
+        )
+        .expect("a gitlab project id with no namespace is not refused");
         for forge in ["github", "gitlab", "gitea"] {
-            let err = auto_detect_github(&mut build(forge, "", "widget"), &quiet_log(), false)
-                .unwrap_err();
+            let err = auto_detect_github(
+                &mut build(forge, "", "widget"),
+                &quiet_log(),
+                false,
+                std::path::Path::new("."),
+            )
+            .unwrap_err();
             assert_eq!(
                 err.to_string(),
                 format!(
@@ -2757,8 +2768,13 @@ fn auto_detect_github_refuses_an_unfilled_block_without_a_remote() {
                      could not supply it: set release.{forge}.owner or add an `origin` remote"
                 ),
             );
-            let err =
-                auto_detect_github(&mut build(forge, "acme", ""), &quiet_log(), false).unwrap_err();
+            let err = auto_detect_github(
+                &mut build(forge, "acme", ""),
+                &quiet_log(),
+                false,
+                std::path::Path::new("."),
+            )
+            .unwrap_err();
             assert_eq!(
                 err.to_string(),
                 format!(
@@ -2766,8 +2782,13 @@ fn auto_detect_github_refuses_an_unfilled_block_without_a_remote() {
                      could not supply it: set release.{forge}.name or add an `origin` remote"
                 ),
             );
-            let err =
-                auto_detect_github(&mut build(forge, "", ""), &quiet_log(), false).unwrap_err();
+            let err = auto_detect_github(
+                &mut build(forge, "", ""),
+                &quiet_log(),
+                false,
+                std::path::Path::new("."),
+            )
+            .unwrap_err();
             assert_eq!(
                 err.to_string(),
                 format!(
@@ -2778,8 +2799,13 @@ fn auto_detect_github_refuses_an_unfilled_block_without_a_remote() {
             );
             let (log, capture) =
                 StageLogger::with_capture("test", anodizer_core::log::Verbosity::Normal);
-            auto_detect_github(&mut build(forge, "acme", ""), &log, true)
-                .unwrap_or_else(|e| panic!("{forge}: a snapshot tolerates an unfilled block: {e}"));
+            auto_detect_github(
+                &mut build(forge, "acme", ""),
+                &log,
+                true,
+                std::path::Path::new("."),
+            )
+            .unwrap_or_else(|e| panic!("{forge}: a snapshot tolerates an unfilled block: {e}"));
             assert_eq!(
                 capture.warn_count(),
                 1,
@@ -2874,7 +2900,7 @@ fn auto_detect_github_fills_a_token_only_block_from_an_enterprise_remote() {
     with_empty_git_repo_cwd(|| {
         add_origin("ssh://git@ghe.corp:2222/o/r.git");
         let mut config = token_only_config("github", Some("https://ghe.corp:8443/api/v3"));
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         assert_eq!(
             forge_block(&config, "github"),
             ("o".to_string(), "r".to_string()),
@@ -2889,7 +2915,8 @@ fn auto_detect_github_fills_a_token_only_block_from_an_enterprise_remote() {
         with_empty_git_repo_cwd(|| {
             add_origin(remote);
             let mut config = token_only_config("github", Some("https://github.mycorp.com/api/v3/"));
-            auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+            auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new("."))
+                .unwrap();
             assert_eq!(
                 forge_block(&config, "github"),
                 ("acme".to_string(), "widget".to_string()),
@@ -2903,12 +2930,18 @@ fn auto_detect_github_fills_a_token_only_block_from_an_enterprise_remote() {
                 .as_ref()
                 .unwrap();
             assert_eq!(gh.token.as_deref(), Some("{{ .Env.RELEASE_TOKEN }}"));
-            auto_detect_github(&mut token_only_config("github", None), &quiet_log(), false)
-                .expect_err("without github_urls.api an Enterprise remote fills no github block");
+            auto_detect_github(
+                &mut token_only_config("github", None),
+                &quiet_log(),
+                false,
+                std::path::Path::new("."),
+            )
+            .expect_err("without github_urls.api an Enterprise remote fills no github block");
             auto_detect_github(
                 &mut token_only_config("github", Some("https://api.github.com/")),
                 &quiet_log(),
                 false,
+                std::path::Path::new("."),
             )
             .expect_err("a github.com API host keeps the github.com-only parse");
         });
@@ -2925,7 +2958,8 @@ fn auto_detect_github_fills_a_token_only_block_from_an_enterprise_remote() {
 fn auto_detect_github_fills_a_block_only_from_its_own_forges_host() {
     let filled = ("acme".to_string(), "widget".to_string());
     let refused = |config: &mut Config, forge: &str, host: &str| {
-        let err = auto_detect_github(config, &quiet_log(), false).unwrap_err();
+        let err =
+            auto_detect_github(config, &quiet_log(), false, std::path::Path::new(".")).unwrap_err();
         assert_eq!(
             err.to_string(),
             format!(
@@ -2936,7 +2970,7 @@ fn auto_detect_github_fills_a_block_only_from_its_own_forges_host() {
         );
         let (log, capture) =
             StageLogger::with_capture("test", anodizer_core::log::Verbosity::Normal);
-        auto_detect_github(config, &log, true)
+        auto_detect_github(config, &log, true, std::path::Path::new("."))
             .unwrap_or_else(|e| panic!("{forge}: a snapshot tolerates the unfilled block: {e}"));
         assert_eq!(capture.warn_count(), 1, "{forge}: the snapshot warns once");
     };
@@ -2957,13 +2991,13 @@ fn auto_detect_github_fills_a_block_only_from_its_own_forges_host() {
             "gitlab.com",
         );
         let mut config = token_only_config("gitlab", None);
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         assert_eq!(forge_block(&config, "gitlab"), filled);
     });
     with_empty_git_repo_cwd(|| {
         add_origin("git@gitlab.mycorp.com:acme/widget.git");
         let mut config = token_only_config("gitlab", Some("https://gitlab.mycorp.com/api/v4"));
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         assert_eq!(forge_block(&config, "gitlab"), filled);
         refused(
             &mut token_only_config("gitlab", None),
@@ -2979,7 +3013,7 @@ fn auto_detect_github_fills_a_block_only_from_its_own_forges_host() {
     with_empty_git_repo_cwd(|| {
         add_origin("https://gitea.mycorp.com/acme/widget.git");
         let mut config = token_only_config("gitea", Some("https://gitea.mycorp.com/api/v1"));
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         assert_eq!(forge_block(&config, "gitea"), filled);
         refused(
             &mut token_only_config("gitea", None),
@@ -3007,13 +3041,19 @@ fn the_refusal_names_the_remote_host_only_when_it_is_another_forges() {
     };
     with_empty_git_repo_cwd(|| {
         add_origin("https://github.com/acme");
-        let err = auto_detect_github(&mut token_only_config("github", None), &quiet_log(), false)
-            .unwrap_err();
+        let err = auto_detect_github(
+            &mut token_only_config("github", None),
+            &quiet_log(),
+            false,
+            std::path::Path::new("."),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), could_not_supply("github"));
         let err = auto_detect_github(
             &mut token_only_config("github", Some("https://ghe.corp/api/v3")),
             &quiet_log(),
             false,
+            std::path::Path::new("."),
         )
         .unwrap_err();
         assert_eq!(
@@ -3025,8 +3065,13 @@ fn the_refusal_names_the_remote_host_only_when_it_is_another_forges() {
     });
     with_empty_git_repo_cwd(|| {
         add_origin("https://gitlab.com/acme");
-        let err = auto_detect_github(&mut token_only_config("gitlab", None), &quiet_log(), false)
-            .unwrap_err();
+        let err = auto_detect_github(
+            &mut token_only_config("gitlab", None),
+            &quiet_log(),
+            false,
+            std::path::Path::new("."),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), could_not_supply("gitlab"));
     });
 }
@@ -3050,7 +3095,8 @@ fn auto_detect_github_leaves_a_gitlab_project_id_alone() {
                 .as_mut()
                 .unwrap();
             block.name = name.to_string();
-            auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+            auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new("."))
+                .unwrap();
             assert_eq!(
                 forge_block(&config, "gitlab"),
                 (want_owner.to_string(), name.to_string()),
@@ -3070,7 +3116,7 @@ fn auto_detect_github_fills_a_workspace_crate_loaded_from_yaml() {
         let yaml = "project_name: x\nworkspaces:\n  - name: ws\n    crates:\n      - name: a\n        release:\n          github:\n            token: \"x\"\n";
         let mut config =
             crate::pipeline::load_config_from_str(Path::new(".anodizer.yaml"), yaml).unwrap();
-        auto_detect_github(&mut config, &quiet_log(), false).unwrap();
+        auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new(".")).unwrap();
         let gh = config.workspaces.as_ref().unwrap()[0].crates[0]
             .release
             .as_ref()
@@ -3124,7 +3170,7 @@ fn auto_detect_github_does_not_warn_about_github_on_a_gitlab_project() {
         };
         let (log, capture) =
             StageLogger::with_capture("test", anodizer_core::log::Verbosity::Normal);
-        auto_detect_github(&mut build(true), &log, false).unwrap();
+        auto_detect_github(&mut build(true), &log, false, std::path::Path::new(".")).unwrap();
         assert_eq!(
             capture.warn_count(),
             0,
@@ -3132,7 +3178,7 @@ fn auto_detect_github_does_not_warn_about_github_on_a_gitlab_project() {
         );
         let (log, capture) =
             StageLogger::with_capture("test", anodizer_core::log::Verbosity::Normal);
-        auto_detect_github(&mut build(false), &log, false).unwrap();
+        auto_detect_github(&mut build(false), &log, false, std::path::Path::new(".")).unwrap();
         assert_eq!(
             capture.warn_count(),
             1,
@@ -3190,7 +3236,8 @@ fn the_refusal_quoted_in_the_github_release_docs_is_what_the_inference_produces(
             }],
             ..Default::default()
         };
-        let err = auto_detect_github(&mut config, &quiet_log(), false).unwrap_err();
+        let err = auto_detect_github(&mut config, &quiet_log(), false, std::path::Path::new("."))
+            .unwrap_err();
         assert_eq!(vec![err.to_string()], quoted);
     });
 }

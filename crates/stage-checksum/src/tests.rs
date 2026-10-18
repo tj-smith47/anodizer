@@ -2861,6 +2861,8 @@ fn a_templated_global_checksum_skip_reads_each_crates_version_in_every_config_mo
                 size: None,
             });
         }
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         ChecksumStage.run(&mut ctx).unwrap();
         let mut written: Vec<String> = fs::read_dir(&dist)
             .unwrap()
@@ -2874,5 +2876,32 @@ fn a_templated_global_checksum_skip_reads_each_crates_version_in_every_config_mo
             Vec::new()
         };
         assert_eq!(written, want, "{mode}");
+        let crate_skips: Vec<String> = ctx
+            .skip_memento
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.stage == "checksum")
+            .map(|e| format!("{} — {}", e.label, e.reason))
+            .collect();
+        let want_skips: Vec<String> = if mode == "per-crate" {
+            vec!["checksum for crate 'core' — `skip` condition evaluated truthy".to_string()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(crate_skips, want_skips, "{mode}");
+        let crate_lines: Vec<String> = cap
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
+            .collect();
+        let want_lines: Vec<String> = if mode == "per-crate" {
+            vec![
+                "skipped checksum for crate 'core' — `skip` condition evaluated truthy".to_string(),
+            ]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(crate_lines, want_lines, "{mode}");
     }
 }

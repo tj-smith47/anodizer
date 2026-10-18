@@ -81,8 +81,9 @@ pub(crate) fn render_release_notes_tmpl(
 /// Dirty repo gate: error out if the repo has uncommitted changes unless
 /// running in snapshot, nightly, or dry-run mode.
 pub(crate) fn enforce_dirty_repo_gate(ctx: &Context) -> Result<()> {
-    if git::is_git_dirty() && !ctx.is_snapshot() && !ctx.is_nightly() && !ctx.is_dry_run() {
-        let status = git::git_status_porcelain();
+    let root = ctx.project_dir();
+    if git::is_git_dirty_in(&root) && !ctx.is_snapshot() && !ctx.is_nightly() && !ctx.is_dry_run() {
+        let status = git::git_status_porcelain_in(&root);
         anyhow::bail!(
             "git repository is dirty; use --snapshot to release from a dirty tree, or commit your changes first.\n\nDirty files:\n{}",
             status

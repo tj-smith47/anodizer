@@ -204,7 +204,7 @@ Changelog generation works with no config — it collects all commits since the 
 | `use` | string | `git` | Source: `git` (commit parsing), `github`, `gitlab` or `gitea` (fetch commits via that forge's API), or `github-native` (GitHub's generated notes) |
 | `abbrev` | int | `0` | Hash length: `0` = full SHA, `N` = truncate to N chars, `-1` = omit the hash |
 | `expand_squash_merges` | bool | `false` | Read a squash-merged pull request as the commits it squashed, for the changelog and the auto-bump (see [Squash-merged pull requests](#squash-merged-pull-requests)) |
-| `skip` | bool/template | `false` | Skip changelog generation (alias: `disable`) |
+| `skip` | bool/template | `false` | Skip changelog generation (alias: `disable`). When the crates tag separately a template is read under each crate's own version, and a crate it skips prints `` skipped changelog for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `header` | string | none | Text prepended to changelog |
 | `footer` | string | none | Text appended to changelog. Also the release-body footer when `release.footer` is unset; leave both unset and the release body gets anodizer's default attribution line |
 | `filters.exclude` | list | none | Regex patterns to exclude commits |

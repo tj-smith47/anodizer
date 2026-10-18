@@ -652,9 +652,6 @@ pub fn dispatch(
                 // outcome or evidence forward.
                 let _ = ctx.take_pending_outcome();
                 let _ = ctx.take_pending_evidence();
-                // A dry-run "would publish" mark and the entry skips an
-                // earlier run of this publisher left (one that returned an
-                // error before reading them) belong to that run only.
                 // Attribute any retry backoff this publisher incurs to its name
                 // so the run summary can name the flaky remote, and anchor the
                 // one wall-clock retry budget every point inside `run` observes.

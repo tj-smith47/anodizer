@@ -110,11 +110,7 @@ pub(crate) fn render_crate_changelog(
     // standalone release-notes command flattens `ctx.config.crates` to one
     // path-cleared aggregate entry, so reading them off `ctx.config` would lose
     // the union; the on-disk read recovers it.
-    let scope_root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let scope_root = ctx.project_dir();
     let scope_inputs = crate::render::load_scope_inputs(&scope_root)?;
     let monorepo_dir = scope_inputs
         .monorepo_dir

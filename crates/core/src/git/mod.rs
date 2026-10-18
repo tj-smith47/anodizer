@@ -24,35 +24,31 @@ pub use commits::{
     CHANGELOG_PROVENANCE_PREFIX, COMMIT_RECORD_FORMAT, Commit, CommitWithFiles, CommitterIdentity,
     RELEASE_COMMIT_PREFIX, SHORT_COMMIT_LEN, add_path_in, branches_containing_sha_in,
     changelog_regenerated_marker, changelog_regenerated_recorded_in, commit_in, commit_subject_in,
-    commits_between_in, commits_with_subjects_in, count_commits_since_last_tag_in, get_all_commits,
-    get_all_commits_in, get_all_commits_paths, get_all_commits_paths_in,
-    get_all_commits_paths_with_files_in, get_commit_messages_between,
-    get_commit_messages_between_in, get_commit_messages_between_path,
-    get_commit_messages_between_path_in, get_commits_between, get_commits_between_in,
-    get_commits_between_paths, get_commits_between_paths_in,
-    get_commits_between_paths_with_files_in, get_commits_reachable_paths_in,
-    get_commits_reachable_paths_with_files_in, get_current_branch, get_current_branch_in,
-    get_current_branch_in_with_env, get_head_commit, get_head_commit_in, get_last_commit_messages,
-    get_last_commit_messages_in, get_last_commit_messages_path, get_last_commit_messages_path_in,
-    get_short_commit, get_short_commit_in, has_changes_since, has_changes_since_in,
-    has_commits_since_tag, has_commits_since_tag_in, head_commit_hash_in, is_branchlike,
+    commits_between_in, commits_with_subjects_in, count_commits_since_last_tag_in,
+    get_all_commits_in, get_all_commits_paths_in, get_all_commits_paths_with_files_in,
+    get_commit_messages_between_in, get_commit_messages_between_path_in, get_commits_between_in,
+    get_commits_between_paths_in, get_commits_between_paths_with_files_in,
+    get_commits_reachable_paths_in, get_commits_reachable_paths_with_files_in,
+    get_current_branch_in, get_current_branch_in_with_env, get_head_commit_in,
+    get_last_commit_messages_in, get_last_commit_messages_path_in, get_short_commit_in,
+    has_changes_since_in, has_commits_since_tag_in, head_commit_hash_in, is_branchlike,
     log_subjects_for_range, messages_with_squashed, parse_commit_output,
-    parse_commit_output_with_files, paths_changed_since_tag, paths_changed_since_tag_in,
-    push_branch_in, release_bump_subject, release_bump_subject_prefix, reset_hard_in,
-    resolve_rollback_identity, rev_parse_in, rev_verify_commit_in, revert_commit_in,
-    short_commit_str, squashed_subjects, stage_and_commit, stage_and_commit_in,
+    parse_commit_output_with_files, paths_changed_since_tag_in, push_branch_in,
+    release_bump_subject, release_bump_subject_prefix, reset_hard_in, resolve_rollback_identity,
+    rev_parse_in, rev_verify_commit_in, revert_commit_in, short_commit_str, squashed_subjects,
+    stage_and_commit_in,
 };
 pub use conventional::{ConventionalLevel, classify_commit};
 pub use detect::{
-    CommitTime, GitInfo, TagSource, detect_git_info, detect_git_info_in, head_commit_time_in,
+    CommitTime, GitInfo, TagSource, detect_git_info_in, head_commit_time_in,
     head_commit_timestamp_in,
 };
 pub use github_api::{
     GITHUB_TOKEN_ENV_LADDER, GitHubHttpStatus, commit_author_login,
-    commit_author_login_with_binary, create_tag_via_github_api, create_tag_via_github_api_in,
-    gh_api_delete_with_binary, gh_api_get, gh_api_get_paginated, gh_api_get_paginated_with_binary,
-    gh_api_get_with_binary, gh_api_get_with_binary_with_env, gh_list_releases_with_binary,
-    gh_stderr_status, github_http_status, github_token_env_hint, non_blank_token, render_secret,
+    commit_author_login_with_binary, create_tag_via_github_api_in, gh_api_delete_with_binary,
+    gh_api_get, gh_api_get_paginated, gh_api_get_paginated_with_binary, gh_api_get_with_binary,
+    gh_api_get_with_binary_with_env, gh_list_releases_with_binary, gh_stderr_status,
+    github_http_status, github_token_env_hint, non_blank_token, render_secret,
     resolve_github_token, resolve_github_token_with_env,
 };
 pub use github_probe::{
@@ -75,33 +71,26 @@ pub use semver::{
     SemVer, cmp_tag_versions, normalized_version, parse_semver, parse_semver_tag, split_tag_family,
     version_from_tag,
 };
-pub use slug::{
-    RepoSlug, resolve_github_slug, resolve_github_slug_in, resolve_repo_slug, resolve_repo_slug_in,
-};
+pub use slug::{RepoSlug, resolve_github_slug_in, resolve_repo_slug_in};
 pub use snapshot_sde::{resolve_snapshot_sde, resolve_snapshot_sde_with_env};
 pub use status::{
-    check_git_available, git_status_porcelain, git_status_porcelain_in,
-    git_status_porcelain_result_in, is_git_dirty, is_git_dirty_in, is_git_repo, is_git_repo_in,
-    is_shallow_clone, is_shallow_clone_in, list_tracked_files_in, local_git_user_email,
-    local_git_user_email_in, local_git_user_name, local_git_user_name_in,
+    check_git_available, git_status_porcelain_in, git_status_porcelain_result_in, is_git_dirty_in,
+    is_git_repo_in, is_shallow_clone_in, list_tracked_files_in, local_git_user_email_in,
+    local_git_user_name_in,
 };
 pub(crate) use tags::per_crate_tag_family_template;
 pub use tags::{
-    AtomicPushSpec, RepositoryUnreadable, TagPosition, compose_prefix, create_and_push_tag,
-    create_and_push_tag_in, create_tag_local_only, delete_local_tag_in, delete_remote_tag_in,
-    excluded_sibling_prefixes, extract_tag_prefix, family_tag_version, family_tag_versions_in,
-    filter_ignored_tags, find_family_tag_at_head_in, find_latest_tag_matching,
-    find_latest_tag_matching_in, find_latest_tag_matching_with_prefix,
-    find_latest_tag_matching_with_prefix_in, find_previous_tag, find_previous_tag_in,
-    find_previous_tag_in_family, find_previous_tag_in_family_in, find_previous_tag_with_prefix,
-    find_previous_tag_with_prefix_in, get_all_semver_tags, get_all_semver_tags_in,
-    get_branch_semver_tags, get_branch_semver_tags_in, get_first_commit, get_first_commit_in,
-    get_tags_at_head, get_tags_at_head_in, get_tags_at_sha_in, has_version_placeholder,
+    AtomicPushSpec, RepositoryUnreadable, TagPosition, compose_prefix, create_and_push_tag_in,
+    create_tag_local_only, delete_local_tag_in, delete_remote_tag_in, excluded_sibling_prefixes,
+    extract_tag_prefix, family_tag_version, family_tag_versions_in, filter_ignored_tags,
+    find_family_tag_at_head_in, find_latest_tag_matching_in,
+    find_latest_tag_matching_with_prefix_in, find_previous_tag_in, find_previous_tag_in_family_in,
+    find_previous_tag_with_prefix_in, get_all_semver_tags_in, get_branch_semver_tags_in,
+    get_first_commit_in, get_tags_at_head_in, get_tags_at_sha_in, has_version_placeholder,
     head_is_at_tag, is_nightly_tag, list_remote_tag_names_in, list_tags_with_prefix,
     per_crate_tag_prefix, prefix_tag_template, push_branch_and_tags_atomic_in,
     render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
-    tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head, tag_points_at_head_in,
-    tag_position_in,
+    tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
 pub use worktree::Worktree;
 
@@ -244,8 +233,9 @@ fn git_capture_limited(
 /// Shared low-level git invocation wrapper. Path-taking so callers
 /// that don't own the process cwd — notably tests against a `tempfile::tempdir()`
 /// fixture repo — can drive git without mutating the process-wide cwd
-/// (which would race every other parallel test). The no-arg public wrappers
-/// in sibling submodules delegate here with `std::env::current_dir()`.
+/// (which would race every other parallel test). Every reader in the sibling
+/// submodules takes the repository root from its caller, so none reads the
+/// process cwd on its own.
 ///
 /// On non-zero exit the stderr is passed through
 /// [`crate::redact::redact_process_env`] before interpolation, so any

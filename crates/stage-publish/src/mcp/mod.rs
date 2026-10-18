@@ -476,7 +476,8 @@ fn infer_repository_from_release(ctx: &Context, mcp: &mut McpConfig) {
     if !mcp.repository.url.is_empty() {
         return;
     }
-    let resolved = resolve_repository_host(&ctx.config).or_else(github_repo_from_remote);
+    let resolved = resolve_repository_host(&ctx.config)
+        .or_else(|| github_repo_from_remote(&ctx.project_dir()));
     apply_inferred_repository(mcp, resolved);
 }
 
@@ -501,13 +502,12 @@ fn resolve_repository_host(
 }
 
 /// Resolve `(host="github", owner, name)` from the `origin` git remote when it
-/// is a GitHub repo. Reads `git remote get-url origin` from the process cwd
-/// (the project root the publisher runs in), matching `auto_detect_github`'s
-/// cwd-based probe. Returns `None` for any non-GitHub remote (so derivation
+/// is a GitHub repo. Reads `git remote get-url origin` in `root`, the
+/// repository being released. Returns `None` for any non-GitHub remote (so derivation
 /// never invents a wrong `source`) and for any git failure (no remote,
 /// detached checkout, ...).
-fn github_repo_from_remote() -> Option<(&'static str, String, String)> {
-    anodizer_core::git::resolve_github_slug(None, None)
+fn github_repo_from_remote(root: &std::path::Path) -> Option<(&'static str, String, String)> {
+    anodizer_core::git::resolve_github_slug_in(None, None, root)
         .ok()
         .map(|slug| ("github", slug.owner().to_string(), slug.name().to_string()))
 }

@@ -292,13 +292,13 @@ uploads:
     if: '{{ eq .Prerelease "" }}'   # each crate's own Prerelease: stable releases only
 ```
 
-A crate that tags separately and has no release tag yet has no version for its gates to read. An entry of that crate whose gate is a template runs, and the run warns once per crate:
+A crate that tags separately and has no release tag yet has no version for its gates to read. An entry of that crate whose gate template reads a tag variable (`.Version`, `.Tag`, `.Major`, `.Prerelease`, `.ReleaseURL`, …) runs, and the run warns once per crate:
 
 ```text
-Warning crate 'app' has no release tag, so a skip or if template on its entries is read as active rather than under another crate's version
+Warning crate 'app' has no release tag, so a skip or if template on its entries that reads the version or tag is read as active rather than under another crate's version; a template reading anything else is evaluated
 ```
 
-A literal gate (`skip: true`, `if: "false"`) reads no version and is honoured. A dry run is where such a crate shows up; a real release stops on it before any publisher runs.
+A gate template that reads no tag variable (`{{ eq .CrateName "app" }}`, `{{ eq .Env.CHANNEL "beta" }}`, `{{ .IsSnapshot }}`) is evaluated as written, and a literal gate (`skip: true`, `if: "false"`) is honoured. A name inside a string (`{{ contains .ProjectName "Version" }}`) or under `.Env` / `.Var` (`.Env.Version`) is not a tag variable. A dry run is where such a crate shows up; a real release stops on it before any publisher runs.
 
 ### Per-crate vs root changelogs
 

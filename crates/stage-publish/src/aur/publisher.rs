@@ -465,6 +465,7 @@ impl anodizer_core::Publisher for AurOurPublisher {
             .collect();
         let mut counts = run_revert_targets_parallel(
             &prepared,
+            &ctx.project_dir(),
             "aur",
             None,
             &ctx.retry_policy(),

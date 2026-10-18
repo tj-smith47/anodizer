@@ -188,7 +188,7 @@ pub fn prefix_tag_template(prefix: &str) -> String {
 /// A template that starts with the placeholder (`{{ Version }}`) yields
 /// `Some("")` — a prefix that scopes nothing. Callers scoping a tag *family*
 /// must route through
-/// [`find_previous_tag_in_family`](crate::git::find_previous_tag_in_family)
+/// [`find_previous_tag_in_family_in`](crate::git::find_previous_tag_in_family_in)
 /// rather than feeding that empty string to a prefix filter.
 pub fn extract_tag_prefix(template: &str) -> Option<String> {
     tag_prefix_slice(template).map(str::to_string)
@@ -243,7 +243,7 @@ impl TagFamilyScope {
 }
 
 /// The glob describing the tag family `tag_template` creates — literally the
-/// filter [`find_previous_tag_in_family`](crate::git::find_previous_tag_in_family)
+/// filter [`find_previous_tag_in_family_in`](crate::git::find_previous_tag_in_family_in)
 /// applies, so a diagnostic quoting it cannot drift from the search that was
 /// actually performed. `None` when
 /// nothing scopes the search.

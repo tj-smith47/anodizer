@@ -26,11 +26,7 @@ use super::manifest;
 /// [`PreflightCheck::Warning`] is returned; otherwise [`PreflightCheck::Pass`].
 pub(crate) fn preflight_checks(ctx: &Context) -> anyhow::Result<PreflightCheck> {
     let cfg = &ctx.config.schemastore;
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = ctx.project_dir();
 
     let mut first_warning: Option<String> = None;
 

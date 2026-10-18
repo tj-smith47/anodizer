@@ -43,7 +43,24 @@ pub(super) fn run_with_logger(
     gh_binary: &std::path::Path,
     log: StageLogger,
 ) -> Result<()> {
-    let cwd = std::env::current_dir()?;
+    // The checkout is the directory holding the config (`--config`, else the
+    // one the search finds), so a rollback started elsewhere reads and
+    // changes the repository the config belongs to.
+    let start = std::env::current_dir()?;
+    let config_path = match opts.config.as_deref() {
+        Some(path) => crate::pipeline::find_config_with_logger(Some(path), None),
+        None => crate::pipeline::find_config_in(&start),
+    };
+    let cwd = match &config_path {
+        Ok(path) => crate::commands::helpers::config_root(path),
+        Err(_) => start,
+    };
+    let load_config = || -> Result<anodizer_core::config::Config> {
+        match &config_path {
+            Ok(path) => crate::pipeline::load_config(path),
+            Err(e) => Err(anyhow::anyhow!("{e:#}")),
+        }
+    };
 
     let raw_target = opts.sha.as_deref().unwrap_or("HEAD");
     let target_sha = git::rev_parse_in(&cwd, raw_target)?;
@@ -104,7 +121,7 @@ pub(super) fn run_with_logger(
         // Under --force an unloadable config downgrades to a warning (the
         // operator has already overridden the evidence checks) rather than
         // the refusal the guarded path below raises.
-        let config = match crate::pipeline::load_repo_config(&cwd) {
+        let config = match load_config() {
             Ok(config) => Some(config),
             Err(e) => {
                 log.warn(&format!(
@@ -125,7 +142,7 @@ pub(super) fn run_with_logger(
         // reuses the publish stage's sparse-index client so rollback and
         // publish can never disagree about what "published on crates.io"
         // means.
-        let repo_config = match crate::pipeline::load_repo_config(&cwd) {
+        let repo_config = match load_config() {
             Ok(config) => config,
             Err(e) => bail!(
                 "refusing to roll back — could not load the anodizer config: {e:#}\n\

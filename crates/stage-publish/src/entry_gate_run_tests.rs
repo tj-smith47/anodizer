@@ -295,3 +295,90 @@ fn the_inactive_reconcile_row_quoted_in_the_preflight_docs_is_what_the_sweep_pri
     let printed: Vec<&str> = ran.plan.iter().map(String::as_str).collect();
     assert_eq!(quoted, printed);
 }
+
+/// A packed entry (npm, PyPI, homebrew-core) whose gate reads `.CrateName`
+/// is gated under its owner, and the plan made before the builds run
+/// (preflight's reconcile, with no artifact registered) reads the owner the
+/// publish reads once the selected crates' artifacts exist: `--crate app` of
+/// a lockstep or per-crate repository makes `app` the owner at both times,
+/// so the `eq .CrateName "app"` entry is planned active and publishes; a run
+/// of both crates or of `core` alone leaves it off at both times.
+#[test]
+fn a_packed_entrys_owner_is_the_same_in_the_plan_and_the_publish_in_every_config_mode() {
+    use anodizer_core::config::{HomebrewCoreConfig, NpmConfig, PypiConfig};
+    let gate = r#"{{ eq .CrateName "app" }}"#.to_string();
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        let selections: &[&[&str]] = if mode == "single" {
+            &[&[], &["app"]]
+        } else {
+            &[&[], &["app"], &["core"]]
+        };
+        for selection in selections {
+            let mut config = scope_mode_config(mode, |c| {
+                c.builds = Some(vec![anodizer_core::config::BuildConfig {
+                    binary: Some(c.name.clone()),
+                    ..Default::default()
+                }]);
+            });
+            config.npms = Some(vec![NpmConfig {
+                name: Some("@o/demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            config.pypis = Some(vec![PypiConfig {
+                name: Some("demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            config.homebrew_cores = Some(vec![HomebrewCoreConfig {
+                name: Some("demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            let options = || ContextOptions {
+                selected_crates: selection.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            };
+            let plan = scope_mode_ctx(repo.path(), config.clone(), options());
+            let mut publish = scope_mode_ctx(repo.path(), config, options());
+            let built: Vec<String> = publish
+                .config
+                .selected_crates(&publish.options.selected_crates)
+                .iter()
+                .map(|c| c.name.clone())
+                .collect();
+            for name in &built {
+                for (kind, file) in [
+                    (ArtifactKind::Archive, format!("{name}.tar.gz")),
+                    (ArtifactKind::Binary, name.clone()),
+                ] {
+                    publish.artifacts.add(Artifact {
+                        kind,
+                        path: std::path::PathBuf::from(format!("dist/{file}")),
+                        name: file,
+                        target: Some("x86_64-unknown-linux-gnu".to_string()),
+                        crate_name: name.clone(),
+                        metadata: Default::default(),
+                        size: None,
+                    });
+                }
+            }
+            let app_owns = mode == "single" || *selection == ["app"];
+            for publisher in [
+                Box::new(crate::npm::NpmPublisher::new()) as Box<dyn Publisher>,
+                Box::new(crate::pypi::publisher::PypiPublisher::new()),
+                Box::new(crate::homebrew_core::publisher::HomebrewCorePublisher::new()),
+            ] {
+                let planned = publisher.config_fully_inactive(&plan);
+                let published = publisher.config_fully_inactive(&publish);
+                let case = format!("{} {mode} --crate {selection:?}", publisher.name());
+                assert_eq!(
+                    planned, published,
+                    "{case}: the plan and the publish disagree"
+                );
+                assert_eq!(planned, !app_owns, "{case}");
+            }
+        }
+    }
+}

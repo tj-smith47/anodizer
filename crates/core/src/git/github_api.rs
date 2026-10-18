@@ -718,29 +718,6 @@ fn gh_is_available(gh_binary: &Path) -> bool {
 /// `slug` is the resolved repository identity (config override -> remote),
 /// supplied by the caller so the API target and the rest of the pipeline agree
 /// on one owner/repo; this function does not re-derive its own.
-pub fn create_tag_via_github_api(
-    slug: &RepoSlug,
-    tag: &str,
-    message: &str,
-    dry_run: bool,
-    sign: bool,
-    log: &crate::log::StageLogger,
-    strict: bool,
-) -> Result<()> {
-    create_tag_via_github_api_in(
-        &std::env::current_dir()?,
-        Path::new("gh"),
-        slug,
-        tag,
-        message,
-        dry_run,
-        sign,
-        log,
-        strict,
-    )
-}
-
-/// Path-taking sibling of [`create_tag_via_github_api`].
 ///
 /// `cwd` is the repository the tag should be created against (used for the
 /// `git rev-parse HEAD` lookup and the local `git tag -a` fallback when
@@ -855,16 +832,6 @@ pub fn create_tag_via_github_api_in(
 mod tests {
     use super::*;
     use std::process::Command;
-
-    /// `dry_run=true` must short-circuit before any subprocess spawn.
-    #[test]
-    fn create_tag_dry_run_short_circuits() {
-        let log = crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet);
-        let slug = RepoSlug::for_test("owner", "repo");
-        // Even with no git repo / no gh CLI, dry-run must succeed.
-        let result = create_tag_via_github_api(&slug, "v1.0.0", "msg", true, false, &log, false);
-        assert!(result.is_ok(), "dry-run must succeed: {result:?}");
-    }
 
     /// Redact: the token must be replaced with the literal `$GITHUB_TOKEN`
     /// placeholder when it appears verbatim in the stderr output. Catches

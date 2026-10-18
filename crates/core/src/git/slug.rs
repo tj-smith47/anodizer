@@ -27,8 +27,8 @@ use super::remote::{detect_github_repo_in, detect_owner_repo_in};
 /// A validated repository identity: `owner` (user/org, or a GitLab nested
 /// `group/subgroup` path) plus the repository `name`.
 ///
-/// Construct only via [`resolve_github_slug_in`], [`resolve_github_slug`],
-/// [`resolve_repo_slug_in`], or [`resolve_repo_slug`] — the private fields make
+/// Construct only via [`resolve_github_slug_in`], [`resolve_github_slug_in`],
+/// [`resolve_repo_slug_in`], or [`resolve_repo_slug_in`] — the private fields make
 /// ad-hoc construction (and thus a second, divergent derivation of the repo
 /// identity) impossible outside this module.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,14 +105,6 @@ pub fn resolve_github_slug_in(
     RepoSlug::validated(owner, name)
 }
 
-/// Process-cwd sibling of [`resolve_github_slug_in`].
-pub fn resolve_github_slug(
-    override_owner: Option<&str>,
-    override_name: Option<&str>,
-) -> Result<RepoSlug> {
-    resolve_github_slug_in(override_owner, override_name, &std::env::current_dir()?)
-}
-
 /// Host-agnostic sibling of [`resolve_github_slug_in`] (GitHub, GitLab, Gitea,
 /// self-hosted).
 ///
@@ -129,14 +121,6 @@ pub fn resolve_repo_slug_in(
     }
     let (owner, name) = detect_owner_repo_in(cwd)?;
     RepoSlug::validated(owner, name)
-}
-
-/// Process-cwd sibling of [`resolve_repo_slug_in`].
-pub fn resolve_repo_slug(
-    override_owner: Option<&str>,
-    override_name: Option<&str>,
-) -> Result<RepoSlug> {
-    resolve_repo_slug_in(override_owner, override_name, &std::env::current_dir()?)
 }
 
 #[cfg(test)]

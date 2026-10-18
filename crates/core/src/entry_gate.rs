@@ -62,28 +62,43 @@ impl GateVerdict {
     }
 }
 
-/// The variables a crate's own tag sets: [`TAG_VERSION_VARS`] and the tag
-/// variables beside them. A crate with no release tag has none of its own.
-///
-/// [`TAG_VERSION_VARS`]: crate::context::TAG_VERSION_VARS
-const CRATE_TAG_VARS: &[&str] = &[
-    "PrefixedTag",
-    "PreviousTag",
-    "PrefixedPreviousTag",
-    "ReleaseURL",
-];
+/// Report that `label`'s templated `skip` turned it off for `crate_name`,
+/// when a build stage reads its gate once per crate: the line
+/// `skipped <label> for crate '<crate>' — \`skip\` condition evaluated
+/// truthy` printed once per run ([`Context::report_skip_once`]), and the
+/// skip recorded under `stage` for the run's end-of-pipeline summary
+/// ([`Context::remember_skip`]).
+pub fn report_crate_skip(
+    ctx: &Context,
+    log: &crate::log::StageLogger,
+    stage: &str,
+    label: &str,
+    crate_name: &str,
+) {
+    let verdict = GateVerdict::Skip;
+    ctx.report_skip_once(log, &verdict.skip_line(label, Some(crate_name)));
+    ctx.remember_skip(
+        stage,
+        &format!("{label} for crate '{crate_name}'"),
+        verdict.reason(),
+    );
+}
 
-/// Whether `template` names a variable a crate's own tag sets (`Version`,
-/// `Tag`, `Major`, `PreviousTag`, …), the variables a crate with no release
-/// tag cannot give. A word in a quoted string counts too, which only ever
-/// takes the untagged reading where it was not needed.
+/// Whether `template` reads a variable a crate's own release sets: one of
+/// [`CRATE_TAG_VARS`](crate::release_tag::CRATE_TAG_VARS) (`Version`, `Tag`,
+/// `Major`, `PreviousTag`, …) or its
+/// [`RELEASE_URL_VAR`](crate::crate_scope::RELEASE_URL_VAR), the variables a
+/// crate with no release tag cannot give. Only a name the template reads at
+/// the root of its context counts ([`crate::template::root_variables`]):
+/// `{{ eq .Env.Version "1" }}`, `{{ eq .Var.Tag "x" }}` and
+/// `{{ contains .ProjectName "Major" }}` read none.
 pub fn template_reads_version(template: &str) -> bool {
-    template.contains('{')
-        && template
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|word| {
-                crate::context::TAG_VERSION_VARS.contains(&word) || CRATE_TAG_VARS.contains(&word)
-            })
+    crate::template::root_variables(template)
+        .iter()
+        .any(|name| {
+            crate::release_tag::CRATE_TAG_VARS.contains(&name.as_str())
+                || name == crate::crate_scope::RELEASE_URL_VAR
+        })
 }
 
 /// [`template_reads_version`] of a `skip` / `skip_upload` / flag value; a
@@ -96,10 +111,12 @@ pub fn gate_reads_version(gate: &StringOrBool) -> bool {
 }
 
 /// The warning for a gated entry of a crate with no release tag
-/// ([`entry_gate`]).
+/// ([`entry_gate`]): a gate template that reads a tag variable
+/// ([`template_reads_version`]) is read as active; any other template is
+/// evaluated.
 pub fn untagged_gate_warning(crate_name: &str) -> String {
     format!(
-        "crate '{crate_name}' has no release tag, so a skip or if template on its entries is read as active rather than under another crate's version"
+        "crate '{crate_name}' has no release tag, so a skip or if template on its entries that reads the version or tag is read as active rather than under another crate's version; a template reading anything else is evaluated"
     )
 }
 
@@ -447,8 +464,10 @@ pub fn owned_entry_inactive(
 /// Read a build-stage entry's gates (a `signs:` entry's `if`, an `sboms:`
 /// entry's `skip`, …) under the crate of one artifact it handles, so a
 /// per-crate workspace decides `app`'s archive by `app`'s version and
-/// `core`'s by `core`'s. An artifact no configured crate owns, and every
-/// artifact in single-crate and lockstep modes, reads the run's scope.
+/// `core`'s by `core`'s. In single-crate and lockstep modes the crate's
+/// scope is the run's with the crate's `CrateName`, so a gate
+/// `{{ eq .CrateName "app" }}` reads the artifact's crate in every mode. An
+/// artifact no configured crate owns reads the run's scope.
 ///
 /// # Errors
 ///
@@ -459,15 +478,16 @@ pub fn artifact_gate(
     skip: Option<&StringOrBool>,
     if_condition: Option<&str>,
 ) -> Result<GateVerdict> {
-    let owner = (crate::crate_scope::crates_tagged_separately(ctx)
-        && ctx.config.find_crate(crate_name).is_some())
-    .then_some(crate_name);
+    let owner = ctx
+        .config
+        .find_crate(crate_name)
+        .is_some()
+        .then_some(crate_name);
     entry_gate(ctx, owner, skip, None, if_condition, None)
 }
 
 /// Whether a build-stage flag (`upx.enabled`, a positive gate) is on for an
-/// artifact of `crate_name`, read in that crate's scope when the crates tag
-/// separately and in the scope in effect otherwise
+/// artifact of `crate_name`, read in that crate's scope
 /// ([`artifact_gate_with`]). A crate with no release tag reads a templated
 /// flag as on.
 ///
@@ -482,8 +502,10 @@ pub fn artifact_flag(ctx: &Context, crate_name: &str, flag: &StringOrBool) -> Re
 
 /// Evaluate a build-stage gate of its own shape (notarize's `skip` with its
 /// `enabled:` alias) for an artifact of `crate_name`. `evaluate` is handed
-/// the renderer of that crate's scope when the crates tag separately and the
-/// crate is configured, else of the scope in effect.
+/// the renderer of that crate's scope when the crate is configured
+/// ([`crate_scoped_vars_if_tagged`](crate::crate_scope::crate_scoped_vars_if_tagged):
+/// its own tag's variables when the crates tag separately, the run's with its
+/// `CrateName` otherwise), else of the scope in effect.
 ///
 /// A separately tagged crate with no release tag has no version to read, so
 /// a gate that reads one (`reads_version`, [`gate_reads_version`] of the
@@ -503,9 +525,11 @@ pub fn artifact_gate_with<T>(
     untagged: T,
     evaluate: impl FnOnce(&dyn Fn(&str) -> Result<String>) -> Result<T>,
 ) -> Result<T> {
-    let owner = (crate::crate_scope::crates_tagged_separately(ctx)
-        && ctx.config.find_crate(crate_name).is_some())
-    .then_some(crate_name);
+    let owner = ctx
+        .config
+        .find_crate(crate_name)
+        .is_some()
+        .then_some(crate_name);
     if let Some(name) = owner
         && reads_version
         && crate::crate_scope::crate_tag_unresolved(ctx, name)

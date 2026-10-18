@@ -245,6 +245,18 @@ impl Context {
         &self.tree_mutations
     }
 
+    /// The directory a run reads its repository from: `--project-root` or the
+    /// config file's directory ([`ContextOptions::project_root`]), else the
+    /// process's working directory. Every git read of the run (tags, HEAD,
+    /// history, status) takes it, so a run started from another directory
+    /// with `-f <repo>/.anodizer.yaml` reads that repository.
+    pub fn project_dir(&self) -> std::path::PathBuf {
+        self.options
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
     /// Record an intentional skip from a per-sub-config loop
     /// (`signs`, `docker_signs`, `publishers`, …). `stage` identifies the
     /// owning stage, `label` identifies the sub-config (id / name / index),

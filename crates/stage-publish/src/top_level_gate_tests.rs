@@ -298,6 +298,82 @@ fn a_crate_name_gate_on_a_top_level_entry_is_named_by_check_config_outside_a_per
     }
 }
 
+/// Every top-level config key whose entry carries a template gate (`if`,
+/// `skip`, `skip_upload` or `enabled` accepting a string, read from the
+/// config schema) is placed in exactly one of the scope lists, so a new key,
+/// from any stage crate, fails here until `check config` knows how its gate
+/// reads `.CrateName`. The announce block, which no publisher in
+/// [`population`] covers, is one of them.
+#[test]
+fn every_top_level_key_with_a_template_gate_is_placed_in_one_scope_list() {
+    use crate::crate_name_gates::{
+        CRATE_SCOPE_ENTRY_KEYS, GATE_KEYS, OWNER_SCOPE_ENTRY_KEYS, RUN_SCOPE_ENTRY_KEYS,
+    };
+    let schema = anodizer_core::config::config_schema();
+    let definitions = schema["definitions"].as_object().unwrap();
+    let accepts_a_string = |field: &serde_json::Value| {
+        let one = |s: &serde_json::Value| {
+            s["type"] == "string"
+                || s["type"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|t| t == "string"))
+                || s["$ref"] == "#/definitions/StringOrBool"
+        };
+        one(field)
+            || field["anyOf"]
+                .as_array()
+                .is_some_and(|alts| alts.iter().any(one))
+    };
+    let referenced = |field: &serde_json::Value| -> Vec<String> {
+        let mut names = Vec::new();
+        let mut stack = vec![field];
+        while let Some(node) = stack.pop() {
+            if let Some(r) = node["$ref"].as_str() {
+                names.push(r.trim_start_matches("#/definitions/").to_string());
+            }
+            if let Some(items) = node.get("items") {
+                stack.push(items);
+            }
+            for key in ["anyOf", "oneOf", "allOf"] {
+                stack.extend(node[key].as_array().into_iter().flatten());
+            }
+        }
+        names
+    };
+    let mut gated: Vec<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, field)| {
+            referenced(field).iter().any(|name| {
+                definitions[name]["properties"]
+                    .as_object()
+                    .is_some_and(|props| {
+                        GATE_KEYS
+                            .iter()
+                            .any(|gate| props.get(*gate).is_some_and(accepts_a_string))
+                    })
+            })
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    gated.sort();
+    let mut placed: Vec<String> = RUN_SCOPE_ENTRY_KEYS
+        .iter()
+        .chain(OWNER_SCOPE_ENTRY_KEYS)
+        .chain(CRATE_SCOPE_ENTRY_KEYS)
+        .map(|k| k.to_string())
+        .collect();
+    placed.sort();
+    let mut unique = placed.clone();
+    unique.dedup();
+    assert_eq!(placed, unique, "a key is in more than one scope list");
+    assert_eq!(
+        gated, placed,
+        "the top-level keys with a template gate and the keys the scope lists place differ"
+    );
+}
+
 /// Every publisher whose top-level entry can select several crates, beside a
 /// function that gives it one entry with no `ids:` gated on `gate`.
 fn several_crate_population() -> Vec<Member> {
@@ -421,4 +497,86 @@ fn the_untagged_crate_warning_quoted_in_the_monorepo_docs_is_what_the_gate_print
             .collect();
     assert_eq!(quoted.len(), 1, "advanced/monorepo.md quotes {quoted:?}");
     assert_eq!(produced, quoted);
+}
+
+/// The announce block's own gates and each channel's `enabled` are read in
+/// the run's scope outside a per-crate config, so `check config` names a
+/// `.CrateName` read in any of them; a per-crate config reads them in each
+/// crate's pass and is not warned. `.Env.CrateName` reads no crate name.
+#[test]
+fn a_crate_name_gate_on_the_announce_block_or_a_channel_is_named_outside_a_per_crate_config() {
+    use crate::crate_name_gates::crate_name_gate_warnings;
+    use anodizer_core::config::{AnnounceConfig, SlackAnnounce, StringOrBool};
+    let gate = r#"{{ eq .CrateName "app" }}"#;
+    for mode in SCOPE_MODES {
+        let mut config = owner_app_config(mode);
+        config.announce = Some(AnnounceConfig {
+            skip: Some(StringOrBool::String(gate.to_string())),
+            slack: Some(SlackAnnounce {
+                enabled: Some(StringOrBool::String(gate.to_string())),
+                ..Default::default()
+            }),
+            discord: Some(anodizer_core::config::DiscordAnnounce {
+                enabled: Some(StringOrBool::String(
+                    r#"{{ eq .Env.CrateName "app" }}"#.to_string(),
+                )),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let warnings = crate_name_gate_warnings(&config);
+        if mode == "per-crate" {
+            assert!(warnings.is_empty(), "{mode}: {warnings:?}");
+            continue;
+        }
+        assert_eq!(
+            warnings,
+            vec![
+                "top-level announce: its skip gate reads .CrateName, which is empty outside a \
+                 per-crate config, so the gate never matches"
+                    .to_string(),
+                "top-level announce.slack: its enabled gate reads .CrateName, which is empty \
+                 outside a per-crate config, so the gate never matches"
+                    .to_string(),
+            ],
+            "{mode}"
+        );
+    }
+}
+
+/// A packed entry gated on `.CrateName` in a repository of several crates
+/// that share one version is named with the owner its gate reads, the one
+/// [`anodizer_core::crate_scope::packing_entry_owner`] gives the plan and the
+/// publish; a single crate and a per-crate config get no note.
+#[test]
+fn a_crate_name_gate_on_a_packed_entry_names_the_owner_it_reads_in_every_config_mode() {
+    use crate::crate_name_gates::packed_owner_gate_notes;
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        let mut config = owner_app_config(mode);
+        config.npms = Some(vec![NpmConfig {
+            ids: Some(vec!["app".to_string()]),
+            if_condition: Some(r#"{{ eq .CrateName "app" }}"#.to_string()),
+            ..Default::default()
+        }]);
+        config.pypis = Some(vec![PypiConfig {
+            if_condition: Some(r#"{{ eq .Env.CrateName "app" }}"#.to_string()),
+            ..Default::default()
+        }]);
+        let ctx: Context = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+        let notes = packed_owner_gate_notes(&ctx);
+        if mode != "lockstep" {
+            assert!(notes.is_empty(), "{mode}: {notes:?}");
+            continue;
+        }
+        assert_eq!(
+            notes,
+            vec![
+                "top-level npms[0]: its if gate reads .CrateName, which names the crate whose \
+                 artifacts the entry packs: 'app' in a run of every crate, and under --crate \
+                 the first selected crate that packs them"
+                    .to_string()
+            ]
+        );
+    }
 }

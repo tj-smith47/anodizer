@@ -4,16 +4,7 @@ use std::path::Path;
 
 use super::git_output_in;
 
-/// Check whether the working tree has uncommitted changes.
-pub fn is_git_dirty() -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    is_git_dirty_in(&cwd)
-}
-
 /// Check whether the working tree in `cwd` has uncommitted changes.
-///
-/// Path-taking sibling of [`is_git_dirty`] so callers (notably tests against a
-/// fixture repo under `tempfile::tempdir()`) don't have to mutate the process cwd.
 pub fn is_git_dirty_in(cwd: &Path) -> bool {
     // A status that could not be read (a corrupt index, a safe.directory
     // refusal) is not evidence of a clean tree; reading it as clean would let
@@ -23,30 +14,14 @@ pub fn is_git_dirty_in(cwd: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// Read `git config user.name`, or `None` if unset / git is unavailable.
-pub fn local_git_user_name() -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    local_git_user_name_in(&cwd)
-}
-
 /// Read `git config user.name` from a repository at `cwd`.
-///
-/// Path-taking sibling of [`local_git_user_name`].
 pub fn local_git_user_name_in(cwd: &Path) -> Option<String> {
     git_output_in(cwd, &["config", "user.name"])
         .ok()
         .filter(|s| !s.is_empty())
 }
 
-/// Read `git config user.email`, or `None` if unset / git is unavailable.
-pub fn local_git_user_email() -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    local_git_user_email_in(&cwd)
-}
-
 /// Read `git config user.email` from a repository at `cwd`.
-///
-/// Path-taking sibling of [`local_git_user_email`].
 pub fn local_git_user_email_in(cwd: &Path) -> Option<String> {
     git_output_in(cwd, &["config", "user.email"])
         .ok()
@@ -70,19 +45,12 @@ pub fn check_git_available() -> Result<()> {
     }
 }
 
-/// Check whether the current directory is inside a git repository.
-pub fn is_git_repo() -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    is_git_repo_in(&cwd)
-}
-
 /// Check whether `cwd` is inside a git repository.
 ///
-/// Path-taking sibling of [`is_git_repo`]. A failed check is reported through
-/// `tracing` at `warn` before `false` is returned, so a repository git refuses
-/// to read — the canonical case being `detected dubious ownership in repository
-/// at '<path>'` — is distinguishable from a directory that is genuinely not a
-/// repository.
+/// A failed check is reported through `tracing` at `warn` before `false` is
+/// returned, so a repository git refuses to read — the canonical case being
+/// `detected dubious ownership in repository at '<path>'` — is distinguishable
+/// from a directory that is genuinely not a repository.
 pub fn is_git_repo_in(cwd: &Path) -> bool {
     match git_output_in(cwd, &["rev-parse", "--git-dir"]) {
         Ok(_) => true,
@@ -93,15 +61,7 @@ pub fn is_git_repo_in(cwd: &Path) -> bool {
     }
 }
 
-/// Return the `git status --porcelain` output showing dirty files.
-pub fn git_status_porcelain() -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    git_status_porcelain_in(&cwd)
-}
-
 /// Return the `git status --porcelain` output from a repository at `cwd`.
-///
-/// Path-taking sibling of [`git_status_porcelain`].
 pub fn git_status_porcelain_in(cwd: &Path) -> String {
     git_output_in(cwd, &["status", "--porcelain"]).unwrap_or_default()
 }
@@ -135,20 +95,11 @@ pub fn list_tracked_files_in(cwd: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Check whether the current repository is a shallow clone.
-///
-/// Delegates to [`is_shallow_clone_in`] on the process cwd.
-pub fn is_shallow_clone() -> bool {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    is_shallow_clone_in(&cwd)
-}
-
 /// Check whether the repository at `cwd` is a shallow clone.
 ///
-/// Path-taking sibling of [`is_shallow_clone`]. Asks `git rev-parse
-/// --is-shallow-repository`, which reads the `shallow` file in the COMMON
-/// dir, so a linked worktree of a shallow clone answers `true` too; a
-/// `<git-dir>/shallow` probe missed it, the file living beside the main
+/// Asks `git rev-parse --is-shallow-repository`, which reads the `shallow` file
+/// in the COMMON dir, so a linked worktree of a shallow clone answers `true`
+/// too; a `<git-dir>/shallow` probe missed it, the file living beside the main
 /// worktree's `.git` only. A git older than 2.15 does not know the flag and
 /// echoes it back instead of `true` / `false`; that answer falls back to the
 /// existence of `<git-common-dir>/shallow`, the file the flag reads. A git

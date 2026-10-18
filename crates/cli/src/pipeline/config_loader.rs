@@ -336,22 +336,24 @@ pub(crate) fn load_config_from_str(path: &Path, content: &str) -> Result<Config>
     // Derive the tag family for every crate that still omits one, from the
     // repo-level signal (`tag.tag_prefix`, or a Cargo lockstep workspace), so
     // the release stage and crate selection read the tag `tag` actually cuts.
-    config.populate_derived_tag_templates(Path::new("."));
+    // The manifests are read in the directory holding the config, so a
+    // `--config` naming another repository derives that repository's tags.
+    let root = crate::commands::helpers::config_root(path);
+    config.populate_derived_tag_templates(&root);
 
     // Derive per-crate publisher metadata (description / license / homepage /
     // authors) from each crate's `Cargo.toml [package]` so a plain Rust
     // project's publishers (winget/snapcraft/nfpm/homebrew/nix/...) resolve
     // these fields without a top-level `metadata:` YAML block. Runs after
     // `apply_monorepo_defaults` so each crate's `path` is fully resolved; the
-    // crate dirs are read relative to the working directory (matching how the
-    // build/binstall stages read `<crate.path>/Cargo.toml`).
-    config.populate_derived_metadata(Path::new("."));
+    // crate dirs are read relative to the directory holding the config.
+    config.populate_derived_metadata(&root);
 
     // Derive `depends_on` for any crate entry that OMITS it, from the same
     // on-disk `Cargo.toml [dependencies]` used by `anodizer init`'s
     // scaffold-time generation. An explicit `depends_on` in config is an
     // override and is never touched.
-    config.populate_derived_depends_on(Path::new("."));
+    config.populate_derived_depends_on(&root);
 
     Ok(config)
 }

@@ -280,6 +280,14 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         } else {
             None
         };
+    let previous_tag_of = |cfg: &ResolvedConfig| {
+        find_previous_tag(
+            &workspace_root_path,
+            cfg,
+            git_config.as_ref(),
+            remote_tag_names.as_ref(),
+        )
+    };
 
     // `release_branches` guard, BEFORE shape dispatch so it protects every
     // tagging shape uniformly: a feature-branch run that opts into `--push`
@@ -290,7 +298,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // The output dialect follows the SAME dispatch decision the real dispatch
     // below consumes.
     if version_override.is_none() && cfg.custom_tag.is_none() && !cfg.release_branches.is_empty() {
-        let current_branch = git::get_current_branch()?;
+        let current_branch = git::get_current_branch_in(&workspace_root_path)?;
         if !branch_matches(&current_branch, &cfg.release_branches) {
             if dispatch_groups.is_some() {
                 // Per-crate consumers parse the `anodizer-output` lines; empty
@@ -304,8 +312,8 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 return Ok(());
             }
             // Non-release branch: produce a hash-postfixed version, don't tag.
-            let short_commit = git::get_short_commit()?;
-            let prev_tag = find_previous_tag(&cfg, git_config.as_ref(), remote_tag_names.as_ref())?;
+            let short_commit = git::get_short_commit_in(&workspace_root_path)?;
+            let prev_tag = previous_tag_of(&cfg)?;
             let base_version = match &prev_tag {
                 Some(tag) => {
                     let sv = tag_base_version(&cfg, tag)?;
@@ -431,7 +439,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
 
     let push_preview = opts.push_dry_run;
     let push_branch = if push_mode {
-        Some(git::get_current_branch()?)
+        Some(git::get_current_branch_in(&workspace_root_path)?)
     } else {
         None
     };
@@ -597,10 +605,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             format!("{}{}", cfg.tag_prefix, custom)
         };
         log.verbose(&format!("using custom tag {}", new_tag));
-        let prev_for_custom =
-            find_previous_tag(&cfg, git_config.as_ref(), remote_tag_names.as_ref())
-                .ok()
-                .flatten();
+        let prev_for_custom = previous_tag_of(&cfg).ok().flatten();
         create_tags(&[(new_tag.clone(), prev_for_custom)], opts.dry_run)?;
         println!("new_tag={}", new_tag);
         println!("old_tag=");
@@ -613,7 +618,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // branch or the guard was bypassed by --version / custom_tag.
 
     // Find previous tag
-    let prev_tag = find_previous_tag(&cfg, git_config.as_ref(), remote_tag_names.as_ref())?;
+    let prev_tag = previous_tag_of(&cfg)?;
 
     log.verbose(&format!(
         "previous tag = {}",
@@ -626,7 +631,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         let has_changes = if let Some(ref path) = crate_path {
             git::has_changes_since_in(&workspace_root_path, tag, path)?
         } else {
-            git::has_commits_since_tag(tag)?
+            git::has_commits_since_tag_in(&workspace_root_path, tag)?
         };
         if !has_changes {
             // An explicit `--version` is an authoritative release request, so it
@@ -936,7 +941,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
             custom_tag: None,
             ..cfg.clone()
         };
-        let prev = find_previous_tag(&family_cfg, git_config.as_ref(), remote_tag_names.as_ref())?;
+        let prev = previous_tag_of(&family_cfg)?;
         tags_to_cut.push((format!("{prefix}{new_version}"), prev));
     }
     create_tags(&tags_to_cut, opts.dry_run)?;

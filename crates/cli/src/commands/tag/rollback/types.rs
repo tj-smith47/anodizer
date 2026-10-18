@@ -96,6 +96,10 @@ impl std::str::FromStr for Mode {
 }
 
 pub struct RollbackOpts {
+    /// The `--config` path. Its directory is the checkout the rollback
+    /// reads and changes; without it, the config the search finds from the
+    /// current directory.
+    pub config: Option<std::path::PathBuf>,
     /// Target SHA. `None` resolves to `HEAD`.
     pub sha: Option<String>,
     pub dry_run: bool,

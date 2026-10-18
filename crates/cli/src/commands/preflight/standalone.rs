@@ -65,11 +65,7 @@ fn seed_planned_version(
         return Ok(());
     }
     let tag = git_info.tag.clone();
-    let root = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("."));
+    let root = ctx.project_dir();
     let position = anodizer_core::git::tag_position_in(&root, &tag)
         .map_err(|e| format!("could not locate tag {tag} relative to HEAD: {e:#}"));
     // A tag the truncated history still reaches plans correctly; only a tag

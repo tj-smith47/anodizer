@@ -1518,6 +1518,32 @@ fn an_sbom_skip_reads_the_archives_crate_version_in_every_config_mode() {
             });
         }
         SbomStage.run(&mut ctx).expect("sbom stage");
+        let skipped: &[&str] = if mode == "per-crate" { &["core"] } else { &[] };
+        let skip_lines: Vec<String> = capture
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
+            .collect();
+        let want_lines: Vec<String> = skipped
+            .iter()
+            .map(|c| {
+                format!("skipped sbom[gated] for crate '{c}' — `skip` condition evaluated truthy")
+            })
+            .collect();
+        assert_eq!(skip_lines, want_lines, "{mode}");
+        let summary: Vec<String> = ctx
+            .skip_memento
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.stage == "sbom")
+            .map(|e| format!("{} — {}", e.label, e.reason))
+            .collect();
+        let want_summary: Vec<String> = skipped
+            .iter()
+            .map(|c| format!("sbom[gated] for crate '{c}' — `skip` condition evaluated truthy"))
+            .collect();
+        assert_eq!(summary, want_summary, "{mode}");
         let documented: Vec<String> = capture
             .all_messages()
             .into_iter()

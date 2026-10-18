@@ -425,18 +425,21 @@ fn run() {
             let duration = parse_timeout_or_exit(&timeout);
 
             // Resolve --auto-snapshot: if set and repo is dirty, force snapshot mode
-            let effective_snapshot =
-                if !snapshot && auto_snapshot && anodizer_core::git::is_git_dirty() {
-                    eprintln!(
-                        "{}",
-                        anodizer_core::log::render_note(
-                            "repo is dirty, automatically enabling snapshot mode"
-                        )
-                    );
-                    true
-                } else {
-                    snapshot
-                };
+            let effective_snapshot = if !snapshot
+                && auto_snapshot
+                && anodizer_core::git::is_git_dirty_in(&commands::helpers::config_root_for(
+                    cli.config.as_deref(),
+                )) {
+                eprintln!(
+                    "{}",
+                    anodizer_core::log::render_note(
+                        "repo is dirty, automatically enabling snapshot mode"
+                    )
+                );
+                true
+            } else {
+                snapshot
+            };
 
             // --host-targets silently drops the targets this host can't
             // cross-compile (apple targets off a non-mac), which is only ever
@@ -584,9 +587,13 @@ fn run() {
                     cli.quiet,
                 )
             }
-            CheckCmd::Determinism(args) => {
-                commands::check::determinism::run(args, cli.verbose, cli.debug, cli.quiet)
-            }
+            CheckCmd::Determinism(args) => commands::check::determinism::run(
+                args,
+                cli.config.as_deref(),
+                cli.verbose,
+                cli.debug,
+                cli.quiet,
+            ),
             CheckCmd::VersionFiles => commands::check::version_files::run(
                 cli.config.as_deref(),
                 cli.verbose,
@@ -601,6 +608,7 @@ fn run() {
         } => {
             if version_files {
                 commands::init::enroll_version_files(
+                    cli.config.as_deref(),
                     exclude,
                     yes,
                     cli.verbose,
@@ -750,6 +758,7 @@ fn run() {
                     .parse()
                     .unwrap_or_else(|e: String| exit_usage_error(&format!("invalid --mode: {e}")));
                 commands::tag::rollback::run(RollbackOpts {
+                    config: cli.config.clone(),
                     sha,
                     dry_run: rb_dry_run,
                     no_push: rb_no_push,

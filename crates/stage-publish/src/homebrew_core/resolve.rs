@@ -134,7 +134,7 @@ pub(super) fn is_homebrew_core(owner: &str, repo: &str) -> bool {
 /// Derive the source-repo `(owner, repo)` for the default tarball URL: the
 /// entry's crate's ([`entry_crate_name`]) `release.github`, then the top-level
 /// `release.github`, then the origin remote — the latter two via the
-/// canonical [`resolve_github_slug`](anodizer_core::git::resolve_github_slug)
+/// canonical [`resolve_github_slug_in`](anodizer_core::git::resolve_github_slug_in)
 /// (config override → remote, applied once),
 /// so the repo identity is never re-parsed ad hoc.
 fn source_repo_coords(ctx: &Context, cfg: &HomebrewCoreConfig) -> Option<(String, String)> {
@@ -149,9 +149,13 @@ fn source_repo_coords(ctx: &Context, cfg: &HomebrewCoreConfig) -> Option<(String
     // resolver derives once from the origin remote.
     let owner = gh.and_then(|g| ctx.render_template(&g.owner).ok());
     let name = gh.and_then(|g| ctx.render_template(&g.name).ok());
-    anodizer_core::git::resolve_github_slug(owner.as_deref(), name.as_deref())
-        .ok()
-        .map(|s| (s.owner().to_string(), s.name().to_string()))
+    anodizer_core::git::resolve_github_slug_in(
+        owner.as_deref(),
+        name.as_deref(),
+        &ctx.project_dir(),
+    )
+    .ok()
+    .map(|s| (s.owner().to_string(), s.name().to_string()))
 }
 
 /// Resolve the templated download URL under `vars` (the entry's crate

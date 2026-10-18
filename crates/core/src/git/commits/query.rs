@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct Commit {
@@ -81,16 +81,7 @@ pub fn parse_commit_output(output: &str) -> Vec<Commit> {
         .collect()
 }
 
-pub(super) fn cwd_or_dot() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
 /// Get commits between two refs, optionally filtered to a path.
-pub fn get_commits_between(from: &str, to: &str, path_filter: Option<&str>) -> Result<Vec<Commit>> {
-    get_commits_between_in(&cwd_or_dot(), from, to, path_filter)
-}
-
-/// Path-taking sibling of [`get_commits_between`].
 pub fn get_commits_between_in(
     cwd: &Path,
     from: &str,
@@ -109,11 +100,6 @@ pub fn get_commits_between_in(
 }
 
 /// Get commits between two refs, filtered to multiple paths (git log -- path1 path2 ...).
-pub fn get_commits_between_paths(from: &str, to: &str, paths: &[String]) -> Result<Vec<Commit>> {
-    get_commits_between_paths_in(&cwd_or_dot(), from, to, paths)
-}
-
-/// Path-taking sibling of [`get_commits_between_paths`].
 pub fn get_commits_between_paths_in(
     cwd: &Path,
     from: &str,
@@ -141,11 +127,6 @@ pub fn get_commits_between_paths_in(
 
 /// Get all commits reachable from HEAD, optionally filtered to a path.
 /// Used for initial releases where there is no previous tag.
-pub fn get_all_commits(path_filter: Option<&str>) -> Result<Vec<Commit>> {
-    get_all_commits_in(&cwd_or_dot(), path_filter)
-}
-
-/// Path-taking sibling of [`get_all_commits`].
 pub fn get_all_commits_in(cwd: &Path, path_filter: Option<&str>) -> Result<Vec<Commit>> {
     get_all_commits_paths_in(
         cwd,
@@ -157,11 +138,6 @@ pub fn get_all_commits_in(cwd: &Path, path_filter: Option<&str>) -> Result<Vec<C
 }
 
 /// Get all commits reachable from HEAD, filtered to multiple paths.
-pub fn get_all_commits_paths(paths: &[String]) -> Result<Vec<Commit>> {
-    get_all_commits_paths_in(&cwd_or_dot(), paths)
-}
-
-/// Path-taking sibling of [`get_all_commits_paths`].
 pub fn get_all_commits_paths_in(cwd: &Path, paths: &[String]) -> Result<Vec<Commit>> {
     let mut args = vec![
         "-c".to_string(),
@@ -339,11 +315,6 @@ pub fn get_commits_reachable_paths_with_files_in(
 /// Get the last N commit messages as release signals: each commit, then,
 /// under `expand_squash_merges`, the subjects a squash merge listed in its
 /// body.
-pub fn get_last_commit_messages(count: usize, expand_squash_merges: bool) -> Result<Vec<String>> {
-    get_last_commit_messages_in(&cwd_or_dot(), count, expand_squash_merges)
-}
-
-/// Path-taking sibling of [`get_last_commit_messages`].
 pub fn get_last_commit_messages_in(
     cwd: &Path,
     count: usize,
@@ -381,16 +352,7 @@ pub(crate) fn release_messages(output: &str, expand_squash_merges: bool) -> Vec<
 }
 
 /// Get the commit messages between two refs as release signals (see
-/// [`get_last_commit_messages`]).
-pub fn get_commit_messages_between(
-    from: &str,
-    to: &str,
-    expand_squash_merges: bool,
-) -> Result<Vec<String>> {
-    get_commit_messages_between_in(&cwd_or_dot(), from, to, expand_squash_merges)
-}
-
-/// Path-taking sibling of [`get_commit_messages_between`].
+/// [`get_last_commit_messages_in`]).
 pub fn get_commit_messages_between_in(
     cwd: &Path,
     from: &str,

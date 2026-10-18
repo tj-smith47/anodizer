@@ -43,22 +43,8 @@ use super::position::rev_parse_verify_in;
 /// returning `None`.
 ///
 /// **Note:** This variant is not monorepo-aware — in a monorepo, use
-/// [`find_previous_tag_with_prefix`] to ensure only tags from the same
+/// [`find_previous_tag_with_prefix_in`] to ensure only tags from the same
 /// subproject are considered.
-pub fn find_previous_tag(
-    current_tag: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-) -> Result<Option<String>> {
-    find_previous_tag_in(
-        &std::env::current_dir()?,
-        current_tag,
-        git_config,
-        template_vars,
-    )
-}
-
-/// Path-taking sibling of [`find_previous_tag`].
 pub fn find_previous_tag_in(
     cwd: &Path,
     current_tag: &str,
@@ -68,7 +54,7 @@ pub fn find_previous_tag_in(
     find_previous_tag_with_prefix_in(cwd, current_tag, git_config, template_vars, None)
 }
 
-/// Like [`find_previous_tag`], but with optional monorepo prefix filtering.
+/// Like [`find_previous_tag_in`], but with optional monorepo prefix filtering.
 ///
 /// When `monorepo_prefix` is `Some`, adds `--match=<prefix>*` to the
 /// `git describe` call so only tags from the same subproject are considered.
@@ -80,22 +66,6 @@ pub fn find_previous_tag_in(
 /// picks the SemVer-second-highest tag from a flat `git tag --list`, ignoring
 /// ancestry. In repos with branch-and-merge history the two paths can return
 /// different tags even when prerelease filtering is disabled.
-pub fn find_previous_tag_with_prefix(
-    current_tag: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-    monorepo_prefix: Option<&str>,
-) -> Result<Option<String>> {
-    find_previous_tag_with_prefix_in(
-        &std::env::current_dir()?,
-        current_tag,
-        git_config,
-        template_vars,
-        monorepo_prefix,
-    )
-}
-
-/// Path-taking sibling of [`find_previous_tag_with_prefix`].
 pub fn find_previous_tag_with_prefix_in(
     cwd: &Path,
     current_tag: &str,
@@ -118,7 +88,7 @@ pub fn find_previous_tag_with_prefix_in(
 /// `tag_template` creates**.
 ///
 /// This is the previous-tag counterpart of
-/// [`find_latest_tag_matching_with_prefix`](crate::git::find_latest_tag_matching_with_prefix):
+/// [`find_latest_tag_matching_with_prefix_in`](crate::git::find_latest_tag_matching_with_prefix_in):
 /// both probes must scope to the same family or the range they bound is not a
 /// range at all. In a multi-track
 /// workspace (`v`, `core-v`, `operator-v`, … all in one repository) an unscoped
@@ -136,26 +106,6 @@ pub fn find_previous_tag_with_prefix_in(
 /// excluded, through the same
 /// [`excluded_sibling_prefixes`] rule
 /// the retention sweep and the declared-tag rung apply.
-pub fn find_previous_tag_in_family(
-    current_tag: &str,
-    tag_template: &str,
-    git_config: Option<&GitConfig>,
-    template_vars: Option<&TemplateVars>,
-    monorepo_prefix: Option<&str>,
-    sibling_templates: &[String],
-) -> Result<Option<String>> {
-    find_previous_tag_in_family_in(
-        &std::env::current_dir()?,
-        current_tag,
-        tag_template,
-        git_config,
-        template_vars,
-        monorepo_prefix,
-        sibling_templates,
-    )
-}
-
-/// Path-taking sibling of [`find_previous_tag_in_family`].
 pub fn find_previous_tag_in_family_in(
     cwd: &Path,
     current_tag: &str,

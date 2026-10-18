@@ -3,7 +3,7 @@
 use anyhow::Result;
 
 use anodizer_core::context::Context;
-use anodizer_core::git::resolve_repo_slug;
+use anodizer_core::git::resolve_repo_slug_in;
 use anodizer_core::log::StageLogger;
 use anodizer_core::retry::{RetryLog, SuccessClass, retry_http_blocking_deadline};
 
@@ -49,7 +49,11 @@ pub(crate) fn fetch_gitlab_commits(
     // Project ID = owner/repo: config override (`release.gitlab`) wins over
     // the origin remote. URL-encode slashes below.
     let cfg = ctx.config.release.as_ref().and_then(|r| r.gitlab.as_ref());
-    let slug = resolve_repo_slug(cfg.map(|c| c.owner.as_str()), cfg.map(|c| c.name.as_str()))?;
+    let slug = resolve_repo_slug_in(
+        cfg.map(|c| c.owner.as_str()),
+        cfg.map(|c| c.name.as_str()),
+        &ctx.project_dir(),
+    )?;
     let (owner, repo) = (slug.owner().to_string(), slug.name().to_string());
     let project_path = if owner.is_empty() {
         repo.clone()

@@ -294,11 +294,7 @@ pub fn crate_tag_vars(
             ));
         }
     }
-    let repo = ctx
-        .options
-        .project_root
-        .clone()
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let repo = ctx.project_dir();
     let monorepo_prefix = ctx.config.monorepo_tag_prefix();
     // A snapshot or nightly tag is synthesized and has no place in the tag
     // list, so its previous tag is the one before the family's newest real

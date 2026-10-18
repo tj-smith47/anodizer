@@ -67,7 +67,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 |-------|------|---------|-------------|
 | `name_template` | string | `{{ ProjectName }}_{{ Version }}_checksums.txt` | Checksum filename |
 | `algorithm` | string | `sha256` | Hash algorithm |
-| `skip` | bool/template | `false` | Skip checksum generation. The legacy `disable` spelling is accepted as a deprecation-warned alias. |
+| `skip` | bool/template | `false` | Skip checksum generation. The legacy `disable` spelling is accepted as a deprecation-warned alias. When the crates tag separately a template is read under each crate's own version, and a crate it skips prints `` skipped checksum for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `extra_files` | list | none | Additional files to checksum |
 | `ids` | list | none | Only checksum artifacts matching these IDs |
 | `split` | bool | `false` | Write one sidecar per artifact instead of a combined `checksums.txt` |

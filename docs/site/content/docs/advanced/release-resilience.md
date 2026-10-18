@@ -1049,9 +1049,10 @@ first crate. An entry that packs the run's artifacts (`npms`, `pypis`,
 <!-- packing-owner-order -->
 1. The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.
 2. Of those, the first that built an artifact the entry packs in this run.
-3. Else, the first whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`.
-4. Else, the first crate the entry's `ids` names, when it names one.
-5. Else, the release owner.
+3. Else, the first this run releases whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.
+4. Else, the first whose config builds such an artifact, whether this run releases it or not.
+5. Else, the first crate the entry's `ids` names, when it names one.
+6. Else, the release owner.
 <!-- /packing-owner-order -->
 
 The run records the owner it chose for each entry in the entry's row
@@ -1059,7 +1060,7 @@ The run records the owner it chose for each entry in the entry's row
 `npms[0]`), and `anodizer tag rollback` reads that record to know which
 crate's version the entry published. With no record (the run dir is gone),
 the rollback asks the registry about the version of every crate steps 3
-to 5 could pick, so a package published under another crate's version is still
+to 6 could pick, so a package published under another crate's version is still
 found.
 
 In a repository whose crates tag separately, an entry that no crate's config

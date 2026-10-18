@@ -309,6 +309,7 @@ fn write_minimal_config(dir: &Path) {
 fn opts_for(dir: &Path, sha: Option<String>) -> RollbackOpts {
     let _ = dir; // cwd is process-global; the with-guard helpers below set it
     RollbackOpts {
+        config: None,
         sha,
         dry_run: false,
         no_push: true,
@@ -434,6 +435,7 @@ fn no_push_skips_remote_ops_but_does_local_revert() {
     let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
 
     let opts = RollbackOpts {
+        config: None,
         sha: None,
         dry_run: false,
         no_push: true,
@@ -511,6 +513,7 @@ fn skips_tags_not_matching_anodizer_shape() {
     let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
 
     let opts = RollbackOpts {
+        config: None,
         sha: None,
         dry_run: false,
         no_push: true,

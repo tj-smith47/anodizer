@@ -17,11 +17,6 @@ use super::git_output_in;
 ///
 /// Runs `git rev-list --max-parents=0 HEAD` and returns the first line
 /// (repositories with multiple roots will return the oldest).
-pub fn get_first_commit() -> Result<String> {
-    get_first_commit_in(&std::env::current_dir()?)
-}
-
-/// Path-taking sibling of [`get_first_commit`].
 pub fn get_first_commit_in(cwd: &Path) -> Result<String> {
     let output = git_output_in(cwd, &["rev-list", "--max-parents=0", "HEAD"])?;
     // In repos with multiple roots, take the last line (oldest commit).
@@ -125,12 +120,6 @@ pub(super) fn rev_parse_verify_in(cwd: &Path, rev: &str) -> Result<Option<String
 /// Works with any tag name including monorepo-prefixed tags (e.g.
 /// `subproject1/v1.2.3`), since `git rev-parse` resolves tag refs by
 /// name regardless of slashes or prefixes.
-pub fn tag_points_at_head(tag: &str) -> Result<bool> {
-    tag_points_at_head_in(&std::env::current_dir()?, tag)
-}
-
-/// Path-taking sibling of [`tag_points_at_head`], with the same
-/// missing-tag-is-an-error contract.
 pub fn tag_points_at_head_in(cwd: &Path, tag: &str) -> Result<bool> {
     match tag_position_in(cwd, tag)? {
         TagPosition::Missing => {
@@ -160,11 +149,6 @@ pub fn head_is_at_tag(repo: &std::path::Path) -> Result<bool> {
 ///
 /// Runs `git tag --points-at HEAD`. An empty repository or a HEAD with no
 /// tags returns `Ok(vec![])` rather than an error.
-pub fn get_tags_at_head() -> Result<Vec<String>> {
-    get_tags_at_head_in(&std::env::current_dir()?)
-}
-
-/// Path-taking sibling of [`get_tags_at_head`].
 pub fn get_tags_at_head_in(cwd: &Path) -> Result<Vec<String>> {
     get_tags_at_sha_in(cwd, "HEAD")
 }

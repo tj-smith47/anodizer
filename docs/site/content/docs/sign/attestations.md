@@ -39,7 +39,7 @@ attestations:
 | `enabled` | bool | `false` | Enable the stage. When false, no-op. |
 | `mode` | `subjects` \| `emit` | `subjects` | Participation mode (see below). |
 | `artifacts` | list | *all release artifacts* | Which produced-artifact **kinds** to attest. anodizer derives the subject set (file names + sha256) from the artifacts it produced; nothing is listed by hand. |
-| `skip` | bool \| template | — | Skip the stage (also `--skip=attest`). |
+| `skip` | bool \| template | — | Skip the stage (also `--skip=attest`). When the crates tag separately a template is read under each crate's own version, and a crate it skips prints `` skipped attest for crate '<crate>' — `skip` condition evaluated truthy ``. |
 
 ### Attested artifacts
 

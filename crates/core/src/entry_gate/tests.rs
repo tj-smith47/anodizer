@@ -170,10 +170,12 @@ fn a_run_whose_crates_the_ids_do_not_select_reads_the_entry_inactive() {
 }
 
 /// A build-stage entry reads the version of the artifact's crate per crate,
-/// and the run's scope otherwise.
+/// and the run's version otherwise; `CrateName` names the artifact's crate in
+/// every mode.
 #[test]
 fn an_artifact_gate_reads_the_artifacts_crate_in_every_config_mode() {
     let gate = r#"{{ eq .Version "2.0.0" }}"#;
+    let name_gate = r#"{{ eq .CrateName "app" }}"#;
     for mode in SCOPE_MODES {
         let repo = two_family_repo();
         let ctx = scope_mode_ctx(
@@ -183,6 +185,14 @@ fn an_artifact_gate_reads_the_artifacts_crate_in_every_config_mode() {
         );
         let app = artifact_gate(&ctx, "app", None, Some(gate)).unwrap();
         let core = artifact_gate(&ctx, "core", None, Some(gate)).unwrap();
+        assert_eq!(
+            (
+                artifact_gate(&ctx, "app", None, Some(name_gate)).unwrap(),
+                artifact_gate(&ctx, "core", None, Some(name_gate)).unwrap(),
+            ),
+            (GateVerdict::Active, GateVerdict::IfFalsy),
+            "{mode}: CrateName"
+        );
         if mode == "per-crate" {
             assert_eq!(
                 (app, core),
@@ -607,8 +617,9 @@ fn a_literal_flag_on_an_untagged_crate_is_read_as_written() {
     );
 }
 
-/// A gate that names no version variable is read on a crate with no release
-/// tag: `CrateName` is the crate's own whatever its tag.
+/// A gate that names no version variable is evaluated on a crate with no
+/// release tag: `CrateName` is the crate's own whatever its tag, and a tag
+/// variable's name inside a string literal reads no version.
 #[test]
 fn a_crate_name_gate_on_an_untagged_crate_is_read_in_its_own_name() {
     let (_repo, ctx, capture) = untagged_app_ctx();
@@ -636,6 +647,19 @@ fn a_crate_name_gate_on_an_untagged_crate_is_read_in_its_own_name() {
         .unwrap(),
         GateVerdict::Active
     );
+    assert_eq!(
+        entry_gate(
+            &ctx,
+            Some("app"),
+            None,
+            None,
+            Some(r#"{{ contains .ProjectName "Version" }}"#),
+            None
+        )
+        .unwrap(),
+        GateVerdict::IfFalsy,
+        "a tag variable's name inside a string is not a read of the version"
+    );
     assert!(untagged_warnings(&capture).is_empty());
 }
 
@@ -647,16 +671,70 @@ fn a_template_reads_the_version_when_it_names_a_tag_variable() {
         "{{ if .Prerelease }}true{{ end }}",
         "{{ .PreviousTag }}",
         "{{ gt .Major 1 }}",
+        "{{ Version }}",
+        "{{ $.Tag }}",
+        "{% if Prerelease %}x{% endif %}",
+        r#"{{ eq .Version "Major" }}"#,
+        "{{ .ReleaseURL }}",
     ] {
         assert!(template_reads_version(t), "{t}");
     }
     for t in [
         r#"{{ eq .CrateName "app" }}"#,
         "{{ .Env.VERSION_PIN }}",
+        r#"{{ eq .Env.Version "1" }}"#,
+        r#"{{ eq .Var.Tag "x" }}"#,
+        r#"{{ contains .ProjectName "Major" }}"#,
+        "{{ contains .ProjectName 'Tag' }}",
+        "{# .Version #}",
+        "{{ (index .Env \"X\").Major }}",
         "{{ IsSnapshot }}",
         "Version",
         "",
     ] {
         assert!(!template_reads_version(t), "{t}");
     }
+}
+
+/// A build stage that reads a block's `skip` once per crate prints one line
+/// per skipped crate, once however many artifacts of the crate it reaches,
+/// and records the skip under its stage for the end-of-pipeline summary.
+#[test]
+fn a_per_crate_skip_prints_its_line_once_and_is_recorded_for_the_summary() {
+    use crate::config::Config;
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let ctx = Context::new(Config::default(), ContextOptions::default());
+    let (log, cap) = StageLogger::with_capture("checksum", Verbosity::Normal);
+    report_crate_skip(&ctx, &log, "checksum", "checksum", "core");
+    report_crate_skip(&ctx, &log, "checksum", "checksum", "core");
+    report_crate_skip(&ctx, &log, "notarize", "macos[0]", "app");
+    assert_eq!(
+        cap.printed_messages(LogLevel::Status),
+        vec![
+            "skipped checksum for crate 'core' — `skip` condition evaluated truthy".to_string(),
+            "skipped macos[0] for crate 'app' — `skip` condition evaluated truthy".to_string(),
+        ]
+    );
+    let events: Vec<(String, String, String)> = ctx
+        .skip_memento
+        .snapshot()
+        .into_iter()
+        .map(|e| (e.stage, e.label, e.reason))
+        .collect();
+    let truthy = "`skip` condition evaluated truthy".to_string();
+    assert_eq!(
+        events,
+        vec![
+            (
+                "checksum".to_string(),
+                "checksum for crate 'core'".to_string(),
+                truthy.clone()
+            ),
+            (
+                "notarize".to_string(),
+                "macos[0] for crate 'app'".to_string(),
+                truthy
+            ),
+        ]
+    );
 }
