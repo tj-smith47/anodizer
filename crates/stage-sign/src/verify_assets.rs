@@ -167,11 +167,19 @@ pub fn verify_signature_assets(
         if cfg.authenticode.is_some() {
             continue;
         }
-        let proceed = anodizer_core::config::evaluate_if_condition(
+        let proceed = crate::helpers::if_gate_admits_config(
+            ctx,
             cfg.if_condition.as_deref(),
             &format!("sign '{sub_label}' (signature re-verification)"),
-            |t| ctx.render_template(t),
-        );
+        )
+        .and_then(|open| {
+            Ok(open
+                && crate::helpers::if_gate_admits_crate(
+                    ctx,
+                    cfg.if_condition.as_deref(),
+                    crate_name,
+                )?)
+        });
         match proceed {
             Ok(true) => {}
             Ok(false) => continue,

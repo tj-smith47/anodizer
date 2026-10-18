@@ -9,7 +9,7 @@
 //! - Skip-gate evaluation (`should_skip_upload`, `should_skip_publisher_with_if`).
 
 use anodizer_core::artifact::ArtifactKind;
-use anodizer_core::config::{CrateConfig, PublishConfig, is_false_spelling, is_true_spelling};
+use anodizer_core::config::{CrateConfig, PublishConfig};
 use anodizer_core::context::Context;
 use anodizer_core::log::StageLogger;
 use anyhow::{Context as _, Result};
@@ -168,48 +168,33 @@ pub(crate) fn resolve_repo_owner_name(
 /// Resolve `skip_upload` to a boolean for publisher entry-points, emitting
 /// the canonical skip-upload log line when the upload is skipped.
 ///
-/// Accepts the StringOrBool field directly. Templates are rendered via
-/// `ctx.render_template`. Returns:
+/// Accepts the StringOrBool field directly, read in the scope `ctx` holds
+/// through the one gate reader ([`anodizer_core::entry_gate::entry_gate`]).
+/// Returns:
 /// - `true` if the value renders to literal "true", or to "auto" while the
 ///   release is a prerelease (template var `Prerelease` is non-empty).
 /// - `false` if `None`, or renders to "false"/"".
-/// - `false` with a warn if the value is an unrecognized string.
+/// - `false` with one warning per value if the value is an unrecognized
+///   string.
 ///
 /// When the decision is `true` and `label` is `Some`, this emits
 /// [`skip_upload_line`] (the same phrasing [`should_skip_publisher_with_if`]
 /// uses). Callers pass `None` on render and validation paths, which
 /// re-render the same artifact the publisher reports on and so must not
-/// print the skip line a second time; an unrecognized value still warns on
-/// `log`.
+/// print the skip line a second time.
 pub(crate) fn should_skip_upload(
     skip_upload: Option<&anodizer_core::config::StringOrBool>,
     ctx: &Context,
     log: &StageLogger,
     label: Option<&str>,
 ) -> Result<bool> {
-    let raw = match skip_upload {
-        Some(v) => v.as_str(),
-        None => return Ok(false),
-    };
-    let rendered = super::template::render_or_warn(ctx, log, "skip_upload", raw)?;
-    let value = rendered.trim();
-    let skip = if is_true_spelling(value) {
-        true
-    } else if is_false_spelling(value) || value.is_empty() {
-        false
-    } else if value.eq_ignore_ascii_case("auto") {
-        let pre = ctx
-            .template_vars()
-            .get("Prerelease")
-            .cloned()
-            .unwrap_or_default();
-        !pre.is_empty()
-    } else {
-        log.warn(&format!(
-            "unrecognized skip_upload value {value:?} (expected \"true\", \"false\", \"1\", \"0\" or \"auto\"); treating as false"
-        ));
-        false
-    };
+    if skip_upload.is_none() {
+        return Ok(false);
+    }
+    let verdict =
+        anodizer_core::entry_gate::entry_gate(ctx, None, None, skip_upload, None, Some(log))
+            .context("read the skip_upload gate")?;
+    let skip = verdict == anodizer_core::entry_gate::GateVerdict::SkipUpload;
     if skip && let Some(label) = label {
         log.status(&skip_upload_line(label));
     }
@@ -218,15 +203,21 @@ pub(crate) fn should_skip_upload(
 
 /// The status line a publisher prints for an entry its `skip_upload` skips.
 pub(crate) fn skip_upload_line(label: &str) -> String {
-    format!("skipped {label} upload — skip_upload is set")
+    anodizer_core::entry_gate::GateVerdict::SkipUpload.skip_line(label, None)
 }
 
-/// Evaluate `skip` / `skip_upload` / `if:` fields for a publisher entry.
+/// Evaluate `skip` / `skip_upload` / `if:` fields for a publisher entry
+/// read in the scope `ctx` holds (the crate a per-crate publisher renders
+/// for, or the publish pass's crate), through the one gate reader
+/// ([`anodizer_core::entry_gate::entry_gate`]), and print the skip line of
+/// the gate that turned it off.
 ///
-/// Returns `Ok(true)` to skip; `Ok(false)` to proceed, so every publisher
-/// entry reads its three gates in one order with one wording.
-/// `if_condition` is the resource's `if:` template (or `None` when the
-/// resource does not yet expose `if:`).
+/// Returns `Ok(true)` to skip; `Ok(false)` to proceed. `if_condition` is the
+/// resource's `if:` template (or `None` when the resource does not yet
+/// expose `if:`). A top-level entry whose `ids:` can select several crates
+/// reads its gates through
+/// [`top_level_entry_run`](crate::publisher_helpers::top_level_entry_run)
+/// instead.
 pub(crate) fn should_skip_publisher_with_if(
     ctx: &Context,
     skip: Option<&anodizer_core::config::StringOrBool>,
@@ -235,32 +226,20 @@ pub(crate) fn should_skip_publisher_with_if(
     label: &str,
     log: &StageLogger,
 ) -> Result<bool> {
-    if let Some(d) = skip {
-        let off = d
-            .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-            .with_context(|| format!("{label}: render skip template"))?;
-        if off {
-            log.status(&format!(
-                "skipped {label} — `skip` condition evaluated truthy"
-            ));
-            return Ok(true);
-        }
+    let verdict = anodizer_core::entry_gate::entry_gate(
+        ctx,
+        None,
+        skip,
+        skip_upload,
+        if_condition,
+        Some(log),
+    )
+    .with_context(|| format!("{label}: read the skip and if gates"))?;
+    if verdict.is_active() {
+        return Ok(false);
     }
-    // `skip_upload` honors the `auto` value (skip for prereleases) via the
-    // shared `should_skip_upload`. A bare `try_evaluates_to_true` would
-    // silently treat `auto` as an unknown string and never skip a
-    // prerelease, regressing the documented `skip_upload: auto` semantics.
-    if skip_upload.is_some() && should_skip_upload(skip_upload, ctx, log, Some(label))? {
-        return Ok(true);
-    }
-    let proceed = anodizer_core::config::evaluate_if_condition(if_condition, label, |t| {
-        ctx.render_template(t)
-    })?;
-    if !proceed {
-        log.status(&format!("skipped {label} — `if` condition evaluated falsy"));
-        return Ok(true);
-    }
-    Ok(false)
+    log.status(&verdict.skip_line(label, None));
+    Ok(true)
 }
 
 /// Resolve the token that pushes to a publisher's GitHub repository in

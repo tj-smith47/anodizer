@@ -684,12 +684,6 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
     ),
     ("stage-sbom/src/stage.rs", "", "run_sbom", TOP_LEVEL),
     (
-        "stage-makeself/src/lib.rs",
-        "",
-        "collect_makeself_config_jobs",
-        TOP_LEVEL,
-    ),
-    (
         "stage-checksum/src/run.rs",
         "",
         "load_global_defaults",
@@ -702,25 +696,7 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         ENV_REQUIREMENTS,
     ),
     (
-        "stage-appimage/src/lib.rs",
-        "",
-        "env_requirements",
-        ENV_REQUIREMENTS,
-    ),
-    (
         "stage-blob/src/lib.rs",
-        "",
-        "env_requirements",
-        ENV_REQUIREMENTS,
-    ),
-    (
-        "stage-docker/src/lib.rs",
-        "",
-        "env_requirements",
-        ENV_REQUIREMENTS,
-    ),
-    (
-        "stage-makeself/src/lib.rs",
         "",
         "env_requirements",
         ENV_REQUIREMENTS,
@@ -741,12 +717,6 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         "stage-sign/src/lib.rs",
         "",
         "docker_sign_env_requirements",
-        ENV_REQUIREMENTS,
-    ),
-    (
-        "stage-upx/src/lib.rs",
-        "",
-        "required_upx_tools",
         ENV_REQUIREMENTS,
     ),
     (
@@ -1118,6 +1088,9 @@ fn scope_extents(
                     .map(|c| c[1].to_string());
                 let mut ends = vec![format!(r"\bdrop\(\s*{guard}\s*\)")];
                 ends.push(format!(r"(?:[:=]|\bmove)\s*{guard}\s*[,;}}]"));
+                // Passed by value to a call (`consume(guard);`), the guard is
+                // moved into the callee and dropped there.
+                ends.push(format!(r"[(,]\s*{guard}\s*[,)]"));
                 if let Some(field) = field {
                     ends.push(format!(r"\b{guard}\s*\.\s*{field}\s*=[^=]"));
                 }
@@ -1216,7 +1189,11 @@ fn bound_closures(body: &str, in_literal: &[bool]) -> Vec<(std::ops::Range<usize
             continue;
         }
         let lead = body[..i].trim_end();
+        let field = cached_regex(r"(?:^|[^:])\b([A-Za-z_][A-Za-z0-9_]*)\s*:$")
+            .captures(lead)
+            .map(|c| c[1].to_string());
         let opens = lead.ends_with(['=', '(', ',', '{', ';', '['])
+            || field.is_some()
             || cached_regex(r"\b(?:move|return)$").is_match(lead);
         if !opens || lead.ends_with("==") || lead.ends_with("!=") {
             i += 1;
@@ -1241,6 +1218,27 @@ fn bound_closures(body: &str, in_literal: &[bool]) -> Vec<(std::ops::Range<usize
         } else {
             i
         };
+        // A closure stored in a field of a struct literal that a `let` or an
+        // assignment binds (`h = Holder { f: |c| … };`) runs where the field
+        // is called (`(h.f)(c)`), so it is named `<holder>.<field>`.
+        if let Some(field) = field {
+            let holder = expr_start(start)
+                .checked_sub(1)
+                .filter(|&k| bytes[k] == b'{')
+                .and_then(|k| {
+                    let from = expr_start(k);
+                    cached_regex(
+                        r"^\s*(?:let\s+(?:mut\s+)?)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*[A-Za-z_][A-Za-z0-9_:]*\s*$",
+                    )
+                    .captures(&body[from..k])
+                    .map(|c| c[1].to_string())
+                });
+            if let Some(holder) = holder {
+                found.push((start..end, format!("{holder}.{field}")));
+            }
+            i = end.max(i + 1);
+            continue;
+        }
         // Climb out of each block the closure is the value of.
         let (mut at, mut tail) = (start, end);
         let mut name = None;
@@ -1550,7 +1548,13 @@ fn scope_scan(
                 else {
                     return in_extent(p);
                 };
-                let calls: Vec<usize> = cached_regex(format!(r"\b{name}\s*\("))
+                let pattern = match name.split_once('.') {
+                    Some((holder, field)) => {
+                        format!(r"\(\s*{holder}\s*\.\s*{field}\s*\)\s*\(")
+                    }
+                    None => format!(r"\b{name}\s*\("),
+                };
+                let calls: Vec<usize> = cached_regex(pattern)
                     .find_iter(&body[range.end..])
                     .map(|m| range.end + m.start())
                     .filter(|&c| {
@@ -2323,6 +2327,30 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     );
     let moved = "pub fn probe(ctx: &mut Context, n: &str, h: &mut Holder) -> Result<String> {\n    let scope = own_crate_scope(ctx, n)?;\n    h.guard = scope;\n    ctx.render_template(\"{{ .Version }}\")\n}\n";
     assert_eq!(found(moved).bare, vec![bare("stage-x/src/lib.rs", "probe")]);
+
+    // A guard handed by value to a call is moved into the callee and ends
+    // there; one handed by reference stays.
+    let consumed = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    consume(scope);\n    let _ = ctx.version();\n    Ok(())\n}\n";
+    assert_eq!(
+        found(consumed).bare,
+        vec![bare("stage-x/src/lib.rs", "top")]
+    );
+    assert_eq!(found(consumed).reading, 1);
+    let lent = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    inspect(&scope, 1);\n    let _ = ctx.version();\n    Ok(())\n}\n";
+    assert!(found(lent).bare.is_empty(), "{:?}", found(lent).details);
+
+    // A closure stored in a field of a struct a binding holds runs where
+    // the field is called: after the guard's block it is bare, inside it
+    // it is not.
+    let stored = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let h;\n    {\n        let mut scope = own_crate_scope(ctx, \"a\")?;\n        h = Holder { f: |ctx: &Context| ctx.version() };\n    }\n    let _ = (h.f)(ctx);\n    Ok(())\n}\n";
+    assert_eq!(found(stored).bare, vec![bare("stage-x/src/lib.rs", "top")]);
+    assert_eq!(found(stored).reading, 1);
+    let stored_inside = "pub fn top(ctx: &mut Context) -> Result<()> {\n    let scope = own_crate_scope(ctx, \"a\")?;\n    let h = Holder { n: 1, f: |ctx: &Context| ctx.version() };\n    let _ = (h.f)(ctx);\n    Ok(())\n}\n";
+    assert!(
+        found(stored_inside).bare.is_empty(),
+        "{:?}",
+        found(stored_inside).details
+    );
 }
 
 /// The `crate_scope_vars` shortcode names exactly the variables a crate's

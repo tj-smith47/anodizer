@@ -65,6 +65,7 @@ pub fn publish_to_nix(ctx: &mut Context, crate_name: &str, log: &StageLogger) ->
     };
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("nix");
         log.status(&format!(
             "(dry-run) would publish Nix expression for '{}' to {}/{}",
             crate_name, repo_owner, repo_name

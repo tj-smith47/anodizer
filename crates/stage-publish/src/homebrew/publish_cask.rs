@@ -221,6 +221,7 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
     )?);
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("homebrew");
         log.status(&format!(
             "(dry-run) would update Homebrew cask {}/{} for '{}'",
             repo_owner, repo_name, cask_name

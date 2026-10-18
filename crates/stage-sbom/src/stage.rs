@@ -64,29 +64,31 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
 
     let id = sbom_cfg.resolved_id();
 
-    // Evaluate skip — supports bool or template string. Use
-    // try_evaluates_to_true so a malformed skip: template is an Err
-    // (a silent false would skip the stage by mistake).
-    if let Some(ref d) = sbom_cfg.skip
-        && d.try_evaluates_to_true(|s| ctx.render_template(s))
-            .with_context(|| format!("sbom[{}]: evaluate skip expression", id))?
-    {
-        log.status(&format!(
-            "skipped sbom[{}] — `skip` condition evaluated truthy",
-            id
-        ));
-        return Ok(());
-    }
-
     // Determine if this is a built-in (no external command) or subprocess model
     let use_builtin = sbom_cfg.cmd.is_none() && sbom_cfg.args.is_none();
     // The built-in generator's one document and an external `artifacts: any`
     // document describe the whole project, so they belong to the release
     // owner's run.
-    if (use_builtin || sbom_cfg.resolved_artifacts() == "any")
-        && ctx.skip_repository_level(&log, &format!("sbom[{id}]"))
-    {
+    let whole_project = use_builtin || sbom_cfg.resolved_artifacts() == "any";
+    if whole_project && ctx.skip_repository_level(&log, &format!("sbom[{id}]")) {
         return Ok(());
+    }
+
+    // `skip` is read in the scope a document renders under: the release
+    // owner's for a whole-project document, and each subject's own crate in
+    // a workspace whose crates tag separately (filtered per subject below).
+    // Elsewhere every crate shares the run's scope, so one read decides.
+    let per_crate_gate =
+        !whole_project && anodizer_core::crate_scope::crates_tagged_separately(ctx);
+    if !per_crate_gate {
+        let owner = ctx.config.release_owner_crate_name().to_string();
+        if !sbom_skip_admits(ctx, sbom_cfg, &owner)? {
+            log.status(&format!(
+                "skipped sbom[{}] — `skip` condition evaluated truthy",
+                id
+            ));
+            return Ok(());
+        }
     }
 
     // When artifacts != "any", multiple SBOM output documents are
@@ -207,6 +209,30 @@ fn run_sbom(ctx: &mut Context, dist: &Path, sbom_cfg: &SbomConfig) -> Result<()>
 
             matched
         }
+    };
+
+    let matching_artifacts = if per_crate_gate {
+        let mut kept = Vec::new();
+        let mut gated: Vec<String> = Vec::new();
+        for subject in matching_artifacts {
+            let crate_name = subject.4.clone().unwrap_or_default();
+            if sbom_skip_admits(ctx, sbom_cfg, &crate_name)? {
+                kept.push(subject);
+            } else if !gated.contains(&crate_name) {
+                gated.push(crate_name);
+            }
+        }
+        for crate_name in &gated {
+            log.status(&format!(
+                "skipped sbom[{id}] for crate '{crate_name}' — `skip` condition evaluated truthy"
+            ));
+        }
+        if kept.is_empty() && !gated.is_empty() {
+            return Ok(());
+        }
+        kept
+    } else {
+        matching_artifacts
     };
 
     if ctx.is_dry_run() {
@@ -683,6 +709,19 @@ pub(crate) fn run_sbom_builtin(
     Ok(())
 }
 
+/// Whether an `sboms:` entry's `skip` leaves it on for a document of
+/// `crate_name`, read in that crate's scope when the crates tag separately.
+/// A template that does not render is an error: a silent `false` would skip
+/// the document by mistake.
+fn sbom_skip_admits(ctx: &Context, sbom_cfg: &SbomConfig, crate_name: &str) -> Result<bool> {
+    let id = sbom_cfg.resolved_id();
+    Ok(
+        anodizer_core::entry_gate::artifact_gate(ctx, crate_name, sbom_cfg.skip.as_ref(), None)
+            .with_context(|| format!("sbom[{id}]: evaluate skip expression"))?
+            .is_active(),
+    )
+}
+
 /// Environment requirements for the sbom stage: each active `sboms:` entry's
 /// generator command (default `syft`) plus env vars referenced by its
 /// templated args/env. Entries whose `skip` evaluates true are inert.
@@ -692,9 +731,13 @@ pub fn env_requirements(
     use anodizer_core::env_preflight::template_env_refs;
     let mut out = Vec::new();
     for cfg in &ctx.config.sboms {
+        // A templated `skip` of a workspace whose crates tag separately is
+        // read per document's crate at run time, so it may leave the entry on
+        // for any crate: the requirement counts it as active.
         let skipped = cfg.skip.as_ref().is_some_and(|s| {
-            s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .unwrap_or(false)
+            !(s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx))
+                && s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                    .unwrap_or(false)
         });
         if skipped {
             continue;

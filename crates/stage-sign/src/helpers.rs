@@ -39,6 +39,34 @@ pub const VALID_SIGN_ARTIFACT_FILTERS: &[&str] = &[
     "windows",
 ];
 
+/// Whether a sign config's `if:` lets the config run at all. In a workspace
+/// whose crates tag separately each crate's version differs, so the gate is
+/// read per artifact by [`if_gate_admits_crate`] and the config always runs.
+pub(crate) fn if_gate_admits_config(
+    ctx: &anodizer_core::context::Context,
+    if_condition: Option<&str>,
+    label: &str,
+) -> Result<bool> {
+    if anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        return Ok(true);
+    }
+    anodizer_core::config::evaluate_if_condition(if_condition, label, |t| ctx.render_template(t))
+}
+
+/// Whether a sign config's `if:` admits an artifact of `crate_name`: read in
+/// that crate's scope when the crates tag separately, and always true
+/// otherwise, where [`if_gate_admits_config`] already read it for the config.
+pub(crate) fn if_gate_admits_crate(
+    ctx: &anodizer_core::context::Context,
+    if_condition: Option<&str>,
+    crate_name: &str,
+) -> Result<bool> {
+    if !anodizer_core::crate_scope::crates_tagged_separately(ctx) {
+        return Ok(true);
+    }
+    Ok(anodizer_core::entry_gate::artifact_gate(ctx, crate_name, None, if_condition)?.is_active())
+}
+
 /// Returns `true` if an artifact of `kind` should be signed given the `filter`
 /// string from `SignConfig::artifacts` / `DockerSignConfig::artifacts`.
 ///

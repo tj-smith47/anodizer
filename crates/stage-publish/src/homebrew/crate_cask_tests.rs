@@ -564,7 +564,7 @@ fn assert_every_gate_skip_line_prints_once_per_command(gate: &'static str) {
         },
         level,
         &expected(
-            "cask for 'mycask'",
+            "cask 'mycask'",
             "skipped cask 'mycask' — `if` condition evaluated falsy",
         ),
     );

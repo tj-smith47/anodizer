@@ -117,6 +117,7 @@ pub fn publish_to_chocolatey(
     }
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("chocolatey");
         log.status(&format!(
             "(dry-run) would push Chocolatey package for '{}'{}",
             crate_name,

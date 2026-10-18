@@ -331,10 +331,10 @@ impl Stage for DockerSignStage {
                 // Evaluate the `if` conditional template for docker signs.
                 // Hard-fail on render error: silent skip would ship unsigned
                 // images.
-                let proceed = anodizer_core::config::evaluate_if_condition(
+                let proceed = crate::helpers::if_gate_admits_config(
+                    ctx,
                     docker_sign_cfg.if_condition.as_deref(),
                     &format!("docker-sign '{sign_id}'"),
-                    |t| ctx.render_template(t),
                 )?;
                 if !proceed {
                     let reason = "`if` condition evaluated falsy".to_string();
@@ -399,18 +399,36 @@ impl Stage for DockerSignStage {
                 };
 
                 let pre_ids = docker_artifacts.len();
-                let image_paths: Vec<docker_render::ImageEntry> = docker_artifacts
-                    .into_iter()
-                    .filter(|a| {
-                        crate::helpers::sign_ids_match(&a.metadata, docker_sign_cfg.ids.as_ref())
-                    })
-                    .map(|a| (a.path.clone(), a.metadata.clone(), a.crate_name.clone()))
-                    .collect();
+                let mut image_paths: Vec<docker_render::ImageEntry> = Vec::new();
+                let mut gated_crates: Vec<String> = Vec::new();
+                let mut gated_images = 0usize;
+                for a in docker_artifacts {
+                    if !crate::helpers::sign_ids_match(&a.metadata, docker_sign_cfg.ids.as_ref()) {
+                        continue;
+                    }
+                    if !crate::helpers::if_gate_admits_crate(
+                        ctx,
+                        docker_sign_cfg.if_condition.as_deref(),
+                        &a.crate_name,
+                    )? {
+                        gated_images += 1;
+                        if !gated_crates.contains(&a.crate_name) {
+                            gated_crates.push(a.crate_name.clone());
+                        }
+                        continue;
+                    }
+                    image_paths.push((a.path.clone(), a.metadata.clone(), a.crate_name.clone()));
+                }
+                for crate_name in &gated_crates {
+                    log.verbose(&format!(
+                        "skipped docker-sign config '{sign_id}' for crate '{crate_name}' — `if` condition evaluated falsy"
+                    ));
+                }
 
                 if anodizer_core::artifact::ids_filter_eliminated_all(
                     docker_sign_cfg.ids.as_deref(),
                     pre_ids,
-                    image_paths.len(),
+                    image_paths.len() + gated_images,
                 ) {
                     log.warn(&format!(
                         "ids filter {:?} on docker-sign config '{}' matched no docker \
@@ -864,9 +882,13 @@ pub fn docker_sign_env_requirements(
         .into_iter()
         .flat_map(|c| c.dockers_v2.iter().flatten())
         .any(|d| {
+            // A templated `skip` of a workspace whose crates tag separately
+            // is read in each crate's scope at run time, so the requirement
+            // counts it as active rather than read it under the root's version.
             !d.skip.as_ref().is_some_and(|v| {
-                v.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                    .unwrap_or(false)
+                !(v.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx))
+                    && v.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                        .unwrap_or(false)
             })
         });
     if !any_images {

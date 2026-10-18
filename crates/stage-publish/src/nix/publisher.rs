@@ -669,6 +669,11 @@ mod publisher_tests {
         NixPublisher::new()
             .run(&mut ctx)
             .expect("an overlay-less entry must not fail the publisher");
+        assert!(
+            ctx.pending_outcome.is_none(),
+            "a dry run that would publish the next entry reads as landed, not skipped: {:?}",
+            ctx.pending_outcome
+        );
 
         let events = ctx.skip_memento.snapshot();
         assert_eq!(events.len(), 1, "{events:?}");

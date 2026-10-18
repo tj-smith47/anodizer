@@ -90,10 +90,14 @@ pub fn expected_signature_assets(
             {
                 continue;
             }
-            let proceed = anodizer_core::config::evaluate_if_condition(
+            let proceed = crate::helpers::if_gate_admits_config(
+                ctx,
                 cfg.if_condition.as_deref(),
                 &format!("{stage} '{sub_label}' (expected-asset derivation)"),
-                |t| ctx.render_template(t),
+            )? && crate::helpers::if_gate_admits_crate(
+                ctx,
+                cfg.if_condition.as_deref(),
+                crate_name,
             )?;
             if !proceed {
                 continue;

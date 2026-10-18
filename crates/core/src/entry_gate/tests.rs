@@ -1,0 +1,483 @@
+use super::*;
+use crate::config::StringOrBool;
+use crate::context::ContextOptions;
+use crate::test_helpers::tag_families::{
+    SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+};
+
+#[test]
+fn each_verdict_names_its_gate_in_one_skip_line() {
+    assert_eq!(
+        GateVerdict::IfFalsy.skip_line("artifactory entry 'art'", Some("core")),
+        "skipped artifactory entry 'art' for crate 'core' — `if` condition evaluated falsy"
+    );
+    assert_eq!(
+        GateVerdict::Skip.skip_line("cloudsmith entry", None),
+        "skipped cloudsmith entry — `skip` condition evaluated truthy"
+    );
+    assert_eq!(
+        GateVerdict::SkipUpload.skip_line("cask 'app'", None),
+        "skipped cask 'app' upload — skip_upload is set"
+    );
+}
+
+#[test]
+fn the_gates_are_read_skip_then_skip_upload_then_if() {
+    let repo = two_family_repo();
+    let ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("single", |_| {}),
+        ContextOptions::default(),
+    );
+    let yes = StringOrBool::Bool(true);
+    assert_eq!(
+        entry_gate(&ctx, None, Some(&yes), Some(&yes), Some("false"), None).unwrap(),
+        GateVerdict::Skip
+    );
+    assert_eq!(
+        entry_gate(&ctx, None, None, Some(&yes), Some("false"), None).unwrap(),
+        GateVerdict::SkipUpload
+    );
+    assert_eq!(
+        entry_gate(&ctx, None, None, None, Some("false"), None).unwrap(),
+        GateVerdict::IfFalsy
+    );
+    assert_eq!(
+        entry_gate(&ctx, None, None, None, Some(""), None).unwrap(),
+        GateVerdict::Active
+    );
+}
+
+/// A top-level entry selecting both crates with `if` on app's version:
+/// per crate it runs for `app` (2.0.0) and is gated off for `core`
+/// (1.0.0); in single-crate and lockstep modes both crates are 1.0.0 and
+/// one run-scope verdict turns it off.
+#[test]
+fn a_top_level_entry_is_read_under_each_crate_it_selects_in_every_config_mode() {
+    let ids = ["app".to_string(), "core".to_string()];
+    let gate = r#"{{ eq .Version "2.0.0" }}"#;
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            ContextOptions::default(),
+        );
+        let read = top_level_entry_gate(&ctx, Some(&ids), None, None, Some(gate), None).unwrap();
+        let lines = read.skip_lines(&ctx, "artifactory entry 'art'", Some(&ids));
+        if mode == "per-crate" {
+            assert_eq!(read.runs_for(), Some(vec!["app"]), "{mode}");
+            assert!(
+                read.admits(&ctx, "app") && !read.admits(&ctx, "core"),
+                "{mode}"
+            );
+            assert_eq!(
+                lines,
+                vec![
+                    "skipped artifactory entry 'art' for crate 'core' — `if` condition evaluated falsy"
+                ],
+                "{mode}"
+            );
+        } else {
+            assert_eq!(read, EntryGate::Run(GateVerdict::IfFalsy), "{mode}");
+            assert!(
+                !read.admits(&ctx, "app") && !read.admits(&ctx, "core"),
+                "{mode}"
+            );
+            assert_eq!(
+                lines,
+                vec!["skipped artifactory entry 'art' — `if` condition evaluated falsy"],
+                "{mode}"
+            );
+        }
+        assert_eq!(
+            top_level_entry_inactive(&ctx, Some(&ids), None, None, Some(gate)),
+            !read.is_active(),
+            "{mode}: the plan reader and the publish reader agree"
+        );
+    }
+}
+
+/// Inside a publish pass whose crate the entry's `ids:` do not select, the
+/// entry is inactive for the pass and the line names the ids.
+#[test]
+fn a_pass_whose_crate_the_ids_do_not_select_names_the_ids_in_its_skip_line() {
+    let repo = two_family_repo();
+    let mut ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("per-crate", |_| {}),
+        ContextOptions::default(),
+    );
+    ctx.publish_pass = Some(crate::crate_scope::PublishPass {
+        crate_name: "core".to_string(),
+        run_selection: Vec::new(),
+        run_artifacts: Vec::new(),
+    });
+    let ids = ["app".to_string()];
+    let read = top_level_entry_gate(&ctx, Some(&ids), None, None, None, None).unwrap();
+    assert_eq!(read, EntryGate::Crates(Vec::new()));
+    assert!(!read.is_active());
+    assert_eq!(
+        read.skip_lines(&ctx, "uploads entry 'up'", Some(&ids)),
+        vec![
+            "skipped uploads entry 'up' for crate 'core' — its ids [app] select none of the crate's artifacts"
+        ]
+    );
+    let all = top_level_entry_gate(&ctx, None, None, None, None, None).unwrap();
+    assert_eq!(
+        all,
+        EntryGate::Crates(vec![("core".to_string(), GateVerdict::Active)])
+    );
+}
+
+/// Outside a publish pass an entry whose `ids:` select no crate of the run
+/// (`--crate core` beside `ids: [app]`) runs for none, whatever its gate
+/// reads under the selected crate, and the plan reader agrees.
+#[test]
+fn a_run_whose_crates_the_ids_do_not_select_reads_the_entry_inactive() {
+    let repo = two_family_repo();
+    let ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("per-crate", |_| {}),
+        ContextOptions {
+            selected_crates: vec!["core".to_string()],
+            ..ContextOptions::default()
+        },
+    );
+    let ids = ["app".to_string()];
+    let gate = r#"{{ eq .Version "1.0.0" }}"#;
+    let read = top_level_entry_gate(&ctx, Some(&ids), None, None, Some(gate), None).unwrap();
+    assert_eq!(read, EntryGate::Crates(Vec::new()));
+    assert_eq!(
+        read.skip_lines(&ctx, "artifactory entry 'art2'", Some(&ids)),
+        vec![
+            "skipped artifactory entry 'art2' for crate 'core' — its ids [app] select none of the crate's artifacts"
+        ]
+    );
+    assert!(top_level_entry_inactive(
+        &ctx,
+        Some(&ids),
+        None,
+        None,
+        Some(gate)
+    ));
+    let both = ["app".to_string(), "core".to_string()];
+    let read = top_level_entry_gate(&ctx, Some(&both), None, None, Some(gate), None).unwrap();
+    assert_eq!(
+        read,
+        EntryGate::Crates(vec![("core".to_string(), GateVerdict::Active)])
+    );
+}
+
+/// A build-stage entry reads the version of the artifact's crate per crate,
+/// and the run's scope otherwise.
+#[test]
+fn an_artifact_gate_reads_the_artifacts_crate_in_every_config_mode() {
+    let gate = r#"{{ eq .Version "2.0.0" }}"#;
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let ctx = scope_mode_ctx(
+            repo.path(),
+            scope_mode_config(mode, |_| {}),
+            ContextOptions::default(),
+        );
+        let app = artifact_gate(&ctx, "app", None, Some(gate)).unwrap();
+        let core = artifact_gate(&ctx, "core", None, Some(gate)).unwrap();
+        if mode == "per-crate" {
+            assert_eq!(
+                (app, core),
+                (GateVerdict::Active, GateVerdict::IfFalsy),
+                "{mode}"
+            );
+        } else {
+            assert_eq!(
+                (app, core),
+                (GateVerdict::IfFalsy, GateVerdict::IfFalsy),
+                "{mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_artifact_of_a_crate_outside_the_run_selection_is_not_admitted() {
+    let ids = ["app".to_string(), "core".to_string()];
+    let repo = two_family_repo();
+    let ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("per-crate", |_| {}),
+        ContextOptions {
+            selected_crates: vec!["app".to_string()],
+            ..Default::default()
+        },
+    );
+    let read = top_level_entry_gate(&ctx, Some(&ids), None, None, None, None).unwrap();
+    assert_eq!(read.runs_for(), Some(vec!["app"]));
+    assert!(read.admits(&ctx, "app"), "the selected crate");
+    assert!(
+        !read.admits(&ctx, "core"),
+        "a configured crate outside the selection"
+    );
+    assert!(
+        read.admits(&ctx, "stranger"),
+        "an artifact no configured crate owns"
+    );
+}
+
+/// Every body of a build or post-publish stage crate that reads a gate
+/// itself, through a primitive rather than [`artifact_gate`] /
+/// [`artifact_flag`] / [`artifact_gate_with`], with the scope it reads the
+/// gate in. A body reading a gate in the run's scope while the crates tag
+/// separately reads `core`'s version against `app`'s artifact.
+const GATE_SITES: &[(&str, &str, &str)] = &[
+    ("stage-announce/src/helpers.rs", "is_enabled", CRATE_SCOPE),
+    ("stage-announce/src/lib.rs", "env_requirements", CRATE_SCOPE),
+    (
+        "stage-announce/src/render_check.rs",
+        "release_skip_configured",
+        CRATE_SCOPE,
+    ),
+    ("stage-appbundle/src/lib.rs", "run", CRATE_SCOPE),
+    (
+        "stage-appimage/src/lib.rs",
+        "collect_config_jobs",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    ("stage-appimage/src/lib.rs", "env_requirements", REQUIREMENT),
+    ("stage-archive/src/plan.rs", "plan_crate", CRATE_SCOPE),
+    (
+        "stage-blob/src/preflight.rs",
+        "config_inactive",
+        CRATE_SCOPE,
+    ),
+    ("stage-blob/src/run.rs", "run_report", CRATE_SCOPE),
+    ("stage-build/src/run.rs", "plan_build_jobs", NOT_A_GATE),
+    ("stage-changelog/src/run.rs", "run", BLOCK_LEVEL),
+    ("stage-dmg/src/lib.rs", "run", CRATE_SCOPE),
+    (
+        "stage-docker/src/command.rs",
+        "is_docker_v2_sbom_enabled",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-docker/src/command.rs",
+        "is_docker_v2_skipped",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-docker/src/command.rs",
+        "resolve_digest_config",
+        CRATE_SCOPE,
+    ),
+    ("stage-docker/src/lib.rs", "env_requirements", REQUIREMENT),
+    (
+        "stage-docker/src/run/labels.rs",
+        "oci_labels_enabled",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-flatpak/src/helpers.rs",
+        "any_flatpak_enabled",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-flatpak/src/stage.rs",
+        "process_flatpak_cfg",
+        CRATE_SCOPE,
+    ),
+    ("stage-install-script/src/lib.rs", "run", OWNER_SCOPE),
+    (
+        "stage-makeself/src/lib.rs",
+        "collect_makeself_config_jobs",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    ("stage-makeself/src/lib.rs", "env_requirements", REQUIREMENT),
+    (
+        "stage-msi/src/build.rs",
+        "should_skip_msi_config",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-nfpm/src/run/eligibility.rs",
+        "nfpm_config_if_proceeds",
+        CRATE_SCOPE,
+    ),
+    ("stage-notarize/src/lib.rs", "env_requirements", REQUIREMENT),
+    ("stage-notarize/src/lib.rs", "run", BLOCK_LEVEL),
+    (
+        "stage-notarize/src/run.rs",
+        "run_cross_platform",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    (
+        "stage-notarize/src/run.rs",
+        "run_native",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    ("stage-nsis/src/lib.rs", "run", CRATE_SCOPE),
+    ("stage-pkg/src/stage.rs", "run", CRATE_SCOPE),
+    (
+        "stage-release/src/run.rs",
+        "should_skip_release",
+        CRATE_SCOPE,
+    ),
+    ("stage-sbom/src/stage.rs", "env_requirements", REQUIREMENT),
+    (
+        "stage-sign/src/helpers.rs",
+        "if_gate_admits_config",
+        RUN_SCOPE_UNLESS_PER_CRATE,
+    ),
+    (
+        "stage-sign/src/lib.rs",
+        "docker_sign_env_requirements",
+        REQUIREMENT,
+    ),
+    ("stage-sign/src/lib.rs", "run", NOT_A_GATE),
+    (
+        "stage-sign/src/process/authenticode.rs",
+        "process_authenticode_config",
+        NOT_A_GATE,
+    ),
+    (
+        "stage-sign/src/process/sign_configs.rs",
+        "process_sign_configs",
+        NOT_A_GATE,
+    ),
+    (
+        "stage-snapcraft/src/gate.rs",
+        "snap_cfg_skipped",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-snapcraft/src/promote.rs",
+        "resolve_snap_names",
+        ROOT_COMMAND,
+    ),
+    (
+        "stage-snapcraft/src/publish_stage/revision.rs",
+        "render_skip_decisions",
+        CRATE_SCOPE,
+    ),
+    (
+        "stage-snapcraft/src/targets.rs",
+        "collect_snapcraft_targets",
+        CRATE_SCOPE,
+    ),
+    ("stage-srpm/src/lib.rs", "run", OWNER_SCOPE),
+    ("stage-upx/src/lib.rs", "required_upx_tools", REQUIREMENT),
+    ("stage-upx/src/lib.rs", "run", RUN_SCOPE_UNLESS_PER_CRATE),
+];
+
+const CRATE_SCOPE: &str = "read inside the crate's own scope (own_crate_scope, with_own_crate_scope, \
+     crate_scoped_vars, a per-crate publish pass or release loop)";
+const OWNER_SCOPE: &str = "a repository-level stage read in the release owner's scope";
+const RUN_SCOPE_UNLESS_PER_CRATE: &str = "read once in the run's scope when one version holds or the \
+     gate is literal; a templated gate of separately tagged crates goes through artifact_gate per artifact";
+const REQUIREMENT: &str = "a requirement reader: a templated gate of separately tagged crates counts as \
+     active, so the requirement over-collects instead of reading the root's version";
+const BLOCK_LEVEL: &str = "the gate of one block over the whole run (changelog.skip, notarize.skip), \
+     read in the run's scope";
+const NOT_A_GATE: &str = "an `output:` or `no_unique_dist_dir` flag, which selects no artifact";
+const ROOT_COMMAND: &str =
+    "the promote command, which runs outside a release and has no crate scope";
+
+const GATE_PRIMITIVES: &[&str] = &[
+    "evaluate_if_condition(",
+    "try_evaluates_to_true(",
+    "evaluates_to_true(",
+];
+
+fn body_fn_name(body: &str) -> String {
+    let at = body.find("fn ").map_or(0, |i| i + 3);
+    body[at..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// A `.should_skip(` on a config, not the run's `--skip` set (`ctx.should_skip(STAGE)`).
+fn calls_a_config_should_skip(body: &str) -> bool {
+    body.match_indices(".should_skip(")
+        .any(|(i, _)| !body[..i].ends_with("ctx"))
+}
+
+fn direct_gate_readers() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for source in crate::test_helpers::test_sources::production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        let Some(rel) = path.split("crates/").nth(1) else {
+            continue;
+        };
+        if !rel.starts_with("stage-") || rel.starts_with("stage-publish/") {
+            continue;
+        }
+        for body in &source.bodies {
+            if GATE_PRIMITIVES.iter().any(|p| body.contains(p)) || calls_a_config_should_skip(body)
+            {
+                found.push((rel.to_string(), body_fn_name(body)));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn every_direct_gate_reader_of_a_stage_names_the_scope_it_reads_in() {
+    let found = direct_gate_readers();
+    assert!(
+        found.len() >= 40,
+        "the scan found {} readers; it stopped reading",
+        found.len()
+    );
+    let listed: Vec<(String, String)> = GATE_SITES
+        .iter()
+        .map(|(p, f, _)| (p.to_string(), f.to_string()))
+        .collect();
+    let unlisted: Vec<_> = found.iter().filter(|s| !listed.contains(s)).collect();
+    let stale: Vec<_> = listed.iter().filter(|s| !found.contains(s)).collect();
+    assert!(
+        unlisted.is_empty() && stale.is_empty(),
+        "these stage bodies read a gate through a primitive and are not in GATE_SITES \
+         (route the gate through artifact_gate / artifact_flag, or list the body with the \
+         scope it reads in): {unlisted:#?}\nthese GATE_SITES entries match no body: {stale:#?}"
+    );
+}
+
+#[test]
+fn the_gate_site_scan_tells_a_config_gate_from_the_runs_skip_set() {
+    assert!(calls_a_config_should_skip(
+        "fn f() { if cfg.should_skip(render)? {} }"
+    ));
+    assert!(!calls_a_config_should_skip(
+        "fn f() { if ctx.should_skip(STAGE) {} }"
+    ));
+    assert!(!calls_a_config_should_skip(
+        r#"fn f() { if ctx.should_skip("sign") {} }"#
+    ));
+    assert_eq!(
+        body_fn_name("pub(crate) fn plan_crate(ctx: &Context) {}"),
+        "plan_crate"
+    );
+}
+
+#[test]
+fn partition_by_crate_asks_each_crate_once_and_names_each_left_out_crate_once() {
+    let items = vec![("app", 1), ("core", 2), ("app", 3), ("cli", 4), ("core", 5)];
+    let mut asked: Vec<String> = Vec::new();
+    let (kept, left_out) = partition_by_crate(
+        items,
+        |i| i.0,
+        |krate| {
+            asked.push(krate.to_string());
+            Ok(krate == "app")
+        },
+    )
+    .unwrap();
+    assert_eq!(kept, vec![("app", 1), ("app", 3)]);
+    assert_eq!(left_out, vec!["core".to_string(), "cli".to_string()]);
+    assert_eq!(asked, vec!["app", "core", "cli"]);
+    let err = partition_by_crate(vec![("app", 1)], |i| i.0, |_| anyhow::bail!("boom")).unwrap_err();
+    assert_eq!(format!("{err:#}"), "boom");
+}

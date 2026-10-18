@@ -150,12 +150,20 @@ pub(crate) fn handle_release_notes_override(ctx: &mut Context, log: &StageLogger
     let Some(notes_path) = ctx.options.release_notes_path.clone() else {
         return Ok(false);
     };
-    let content = std::fs::read_to_string(&notes_path).with_context(|| {
-        format!(
-            "changelog: failed to read release notes file: {}",
-            notes_path.display()
-        )
-    })?;
+    // A dry run leaves `--release-notes-tmpl` unwritten, so the path names
+    // the template and the text is the kept template rendered here.
+    let content = match &ctx.options.release_notes_template {
+        Some(tmpl) if ctx.is_dry_run() => {
+            anodizer_core::template::render(tmpl, ctx.template_vars())
+                .context("changelog: render the release notes template")?
+        }
+        _ => std::fs::read_to_string(&notes_path).with_context(|| {
+            format!(
+                "changelog: failed to read release notes file: {}",
+                notes_path.display()
+            )
+        })?,
+    };
     if content.trim().is_empty() {
         log.warn(&format!(
             "release notes file {} is empty; release body will be blank",

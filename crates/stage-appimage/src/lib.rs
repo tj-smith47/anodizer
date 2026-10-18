@@ -449,7 +449,12 @@ fn collect_config_jobs(
 ) -> Result<()> {
     let id = cfg.id.as_deref().unwrap_or("default").to_string();
 
-    if let Some(ref d) = cfg.skip {
+    // A templated `skip` of a workspace whose crates tag separately is read
+    // per binary below, in the binary's crate scope; anywhere else every
+    // crate shares the run's version and one read decides.
+    let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        && cfg.skip.as_ref().is_some_and(|d| d.is_template());
+    if !per_crate_skip && let Some(ref d) = cfg.skip {
         let off = d
             .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
             .with_context(|| "appimage: render skip template")?;
@@ -462,7 +467,25 @@ fn collect_config_jobs(
     validate_config_fields(cfg, &id)?;
 
     let os_filter: Vec<String> = cfg.os.clone().unwrap_or_else(|| vec!["linux".to_string()]);
-    let binaries = collect_matching_binaries(ctx, cfg, &os_filter);
+    let mut binaries = collect_matching_binaries(ctx, cfg, &os_filter);
+    if per_crate_skip {
+        let (kept, skipped) = anodizer_core::entry_gate::partition_by_crate(
+            binaries,
+            |b| &b.crate_name,
+            |krate| {
+                anodizer_core::entry_gate::artifact_gate(ctx, krate, cfg.skip.as_ref(), None)
+                    .map(|v| v.is_active())
+                    .with_context(|| format!("appimage: render skip template for crate '{krate}'"))
+            },
+        )?;
+        for crate_name in &skipped {
+            log.verbose(&format!("appimage config skipped for crate '{crate_name}'"));
+        }
+        if kept.is_empty() && !skipped.is_empty() {
+            return Ok(());
+        }
+        binaries = kept;
+    }
     if binaries.is_empty() {
         bail!(
             "appimage: no binaries found for config '{}' with os {:?}",
@@ -645,9 +668,13 @@ pub fn env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
     let any = ctx.config.appimages.iter().any(|cfg| {
+        // A templated `skip` of a workspace whose crates tag separately is
+        // read per binary's crate at run time, so it may leave the entry on
+        // for any crate: the requirement counts it as active.
         !cfg.skip.as_ref().is_some_and(|s| {
-            s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .unwrap_or(false)
+            !(s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx))
+                && s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                    .unwrap_or(false)
         })
     });
     if !any {

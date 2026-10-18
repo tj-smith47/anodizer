@@ -26,7 +26,10 @@ pub(crate) fn run_before_hooks(
 }
 
 /// Render `--release-notes-tmpl` now that template vars are populated and
-/// point `ctx.options.release_notes_path` at the rendered file.
+/// point `ctx.options.release_notes_path` at the rendered file. A dry run
+/// renders it, so a broken template fails the same way, and writes nothing:
+/// the path stays the template's and the changelog stage renders the kept
+/// template text.
 ///
 /// Skipped in `--publish-only` mode: the preserved dist already contains a
 /// `release-notes.md` written by the upstream determinism-harness run from
@@ -52,15 +55,23 @@ pub(crate) fn render_release_notes_tmpl(
             )
         })?;
         let dist = &config.dist;
-        std::fs::create_dir_all(dist).ok();
         let rendered_path = dist.join(anodizer_core::dist::RELEASE_NOTES_MD);
-        std::fs::write(&rendered_path, &rendered).with_context(|| {
-            format!(
-                "failed to write rendered release notes: {}",
+        if ctx.is_dry_run() {
+            log.verbose(&format!(
+                "(dry-run) would write rendered release notes to {}",
                 rendered_path.display()
-            )
-        })?;
-        ctx.options.release_notes_path = Some(rendered_path);
+            ));
+            ctx.options.release_notes_path = Some(tmpl_path);
+        } else {
+            std::fs::create_dir_all(dist).ok();
+            std::fs::write(&rendered_path, &rendered).with_context(|| {
+                format!(
+                    "failed to write rendered release notes: {}",
+                    rendered_path.display()
+                )
+            })?;
+            ctx.options.release_notes_path = Some(rendered_path);
+        }
         ctx.options.release_notes_template = Some(raw_content);
         log.verbose("rendered release notes template");
     }

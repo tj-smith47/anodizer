@@ -86,6 +86,35 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
         active_artifactory_configs(ctx).is_empty()
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        ctx.config
+            .artifactories
+            .iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(idx, entry)| {
+                let label = format!(
+                    "artifactory entry '{}'",
+                    entry
+                        .name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| format!("artifactories[{idx}]"), str::to_string)
+                );
+                crate::publisher_helpers::top_level_inactive_lines(
+                    ctx,
+                    &label,
+                    crate::publisher_helpers::TopLevelGates {
+                        ids: entry.ids.as_deref(),
+                        skip: entry.skip.as_ref(),
+                        skip_upload: None,
+                        if_condition: entry.if_condition.as_deref(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         // Mirrors `resolve_http_credentials` (anonymous_ok = false): per
         // entry, each of username/password comes from the templated config
@@ -137,7 +166,9 @@ impl anodizer_core::Publisher for ArtifactoryPublisher {
             ctx,
             &log,
             "artifactory",
-            crate::publisher_helpers::RunLanding::from_landed(summary.uploaded > 0),
+            crate::publisher_helpers::RunLanding::from_landed(
+                summary.uploaded > 0 || summary.would_upload > 0,
+            ),
             configured_entries,
         );
         Ok(artifactory_evidence(&written))

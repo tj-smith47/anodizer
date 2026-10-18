@@ -26,24 +26,19 @@ pub(crate) fn publish_to_cloudsmith_into(
     let deadline = ctx.retry_deadline();
 
     for entry in entries {
-        // Check skip flag.
-        if let Some(ref s) = entry.skip {
-            let off = s
-                .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .with_context(|| "cloudsmith: render skip template")?;
-            if off {
-                log.status("skipped cloudsmith entry — skip evaluates true");
-                continue;
-            }
-        }
-
-        let proceed = anodizer_core::config::evaluate_if_condition(
-            entry.if_condition.as_deref(),
+        if !crate::publisher_helpers::artifact_crate_entry_runs(
+            ctx,
+            log,
+            "cloudsmith",
             "cloudsmith entry",
-            |t| ctx.render_template(t),
-        )?;
-        if !proceed {
-            log.status("skipped cloudsmith entry — `if` condition evaluated falsy");
+            only_crate,
+            crate::publisher_helpers::TopLevelGates {
+                ids: entry.ids.as_deref(),
+                skip: entry.skip.as_ref(),
+                skip_upload: None,
+                if_condition: entry.if_condition.as_deref(),
+            },
+        )? {
             continue;
         }
 

@@ -209,6 +209,27 @@ impl anodizer_core::Publisher for CloudsmithPublisher {
         active_cloudsmith_configs(ctx).is_empty()
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        ctx.config
+            .cloudsmiths
+            .iter()
+            .flatten()
+            .flat_map(|entry| {
+                let label = "cloudsmith entry".to_string();
+                crate::publisher_helpers::top_level_inactive_lines(
+                    ctx,
+                    &label,
+                    crate::publisher_helpers::TopLevelGates {
+                        ids: entry.ids.as_deref(),
+                        skip: entry.skip.as_ref(),
+                        skip_upload: None,
+                        if_condition: entry.if_condition.as_deref(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         // Same env-var-name resolution the upload path uses: a (templated)
         // `secret_name` per entry, defaulting to CLOUDSMITH_TOKEN.

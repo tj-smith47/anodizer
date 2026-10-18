@@ -186,6 +186,7 @@ pub(crate) fn aur_check_skip_and_resolve_git_url(
     let git_url = aur_resolve_push_git_url(ctx, aur_cfg, crate_name, log)?;
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("aur");
         log.status(&format!(
             "(dry-run) would push AUR PKGBUILD for '{}' to {}",
             crate_name, git_url

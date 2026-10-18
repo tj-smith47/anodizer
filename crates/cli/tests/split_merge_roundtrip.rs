@@ -164,3 +164,76 @@ fn a_dry_run_split_writes_nothing_into_dist() {
         "a dry run left {left:?} in dist:\n{split_err}"
     );
 }
+
+/// The dry-run pair quoted under "Dry run" on the split-merge page is what
+/// the two commands print: the split names what it would write above its
+/// Summary, and a dry-run merge after it refuses with the quoted error,
+/// since a dry-run split writes no shard.
+#[test]
+fn the_dry_run_pair_quoted_in_the_split_merge_docs_is_what_the_commands_print() {
+    if !tool_on_path("cargo") {
+        eprintln!("skipping: cargo not on PATH");
+        return;
+    }
+    let page = anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/split-merge.md");
+    let quoted_plan: Vec<&str> = page
+        .lines()
+        .filter(|l| l.contains("(dry-run) would write"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        quoted_plan.len(),
+        1,
+        "the page quotes one dry-run split line"
+    );
+    let quoted_errors: Vec<&str> = page
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("Error "))
+        .collect();
+    assert_eq!(quoted_errors.len(), 1, "the page quotes one Error line");
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    bootstrap_minimal_cargo_repo(tmp.path(), "rt");
+    let as_quoted = |text: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(text)
+            .lines()
+            .map(|l| {
+                l.replace('\\', "/")
+                    .replace(&host_triple(), "x86_64-unknown-linux-gnu")
+            })
+            .collect()
+    };
+    let split = run_anodizer(
+        tmp.path(),
+        &[
+            "release",
+            "--snapshot",
+            "--split",
+            "--single-target",
+            "--dry-run",
+        ],
+    );
+    let split_lines = as_quoted(&split.stderr);
+    assert!(split.status.success(), "{split_lines:#?}");
+    let plan = split_lines
+        .iter()
+        .position(|l| l.trim() == quoted_plan[0])
+        .unwrap_or_else(|| panic!("no line {:?} in {split_lines:#?}", quoted_plan[0]));
+    let summary = split_lines
+        .iter()
+        .position(|l| l.trim() == "Summary")
+        .unwrap_or_else(|| panic!("no Summary in {split_lines:#?}"));
+    assert!(
+        plan < summary,
+        "the plan line prints above the Summary: {split_lines:#?}"
+    );
+
+    let merge = run_anodizer(tmp.path(), &["continue", "--merge", "--dry-run"]);
+    let merge_lines = as_quoted(&merge.stderr);
+    assert!(!merge.status.success(), "{merge_lines:#?}");
+    let errors: Vec<&str> = merge_lines
+        .iter()
+        .filter_map(|l| l.trim_start().strip_prefix("Error "))
+        .collect();
+    assert_eq!(errors, quoted_errors, "{merge_lines:#?}");
+}

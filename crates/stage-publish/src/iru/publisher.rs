@@ -110,6 +110,14 @@ impl anodizer_core::Publisher for IruPublisher {
         iru_config_inactive(ctx)
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        let cfg = &ctx.config.iru;
+        match super::publish::entry_gate(ctx, cfg) {
+            Ok(gate) => gate.skip_lines(ctx, "iru", cfg.ids.as_deref()),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// An `iru:` block with a `library_item_id` updates one Custom App, so in
     /// a repository whose crates tag separately only the pass of the crate
     /// whose downloads it uploads runs it. Without one, each run creates an

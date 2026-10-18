@@ -254,4 +254,24 @@ impl Context {
     pub fn remember_skip(&self, stage: &str, label: &str, reason: &str) {
         self.skip_memento.remember(stage, label, reason);
     }
+
+    /// Record that a dry run reached the point where `publisher` would have
+    /// published an entry. Read back, and cleared, by
+    /// [`Context::take_dry_run_publish`].
+    pub fn note_dry_run_publish(&self, publisher: &str) {
+        self.dry_run_publishes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(publisher.to_string());
+    }
+
+    /// Whether [`Context::note_dry_run_publish`] recorded `publisher` since
+    /// the last call, clearing the record so a later publish pass starts
+    /// from nothing.
+    pub fn take_dry_run_publish(&self, publisher: &str) -> bool {
+        self.dry_run_publishes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(publisher)
+    }
 }

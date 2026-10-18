@@ -271,6 +271,35 @@ impl anodizer_core::Publisher for GemFuryPublisher {
         active_gemfury_configs(ctx).is_empty()
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        ctx.config
+            .gemfury
+            .iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(idx, entry)| {
+                let label = format!(
+                    "gemfury entry '{}'",
+                    entry
+                        .id
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| format!("gemfury[{idx}]"), str::to_string)
+                );
+                crate::publisher_helpers::top_level_inactive_lines(
+                    ctx,
+                    &label,
+                    crate::publisher_helpers::TopLevelGates {
+                        ids: entry.ids.as_deref(),
+                        skip: entry.skip.as_ref(),
+                        skip_upload: None,
+                        if_condition: entry.if_condition.as_deref(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         // The publish path reads the push token from `token`, else from each
         // entry's (configurable) env var name; the API token is rollback-only

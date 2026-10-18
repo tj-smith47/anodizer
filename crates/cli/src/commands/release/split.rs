@@ -220,10 +220,34 @@ pub(super) fn run_split(
             .with_context(|| format!("create split dist directory: {}", split_dist.display()))?;
     }
 
-    // Run only the build pipeline
+    // The split's own lines (the copy, context.json, matrix.json, or the
+    // dry-run plan) print before the pipeline's Summary block.
     let p = pipeline::build_split_pipeline();
-    p.run(ctx, log)?;
+    p.run_with(ctx, log, |ctx| {
+        write_split_outputs(
+            ctx,
+            config,
+            log,
+            &subdir,
+            &split_dist,
+            &original_dist,
+            dry_run,
+        )
+    })
+}
 
+/// After the split's build pipeline: copy each binary into the split dist,
+/// write `context.json` and `matrix.json`, or, on a dry run, name what a
+/// real run would write and write nothing.
+fn write_split_outputs(
+    ctx: &mut Context,
+    config: &Config,
+    log: &anodizer_core::log::StageLogger,
+    subdir: &str,
+    split_dist: &Path,
+    original_dist: &Path,
+    dry_run: bool,
+) -> Result<()> {
     // A dry-run build registers each binary at the path a real build would
     // write, and a binary an earlier `cargo build` left there exists, so the
     // dry run stops before the copy.
@@ -289,7 +313,7 @@ pub(super) fn run_split(
     let env_vars: BTreeMap<String, String> = env_vars_redacted.into_iter().collect();
 
     let split_ctx = SplitContext {
-        partial_target: subdir.clone(),
+        partial_target: subdir.to_string(),
         template_vars,
         env_vars,
         git_tag: ctx.template_vars().get("Tag").map(String::from),
@@ -331,7 +355,7 @@ pub(super) fn run_split(
         let matrix = build_matrix(&all_targets, split_by);
         let matrix_json = serde_json::to_string_pretty(&matrix).context("serialize matrix")?;
         let matrix_path = original_dist.join(anodizer_core::dist::MATRIX_JSON);
-        std::fs::create_dir_all(&original_dist)?;
+        std::fs::create_dir_all(original_dist)?;
         std::fs::write(&matrix_path, &matrix_json)
             .with_context(|| format!("write matrix to {}", matrix_path.display()))?;
         log.status(&format!(
@@ -581,7 +605,7 @@ pub fn load_split_contexts_into(
         if artifact_files.is_empty() {
             anyhow::bail!(
                 "merge: no context.json or artifacts.json files found in {}. \
-                 Run `anodizer release --split` first.",
+                 Run `anodizer release --split` without --dry-run first: a dry-run split writes nothing.",
                 dist.display()
             );
         }

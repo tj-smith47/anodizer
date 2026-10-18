@@ -288,6 +288,16 @@ pub trait Publisher: Send + Sync {
         false
     }
 
+    /// The skip line of each entry [`Publisher::config_fully_inactive`]
+    /// found off, read by the reader the run uses
+    /// ([`crate::entry_gate::top_level_entry_gate`]), so the dispatcher's
+    /// skip names the gate and the crate (`skipped artifactory entry 'art'
+    /// for crate 'core' — its ids [app] select none of the crate's
+    /// artifacts`). Default empty: the dispatcher's own line stands alone.
+    fn inactive_entry_lines(&self, _ctx: &Context) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether this publisher opts out of nightly runs (the
     /// `customization/publish/nightlies.md` skip-list).
     ///

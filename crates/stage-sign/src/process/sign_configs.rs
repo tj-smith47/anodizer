@@ -55,10 +55,10 @@ pub(crate) fn process_sign_configs(
 
         // Evaluate the `if` conditional template — skip when rendered
         // result is falsy. Render failure hard-errors.
-        let proceed = anodizer_core::config::evaluate_if_condition(
+        let proceed = crate::helpers::if_gate_admits_config(
+            ctx,
             sign_cfg.if_condition.as_deref(),
             &format!("{label} '{sub_label}'"),
-            |t| ctx.render_template(t),
         )?;
         if !proceed {
             let reason = "`if` condition evaluated falsy".to_string();
@@ -137,6 +137,7 @@ pub(crate) fn process_sign_configs(
 
         let mut kind_matched = 0usize;
         let mut absent_binaries = 0usize;
+        let mut gated_crates: Vec<String> = Vec::new();
         let artifact_paths: Vec<anodizer_core::artifact::Artifact> = {
             let mut matched = Vec::new();
             for a in ctx.artifacts.all().iter() {
@@ -196,6 +197,16 @@ pub(crate) fn process_sign_configs(
                 if !crate::helpers::sign_ids_match(&a.metadata, sign_cfg.ids.as_ref()) {
                     continue;
                 }
+                if !crate::helpers::if_gate_admits_crate(
+                    ctx,
+                    sign_cfg.if_condition.as_deref(),
+                    &a.crate_name,
+                )? {
+                    if !gated_crates.contains(&a.crate_name) {
+                        gated_crates.push(a.crate_name.clone());
+                    }
+                    continue;
+                }
                 matched.push(a.clone());
             }
             matched
@@ -213,6 +224,18 @@ pub(crate) fn process_sign_configs(
                 label,
                 sub_label
             ));
+        }
+
+        for crate_name in &gated_crates {
+            log.verbose(&format!(
+                "skipped {label} config '{sub_label}' for crate '{crate_name}' — `if` condition evaluated falsy"
+            ));
+        }
+        // The verify-release gate reads this memento for the whole config, so
+        // it is recorded only when the gate turned off every artifact.
+        if artifact_paths.is_empty() && !gated_crates.is_empty() {
+            ctx.remember_skip(label, &sub_label, "`if` condition evaluated falsy");
+            continue;
         }
 
         // Every binary this config would have signed is absent from disk, so

@@ -145,11 +145,18 @@ pub fn env_requirements(
             }
         }
     };
+    // A templated entry `skip` of a workspace whose crates tag separately is
+    // read per artifact's crate at run time, so it may leave the entry on for
+    // any crate: it counts as active, as an unrenderable one does.
+    let per_crate = anodizer_core::crate_scope::crates_tagged_separately(ctx);
+    let templated = |skip: Option<&anodizer_core::config::StringOrBool>| {
+        per_crate && skip.is_some_and(|s| s.is_template())
+    };
     for entry in cfg.macos.iter().flatten() {
-        // Unrenderable skip counts as active: over-collect.
-        if entry
-            .should_skip(|s| ctx.render_template(s))
-            .unwrap_or(false)
+        if !templated(entry.skip.as_ref())
+            && entry
+                .should_skip(|s| ctx.render_template(s))
+                .unwrap_or(false)
         {
             continue;
         }
@@ -167,9 +174,10 @@ pub fn env_requirements(
         }
     }
     for entry in cfg.macos_native.iter().flatten() {
-        if entry
-            .should_skip(|s| ctx.render_template(s))
-            .unwrap_or(false)
+        if !templated(entry.skip.as_ref())
+            && entry
+                .should_skip(|s| ctx.render_template(s))
+                .unwrap_or(false)
         {
             continue;
         }
@@ -1648,6 +1656,70 @@ crates: []
             let sha = art.metadata.get("sha256").expect("sha256 set");
             assert_ne!(sha, "stale", "{} sha256 must be refreshed", art.name);
             assert_eq!(sha.len(), 64, "sha256 must be 64 hex chars");
+        }
+    }
+
+    #[test]
+    fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.notarize = Some(NotarizeConfig {
+                skip: None,
+                macos: Some(vec![MacOSSignNotarizeConfig {
+                    skip: Some(StringOrBool::String(
+                        r#"{{ ne .Version "2.0.0" }}"#.to_string(),
+                    )),
+                    ids: Some(vec!["app".to_string(), "core".to_string()]),
+                    sign: Some(MacOSSignConfig {
+                        certificate: Some("cert.p12".to_string()),
+                        password: Some("pass".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                macos_native: None,
+            });
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            for krate in ["app", "core"] {
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Binary,
+                    name: krate.to_string(),
+                    path: PathBuf::from(format!("dist/{krate}")),
+                    target: Some("aarch64-apple-darwin".to_string()),
+                    crate_name: krate.to_string(),
+                    metadata: [("id".to_string(), krate.to_string())].into(),
+                    size: None,
+                });
+            }
+            NotarizeStage.run(&mut ctx).expect("notarize stage");
+            let signed: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .filter_map(|(_, m)| {
+                    m.strip_prefix("signing ")
+                        .and_then(|r| r.strip_suffix(" with rcodesign"))
+                        .map(str::to_string)
+                })
+                .collect();
+            let expected: Vec<String> = if mode == "per-crate" {
+                vec!["app".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(signed, expected, "{mode}");
         }
     }
 }

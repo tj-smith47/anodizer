@@ -100,6 +100,7 @@ pub fn publish_to_krew(
     };
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("krew");
         log.status(&format!(
             "(dry-run) would submit Krew plugin manifest for '{}' to {}/{}",
             crate_name, repo_owner, repo_name

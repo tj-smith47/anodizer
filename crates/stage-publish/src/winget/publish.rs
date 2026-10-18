@@ -58,6 +58,7 @@ pub(crate) fn publish_to_winget_with_config(
     )?;
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("winget");
         log.status(&format!(
             "(dry-run) would submit WinGet manifest for '{}' (pkg={}) to {}/{}",
             crate_name, identity.package_id, identity.repo_owner, identity.repo_name

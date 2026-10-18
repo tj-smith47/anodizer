@@ -104,11 +104,28 @@ anodizer continue --merge
 
 ### Dry run
 
-Both `--split` and `--merge` respect `--dry-run`:
+Both `--split` and `--merge` respect `--dry-run`, each on its own:
 
 ```
 anodizer release --split --dry-run
 anodizer continue --merge --dry-run
+```
+
+A dry-run split builds nothing and writes nothing into `dist/`, so the next
+real run still finds it empty. It names what a real split would write, above
+the Summary:
+
+```text
+   • (dry-run) would write 1 artifact + context to ./dist/x86_64-unknown-linux-gnu/context.json
+```
+
+A dry-run merge reads the shards that real split jobs wrote (each job's
+`dist/` downloaded into one `dist/`) and runs the post-build stages without
+publishing. After a dry-run split there is no shard to read, and the merge
+stops:
+
+```text
+       Error merge: no context.json or artifacts.json files found in ./dist. Run `anodizer release --split` without --dry-run first: a dry-run split writes nothing.
 ```
 
 ## Artifact handoff

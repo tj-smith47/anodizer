@@ -4847,8 +4847,16 @@ fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode
     for mode in ["single", "lockstep", "per-crate"] {
         let tmp = TempDir::new().unwrap();
         every_stage_fixture(tmp.path(), mode);
+        fs::write(tmp.path().join("notes.tmpl"), "notes for {{ Version }}\n").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
-            .args(["release", "--dry-run", "--timeout", "5m"])
+            .args([
+                "release",
+                "--dry-run",
+                "--timeout",
+                "5m",
+                "--release-notes-tmpl",
+                "notes.tmpl",
+            ])
             .current_dir(tmp.path())
             .env("GITHUB_TOKEN", "x")
             .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
@@ -4866,6 +4874,7 @@ fn a_dry_run_of_every_stage_leaves_only_config_yaml_in_dist_in_every_config_mode
             "combined checksums",
             "would create GitHub Release",
             "rel_1.0.0.txt",
+            "using custom release notes from notes.tmpl",
         ] {
             assert!(stderr.contains(ran), "{mode}: no `{ran}` in:\n{stderr}");
         }
@@ -7830,6 +7839,130 @@ fn every_destination_renders_under_its_crates_tag_and_an_unrenderable_record_is_
                 .iter()
                 .all(|w| w.contains("{{ .Env.PROBE_TOKEN }}") && !w.contains(SECRET)),
             "{mode}: a warning does not name the template as written:\n{warnings:#?}"
+        );
+    }
+}
+
+/// A top-level entry gated on `CrateName` runs for the crate it names, in
+/// that crate's scope, whether the run publishes both crates or one with
+/// `--crate`. A run of one tagged crate has no publish pass of its own, so
+/// the publish-time gate must read the same crate scope the plan read: the
+/// entry is planned active for `app` and uploads app's archive, and for
+/// `core` it is gated off and uploads nothing.
+///
+/// `art2` selects only `app`, under whose version its gate is off: `core`'s
+/// pass reads it as inactive (its `ids:` select nothing of `core`) instead
+/// of reporting an upload of nothing as a success.
+#[test]
+fn a_crate_name_gate_on_a_top_level_entry_uploads_the_crate_it_names_in_every_run_shape() {
+    let (addr, requests) = spawn_object_store_server();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/core\", \"crates/app\"]\n",
+    )
+    .unwrap();
+    let mut yaml = String::from(
+        "project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\nworkspaces:\n  - name: ws\n    crates:\n",
+    );
+    for (name, version) in [("core", "1.0.0"), ("app", "2.0.0")] {
+        fs::create_dir_all(dir.join(format!("crates/{name}/src"))).unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/src/main.rs")),
+            "fn main() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("crates/{name}/Cargo.toml")),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        yaml.push_str(&format!(
+            "      - name: {name}\n        path: crates/{name}\n        tag_template: \"{name}-v{{{{ Version }}}}\"\n        archives:\n          - id: {name}\n            name_template: \"{name}_{{{{ .Version }}}}_{{{{ .Os }}}}_{{{{ .Arch }}}}\"\n"
+        ));
+    }
+    yaml.push_str(&format!(
+        "artifactories:\n  - name: art\n    ids: [app, core]\n    if: '{{{{ eq .CrateName \"app\" }}}}'\n    target: \"http://{addr}/art/{{{{ .ArtifactName }}}}\"\n    username: u\n    password: p\n  - name: art2\n    ids: [app]\n    if: '{{{{ eq .Version \"1.0.0\" }}}}'\n    target: \"http://{addr}/art2/{{{{ .ArtifactName }}}}\"\n    username: u\n    password: p\n",
+    ));
+    fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\nCargo.lock\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/o/demo.git"],
+        &["add", "-A"],
+        &["commit", "-qm", "init"],
+        &["tag", "core-v1.0.0"],
+        &["tag", "app-v2.0.0"],
+    ] {
+        anodizer_core::test_helpers::git_test_ok(dir, args);
+    }
+    let out_dir = std::env::var_os("ANODIZER_PROBE_LOG_DIR").map(std::path::PathBuf::from);
+    for (shape, selection, puts_expected) in [
+        ("both", &["--workspace", "ws"][..], &["app_2.0.0_"][..]),
+        ("app", &["--crate", "app"][..], &["app_2.0.0_"][..]),
+        ("core", &["--crate", "core"][..], &[][..]),
+    ] {
+        requests.lock().unwrap().clear();
+        let _ = fs::remove_dir_all(dir.join("dist"));
+        let mut args = vec!["release"];
+        args.extend_from_slice(selection);
+        args.extend_from_slice(&[
+            "--single-target",
+            "--skip=sign,sbom,announce,verify-release,preflight,release",
+            "--publishers=artifactory",
+        ]);
+        let output = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+            .args(&args)
+            .env("GITHUB_TOKEN", "x")
+            .env("ANODIZER_GITHUB_API_BASE", "http://127.0.0.1:1")
+            .env_remove("GH_TOKEN")
+            .env_remove("ANODIZER_GITHUB_TOKEN")
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let seen = requests.lock().unwrap().clone();
+        if let Some(out) = &out_dir {
+            fs::write(
+                out.join(format!("crate-name-gate-{shape}.log")),
+                format!("requests: {seen:#?}\n\n{text}"),
+            )
+            .unwrap();
+        }
+        assert!(
+            output.status.success(),
+            "{shape}: the release failed:\n{text}"
+        );
+        let puts: Vec<&String> = seen.iter().filter(|r| r.starts_with("PUT ")).collect();
+        for archive in puts_expected {
+            assert!(
+                puts.iter().any(|p| p.contains(&format!("/art/{archive}"))),
+                "{shape}: no PUT of {archive}: {puts:#?}\n{text}"
+            );
+        }
+        assert!(
+            puts.iter().all(|p| !p.contains("/art/core_")),
+            "{shape}: core's archive was uploaded past its gate: {puts:#?}\n{text}"
+        );
+        assert!(
+            puts.iter().all(|p| !p.contains("/art2/")),
+            "{shape}: art2 selects only app, whose version gates it off: {puts:#?}\n{text}"
+        );
+        let row = if puts_expected.is_empty() {
+            assert!(puts.is_empty(), "{shape}: {puts:#?}\n{text}");
+            "skipped-config"
+        } else {
+            "succeeded"
+        };
+        assert!(
+            text.lines()
+                .any(|l| l.contains("artifactory") && l.trim_end().ends_with(row)),
+            "{shape}: no artifactory row reads {row}:\n{text}"
         );
     }
 }

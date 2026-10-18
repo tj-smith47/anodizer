@@ -1470,3 +1470,75 @@ fn an_untargeted_artifact_renders_no_stale_target_in_its_document_name() {
     .unwrap();
     assert_eq!(rendered, "[|||]");
 }
+
+/// An SBOM entry's `skip:` is read under the version of each subject's
+/// crate, on the stage and on the verify-release gate alike: with
+/// `core-v1.0.0` as the run's scope, `app`'s 2.0.0 archive gets a document
+/// when the crates tag separately, and neither does where every crate
+/// carries 1.0.0.
+#[cfg(unix)]
+#[test]
+fn an_sbom_skip_reads_the_archives_crate_version_in_every_config_mode() {
+    use anodizer_core::config::StringOrBool;
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = repo.path().join("dist");
+        config.sboms = vec![SbomConfig {
+            id: Some("gated".into()),
+            cmd: Some("true".into()),
+            args: Some(vec![]),
+            artifacts: Some("archive".into()),
+            skip: Some(StringOrBool::String(r#"{{ ne .Version "2.0.0" }}"#.into())),
+            ..Default::default()
+        }];
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        let capture = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        for krate in ["app", "core"] {
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: format!("{krate}.tar.gz"),
+                path: repo.path().join(format!("dist/{krate}.tar.gz")),
+                target: Some("x86_64-unknown-linux-gnu".into()),
+                crate_name: krate.into(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        SbomStage.run(&mut ctx).expect("sbom stage");
+        let documented: Vec<String> = capture
+            .all_messages()
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m.starts_with("(dry-run) would run 'true' on "))
+            .collect();
+        let gate = |krate: &str| crate::expected::expected_sbom_assets(&ctx, krate, None).unwrap();
+        if mode == "per-crate" {
+            assert_eq!(documented.len(), 1, "{mode}: {documented:?}");
+            assert!(
+                documented[0].contains("app.tar.gz"),
+                "{mode}: {documented:?}"
+            );
+            assert!(
+                !gate("app").is_empty(),
+                "{mode}: app's document is expected"
+            );
+            assert!(gate("core").is_empty(), "{mode}: core's skip held");
+        } else {
+            assert!(documented.is_empty(), "{mode}: {documented:?}");
+            assert!(gate("app").is_empty() && gate("core").is_empty(), "{mode}");
+        }
+    }
+}

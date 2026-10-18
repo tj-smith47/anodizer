@@ -144,6 +144,11 @@ pub(crate) fn process_authenticode_config(
     for a in ctx.artifacts.all().iter() {
         if should_sign_artifact(a.kind, config_filter)?
             && windows_artifact_extension_matches(&a.path)
+            && crate::helpers::if_gate_admits_crate(
+                ctx,
+                sign_cfg.if_condition.as_deref(),
+                &a.crate_name,
+            )?
         {
             matched.push((a.path.clone(), a.crate_name.clone()));
         }

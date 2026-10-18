@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::{IruConfig, IruInstallEnforcement, IruInstallType, validate_iru};
 use anodizer_core::context::Context;
+use anodizer_core::entry_gate::GateVerdict;
 use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
 use anodizer_core::publish_evidence::{IruMode, IruTargetSnapshot};
@@ -116,28 +117,40 @@ pub(crate) fn gate(ctx: &Context, cfg: &IruConfig) -> Result<Option<Skip>> {
             message: "skipped iru — iru.url is not set".to_string(),
         }));
     }
-    if let Some(skip) = cfg.skip.as_ref()
-        && skip
-            .try_evaluates_to_true(|t| ctx.render_template(t))
-            .context("could not evaluate iru.skip")?
-    {
-        return Ok(Some(Skip {
-            reason: anodizer_core::SkipReason::NotApplicable,
-            message: "skipped iru — iru.skip is set".to_string(),
-        }));
+    let gate = entry_gate(ctx, cfg).context("could not evaluate iru.skip and iru.if")?;
+    if gate.is_active() {
+        return Ok(None);
     }
-    let proceed = anodizer_core::config::evaluate_if_condition(
+    let message = match gate {
+        anodizer_core::entry_gate::EntryGate::Run(GateVerdict::Skip) => {
+            "skipped iru — iru.skip is set".to_string()
+        }
+        anodizer_core::entry_gate::EntryGate::Run(_) => {
+            "skipped iru — `if` condition evaluated falsy".to_string()
+        }
+        crates => crates.skip_lines(ctx, "iru", cfg.ids.as_deref()).join("; "),
+    };
+    Ok(Some(Skip {
+        reason: anodizer_core::SkipReason::NotApplicable,
+        message,
+    }))
+}
+
+/// The `iru:` block's `skip` and `if` gates, read under each crate whose
+/// artifacts it can upload by the reader the plan uses
+/// ([`anodizer_core::entry_gate::top_level_entry_gate`]).
+pub(crate) fn entry_gate(
+    ctx: &Context,
+    cfg: &IruConfig,
+) -> Result<anodizer_core::entry_gate::EntryGate> {
+    anodizer_core::entry_gate::top_level_entry_gate(
+        ctx,
+        cfg.ids.as_deref(),
+        cfg.skip.as_ref(),
+        None,
         cfg.if_condition.as_deref(),
-        "iru publisher",
-        |t| ctx.render_template(t),
-    )?;
-    if !proceed {
-        return Ok(Some(Skip {
-            reason: anodizer_core::SkipReason::NotApplicable,
-            message: "skipped iru — `if` condition evaluated falsy".to_string(),
-        }));
-    }
-    Ok(None)
+        None,
+    )
 }
 
 /// Render `url`, `api_token`, `library_item_id` and
@@ -186,12 +199,16 @@ pub(crate) fn entry_owner(ctx: &Context, cfg: &IruConfig) -> String {
 }
 
 pub(crate) fn select(ctx: &Context, cfg: &IruConfig) -> std::result::Result<Vec<Artifact>, Skip> {
+    // A crate the gate turns off keeps its artifacts out; a gate that does
+    // not render was reported by `gate` before this runs.
+    let gate = entry_gate(ctx, cfg).ok();
     let matched: Vec<&Artifact> = ctx
         .artifacts
         .all()
         .iter()
         .filter(|a| KINDS.contains(&a.kind))
         .filter(|a| anodizer_core::artifact::matches_id_filter(a, cfg.ids.as_deref()))
+        .filter(|a| gate.as_ref().is_none_or(|g| g.admits(ctx, &a.crate_name)))
         .collect();
     if matched.is_empty() {
         return Err(Skip {

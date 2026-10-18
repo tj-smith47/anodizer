@@ -384,10 +384,14 @@ pub fn dispatch(
             // failure mode that let a config-skipped cargo/winget count as a
             // completed one-way-door publish and poison burn evidence.
             if p.config_fully_inactive(ctx) {
-                ctx.logger("publish").status(&format!(
+                let log = ctx.logger("publish");
+                log.status(&format!(
                     "skipping {} — every configured entry is inactive (skip/if evaluates false)",
                     p.name()
                 ));
+                for line in p.inactive_entry_lines(ctx) {
+                    log.status(&line);
+                }
                 report.results.push(PublisherResult {
                     name: p.name().into(),
                     group,

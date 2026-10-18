@@ -572,7 +572,12 @@ fn collect_makeself_config_jobs(
     arch_guard: &mut ArchPathGuard,
     jobs: &mut Vec<MakeselfJob>,
 ) -> Result<()> {
-    if let Some(ref d) = cfg.skip {
+    // A templated `skip` of a workspace whose crates tag separately is read
+    // per binary below, in the binary's crate scope; anywhere else every
+    // crate shares the run's version and one read decides.
+    let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        && cfg.skip.as_ref().is_some_and(|d| d.is_template());
+    if !per_crate_skip && let Some(ref d) = cfg.skip {
         let off = d
             .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
             .with_context(|| "makeself: render skip template")?;
@@ -600,7 +605,25 @@ fn collect_makeself_config_jobs(
         .clone()
         .unwrap_or_else(|| vec!["linux".to_string(), "darwin".to_string()]);
 
-    let all_binaries = collect_matching_binaries(ctx, cfg, &os_filter);
+    let mut all_binaries = collect_matching_binaries(ctx, cfg, &os_filter);
+    if per_crate_skip {
+        let (kept, skipped) = anodizer_core::entry_gate::partition_by_crate(
+            all_binaries,
+            |b| &b.crate_name,
+            |krate| {
+                anodizer_core::entry_gate::artifact_gate(ctx, krate, cfg.skip.as_ref(), None)
+                    .map(|v| v.is_active())
+                    .with_context(|| format!("makeself: render skip template for crate '{krate}'"))
+            },
+        )?;
+        for crate_name in &skipped {
+            log.verbose(&format!("makeself config skipped for crate '{crate_name}'"));
+        }
+        if kept.is_empty() && !skipped.is_empty() {
+            return Ok(());
+        }
+        all_binaries = kept;
+    }
 
     if all_binaries.is_empty() {
         // A zero-match is only a real config error in a FULL, unrestricted
@@ -884,9 +907,13 @@ pub fn env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
     let any = ctx.config.makeselfs.iter().any(|cfg| {
+        // A templated `skip` of a workspace whose crates tag separately is
+        // read per binary's crate at run time, so it may leave the entry on
+        // for any crate: the requirement counts it as active.
         !cfg.skip.as_ref().is_some_and(|s| {
-            s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .unwrap_or(false)
+            !(s.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx))
+                && s.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                    .unwrap_or(false)
         })
     });
     if !any {
@@ -2491,5 +2518,58 @@ crates:
         )
         .unwrap();
         assert_eq!(name, "myapp_1.2.3_linux_amd64.run");
+    }
+
+    #[test]
+    fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
+        use anodizer_core::config::StringOrBool;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.dist = repo.path().join("dist");
+            config.makeselfs = vec![MakeselfConfig {
+                id: Some("gated".into()),
+                script: Some("install.sh".into()),
+                skip: Some(StringOrBool::String(
+                    r#"{{ ne .Version "2.0.0" }}"#.to_string(),
+                )),
+                ..Default::default()
+            }];
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                anodizer_core::context::ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            let bin_dir = tempfile::tempdir().unwrap();
+            for krate in ["app", "core"] {
+                let path = bin_dir.path().join(krate);
+                std::fs::write(&path, b"x").unwrap();
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Binary,
+                    name: krate.into(),
+                    path,
+                    target: Some("x86_64-unknown-linux-gnu".into()),
+                    crate_name: krate.into(),
+                    metadata: HashMap::new(),
+                    size: None,
+                });
+            }
+            MakeselfStage.run(&mut ctx).expect("makeself stage");
+            let packaged = cap
+                .all_messages()
+                .into_iter()
+                .filter(|(_, m)| m.contains("would create makeself package"))
+                .count();
+            let expected = if mode == "per-crate" { 1 } else { 0 };
+            assert_eq!(packaged, expected, "{mode}: {:?}", cap.all_messages());
+        }
     }
 }

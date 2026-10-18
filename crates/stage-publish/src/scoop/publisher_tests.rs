@@ -576,6 +576,11 @@ fn missing_repository_skips_the_entry_and_keeps_the_next_one() {
     ScoopPublisher::new()
         .run(&mut ctx)
         .expect("a repository-less entry must not fail the publisher");
+    assert!(
+        ctx.pending_outcome.is_none(),
+        "a dry run that would publish the next entry reads as landed, not skipped: {:?}",
+        ctx.pending_outcome
+    );
 
     let events = ctx.skip_memento.snapshot();
     assert_eq!(events.len(), 1, "{events:?}");

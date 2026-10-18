@@ -3,7 +3,7 @@ use crate::config::{self, BeforePublishArtifactFilter, HookEntry};
 use crate::log::StageLogger;
 use crate::template::{self, TemplateVars};
 use anyhow::{Context as _, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Render a hook template string through the full Tera engine.
 ///
@@ -398,10 +398,19 @@ fn before_publish_stage_inner(
                 crate_vars.insert(artifact.crate_name.clone(), vars);
             }
         }
+        let untagged: HashSet<String> = crate_vars
+            .keys()
+            .filter(|name| crate::crate_scope::crate_tag_unresolved(ctx, name))
+            .cloned()
+            .collect();
+        let ctx_ref: &crate::context::Context = ctx;
+        let warn_untagged = |name: &str| crate::entry_gate::warn_untagged_once(ctx_ref, name);
         let scopes = BeforePublishScopes {
             once: &once_vars,
             per_crate: &crate_vars,
-            fallback: ctx.template_vars(),
+            fallback: ctx_ref.template_vars(),
+            untagged: &untagged,
+            warn_untagged: &warn_untagged,
         };
         for entry in hooks {
             run_before_publish_entry_scoped(entry, &artifacts, dry_run, log, &scopes)?;
@@ -648,6 +657,12 @@ struct BeforePublishScopes<'a> {
     per_crate: &'a HashMap<String, TemplateVars>,
     /// An artifact that names no crate.
     fallback: &'a TemplateVars,
+    /// Separately tagged crates with no release tag: their scope holds no
+    /// version of their own, so a templated `if:` is read as active, as
+    /// [`crate::entry_gate::entry_gate`] reads a publisher entry's gate.
+    untagged: &'a HashSet<String>,
+    /// Warns once per crate that its templated gate was read as active.
+    warn_untagged: &'a dyn Fn(&str),
 }
 
 /// [`run_before_publish_entry_scoped`] with one set of variables for the
@@ -660,10 +675,13 @@ fn run_before_publish_entry(
     base_vars: &TemplateVars,
 ) -> Result<()> {
     let per_crate = HashMap::new();
+    let untagged = HashSet::new();
     let scopes = BeforePublishScopes {
         once: base_vars,
         per_crate: &per_crate,
         fallback: base_vars,
+        untagged: &untagged,
+        warn_untagged: &|_| {},
     };
     run_before_publish_entry_scoped(entry, artifacts, dry_run, log, &scopes)
 }
@@ -745,7 +763,21 @@ fn run_before_publish_entry_scoped(
         // env allow-list, redaction, and `if:` evaluation behave identically
         // to the lifecycle hook sites — only the per-artifact iteration is
         // new here.
-        let single = std::slice::from_ref(entry);
+        let ungated;
+        let single = match entry {
+            HookEntry::Structured(h)
+                if scopes.untagged.contains(&artifact.crate_name)
+                    && config::active_if_gate(h.if_condition.as_deref())
+                        .is_some_and(|c| c.contains('{')) =>
+            {
+                (scopes.warn_untagged)(&artifact.crate_name);
+                let mut h = h.clone();
+                h.if_condition = None;
+                ungated = [HookEntry::Structured(h)];
+                &ungated[..]
+            }
+            _ => std::slice::from_ref(entry),
+        };
         // before_publish hooks are not build hooks — no per-target build env.
         // Naming the artifact demotes the per-iteration "ran" echo to verbose
         // so the default-level result is the one summary line below.
@@ -2684,6 +2716,76 @@ mod tests {
                 format!("{}\n", scope_mode_version(mode, "app")),
                 "{mode}: run_once renders in the release owner's scope"
             );
+        }
+    }
+
+    #[test]
+    fn a_before_publish_gate_of_a_crate_with_no_release_tag_reads_as_active_with_one_warning_in_every_config_mode()
+     {
+        use crate::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let repo = two_family_repo();
+        let shell = HookShell::on_this_host();
+        for mode in SCOPE_MODES {
+            let tmp = tempfile::tempdir().unwrap();
+            let gated = tmp.path().join("gated.txt");
+            let mut config = scope_mode_config(mode, |c| {
+                if c.name == "app" {
+                    c.release = Some(crate::config::ReleaseConfig::default());
+                    if mode == "per-crate" {
+                        c.tag_template = Some("never-v{{ .Version }}".to_string());
+                    }
+                }
+            });
+            // Off under core's 1.0.0 and app's 2.0.0 alike, so only reading
+            // the gate as active runs it.
+            config.before_publish = Some(HooksConfig {
+                hooks: Some(vec![structured(
+                    &shell.append_literal("{{ .ArtifactName }}", &gated),
+                    Some("{{ eq .Version \"9.9.9\" }}"),
+                )]),
+                post: None,
+            });
+            let crates: Vec<String> = config.crates.iter().map(|c| c.name.clone()).collect();
+            let capture = crate::log::LogCapture::new();
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            ctx.with_log_capture(capture.clone());
+            for name in &crates {
+                ctx.artifacts
+                    .add(pkg_artifact(name, &format!("{name}.deb")));
+                ctx.artifacts
+                    .add(pkg_artifact(name, &format!("{name}.rpm")));
+            }
+            let log = ctx.logger("before-publish");
+            before_publish_stage_inner(
+                &mut ctx,
+                false,
+                &log,
+                &crate::crate_scope::resolve_crate_tag,
+            )
+            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+
+            let ran = crate::test_helpers::shell_script::read_output(&gated).unwrap_or_default();
+            let warnings: Vec<String> = capture
+                .warn_messages()
+                .into_iter()
+                .filter(|m| m.contains("no release tag"))
+                .collect();
+            if mode == "per-crate" {
+                assert_eq!(
+                    ran, "app.deb\napp.rpm\n",
+                    "{mode}: app's gate reads as active"
+                );
+                assert_eq!(
+                    warnings,
+                    vec![crate::entry_gate::untagged_gate_warning("app")],
+                    "{mode}: one warning for the crate"
+                );
+            } else {
+                assert_eq!(ran, "", "{mode}: the shared version keeps the gate off");
+                assert!(warnings.is_empty(), "{mode}: {warnings:?}");
+            }
         }
     }
 }

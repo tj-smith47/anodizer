@@ -193,40 +193,37 @@ pub fn owned_entry_crate<'a>(ctx: &'a Context, owner: &'a str) -> &'a str {
 }
 
 /// The crates whose scopes a top-level entry's `skip:` and `if:` gates are
-/// read under outside a publish pass, when the crates tag separately: the
-/// selected crates its `ids:` name, else the selected crates owning an
-/// artifact its `ids:` match ([`crate::artifact::matches_id_filter`]), else
-/// every selected crate. Empty when the gates read the run's own scope: the
-/// crates share one version, or a publish pass already scopes the run.
+/// read under outside a publish pass, when the crates tag separately: every
+/// selected crate when the entry sets no `ids:`, else the selected crates
+/// among the ones the entry selects ([`packing_entry_owners`]: the crates
+/// its `ids:` name, else the crates owning a run artifact its `ids:` match,
+/// else the crates with a build this run produces). Empty when the gates
+/// read the run's own scope (the crates share one version, or a publish
+/// pass already scopes the run), and empty too when the entry's `ids:`
+/// select no crate of the run: such an entry runs for none.
 pub fn top_level_entry_crates(ctx: &Context, ids: Option<&[String]>) -> Vec<String> {
     if ctx.publish_pass.is_some() || !crates_tagged_separately(ctx) {
         return Vec::new();
     }
-    let selected: Vec<String> = ctx
+    let selected = ctx
         .config
         .selected_crates(&ctx.options.selected_crates)
         .into_iter()
-        .map(|c| c.name.clone())
-        .collect();
-    let ids = ids.filter(|ids| !ids.is_empty());
-    let mut named: Vec<String> = selected
-        .iter()
-        .filter(|c| ids.is_some_and(|ids| ids.contains(c)))
-        .cloned()
-        .collect();
-    if named.is_empty() && ids.is_some() {
-        named = selected
-            .iter()
-            .filter(|c| {
-                ctx.artifacts
-                    .all()
-                    .iter()
-                    .any(|a| &a.crate_name == *c && crate::artifact::matches_id_filter(a, ids))
-            })
-            .cloned()
-            .collect();
+        .map(|c| c.name.clone());
+    match ids.filter(|ids| !ids.is_empty()) {
+        None => selected.collect(),
+        Some(ids) => {
+            let owners = entry_selects_crates(ctx, ids);
+            selected.filter(|c| owners.contains(c)).collect()
+        }
     }
-    if named.is_empty() { selected } else { named }
+}
+
+/// The crates of the repository a top-level entry's non-empty `ids:`
+/// select, read as [`packing_entry_owners`] reads them over every artifact
+/// kind.
+pub fn entry_selects_crates(ctx: &Context, ids: &[String]) -> Vec<String> {
+    packing_entry_owners(ctx, Some(ids), |_| true)
 }
 
 /// Whether `crate_name` is a separately tagged crate with no release tag

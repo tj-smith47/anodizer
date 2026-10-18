@@ -478,7 +478,9 @@ pub fn run_selection(ctx: &Context) -> &[String] {
 /// it and the artifacts to the ones it owns, or once as it is when there is
 /// no pass to run. Every pass, and the single run of a release of one
 /// separately tagged crate ([`sole_released_crate`]), reads the `skip:`
-/// list of the workspace declaring its crate. A top-level entry a publisher renders in a pass (a
+/// list of the workspace declaring its crate and runs in that crate's own
+/// scope, so a gate reading `CrateName` or `Version` sees the released
+/// crate whether or not a pass runs. A top-level entry a publisher renders in a pass (a
 /// top-level cask, an `aur_sources` entry, an upload) reads the version of
 /// the crate the pass publishes. An artifact owned by no
 /// crate of the passes goes with the first pass, so it is published once.
@@ -495,7 +497,9 @@ pub fn for_each_publish_pass(
     let crates = publish_pass_crates(ctx);
     if crates.is_empty() {
         return match sole_released_crate(ctx) {
-            Some(only) => with_workspace_skip(ctx, &only, body),
+            Some(only) => with_workspace_skip(ctx, &only, |ctx| {
+                own_crate_scope(ctx, &only).and_then(|mut scope| body(&mut scope))
+            }),
             None => body(ctx),
         };
     }

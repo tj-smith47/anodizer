@@ -491,6 +491,34 @@ impl anodizer_core::Publisher for HomebrewPublisher {
             && active_own_tap_crate_casks(ctx).is_empty()
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        ctx.config
+            .homebrew_casks
+            .iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(idx, c)| {
+                let label = format!(
+                    "homebrew_casks entry '{}'",
+                    c.name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| format!("homebrew_casks[{idx}]"), str::to_string)
+                );
+                crate::publisher_helpers::top_level_inactive_lines(
+                    ctx,
+                    &label,
+                    crate::publisher_helpers::TopLevelGates {
+                        ids: c.ids.as_deref(),
+                        skip: None,
+                        skip_upload: c.skip_upload.as_ref(),
+                        if_condition: c.if_condition.as_deref(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         let mut out = Vec::new();
         let formula_repos = active_homebrew_formula_configs(ctx)

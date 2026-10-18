@@ -9878,3 +9878,61 @@ fn a_none_config_does_not_mask_a_failing_sibling_on_any_sign_slice() {
         "docker_signs: error must come from the failing command: {err:#}"
     );
 }
+
+/// A sign entry's `if:` is read under the version of each artifact's crate:
+/// with `core-v1.0.0` as the run's scope, `app`'s 2.0.0 archive is signed
+/// when the crates tag separately, and neither is signed where every crate
+/// carries 1.0.0.
+#[test]
+fn a_sign_if_reads_the_archives_crate_version_in_every_config_mode() {
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::context::ContextOptions;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = repo.path().join("dist");
+        config.signs = vec![SignConfig {
+            id: Some("gated".to_string()),
+            cmd: Some("echo".to_string()),
+            args: Some(vec!["${artifact}".to_string()]),
+            artifacts: Some("archive".to_string()),
+            if_condition: Some(r#"{{ eq .Version "2.0.0" }}"#.to_string()),
+            ..Default::default()
+        }];
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        for krate in ["app", "core"] {
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Archive,
+                name: format!("{krate}.tar.gz"),
+                path: repo.path().join(format!("dist/{krate}.tar.gz")),
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.to_string(),
+                metadata: Default::default(),
+                size: None,
+            });
+        }
+        SignStage.run(&mut ctx).expect("sign stage");
+        let signed: Vec<String> = ctx
+            .artifacts
+            .by_kind(ArtifactKind::Signature)
+            .iter()
+            .map(|a| a.crate_name.clone())
+            .collect();
+        let expected: Vec<String> = if mode == "per-crate" {
+            vec!["app".to_string()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(signed, expected, "{mode}");
+    }
+}

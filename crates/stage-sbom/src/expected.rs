@@ -57,16 +57,22 @@ pub fn expected_sbom_assets(
 
     for cfg in &ctx.config.sboms {
         let id = cfg.resolved_id();
-        if let Some(ref d) = cfg.skip
-            && d.try_evaluates_to_true(|s| ctx.render_template(s))
-                .with_context(|| format!("sbom[{id}]: evaluate skip expression"))?
-        {
-            continue;
-        }
-
         let artifacts_type = cfg.resolved_artifacts();
         let documents = cfg.resolved_documents(artifacts_type);
         let use_builtin = cfg.cmd.is_none() && cfg.args.is_none();
+        let whole_project = use_builtin || artifacts_type == "any";
+        if whole_project && !owns_repository_documents {
+            continue;
+        }
+        // The stage reads `skip` in the scope its documents render under:
+        // the release owner's for a whole-project document, the subject
+        // crate's otherwise.
+        if !anodizer_core::entry_gate::artifact_gate(ctx, crate_name, cfg.skip.as_ref(), None)
+            .with_context(|| format!("sbom[{id}]: evaluate skip expression"))?
+            .is_active()
+        {
+            continue;
+        }
 
         if artifacts_type == "any" {
             if !owns_repository_documents {

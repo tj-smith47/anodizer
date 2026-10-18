@@ -107,6 +107,9 @@ pub(crate) fn run_start_message(publisher: &str, selected_total: usize) -> Strin
 
 pub(crate) use anodizer_core::text::count_noun;
 
+mod entry_gates;
+pub(crate) use entry_gates::*;
+
 /// Final summary a per-crate publisher emits at exit. `considered` counts the
 /// crates whose configured predicate passed and whose publish call was
 /// reached — NOT the crates that pushed, since the dry-run and skip paths
@@ -327,6 +330,15 @@ pub(crate) fn evaluate_entry_skips(
     total: usize,
 ) -> usize {
     let reasons = entry_skip_reasons(ctx, publisher);
+    // A dry run pushes nothing, so an entry that reached its would-publish
+    // line counts as published: the real run would have published it.
+    let landing = match landing {
+        RunLanding::NothingLanded if ctx.take_dry_run_publish(publisher) => RunLanding::Landed,
+        other => {
+            ctx.take_dry_run_publish(publisher);
+            other
+        }
+    };
     // The precedence between the two terminal reasons is a function of the
     // landing and the reasons, never of the order two statements are written
     // in: nothing-applicable answers WHY nothing published, where entries-skipped
@@ -363,9 +375,12 @@ pub(crate) fn evaluate_entry_skips(
     if recorded_entries_skipped {
         log.status(&format!("skipping {publisher} — {joined}"));
     } else {
+        // A top-level entry gated off for one crate and run for another is
+        // one entry with one skip, so the line counts skips, not entries.
         log.status(&format!(
-            "{publisher} skipped {} of {total} entries — {joined}",
-            reasons.len(),
+            "{publisher} recorded {} over {} — {joined}",
+            count_noun(reasons.len(), "skip", "skips"),
+            count_noun(total, "entry", "entries"),
         ));
     }
     reasons.len()
@@ -850,56 +865,6 @@ pub(crate) fn resolve_token_with_ladder(
         .unwrap_or_default())
 }
 
-/// True when a publisher entry is statically inactive for this run: its
-/// `skip:` / `skip_upload:` evaluates truthy, or its `if:` condition
-/// renders falsy. Mirrors the run-path gating for requirement derivation —
-/// a `skip: true` entry must not demand credentials from preflight.
-/// Anything unrenderable is treated as ACTIVE so preflight over-collects;
-/// under-collecting would be silent. `crate_name` is the crate declaring
-/// the entry, whose own scope the gates render in
-/// ([`anodizer_core::env_preflight::entry_inactive`]).
-pub(crate) fn entry_inactive(
-    ctx: &anodizer_core::context::Context,
-    crate_name: Option<&str>,
-    skip: Option<&anodizer_core::config::StringOrBool>,
-    skip_upload: Option<&anodizer_core::config::StringOrBool>,
-    if_condition: Option<&str>,
-) -> bool {
-    anodizer_core::env_preflight::entry_inactive(ctx, crate_name, skip, skip_upload, if_condition)
-}
-
-/// [`entry_inactive`] for a top-level entry whose `ids:` can select several
-/// crates: inactive only when its gates are off under every crate it
-/// selects ([`anodizer_core::env_preflight::top_level_entry_inactive`]).
-pub(crate) fn top_level_entry_inactive(
-    ctx: &anodizer_core::context::Context,
-    ids: Option<&[String]>,
-    skip: Option<&anodizer_core::config::StringOrBool>,
-    skip_upload: Option<&anodizer_core::config::StringOrBool>,
-    if_condition: Option<&str>,
-) -> bool {
-    anodizer_core::env_preflight::top_level_entry_inactive(
-        ctx,
-        ids,
-        skip,
-        skip_upload,
-        if_condition,
-    )
-}
-
-/// [`entry_inactive`] for a repository-level entry published once, under
-/// the crate that owns it
-/// ([`anodizer_core::env_preflight::owned_entry_inactive`]).
-pub(crate) fn owned_entry_inactive(
-    ctx: &anodizer_core::context::Context,
-    owner: &str,
-    skip: Option<&anodizer_core::config::StringOrBool>,
-    skip_upload: Option<&anodizer_core::config::StringOrBool>,
-    if_condition: Option<&str>,
-) -> bool {
-    anodizer_core::env_preflight::owned_entry_inactive(ctx, owner, skip, skip_upload, if_condition)
-}
-
 /// True when `target` is admitted by an optional `targets:` allowlist: an
 /// absent (`None`) or empty allowlist admits every target; otherwise only
 /// triples listed in it. Shared by the npm and pypi per-target publishers so
@@ -1018,9 +983,47 @@ mod tests {
         assert!(
             status
                 .iter()
-                .any(|m| m.contains("uploads skipped 1 of 2 entries")
+                .any(|m| m.contains("uploads recorded 1 skip over 2 entries")
                     && m.contains("username set but no password")),
             "the reason must be reported whatever outcome was recorded; got: {status:?}"
+        );
+    }
+
+    /// A dry run pushes nothing. An entry that reached its would-publish
+    /// line is what the real run publishes, so the run reads as published and
+    /// the other entries' reasons go on the skip-count line; a run where no
+    /// entry got that far still records `EntriesSkipped`. The mark is read
+    /// once, so a later publish pass starts without it.
+    #[test]
+    fn a_dry_run_that_would_publish_an_entry_reads_as_landed() {
+        let (log, capture) = anodizer_core::log::StageLogger::with_capture(
+            "publish",
+            anodizer_core::log::Verbosity::Normal,
+        );
+        let mut ctx = anodizer_core::test_helpers::TestContextBuilder::new()
+            .dry_run(true)
+            .build();
+        ctx.remember_skip("nix", "alpha", "repository.name is not set");
+        ctx.note_dry_run_publish("nix");
+
+        evaluate_entry_skips(&mut ctx, &log, "nix", RunLanding::NothingLanded, 2);
+
+        assert!(ctx.pending_outcome.is_none(), "{:?}", ctx.pending_outcome);
+        let status: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+        assert!(
+            status
+                .iter()
+                .any(|m| m == "nix recorded 1 skip over 2 entries — repository.name is not set"),
+            "{status:?}"
+        );
+
+        evaluate_entry_skips(&mut ctx, &log, "nix", RunLanding::NothingLanded, 2);
+        assert_eq!(
+            ctx.pending_outcome,
+            Some(anodizer_core::PublisherOutcome::Skipped(
+                anodizer_core::SkipReason::EntriesSkipped
+            )),
+            "with no would-publish mark the pass records the entries skipped"
         );
     }
 

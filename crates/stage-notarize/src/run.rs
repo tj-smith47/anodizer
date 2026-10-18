@@ -20,9 +20,15 @@ pub(super) fn run_cross_platform(
     dry_run: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
-    if cfg
-        .should_skip(|s| ctx.render_template(s))
-        .with_context(|| format!("notarize: macos[{idx}] evaluate skip expression"))?
+    // A templated `skip` of a workspace whose crates tag separately is read
+    // per artifact below, in the artifact's crate scope; anywhere else every
+    // crate shares the run's version and one read decides.
+    let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        && cfg.skip.as_ref().is_some_and(|s| s.is_template());
+    if !per_crate_skip
+        && cfg
+            .should_skip(|s| ctx.render_template(s))
+            .with_context(|| format!("notarize: macos[{idx}] evaluate skip expression"))?
     {
         log.status(&format!(
             "skipped macos[{idx}] — `skip` condition evaluated truthy"
@@ -166,6 +172,17 @@ pub(super) fn run_cross_platform(
                 && matches_ids(a, &ids)
         })
         .collect();
+    let skip_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
+    let (darwin_artifacts, gated) = retain_unskipped(
+        ctx,
+        darwin_artifacts,
+        per_crate_skip.then_some(&skip_gate as SkipGate<'_>),
+        &format!("macos[{idx}]"),
+        log,
+    )?;
+    if darwin_artifacts.is_empty() && gated {
+        return Ok(());
+    }
 
     if darwin_artifacts.is_empty() {
         // Print the filter contents so a misconfigured `ids:` is visible.
@@ -273,6 +290,45 @@ pub(super) fn run_cross_platform(
     Ok(())
 }
 
+/// An entry's `skip` read with a given renderer (`should_skip` of a notarize
+/// config), handed to [`retain_unskipped`].
+type SkipGate<'a> = &'a dyn Fn(&dyn Fn(&str) -> Result<String>) -> Result<bool>;
+
+/// Leave out the artifacts whose own crate's scope reads the entry's `skip`
+/// truthy. `gate` is `Some` only for a templated `skip` in a workspace whose
+/// crates tag separately; otherwise the entry was gated once for the run
+/// and every artifact is kept. The second value is whether `skip` left any
+/// artifact out, so the caller tells a gated entry from one that matched
+/// nothing.
+fn retain_unskipped<'a>(
+    ctx: &Context,
+    artifacts: Vec<&'a Artifact>,
+    gate: Option<SkipGate<'_>>,
+    label: &str,
+    log: &anodizer_core::log::StageLogger,
+) -> Result<(Vec<&'a Artifact>, bool)> {
+    let Some(gate) = gate else {
+        return Ok((artifacts, false));
+    };
+    let (kept, skipped) = anodizer_core::entry_gate::partition_by_crate(
+        artifacts,
+        |a| &a.crate_name,
+        |krate| {
+            anodizer_core::entry_gate::artifact_gate_with(ctx, krate, true, false, gate)
+                .map(|skip| !skip)
+                .with_context(|| {
+                    format!("notarize: {label} evaluate skip expression for crate '{krate}'")
+                })
+        },
+    )?;
+    for crate_name in &skipped {
+        log.status(&format!(
+            "skipped {label} for crate '{crate_name}' — `skip` condition evaluated truthy"
+        ));
+    }
+    Ok((kept, !skipped.is_empty()))
+}
+
 /// Parameters for native signing/notarization, extracted from config before
 /// calling the mode-specific functions. Avoids passing many positional args
 /// (clippy::too_many_arguments).
@@ -286,6 +342,7 @@ struct NativeSignParams<'a> {
     wait: bool,
     timeout: Option<&'a str>,
     ids: &'a Option<Vec<String>>,
+    skip_gate: Option<SkipGate<'a>>,
 }
 
 pub(super) fn run_native(
@@ -295,9 +352,15 @@ pub(super) fn run_native(
     dry_run: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<()> {
-    if cfg
-        .should_skip(|s| ctx.render_template(s))
-        .with_context(|| format!("notarize: macos_native[{idx}] evaluate skip expression"))?
+    // A templated `skip` of a workspace whose crates tag separately is read
+    // per artifact below, in the artifact's crate scope; anywhere else every
+    // crate shares the run's version and one read decides.
+    let per_crate_skip = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+        && cfg.skip.as_ref().is_some_and(|s| s.is_template());
+    if !per_crate_skip
+        && cfg
+            .should_skip(|s| ctx.render_template(s))
+            .with_context(|| format!("notarize: macos_native[{idx}] evaluate skip expression"))?
     {
         log.status(&format!(
             "skipped macos_native[{idx}] — `skip` condition evaluated truthy"
@@ -363,6 +426,7 @@ pub(super) fn run_native(
         ));
     }
 
+    let skip_gate = |render: &dyn Fn(&str) -> Result<String>| cfg.should_skip(render);
     let params = NativeSignParams {
         idx,
         identity: &identity,
@@ -373,6 +437,7 @@ pub(super) fn run_native(
         wait,
         timeout: timeout.as_deref(),
         ids: &ids,
+        skip_gate: per_crate_skip.then_some(&skip_gate as SkipGate<'_>),
     };
 
     match artifact_type {
@@ -403,6 +468,9 @@ fn run_native_dmg(
                 && matches_ids(a, params.ids)
         })
         .collect();
+    let label = format!("macos_native[{idx}]");
+    let (app_bundles, bundles_gated) =
+        retain_unskipped(ctx, app_bundles, params.skip_gate, &label, log)?;
 
     // Sign each app bundle with codesign
     for bundle in &app_bundles {
@@ -460,6 +528,11 @@ fn run_native_dmg(
                 && matches_ids(a, params.ids)
         })
         .collect();
+    let (dmg_artifacts, dmgs_gated) =
+        retain_unskipped(ctx, dmg_artifacts, params.skip_gate, &label, log)?;
+    if app_bundles.is_empty() && dmg_artifacts.is_empty() && (bundles_gated || dmgs_gated) {
+        return Ok(());
+    }
 
     if app_bundles.is_empty() && dmg_artifacts.is_empty() {
         ctx.strict_guard(
@@ -576,6 +649,16 @@ fn run_native_pkg(
                 && matches_ids(a, params.ids)
         })
         .collect();
+    let (pkg_artifacts, gated) = retain_unskipped(
+        ctx,
+        pkg_artifacts,
+        params.skip_gate,
+        &format!("macos_native[{idx}]"),
+        log,
+    )?;
+    if pkg_artifacts.is_empty() && gated {
+        return Ok(());
+    }
 
     if pkg_artifacts.is_empty() {
         ctx.strict_guard(

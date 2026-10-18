@@ -57,6 +57,11 @@ pub struct Context {
     /// count in the stage's one RESULT line — a sharded run would otherwise
     /// print one summary line per unbuilt-target expectation.
     pub emission_skips: crate::pipe_skip::SkipMemento,
+    /// The publishers a dry run reached the point of publishing for, at least
+    /// one entry each ([`Context::note_dry_run_publish`]). A dry run pushes
+    /// nothing, so without this a publisher whose other entries disqualified
+    /// themselves reads as skipped where the real run would publish.
+    dry_run_publishes: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// Trait-based publisher dispatch report, set by `PublishStage::run`
     /// when the per-publisher dispatcher finishes. `None` until the
     /// publish stage executes (or when publishing is skipped entirely
@@ -283,6 +288,7 @@ impl Context {
             token_type: ScmTokenType::GitHub,
             skip_memento: crate::pipe_skip::SkipMemento::new(),
             emission_skips: crate::pipe_skip::SkipMemento::new(),
+            dry_run_publishes: Default::default(),
             publish_report: None,
             publish_attempted: false,
             publish_pass: None,

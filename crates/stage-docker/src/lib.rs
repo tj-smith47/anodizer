@@ -106,9 +106,13 @@ pub fn env_requirements(
         .into_iter()
         .flat_map(|c| c.dockers_v2.iter().flatten())
         .any(|d| {
+            // A templated `skip` of a workspace whose crates tag separately
+            // is read in each crate's scope at run time, so the requirement
+            // counts it as active rather than read it under the root's version.
             !d.skip.as_ref().is_some_and(|v| {
-                v.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                    .unwrap_or(false)
+                !(v.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx))
+                    && v.try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                        .unwrap_or(false)
             })
         });
     if !any {

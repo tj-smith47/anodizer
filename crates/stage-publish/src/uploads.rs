@@ -28,6 +28,9 @@ use crate::artifactory::{
 pub struct UploadsSummary {
     /// Artifacts PUT/POSTed this run (freshly uploaded or overwritten).
     pub uploaded: usize,
+    /// Artifacts a dry run would have uploaded, so a dry run that previews
+    /// an upload is not read as one that published nothing.
+    pub would_upload: usize,
     /// Artifacts skipped because an identical copy already existed.
     pub already_present: usize,
 }
@@ -98,16 +101,21 @@ pub(crate) fn publish_uploads_recording(
             .filter(|n| !n.is_empty())
             .unwrap_or(&positional);
         let label = format!("uploads entry '{entry_label}'");
-        if crate::util::should_skip_publisher_with_if(
+        let Some(gate) = crate::publisher_helpers::top_level_entry_run(
             ctx,
-            entry.skip.as_ref(),
-            None,
-            entry.if_condition.as_deref(),
-            &label,
             log,
-        )? {
+            "uploads",
+            &label,
+            crate::publisher_helpers::TopLevelGates {
+                ids: entry.ids.as_deref(),
+                skip: entry.skip.as_ref(),
+                skip_upload: None,
+                if_condition: entry.if_condition.as_deref(),
+            },
+        )?
+        else {
             continue;
-        }
+        };
 
         // Name is required (it keys the credential env cascade and dry-run
         // diagnostics). A misconfigured entry disqualifies itself only — the
@@ -203,7 +211,7 @@ pub(crate) fn publish_uploads_recording(
         let flags = entry_collect_flags(entry);
 
         if ctx.is_dry_run() {
-            let artifacts = collect_upload_artifacts_owned(
+            let mut artifacts = collect_upload_artifacts_owned(
                 ctx,
                 "uploads",
                 mode,
@@ -214,6 +222,7 @@ pub(crate) fn publish_uploads_recording(
                 entry.extra_files.as_deref(),
                 log,
             )?;
+            artifacts.retain(|a| gate.admits(ctx, &a.crate_name));
             // The summary line renders in the scope of each crate whose
             // artifacts the entry uploads.
             let entry_scopes = anodizer_core::crate_scope::each_artifact_crate_vars(
@@ -299,6 +308,7 @@ pub(crate) fn publish_uploads_recording(
                     url.display()
                 ));
             }
+            summary.would_upload += artifacts.len();
             continue;
         }
 
@@ -323,7 +333,7 @@ pub(crate) fn publish_uploads_recording(
             entry.trusted_certificates.as_deref(),
         )?;
 
-        let artifacts = collect_upload_artifacts_owned(
+        let mut artifacts = collect_upload_artifacts_owned(
             ctx,
             "uploads",
             mode,
@@ -334,6 +344,7 @@ pub(crate) fn publish_uploads_recording(
             entry.extra_files.as_deref(),
             log,
         )?;
+        artifacts.retain(|a| gate.admits(ctx, &a.crate_name));
 
         if artifacts.is_empty() {
             // Distinguish a genuinely empty candidate set from an `exclude:`
@@ -517,6 +528,35 @@ impl anodizer_core::Publisher for UploadsPublisher {
         active_upload_configs(ctx).is_empty()
     }
 
+    fn inactive_entry_lines(&self, ctx: &Context) -> Vec<String> {
+        ctx.config
+            .uploads
+            .iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(idx, entry)| {
+                let label = format!(
+                    "uploads entry '{}'",
+                    entry
+                        .name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| format!("uploads[{idx}]"), str::to_string)
+                );
+                crate::publisher_helpers::top_level_inactive_lines(
+                    ctx,
+                    &label,
+                    crate::publisher_helpers::TopLevelGates {
+                        ids: entry.ids.as_deref(),
+                        skip: entry.skip.as_ref(),
+                        skip_upload: None,
+                        if_condition: entry.if_condition.as_deref(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn requirements(&self, ctx: &Context) -> Vec<anodizer_core::EnvRequirement> {
         use anodizer_core::env_preflight::template_env_refs;
         let mut out = Vec::new();
@@ -618,7 +658,9 @@ impl anodizer_core::Publisher for UploadsPublisher {
             ctx,
             &log,
             "uploads",
-            crate::publisher_helpers::RunLanding::from_landed(summary.uploaded > 0),
+            crate::publisher_helpers::RunLanding::from_landed(
+                summary.uploaded > 0 || summary.would_upload > 0,
+            ),
             configured_entries,
         );
         Ok(uploads_evidence(&written))
@@ -1918,11 +1960,13 @@ mod tests {
         let s = UploadsSummary {
             uploaded: 0,
             already_present: 3,
+            ..Default::default()
         };
         assert!(s.is_fully_idempotent_skip());
         let s2 = UploadsSummary {
             uploaded: 1,
             already_present: 2,
+            ..Default::default()
         };
         assert!(!s2.is_fully_idempotent_skip());
     }
@@ -2670,7 +2714,7 @@ mod live_http_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            logged.contains("uploads skipped 1 of 2 entries —"),
+            logged.contains("uploads recorded 1 skip over 2 entries —"),
             "the skip count is visible on the publisher's own line: {logged}"
         );
         assert!(

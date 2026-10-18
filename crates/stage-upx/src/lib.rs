@@ -92,15 +92,21 @@ impl Stage for UpxStage {
         let parallelism = ctx.options.parallelism.max(1);
 
         for (index, upx_cfg) in upx_configs.iter().enumerate() {
-            // enabled supports template strings via tmpl.Bool()
-            let is_enabled = match upx_cfg.enabled.as_ref() {
-                Some(v) => v
-                    .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                    .with_context(|| "upx: render enabled template")?,
-                None => false,
-            };
-            if !is_enabled {
-                continue;
+            // A templated `enabled` of a workspace whose crates tag separately
+            // is read per binary below, in the binary's crate scope; anywhere
+            // else every crate shares the run's version and one read decides.
+            let per_crate_flag = anodizer_core::crate_scope::crates_tagged_separately(ctx)
+                && upx_cfg.enabled.as_ref().is_some_and(|v| v.is_template());
+            if !per_crate_flag {
+                let is_enabled = match upx_cfg.enabled.as_ref() {
+                    Some(v) => v
+                        .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
+                        .with_context(|| "upx: render enabled template")?,
+                    None => false,
+                };
+                if !is_enabled {
+                    continue;
+                }
             }
 
             validate_compress(upx_cfg.compress.as_deref())?;
@@ -139,8 +145,9 @@ impl Stage for UpxStage {
             // compressed in-place.
             let mut binary_artifacts = ctx.artifacts.by_kind(ArtifactKind::Binary);
             binary_artifacts.extend(ctx.artifacts.by_kind(ArtifactKind::UniversalBinary));
-            let matching_artifacts: Vec<(std::path::PathBuf, Option<String>)> = binary_artifacts
+            let candidates: Vec<_> = binary_artifacts
                 .iter()
+                .copied()
                 .filter(|a| {
                     should_compress(
                         upx_cfg,
@@ -148,8 +155,33 @@ impl Stage for UpxStage {
                         a.metadata.get("id").map(|s| s.as_str()),
                     )
                 })
+                .collect();
+            let (candidates, disabled_crates) =
+                match upx_cfg.enabled.as_ref().filter(|_| per_crate_flag) {
+                    Some(flag) => anodizer_core::entry_gate::partition_by_crate(
+                        candidates,
+                        |a| &a.crate_name,
+                        |krate| {
+                            anodizer_core::entry_gate::artifact_flag(ctx, krate, flag).with_context(
+                                || format!("upx: render enabled template for crate '{krate}'"),
+                            )
+                        },
+                    )?,
+                    None => (candidates, Vec::new()),
+                };
+            let matching_artifacts: Vec<(std::path::PathBuf, Option<String>)> = candidates
+                .iter()
                 .map(|a| (a.path.clone(), a.target.clone()))
                 .collect();
+            for crate_name in &disabled_crates {
+                log.verbose(&format!(
+                    "upx[{}]: `enabled` evaluated falsy for crate '{crate_name}' — its binaries are not compressed",
+                    upx_cfg.id.as_deref().unwrap_or("default")
+                ));
+            }
+            if matching_artifacts.is_empty() && !disabled_crates.is_empty() {
+                continue;
+            }
 
             if matching_artifacts.is_empty() {
                 let id_label = upx_cfg.id.as_deref().unwrap_or("default");
@@ -343,7 +375,15 @@ impl Stage for UpxStage {
 pub fn required_upx_tools(ctx: &anodizer_core::context::Context) -> Vec<String> {
     let mut out = Vec::new();
     for cfg in &ctx.config.upx {
+        // A templated `enabled` of a workspace whose crates tag separately is
+        // read per binary's crate at run time, so it may turn on for any
+        // crate: the requirement counts it as on.
         let enabled = match cfg.enabled.as_ref() {
+            Some(v)
+                if v.is_template() && anodizer_core::crate_scope::crates_tagged_separately(ctx) =>
+            {
+                true
+            }
             Some(v) => v
                 .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
                 .unwrap_or(true),
@@ -1436,6 +1476,59 @@ crates: []
         #[test]
         fn the_default_upx_timeout_is_ten_minutes() {
             assert_eq!(UpxConfig::DEFAULT_TIMEOUT, Duration::from_secs(600));
+        }
+    }
+
+    #[test]
+    fn a_templated_enabled_reads_the_binarys_crate_version_in_every_config_mode() {
+        use anodizer_core::config::StringOrBool;
+        use anodizer_core::context::ContextOptions;
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut config = scope_mode_config(mode, |_| {});
+            config.upx = vec![UpxConfig {
+                enabled: Some(StringOrBool::String(
+                    r#"{{ eq .Version "2.0.0" }}"#.to_string(),
+                )),
+                ..Default::default()
+            }];
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            );
+            let cap = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(cap.clone());
+            for krate in ["app", "core"] {
+                ctx.artifacts.add(Artifact {
+                    kind: ArtifactKind::Binary,
+                    name: krate.to_string(),
+                    path: repo.path().join(format!("dist/{krate}")),
+                    target: Some("x86_64-unknown-linux-gnu".to_string()),
+                    crate_name: krate.to_string(),
+                    metadata: Default::default(),
+                    size: None,
+                });
+            }
+            UpxStage.run(&mut ctx).expect("upx stage");
+            let compressed: Vec<String> = cap
+                .all_messages()
+                .into_iter()
+                .filter(|(_, m)| m.contains("would run:"))
+                .map(|(_, m)| m.rsplit('/').next().unwrap_or_default().to_string())
+                .collect();
+            let expected: Vec<String> = if mode == "per-crate" {
+                vec!["app".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(compressed, expected, "{mode}");
         }
     }
 }

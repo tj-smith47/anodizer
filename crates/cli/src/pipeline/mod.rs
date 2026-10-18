@@ -108,7 +108,19 @@ impl Pipeline {
     /// convention already established by
     /// `AnnounceStage::run` → `announce_body`.
     pub fn run(&self, ctx: &mut Context, log: &StageLogger) -> Result<()> {
-        let outcome = self.run_inner(ctx, log);
+        self.run_with(ctx, log, |_| Ok(()))
+    }
+
+    /// [`run`](Self::run), with `finish` run after the stages succeed and
+    /// before the summary, so the lines it prints sit above the Summary
+    /// block.
+    pub fn run_with(
+        &self,
+        ctx: &mut Context,
+        log: &StageLogger,
+        finish: impl FnOnce(&mut Context) -> Result<()>,
+    ) -> Result<()> {
+        let outcome = self.run_inner(ctx, log).and_then(|()| finish(ctx));
         anodizer_stage_announce::emit_summary(ctx);
         outcome
     }

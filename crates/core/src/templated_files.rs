@@ -896,10 +896,58 @@ mod tests {
             if else_open.is_some_and(|o| inside(o, end)) {
                 return true;
             }
+            // Only a leave at the branch's own top level always runs: one
+            // inside a nested block (`if quiet { return; }`) may not.
             let leaves = cached_regex(r"\b(?:return|continue|break)\b|\bbail!")
-                .is_match(&text[then_open..then_close]);
+                .find_iter(&text[then_open + 1..then_close])
+                .any(|l| {
+                    let before = &bytes[then_open + 1..then_open + 1 + l.start()];
+                    let opened = before.iter().filter(|&&c| c == b'{').count();
+                    let closed = before.iter().filter(|&&c| c == b'}').count();
+                    opened == closed
+                });
             let block = open_of(m.start());
             if leaves && at > end && block.is_none_or(|b| at < close_of(b)) {
+                return true;
+            }
+        }
+        // `match dry { true => …, false => { here } }`: the arm a real run
+        // takes, a block or an expression up to the `,` that ends it.
+        for m in cached_regex(r"\bmatch\b").find_iter(text) {
+            let Some(open) = text[m.end()..].find('{').map(|i| m.end() + i) else {
+                continue;
+            };
+            let Some(g) = gate.captures(&text[m.end()..open]) else {
+                continue;
+            };
+            if g.get(0).unwrap().as_str() != text[m.end()..open].trim() {
+                continue;
+            }
+            let real = if g.get(1).is_some() { "true" } else { "false" };
+            let close = close_of(open);
+            let Some(arm) = cached_regex(format!(r"\b{real}\s*=>\s*"))
+                .find(&text[open..close])
+                .map(|a| open + a.end())
+            else {
+                continue;
+            };
+            let arm_end = if bytes[arm] == b'{' {
+                close_of(arm)
+            } else {
+                let mut depth = 0usize;
+                (arm..close)
+                    .find(|&i| {
+                        match bytes[i] {
+                            b'(' | b'[' | b'{' => depth += 1,
+                            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                            b',' if depth == 0 => return true,
+                            _ => {}
+                        }
+                        false
+                    })
+                    .unwrap_or(close)
+            };
+            if arm <= at && at < arm_end {
                 return true;
             }
         }
@@ -907,9 +955,10 @@ mod tests {
     }
 
     /// The bodies that write a file (`fs::write`, `File::create`,
-    /// `create_dir_all`, `fs::copy`, `fs::rename`, an `OpenOptions` /
-    /// `File::options` open for writing, or a call of a listed write
-    /// primitive) where a dry run reaches the write: neither the body nor
+    /// `File::create_new`, `create_dir`, `create_dir_all`, `fs::copy`,
+    /// `fs::rename`, `fs::hard_link`, a `symlink`, a `DirBuilder`, an
+    /// `OpenOptions` / `File::options` open for writing, chained or bound to a
+    /// name first, or a call of a listed write primitive) where a dry run reaches the write: neither the body nor
     /// every body that calls it, at any depth, puts it behind a dry-run gate
     /// ([`behind_dry_run_gate`]). Each as (path, impl owner, function), with
     /// the listed entries that name no such body.
@@ -923,9 +972,12 @@ mod tests {
         };
         use std::collections::{BTreeMap, BTreeSet};
         let write = cached_regex(
-            r"\b(?:fs::write|File::create|create_dir_all|fs::copy|fs::rename)\s*\(|\b(?:OpenOptions::new|File::options)\s*\(\s*\)[^;]*?\.(?:write|append|create|create_new|truncate)\s*\(\s*true",
+            r"\b(?:fs::write|File::create(?:_new)?|create_dir(?:_all)?|fs::copy|fs::rename|fs::hard_link|symlink(?:_file|_dir)?|DirBuilder::new)\s*\(|\b(?:OpenOptions::new|File::options)\s*\(\s*\)[^;]*?\.(?:write|append|create|create_new|truncate)\s*\(\s*true",
         );
         let call = cached_regex(r"\b([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(");
+        let bound_open_options = cached_regex(
+            r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*(?:std::fs::)?(?:fs::)?(?:OpenOptions::new|File::options)\s*\(\s*\)\s*;",
+        );
         struct Body {
             path: String,
             owner: String,
@@ -994,10 +1046,28 @@ mod tests {
                     path: path.clone(),
                     owner: owner.unwrap_or_default(),
                     name,
-                    writes: write
-                        .find_iter(&text[start..])
-                        .map(|m| start + m.start())
-                        .collect(),
+                    writes: {
+                        let mut at: Vec<usize> = write
+                            .find_iter(&text[start..])
+                            .map(|m| start + m.start())
+                            .collect();
+                        // An `OpenOptions` builder bound to a name and set
+                        // for writing in a statement of its own
+                        // (`o.write(true);`) opens for writing too.
+                        for b in bound_open_options.captures_iter(&text[start..]) {
+                            let name = &b[1];
+                            at.extend(
+                                cached_regex(format!(
+                                    r"\b{name}\s*\.\s*(?:write|append|create|create_new|truncate)\s*\(\s*true"
+                                ))
+                                .find_iter(&text[start..])
+                                .map(|m| start + m.start()),
+                            );
+                        }
+                        at.sort_unstable();
+                        at.dedup();
+                        at
+                    },
                     text,
                     calls,
                     krate: krate.clone(),
@@ -1155,6 +1225,12 @@ mod tests {
             "fs::rename(a, b)",
             "std::fs::OpenOptions::new().create(true).write(true).open(p)",
             "File::options().append(true).open(p)",
+            "std::fs::create_dir(p)",
+            "File::create_new(p)",
+            "std::os::unix::fs::symlink(a, p)",
+            "fs::hard_link(a, p)",
+            "DirBuilder::new().recursive(true).create(p)",
+            "{ let mut o = OpenOptions::new(); o.write(true).create(true); o.open(p) }",
         ] {
             let text = format!("pub fn w(p: &Path) {{\n    let _ = {write};\n}}\n");
             assert_eq!(scan(&text), bare("w"), "{write}");
@@ -1192,6 +1268,22 @@ mod tests {
         assert_eq!(scan(else_branch), none);
         let bails = "pub fn w(ctx: &Context, p: &Path) -> Result<()> {\n    if ctx.is_dry_run() {\n        bail!(\"no\");\n    }\n    fs::write(p, b)?;\n    Ok(())\n}\n";
         assert_eq!(scan(bails), none);
+        // Only a leave at the gate branch's own top level counts: one in a
+        // nested block may not run.
+        let nested = "pub fn w(ctx: &Context, p: &Path) {\n    if ctx.is_dry_run() { if quiet { return; } }\n    let _ = fs::write(p, b);\n}\n";
+        assert_eq!(scan(nested), bare("w"));
+        let nested_after = "pub fn w(ctx: &Context, p: &Path) {\n    if ctx.is_dry_run() { if quiet { log(); } return; }\n    let _ = fs::write(p, b);\n}\n";
+        assert_eq!(scan(nested_after), none);
+        // A `match` on the gate: the arm a real run takes is gated, the
+        // other is not.
+        let matched = "pub fn w(ctx: &Context, p: &Path) {\n    match ctx.is_dry_run() {\n        true => {}\n        false => { let _ = fs::write(p, b); }\n    }\n}\n";
+        assert_eq!(scan(matched), none);
+        let matched_expr = "pub fn w(dry_run: bool, p: &Path) {\n    match dry_run {\n        false => fs::write(p, b).ok(),\n        true => None,\n    };\n}\n";
+        assert_eq!(scan(matched_expr), none);
+        let matched_dry = "pub fn w(ctx: &Context, p: &Path) {\n    match ctx.is_dry_run() {\n        true => { let _ = fs::write(p, b); }\n        false => {}\n    }\n}\n";
+        assert_eq!(scan(matched_dry), bare("w"));
+        let matched_negated = "pub fn w(ctx: &Context, p: &Path) {\n    match !ctx.is_dry_run() {\n        true => { let _ = fs::write(p, b); }\n        false => {}\n    }\n}\n";
+        assert_eq!(scan(matched_negated), none);
         // A caller in another crate reaches the function only when its file
         // names the function's crate.
         let x = "fn leaf(p: &Path) {\n    let _ = fs::write(p, b);\n}\n";

@@ -390,6 +390,9 @@ pub(crate) fn decode_artifactory_error_body(body: &str) -> String {
 pub struct ArtifactoryUploadSummary {
     /// Artifacts PUT this run (freshly uploaded or overwritten).
     pub uploaded: usize,
+    /// Artifacts a dry run would have uploaded, so a dry run that previews
+    /// an upload is not read as one that published nothing.
+    pub would_upload: usize,
     /// Artifacts skipped because an identical copy already existed.
     pub already_present: usize,
 }
@@ -447,16 +450,21 @@ pub(crate) fn publish_to_artifactory_recording(
             .filter(|n| !n.is_empty())
             .unwrap_or(&positional);
         let label = format!("artifactory entry '{entry_label}'");
-        if crate::util::should_skip_publisher_with_if(
+        let Some(gate) = crate::publisher_helpers::top_level_entry_run(
             ctx,
-            entry.skip.as_ref(),
-            None,
-            entry.if_condition.as_deref(),
-            &label,
             log,
-        )? {
+            "artifactory",
+            &label,
+            crate::publisher_helpers::TopLevelGates {
+                ids: entry.ids.as_deref(),
+                skip: entry.skip.as_ref(),
+                skip_upload: None,
+                if_condition: entry.if_condition.as_deref(),
+            },
+        )?
+        else {
             continue;
-        }
+        };
 
         // Name is required. A misconfigured entry disqualifies itself only —
         // the entries after it still upload.
@@ -557,7 +565,7 @@ pub(crate) fn publish_to_artifactory_recording(
         if ctx.is_dry_run() {
             // Log matching artifacts in dry-run (extra_files specs resolved so
             // the preview reflects the real upload set).
-            let artifacts = collect_upload_artifacts_owned(
+            let mut artifacts = collect_upload_artifacts_owned(
                 ctx,
                 "artifactory",
                 mode,
@@ -573,6 +581,7 @@ pub(crate) fn publish_to_artifactory_recording(
                 entry.extra_files.as_deref(),
                 log,
             )?;
+            artifacts.retain(|a| gate.admits(ctx, &a.crate_name));
             // The summary line renders in the scope of each crate whose
             // artifacts the entry uploads.
             let entry_scopes = anodizer_core::crate_scope::each_artifact_crate_vars(
@@ -654,6 +663,7 @@ pub(crate) fn publish_to_artifactory_recording(
                     url.display()
                 ));
             }
+            summary.would_upload += artifacts.len();
             continue;
         }
 
@@ -683,7 +693,7 @@ pub(crate) fn publish_to_artifactory_recording(
         )?;
 
         // Collect artifacts (incl. resolved extra_files specs).
-        let artifacts = collect_upload_artifacts_owned(
+        let mut artifacts = collect_upload_artifacts_owned(
             ctx,
             "artifactory",
             mode,
@@ -699,6 +709,7 @@ pub(crate) fn publish_to_artifactory_recording(
             entry.extra_files.as_deref(),
             log,
         )?;
+        artifacts.retain(|a| gate.admits(ctx, &a.crate_name));
 
         if artifacts.is_empty() {
             // Distinguish a genuinely empty candidate set from an `exclude:`

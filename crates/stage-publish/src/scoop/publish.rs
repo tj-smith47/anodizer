@@ -71,6 +71,7 @@ pub fn publish_to_scoop(ctx: &mut Context, crate_name: &str, log: &StageLogger) 
     };
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("scoop");
         log.status(&format!(
             "(dry-run) would update Scoop bucket {}/{} for '{}'",
             repo_owner, repo_name, crate_name

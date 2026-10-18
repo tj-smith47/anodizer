@@ -1094,13 +1094,15 @@ fn an_all_skipped_run_does_not_warn_about_a_missing_config_block() {
     );
 }
 
-/// A dry run submits nothing. A mixed dry run — one entry disqualified, one
-/// healthy — therefore published nothing, so the publisher reports itself skipped
-/// rather than claiming an outcome a rollback would have something to unwind.
-/// Both crates are still counted as considered: the count is of publish calls
-/// reached, not of submissions.
+/// A dry run submits nothing, and reports what the real run would. A mixed
+/// dry run — one entry disqualified, one healthy — reads as the real run
+/// does: the healthy entry would be submitted, so the publisher is not
+/// recorded skipped, and the broken entry's reason goes on the skip-count
+/// line. Both crates are counted as considered: the count is of publish
+/// calls reached, not of submissions. The evidence a rollback reads stays
+/// empty (`a_dry_run_records_no_winget_rollback_evidence` below).
 #[test]
-fn a_dry_run_winget_submission_records_no_landed_entry() {
+fn a_mixed_dry_run_reads_as_the_real_run_would() {
     let scope_repo = crate::testing::hermetic_tagged_repo();
     let mut ctx = TestContextBuilder::new()
         .crates(vec![
@@ -1130,14 +1132,17 @@ fn a_dry_run_winget_submission_records_no_landed_entry() {
         capture.all_messages()
     );
     assert!(
-        matches!(
-            ctx.pending_outcome,
-            Some(anodizer_core::PublisherOutcome::Skipped(
-                anodizer_core::SkipReason::EntriesSkipped
-            ))
-        ),
-        "a dry run reached no remote, so nothing was published: {:?}",
+        ctx.pending_outcome.is_none(),
+        "the healthy entry would be submitted, so the run is not skipped: {:?}",
         ctx.pending_outcome
+    );
+    assert!(
+        capture
+            .all_messages()
+            .iter()
+            .any(|(_, m)| m.starts_with("winget recorded 1 skip over 2 entries — ")),
+        "{:?}",
+        capture.all_messages()
     );
 }
 

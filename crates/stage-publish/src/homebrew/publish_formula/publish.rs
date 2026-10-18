@@ -653,6 +653,7 @@ pub fn publish_to_homebrew(ctx: &mut Context, crate_name: &str, log: &StageLogge
     let cask_gated = same_tap_cask_gated(ctx, crate_name, log)?;
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("homebrew");
         log.status(&format!(
             "(dry-run) would update Homebrew tap {}/{} for '{}'",
             repo_owner, repo_name, crate_name

@@ -103,22 +103,25 @@ pub(crate) fn announce_decision(
         return Ok(AnnounceDecision::Deselected);
     }
 
-    if let Some(ref skip_val) = announce.skip {
-        let should_skip = skip_val
-            .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-            .with_context(|| "announce: render skip template")?;
-        if should_skip {
+    // The same reader the plan asks (`env_requirements`), in the scope the
+    // stage runs in: a crate's own scope on a per-crate workspace.
+    match anodizer_core::entry_gate::entry_gate(
+        ctx,
+        None,
+        announce.skip.as_ref(),
+        None,
+        announce.if_condition.as_deref(),
+        None,
+    )
+    .context("announce: read the skip and if gates")?
+    {
+        anodizer_core::entry_gate::GateVerdict::Skip => {
             return Ok(AnnounceDecision::SkipBySkipTemplate);
         }
-    }
-
-    let proceed = anodizer_core::config::evaluate_if_condition(
-        announce.if_condition.as_deref(),
-        "announce",
-        |t| ctx.render_template(t),
-    )?;
-    if !proceed {
-        return Ok(AnnounceDecision::SkipByIfCondition);
+        anodizer_core::entry_gate::GateVerdict::IfFalsy => {
+            return Ok(AnnounceDecision::SkipByIfCondition);
+        }
+        _ => {}
     }
 
     if evaluate_gate(ctx.publish_report.as_ref(), announce.gate_on) {

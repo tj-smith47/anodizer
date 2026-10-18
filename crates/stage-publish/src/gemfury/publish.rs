@@ -567,22 +567,19 @@ pub(crate) fn publish_crate_to_gemfury(
             .unwrap_or_else(|| format!("gemfury[{}]", idx));
         log.status(&format!("processing gemfury package '{}'", label));
 
-        if let Some(skip) = cfg.skip.as_ref() {
-            let off = skip
-                .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-                .context("gemfury: render skip template")?;
-            if off {
-                log.status("skipped gemfury entry — skip evaluates true");
-                continue;
-            }
-        }
-        let proceed = anodizer_core::config::evaluate_if_condition(
-            cfg.if_condition.as_deref(),
-            &format!("gemfury entry '{}'", label),
-            |t| ctx.render_template(t),
-        )?;
-        if !proceed {
-            log.status("skipped gemfury entry — `if` condition evaluated falsy");
+        if !crate::publisher_helpers::artifact_crate_entry_runs(
+            ctx,
+            log,
+            "gemfury",
+            &format!("gemfury entry '{label}'"),
+            only_crate,
+            crate::publisher_helpers::TopLevelGates {
+                ids: cfg.ids.as_deref(),
+                skip: cfg.skip.as_ref(),
+                skip_upload: None,
+                if_condition: cfg.if_condition.as_deref(),
+            },
+        )? {
             continue;
         }
 

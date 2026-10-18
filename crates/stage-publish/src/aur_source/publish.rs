@@ -38,6 +38,7 @@ pub(super) fn publish_aur_source_entry(
     );
 
     if ctx.is_dry_run() {
+        ctx.note_dry_run_publish("aur_source");
         log.status(&format!(
             "(dry-run) would publish AUR source package '{}' ({})",
             pkg_name, label

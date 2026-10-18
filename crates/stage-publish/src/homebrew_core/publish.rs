@@ -101,6 +101,7 @@ pub(crate) fn publish_to_homebrew_core(
         let branch = bump_branch(&formula, &version);
 
         if ctx.is_dry_run() {
+            ctx.note_dry_run_publish("homebrew-core");
             log.status(&format!(
                 "(dry-run) would bump formula {} to {} in {}/{} (url {})",
                 formula, version, up_owner, up_repo, download_url

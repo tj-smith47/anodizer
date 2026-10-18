@@ -1392,3 +1392,53 @@ fn pin_zsync_noop_when_sidecar_absent() {
             .exists()
     );
 }
+
+#[test]
+fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
+    use anodizer_core::config::StringOrBool;
+    use anodizer_core::test_helpers::tag_families::{
+        SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    for mode in SCOPE_MODES {
+        let repo = two_family_repo();
+        let files = TempDir::new().unwrap();
+        let mut config = scope_mode_config(mode, |_| {});
+        config.dist = repo.path().join("dist");
+        let mut cfg = appimage_fixture(files.path());
+        cfg.skip = Some(StringOrBool::String(
+            r#"{{ ne .Version "2.0.0" }}"#.to_string(),
+        ));
+        config.appimages = vec![cfg];
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            anodizer_core::context::ContextOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        );
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
+        for krate in ["app", "core"] {
+            let p = files.path().join(krate);
+            fs::write(&p, b"bin").unwrap();
+            ctx.artifacts.add(Artifact {
+                kind: ArtifactKind::Binary,
+                name: krate.to_string(),
+                path: p,
+                target: Some("x86_64-unknown-linux-gnu".to_string()),
+                crate_name: krate.to_string(),
+                metadata: std::collections::HashMap::new(),
+                size: None,
+            });
+        }
+        AppImageStage.run(&mut ctx).expect("appimage stage");
+        let created = cap
+            .all_messages()
+            .into_iter()
+            .filter(|(_, m)| m.contains("would create AppImage"))
+            .count();
+        let expected = if mode == "per-crate" { 1 } else { 0 };
+        assert_eq!(created, expected, "{mode}: {:?}", cap.all_messages());
+    }
+}
