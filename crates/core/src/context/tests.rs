@@ -2293,3 +2293,43 @@ fn config_or_env_secret_from_names_the_source_that_answered() {
         Some("from-env".to_string())
     );
 }
+
+#[test]
+fn the_workspace_skip_line_quoted_in_the_monorepo_docs_is_what_the_skip_reason_reads() {
+    let page = crate::test_helpers::docs_pages::read_docs_page("advanced/monorepo.md");
+    let yaml = page
+        .split_once("optional `skip:` list:")
+        .and_then(|(_, rest)| rest.split_once("```yaml\n"))
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .expect("the workspaces example")
+        .0;
+    let config: Config = serde_yaml_ng::from_str(yaml).expect("the page's config loads");
+    let quoted: Vec<&str> = page
+        .lines()
+        .filter(|l| l.starts_with("skipped ") && l.contains(" — workspace '"))
+        .collect();
+    let ctx = Context::new(config, ContextOptions::default());
+    assert_eq!(
+        quoted,
+        [ctx.workspace_skip_reason("my-core", "announce").unwrap()],
+        "every workspace skip line the page quotes"
+    );
+    assert_eq!(ctx.workspace_skip_reason("my-cli", "announce"), None);
+}
+
+/// A workspace that skips `publish` skips `announce` for its crates too, and
+/// the line names the entry it lists.
+#[test]
+fn a_workspace_that_skips_publish_skips_announce_for_its_crates() {
+    let config: Config = serde_yaml_ng::from_str(
+        "project_name: p\nworkspaces:\n  - name: core\n    skip: [publish]\n    crates:\n      - name: my-core\n        path: .\n  - name: cli\n    crates:\n      - name: my-cli\n        path: .\n",
+    )
+    .expect("config");
+    let ctx = Context::new(config, ContextOptions::default());
+    assert_eq!(
+        ctx.workspace_skip_reason("my-core", "announce").as_deref(),
+        Some("skipped announce for crate 'my-core' — workspace 'core' skips publish")
+    );
+    assert_eq!(ctx.workspace_skip_reason("my-cli", "announce"), None);
+    assert_eq!(ctx.workspace_skip_reason("my-core", "cargo"), None);
+}

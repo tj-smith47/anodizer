@@ -255,3 +255,46 @@ pub fn scope_mode_version(mode: &str, crate_name: &str) -> &'static str {
         "1.0.0"
     }
 }
+
+/// `config` with each top-level crate moved into a workspace of its own,
+/// named after the crate, and `skip` as the `skip:` list of the workspace
+/// holding `skipped_crate`: in [`SCOPE_MODES`]'s lockstep mode two
+/// workspaces share one tag, per crate each workspace tags its own.
+pub fn in_workspaces(mut config: Config, skipped_crate: &str, skip: &[&str]) -> Config {
+    let crates = std::mem::take(&mut config.crates);
+    config.workspaces = Some(
+        crates
+            .into_iter()
+            .map(|c| crate::config::WorkspaceConfig {
+                name: c.name.clone(),
+                skip: if c.name == skipped_crate {
+                    skip.iter().map(|s| s.to_string()).collect()
+                } else {
+                    Vec::new()
+                },
+                crates: vec![c],
+                ..Default::default()
+            })
+            .collect(),
+    );
+    config
+}
+
+/// A repository whose first commit carries `app-v2.0.0` and whose HEAD
+/// carries `core-v1.0.0` and `v1.0.0`: a per-crate push that tagged `core`
+/// alone, so a run with no `--crate` releases `core` only.
+pub fn one_tagged_crate_repo() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let dir = repo.path();
+    git_test_ok(dir, &["init", "-q"]);
+    for (message, tags) in [
+        ("first", &["app-v2.0.0"][..]),
+        ("second", &["core-v1.0.0", "v1.0.0"][..]),
+    ] {
+        git_test_ok(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        for tag in tags {
+            git_test_ok(dir, &["tag", tag]);
+        }
+    }
+    repo
+}

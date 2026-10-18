@@ -242,6 +242,7 @@ pub(super) fn run_per_crate(
     // per-iteration reset doesn't need a `&self` borrow that would
     // conflict with the `&mut ctx` reborrow further down.
     let baseline_skip_stages = guard.snapshot_skip_stages().to_vec();
+    let baseline_run_skip = guard.snapshot_workspace_run_skip().clone();
     for crate_name in &crate_order {
         let crate_dist = dist_base.join(crate_name);
         log.status(&format!(
@@ -284,9 +285,21 @@ pub(super) fn run_per_crate(
         // the workspace overlay so a skip from a prior iteration's
         // workspace doesn't leak forward.
         ctx.options.skip_stages = baseline_skip_stages.clone();
+        ctx.options.workspace_run_skip = baseline_run_skip.clone();
         if let Some(ws) = workspace_for.get(crate_name.as_str()) {
             crate::commands::helpers::apply_workspace_overlay(&mut ctx.config, ws);
             merge_workspace_skip(&mut ctx.options.skip_stages, &ws.skip);
+            ctx.options.workspace_run_skip = anodizer_core::context::WorkspaceRunSkip {
+                source: format!("workspace '{}'", ws.name),
+                tokens: ws
+                    .skip
+                    .iter()
+                    .filter(|t| {
+                        !baseline_skip_stages.contains(t) || baseline_run_skip.tokens.contains(t)
+                    })
+                    .cloned()
+                    .collect(),
+            };
         }
         // Re-anchor ctx.config.dist onto the per-crate preserved
         // subdir for the duration of this iteration.

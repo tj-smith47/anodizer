@@ -27,6 +27,8 @@ use crate::log::StageLogger;
 
 mod ownership;
 pub use ownership::*;
+mod workspace_skip;
+pub use workspace_skip::*;
 
 /// The name variables a crate's scope sets to the crate's name, so a default
 /// template naming `{{ ProjectName }}` or `{{ CrateName }}` is distinct per
@@ -439,17 +441,22 @@ pub fn publish_pass_crates(ctx: &Context) -> Vec<String> {
     if ctx.publish_pass.is_some() || !crates_tagged_separately(ctx) {
         return Vec::new();
     }
-    let items: Vec<(String, Vec<String>)> = ctx
-        .config
-        .selected_crates(&ctx.options.selected_crates)
-        .into_iter()
-        .filter(|c| crate::release_tag::known_tag_for_crate(ctx, c).is_some())
-        .map(|c| (c.name.clone(), c.depends_on.clone().unwrap_or_default()))
-        .collect();
+    let items = publish_pass_candidates(ctx);
     if items.len() < 2 {
         return Vec::new();
     }
     crate::util::topological_sort(&items)
+}
+
+/// Every selected crate holding its own release tag, with its
+/// `depends_on`: the crates this run releases when they tag separately.
+fn publish_pass_candidates(ctx: &Context) -> Vec<(String, Vec<String>)> {
+    ctx.config
+        .selected_crates(&ctx.options.selected_crates)
+        .into_iter()
+        .filter(|c| crate::release_tag::known_tag_for_crate(ctx, c).is_some())
+        .map(|c| (c.name.clone(), c.depends_on.clone().unwrap_or_default()))
+        .collect()
 }
 
 /// The crate the publish pass in progress publishes, `None` outside a pass.
@@ -469,7 +476,9 @@ pub fn run_selection(ctx: &Context) -> &[String] {
 /// Run `body` once per crate of [`publish_pass_crates`], each time in that
 /// crate's own scope ([`own_crate_scope`]) with the selection narrowed to
 /// it and the artifacts to the ones it owns, or once as it is when there is
-/// no pass to run. A top-level entry a publisher renders in a pass (a
+/// no pass to run. Every pass, and the single run of a release of one
+/// separately tagged crate ([`sole_released_crate`]), reads the `skip:`
+/// list of the workspace declaring its crate. A top-level entry a publisher renders in a pass (a
 /// top-level cask, an `aur_sources` entry, an upload) reads the version of
 /// the crate the pass publishes. An artifact owned by no
 /// crate of the passes goes with the first pass, so it is published once.
@@ -485,7 +494,10 @@ pub fn for_each_publish_pass(
 ) -> Result<()> {
     let crates = publish_pass_crates(ctx);
     if crates.is_empty() {
-        return body(ctx);
+        return match sole_released_crate(ctx) {
+            Some(only) => with_workspace_skip(ctx, &only, body),
+            None => body(ctx),
+        };
     }
     let run_selection = ctx.options.selected_crates.clone();
     let run_artifacts = ctx.artifacts.all().to_vec();
@@ -501,17 +513,11 @@ pub fn for_each_publish_pass(
         });
         // The workspace declaring the crate skips its stages and publishers
         // for this pass alone, as `--workspace` would for the whole run.
-        let workspace_skip = ctx.config.workspace_skip_for(crate_name).to_vec();
-        let run_skip = ctx.options.skip_stages.clone();
-        for stage in workspace_skip {
-            if !ctx.options.skip_stages.contains(&stage) {
-                ctx.options.skip_stages.push(stage);
-            }
-        }
-        let result = own_crate_scope(ctx, crate_name).and_then(|mut scope| body(&mut scope));
+        let result = with_workspace_skip(ctx, crate_name, |ctx| {
+            own_crate_scope(ctx, crate_name).and_then(|mut scope| body(&mut scope))
+        });
         ctx.artifacts.restore(aside);
         ctx.options.selected_crates = run_selection.clone();
-        ctx.options.skip_stages = run_skip;
         ctx.publish_pass = None;
         result?;
     }
@@ -571,21 +577,80 @@ pub fn crate_scoped_vars_if_tagged(
 }
 
 /// The variables a root hook (`before:`, `after:`, `always:`, `on_error:`)
-/// renders with: the run's own when the crates share one version, else the
-/// release owner's scope ([`crate::config::Config::release_owner_crate_name`],
-/// through [`crate_scoped_vars_if_tagged`]), as every repository-level render
-/// reads it. The run's own `Tag` is the first selected crate's, which in a
-/// run of several tag families is not the release the hook reports.
+/// renders with: the run's own, with the version and tag variables of the
+/// crate the hook reports ([`root_hook_crate`]) when the crates tag
+/// separately. `ProjectName` and `Name` stay the run's, so a hook prints the
+/// same project name under `release` and `release --crate`. `ReleaseURL` is
+/// always defined: the reported crate's recorded release URL, else empty (a
+/// `before:` hook, a run that released nothing, a skipped release).
 ///
 /// # Errors
 ///
-/// The release owner's tag is not a version.
+/// The reported crate's tag is not a version.
 pub fn release_owner_vars(ctx: &Context) -> Result<crate::template::TemplateVars> {
-    let owner = ctx.config.release_owner_crate_name();
-    if !crates_tagged_separately(ctx) || ctx.config.find_crate(owner).is_none() {
-        return Ok(ctx.template_vars().clone());
+    let root = ctx.template_vars();
+    let mut vars = match root_hook_crate(ctx) {
+        Some(owner) => {
+            let mut vars = crate_scoped_vars_if_tagged(ctx, &owner)?;
+            for key in ["ProjectName", "Name"] {
+                match root.get(key) {
+                    Some(value) => vars.set(key, value),
+                    None => {
+                        vars.unset(key);
+                    }
+                }
+            }
+            vars
+        }
+        None => {
+            let mut vars = root.clone();
+            // The run's own URL is a crate's URL when the crates tag
+            // separately, and no crate this run released owns it here.
+            if crates_tagged_separately(ctx) {
+                vars.set("ReleaseURL", "");
+            }
+            vars
+        }
+    };
+    if vars.get("ReleaseURL").is_none() {
+        vars.set("ReleaseURL", "");
     }
-    crate_scoped_vars_if_tagged(ctx, owner)
+    Ok(vars)
+}
+
+/// The crate a root hook reports when the crates tag separately: among the
+/// selected crates holding their own release tag whose release this run
+/// does not skip (by its workspace's `skip:` or its own `release.skip`),
+/// the release owner ([`crate::config::Config::release_owner_crate_name`])
+/// when it is one of them, else the first of them with a `release:` block
+/// in repository order, else the first of them. `None` when the crates
+/// share one version, or the run releases none of them: the hook then reads
+/// the run's own variables.
+pub fn root_hook_crate(ctx: &Context) -> Option<String> {
+    if !crates_tagged_separately(ctx) {
+        return None;
+    }
+    let released: Vec<String> = publish_pass_candidates(ctx)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|c| {
+            !ctx.stage_outputs.release_skipped_crates.contains(c)
+                && ["release", "github-release"]
+                    .iter()
+                    .all(|stage| ctx.workspace_skip_reason(c, stage).is_none())
+        })
+        .collect();
+    let owner = ctx.config.release_owner_crate_name();
+    if released.iter().any(|c| c == owner) {
+        return Some(owner.to_string());
+    }
+    ctx.config
+        .repository_universe()
+        .iter()
+        .filter(|c| c.release.is_some())
+        .map(|c| c.name.clone())
+        .find(|c| released.contains(c))
+        .or_else(|| released.into_iter().next())
 }
 
 /// The version `crate_name`'s artifacts and packages were stamped with:

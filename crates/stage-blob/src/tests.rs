@@ -2432,3 +2432,90 @@ fn a_store_error_printed_without_the_redaction_is_reported() {
         ]
     );
 }
+
+/// A workspace whose `skip:` lists `blob` keeps its crate's objects out of
+/// the store in every run shape: a pass per separately tagged crate, a
+/// `--crate` selection, a push that tagged one crate, and one tag shared by
+/// both crates (blob uploads one object set per crate, so the workspace's
+/// own opt-out is applied crate by crate there too). Only `core` carries a
+/// blob block, with an empty provider, so reaching its upload is an error.
+#[test]
+fn a_workspace_skip_keeps_blob_out_of_every_run_shape() {
+    use anodizer_core::log::{LogCapture, LogLevel};
+    use anodizer_core::test_helpers::tag_families::{
+        in_workspaces, one_tagged_crate_repo, scope_mode_config, scope_mode_ctx, two_family_repo,
+    };
+    use anodizer_core::{PublisherOutcome, SkipReason};
+    let shapes: [(&str, &str, &[&str], bool); 5] = [
+        ("per-crate", "passes", &[], false),
+        ("per-crate", "--crate core", &["core"], false),
+        ("per-crate", "core tagged alone", &[], true),
+        ("per-crate", "--crate app", &["app"], false),
+        ("lockstep", "one tag", &[], false),
+    ];
+    for (mode, shape, selected, core_alone) in shapes {
+        let label = format!("{mode} {shape}");
+        let repo = if core_alone {
+            one_tagged_crate_repo()
+        } else {
+            two_family_repo()
+        };
+        let config = in_workspaces(
+            scope_mode_config(mode, |c| {
+                if c.name == "core" {
+                    c.blobs = Some(vec![BlobConfig {
+                        provider: String::new(),
+                        bucket: "b".to_string(),
+                        ..Default::default()
+                    }]);
+                }
+            }),
+            "core",
+            &["blob"],
+        );
+        let mut ctx = scope_mode_ctx(
+            repo.path(),
+            config,
+            ContextOptions {
+                selected_crates: selected.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        let capture = LogCapture::new();
+        ctx.with_log_capture(capture.clone());
+        BlobStage
+            .run(&mut ctx)
+            .unwrap_or_else(|e| panic!("{label}: core's upload was reached: {e:#}"));
+
+        let line = "skipped blob for crate 'core' — workspace 'core' skips blob".to_string();
+        let printed = capture.printed_messages(LogLevel::Status);
+        assert_eq!(
+            printed.contains(&line),
+            shape != "--crate app",
+            "{label}: {printed:#?}"
+        );
+        if mode == "per-crate" && shape != "--crate app" {
+            let rows: Vec<(Option<String>, PublisherOutcome)> = ctx
+                .publish_report()
+                .expect("report")
+                .results
+                .iter()
+                .filter(|r| r.name == "blob")
+                .map(|r| (r.crate_name.clone(), r.outcome.clone()))
+                .collect();
+            assert!(
+                rows.contains(&(
+                    Some("core".to_string()),
+                    PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped)
+                )),
+                "{label}: {rows:?}"
+            );
+        }
+        assert_eq!(
+            ctx.options.selected_crates,
+            selected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            "{label}: selection restored"
+        );
+        assert!(ctx.options.skip_stages.is_empty(), "{label}: skip restored");
+    }
+}

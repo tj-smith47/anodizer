@@ -87,6 +87,7 @@ pub(super) struct PerCrateOverlayGuard<'a> {
     saved_dist: std::path::PathBuf,
     saved_selected_crates: Vec<String>,
     saved_skip_stages: Vec<String>,
+    saved_workspace_run_skip: anodizer_core::context::WorkspaceRunSkip,
     saved_scope_vars: Vec<(&'static str, Option<String>)>,
     saved_overlay: OverlayFields,
 }
@@ -152,6 +153,7 @@ impl<'a> PerCrateOverlayGuard<'a> {
         let saved_dist = ctx.config.dist.clone();
         let saved_selected_crates = ctx.options.selected_crates.clone();
         let saved_skip_stages = ctx.options.skip_stages.clone();
+        let saved_workspace_run_skip = ctx.options.workspace_run_skip.clone();
         let saved_scope_vars = anodizer_core::crate_scope::crate_scoped_var_names()
             .into_iter()
             .map(|k| (k, ctx.template_vars().get(k).cloned()))
@@ -162,6 +164,7 @@ impl<'a> PerCrateOverlayGuard<'a> {
             saved_dist,
             saved_selected_crates,
             saved_skip_stages,
+            saved_workspace_run_skip,
             saved_scope_vars,
             saved_overlay,
         }
@@ -182,6 +185,12 @@ impl<'a> PerCrateOverlayGuard<'a> {
     /// `skip:` list.
     pub(super) fn snapshot_skip_stages(&self) -> &[String] {
         &self.saved_skip_stages
+    }
+
+    /// The `workspace_run_skip` the guard took at capture time, the
+    /// per-iteration baseline beside [`Self::snapshot_skip_stages`].
+    pub(super) fn snapshot_workspace_run_skip(&self) -> &anodizer_core::context::WorkspaceRunSkip {
+        &self.saved_workspace_run_skip
     }
 
     /// Rewind every crate-scoped template var to the captured baseline.
@@ -225,6 +234,7 @@ impl Drop for PerCrateOverlayGuard<'_> {
         self.ctx.config.dist = std::mem::take(&mut self.saved_dist);
         self.ctx.options.selected_crates = std::mem::take(&mut self.saved_selected_crates);
         self.ctx.options.skip_stages = std::mem::take(&mut self.saved_skip_stages);
+        self.ctx.options.workspace_run_skip = std::mem::take(&mut self.saved_workspace_run_skip);
         for (key, value) in std::mem::take(&mut self.saved_scope_vars) {
             match value {
                 Some(v) => self.ctx.template_vars_mut().set(key, &v),

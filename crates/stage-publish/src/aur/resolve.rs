@@ -326,8 +326,7 @@ pub(crate) fn aur_resolve_fields(
     crate_name: &str,
     log: &StageLogger,
 ) -> Result<AurResolvedFields> {
-    // AUR pkgver does not allow hyphens; replace with underscores.
-    let version = ctx.version().replace('-', "_");
+    let version = super::aur_pkgver(&ctx.version());
 
     // Default() resolution: name auto-suffix `-bin`, conflicts /
     // provides default to [base_name], pkgrel default `"1"`. The defaults

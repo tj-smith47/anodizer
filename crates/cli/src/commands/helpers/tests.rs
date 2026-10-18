@@ -4275,3 +4275,87 @@ fn a_family_whose_head_tags_cannot_be_read_is_named_in_the_warning_in_every_mode
         }
     }
 }
+
+/// A skip a workspace's `skip:` list puts in the run's `--skip` set names the
+/// workspace in its skip line and its row, in every run shape that does so:
+/// the `--workspace` overlay, the overlay a `--crate` selection infers, one
+/// workspace listing it, and several workspaces all listing it. An entry the
+/// operator also passed with `--skip` stays the operator's.
+#[test]
+fn a_skip_a_workspace_puts_in_the_run_names_the_workspace_in_every_run_shape() {
+    use anodizer_core::publish_report::SkipReason;
+    let ws = |name: &str, crates: &[&str]| WorkspaceConfig {
+        name: name.to_string(),
+        crates: crates.iter().map(|c| scope_crate(c)).collect(),
+        skip: vec!["cargo".to_string(), "publish".to_string()],
+        ..Default::default()
+    };
+    let two = Config {
+        project_name: "test".to_string(),
+        workspaces: Some(vec![ws("ws-a", &["a-one"]), ws("ws-b", &["b-one"])]),
+        ..Default::default()
+    };
+    let one = Config {
+        workspaces: Some(vec![ws("ws-a", &["a-one", "a-two"])]),
+        ..two.clone()
+    };
+    let log = StageLogger::new("test", anodizer_core::log::Verbosity::Quiet);
+    type Case<'a> = (&'a str, Config, Option<&'a str>, Vec<String>, &'a str);
+    let cases: [Case; 4] = [
+        (
+            "--workspace",
+            two.clone(),
+            Some("ws-b"),
+            vec![],
+            "workspace 'ws-b'",
+        ),
+        (
+            "--crate",
+            two.clone(),
+            None,
+            vec!["a-one".to_string()],
+            "workspace 'ws-a'",
+        ),
+        ("one workspace", one, None, vec![], "workspace 'ws-a'"),
+        ("several workspaces", two, None, vec![], "every workspace"),
+    ];
+    for (shape, mut config, workspace, crates, source) in cases {
+        let run_skip =
+            workspace_skips_for_run(&mut config, workspace, &crates, "release", |_| true, &log)
+                .expect(shape);
+        assert_eq!(run_skip.source, source, "{shape}");
+        assert_eq!(run_skip.tokens, ["cargo", "publish"], "{shape}");
+        assert_eq!(
+            workspace_run_skip(run_skip.clone(), &[]).tokens,
+            ["cargo", "publish", "announce"],
+            "{shape}: a workspace that skips publish skips announce with it"
+        );
+        for (operator, line, reason) in [
+            (
+                vec![],
+                format!("skipped cargo — {source} skips cargo"),
+                SkipReason::WorkspaceSkipped,
+            ),
+            (
+                vec!["cargo".to_string()],
+                "skipped cargo — excluded via --skip".to_string(),
+                SkipReason::Deselected,
+            ),
+        ] {
+            let ctx = Context::new(
+                config.clone(),
+                ContextOptions {
+                    skip_stages: vec!["cargo".to_string()],
+                    workspace_run_skip: workspace_run_skip(run_skip.clone(), &operator),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(ctx.deselected_reason("cargo"), line, "{shape} {operator:?}");
+            assert_eq!(
+                ctx.deselected_skip_reason("cargo"),
+                reason,
+                "{shape} {operator:?}"
+            );
+        }
+    }
+}

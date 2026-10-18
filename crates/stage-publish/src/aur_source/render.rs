@@ -224,12 +224,12 @@ pub(super) fn render_aur_source_inner(
     label: &str,
     log: &StageLogger,
 ) -> Result<AurSourceRender> {
-    let version = ctx
-        .template_vars()
-        .get("Version")
-        .cloned()
-        .unwrap_or_else(|| "0.0.0".to_string())
-        .replace('-', "_");
+    let version = crate::aur::aur_pkgver(
+        ctx.template_vars()
+            .get("Version")
+            .map(String::as_str)
+            .unwrap_or("0.0.0"),
+    );
 
     let raw_name = cfg.name.as_deref().unwrap_or(default_name);
     let pkg_name = if strip_bin_suffix {

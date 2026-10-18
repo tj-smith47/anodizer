@@ -30,12 +30,12 @@ pub(super) fn publish_aur_source_entry(
         scoped_vars,
     } = render_aur_source_inner(ctx, cfg, default_name, strip_bin_suffix, label, log)?;
 
-    let version = ctx
-        .template_vars()
-        .get("Version")
-        .cloned()
-        .unwrap_or_else(|| "0.0.0".to_string())
-        .replace('-', "_");
+    let version = crate::aur::aur_pkgver(
+        ctx.template_vars()
+            .get("Version")
+            .map(String::as_str)
+            .unwrap_or("0.0.0"),
+    );
 
     if ctx.is_dry_run() {
         log.status(&format!(

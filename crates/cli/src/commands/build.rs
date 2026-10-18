@@ -19,6 +19,10 @@ pub struct BuildOpts {
     pub skip: Vec<String>,
 }
 
+/// The `--skip` entries `anodizer build` reads: the root hook lanes it runs
+/// and the stages after the compile.
+const BUILD_SKIPS: [&str; 5] = ["before", "after", "always", "sign", "notarize"];
+
 pub fn run(opts: BuildOpts) -> Result<()> {
     let log = StageLogger::new(
         "build",
@@ -35,14 +39,16 @@ pub fn run(opts: BuildOpts) -> Result<()> {
     // workspace's env/signs), then hard-reject any selected name absent from
     // the post-overlay universe — every stage filters unknown names to an
     // empty set, which would otherwise be a silent no-op "success".
-    let workspace_skip = helpers::apply_workspace_scope(
+    let workspace_skip = helpers::workspace_skips_for_run(
         &mut config,
         opts.workspace.as_deref(),
         &opts.crate_names,
+        "build",
+        |token| BUILD_SKIPS.contains(&token),
         &log,
     )?;
     let mut skip_stages = opts.skip;
-    helpers::merge_skip_stages(&mut skip_stages, &workspace_skip);
+    helpers::merge_skip_stages(&mut skip_stages, &workspace_skip.tokens);
 
     // Auto-infer project_name from Cargo.toml when not set in config.
     helpers::infer_project_name(&mut config, &log);
@@ -416,5 +422,59 @@ mod tests {
             skip: vec![],
         };
         assert_eq!(opts.workspace.as_deref(), Some("frontend"));
+    }
+    /// `anodizer build` with no `--workspace` takes every entry all
+    /// workspaces list into its `--skip`, and names each other entry it
+    /// reads (`sign`) with the `build --workspace` remedy; an entry it never
+    /// reads (`announce`, `cargo`) is not named.
+    #[test]
+    fn a_build_applies_the_shared_workspace_skips_and_names_the_rest_it_reads() {
+        use anodizer_core::config::WorkspaceConfig;
+        use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+        for mode in SCOPE_MODES {
+            let mut config = scope_mode_config(mode, |_| {});
+            let crates = std::mem::take(&mut config.crates);
+            config.workspaces = Some(
+                crates
+                    .into_iter()
+                    .map(|c| WorkspaceConfig {
+                        name: format!("ws-{}", c.name),
+                        skip: if c.name == "app" && mode != "single" {
+                            vec!["notarize".to_string()]
+                        } else {
+                            ["notarize", "sign", "announce", "cargo"]
+                                .map(String::from)
+                                .to_vec()
+                        },
+                        crates: vec![c],
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let (log, capture) = StageLogger::with_capture("build", Verbosity::Normal);
+            let skip = helpers::workspace_skips_for_run(
+                &mut config,
+                None,
+                &[],
+                "build",
+                |token| BUILD_SKIPS.contains(&token),
+                &log,
+            )
+            .expect("scope");
+            let (expected_skip, warnings): (Vec<&str>, Vec<&str>) = if mode == "single" {
+                (vec!["notarize", "sign", "announce", "cargo"], vec![])
+            } else {
+                (
+                    vec!["notarize"],
+                    vec![
+                        "workspace 'ws-core' skips sign, which a run without --workspace \
+                         applies to no crate: sign acts on every crate at once; run \
+                         `anodizer build --workspace ws-core` to skip it",
+                    ],
+                )
+            };
+            assert_eq!(skip.tokens, expected_skip, "{mode}");
+            assert_eq!(capture.warn_messages(), warnings, "{mode}");
+        }
     }
 }

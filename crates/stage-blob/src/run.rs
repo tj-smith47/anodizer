@@ -4,6 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::WorkspaceNarrowing;
 use anodizer_core::stage::Stage;
 use anodizer_core::{PublishReport, PublisherGroup, PublisherOutcome, PublisherResult, SkipReason};
 
@@ -148,10 +149,39 @@ fn run_blob_pass(stage: &BlobStage, ctx: &mut Context) -> Result<()> {
     if ctx.publisher_deselected("blob") {
         let line = ctx.deselected_reason("blob");
         ctx.logger("blob").status(&line);
-        record_blob_deselected(ctx);
+        let reason = ctx.deselected_skip_reason("blob");
+        let crate_name = ctx.deselected_crate("blob");
+        record_blob_deselected(ctx, reason, crate_name);
         return Ok(());
     }
 
+    // The crates whose workspace lists `blob` in `skip:` are left out of
+    // the upload; the selection is put back when the pass ends.
+    let run_selection = ctx.options.selected_crates.clone();
+    match anodizer_core::crate_scope::narrow_selection_for(ctx, "blob") {
+        WorkspaceNarrowing::Unchanged => {}
+        WorkspaceNarrowing::Narrowed(reasons) => {
+            for reason in reasons {
+                ctx.logger("blob").status(&reason);
+            }
+        }
+        WorkspaceNarrowing::AllSkipped(reasons) => {
+            for reason in reasons {
+                ctx.logger("blob").status(&reason);
+            }
+            let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
+            record_blob_deselected(ctx, SkipReason::WorkspaceSkipped, crate_name);
+            return Ok(());
+        }
+    }
+    let result = run_blob_selection(stage, ctx);
+    ctx.options.selected_crates = run_selection;
+    result
+}
+
+/// The blob upload over the run's crate selection, once the operator and
+/// workspace selections have been applied.
+fn run_blob_selection(stage: &BlobStage, ctx: &mut Context) -> Result<()> {
     // Refuse to upload a non-release version (snapshot / dirty /
     // 0.0.0-sentinel) to an object store. A `--skip=publish` run reaches
     // BlobStage without the publish guard ever firing, so the same shared
@@ -312,17 +342,21 @@ pub(crate) fn record_blob_gated(ctx: &mut Context) {
     });
 }
 
-/// Record a `Skipped(Deselected)` row for the blob stage when the operator
-/// excluded it via `--skip=blob` or omitted it from a `--publishers`
-/// allowlist. Mirrors [`record_blob_gated`]'s report-init discipline.
+/// Record a skipped row for the blob stage when the operator excluded it
+/// via `--skip=blob` or omitted it from a `--publishers` allowlist
+/// (`Deselected`), or the workspace of every crate in scope lists it in
+/// `skip:` (`WorkspaceSkipped`). Mirrors [`record_blob_gated`]'s report-init discipline.
 ///
 /// The recorded `required` flag carries [`derive_blob_required`] so the row
 /// reflects the operator's configured intent even though no upload was
 /// attempted — a deselected skip is not a failure, so it never trips the
 /// required-failures exit gate, but the flag keeps the report row honest.
-pub(crate) fn record_blob_deselected(ctx: &mut Context) {
+pub(crate) fn record_blob_deselected(
+    ctx: &mut Context,
+    reason: SkipReason,
+    crate_name: Option<String>,
+) {
     let required = derive_blob_required(ctx);
-    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }
@@ -334,7 +368,7 @@ pub(crate) fn record_blob_deselected(ctx: &mut Context) {
         name: "blob".to_string(),
         group: PublisherGroup::Assets,
         required,
-        outcome: PublisherOutcome::Skipped(SkipReason::Deselected),
+        outcome: PublisherOutcome::Skipped(reason),
         evidence: None,
         entry_skips: Vec::new(),
         crate_name,

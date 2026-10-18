@@ -245,15 +245,19 @@ impl Context {
     /// declaring the crate lists it in its `skip:`, or `None`. A run that
     /// spans several workspaces applies no overlay, so each workspace's list
     /// is read per crate here; after an overlay the list is in the run's
-    /// `--skip` set ([`Self::should_skip`]) and this is `None`.
+    /// `--skip` set ([`Self::should_skip`]) and this is `None`. A workspace
+    /// that skips `publish` skips `announce` with it, as `--skip=publish`
+    /// does.
     pub fn workspace_skip_reason(&self, crate_name: &str, stage_name: &str) -> Option<String> {
         let ws = self.config.workspace_declaring(crate_name)?;
-        ws.skip.iter().any(|s| s == stage_name).then(|| {
-            format!(
-                "skipped {stage_name} for crate '{crate_name}' — workspace '{}' skips {stage_name}",
-                ws.name
-            )
-        })
+        let listed = ws
+            .skip
+            .iter()
+            .find(|s| *s == stage_name || (stage_name == "announce" && *s == "publish"))?;
+        Some(format!(
+            "skipped {stage_name} for crate '{crate_name}' — workspace '{}' skips {listed}",
+            ws.name
+        ))
     }
 
     /// Whether the named publisher is excluded from this run by operator
@@ -292,15 +296,61 @@ impl Context {
     /// Shared by the dispatch chokepoint and the out-of-dispatch publish
     /// stages (blob / snapcraft-publish / docker / docker-sign / announce) so the
     /// "skipped X — excluded via --skip" / "… — not in --publishers allowlist"
-    /// wording is identical everywhere a publisher is deselected. Call only
-    /// when [`Self::publisher_deselected`] is `true`.
+    /// wording is identical everywhere a publisher is deselected. A publisher
+    /// the workspace of the crate in scope lists in its `skip:` names that
+    /// workspace instead ([`Self::workspace_skipped`]), and so does one a
+    /// workspace's list put in the run's `--skip` set
+    /// ([`ContextOptions::workspace_run_skip`]). Call only when
+    /// [`Self::publisher_deselected`] is `true`.
     pub fn deselected_reason(&self, name: &str) -> String {
+        if let Some(reason) = self
+            .workspace_skipped(name)
+            .or_else(|| self.options.workspace_run_skip.reason(name))
+        {
+            return reason;
+        }
         let reason = if self.should_skip(name) {
             "excluded via --skip"
         } else {
             "not in --publishers allowlist"
         };
         format!("skipped {name} — {reason}")
+    }
+
+    /// Why `name` does not run when the run's `--skip` holds it only because
+    /// the workspace of the crate the publishing stages act for lists it
+    /// ([`Self::workspace_skip`]), or `None`. A name the run's own `--skip`
+    /// holds is the operator's choice and is reported as such.
+    pub fn workspace_skipped(&self, name: &str) -> Option<String> {
+        let applied = self.workspace_skip.as_ref()?;
+        if !applied.tokens.iter().any(|t| t == name) {
+            return None;
+        }
+        self.workspace_skip_reason(&applied.crate_name, name)
+    }
+
+    /// The [`SkipReason`](crate::publish_report::SkipReason) a deselected
+    /// publisher records: `WorkspaceSkipped` when the workspace of the crate
+    /// in scope listed it ([`Self::workspace_skipped`]) or a workspace's list
+    /// put it in the run's `--skip` set, else `Deselected`.
+    /// Call only when [`Self::publisher_deselected`] is `true`.
+    pub fn deselected_skip_reason(&self, name: &str) -> crate::publish_report::SkipReason {
+        if self.workspace_skipped(name).is_some()
+            || self.options.workspace_run_skip.reason(name).is_some()
+        {
+            crate::publish_report::SkipReason::WorkspaceSkipped
+        } else {
+            crate::publish_report::SkipReason::Deselected
+        }
+    }
+
+    /// The crate a deselected publisher's row records: the publish pass's,
+    /// else the crate whose workspace's `skip:` deselected it.
+    pub fn deselected_crate(&self, name: &str) -> Option<String> {
+        crate::crate_scope::publish_pass_crate(self).or_else(|| {
+            self.workspace_skipped(name)
+                .and(self.workspace_skip.as_ref().map(|w| w.crate_name.clone()))
+        })
     }
 
     /// Check whether "validate" is in the skip list.

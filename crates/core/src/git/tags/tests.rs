@@ -978,3 +978,53 @@ mod family_tag_version_tests {
         }
     }
 }
+
+#[test]
+fn the_points_at_session_quoted_in_the_git_docs_is_what_git_prints() {
+    let page = crate::test_helpers::docs_pages::read_docs_page("general/git.md");
+    let block = page
+        .split_once("all read `v1.2.0-rc.1`:")
+        .and_then(|(_, rest)| rest.split_once("```bash\n"))
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .expect("the tag-at-HEAD session")
+        .0;
+    let mut steps: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+    for line in block.lines() {
+        match line.strip_prefix("$ ") {
+            Some(cmd) => steps.push((vec![cmd.split('#').next().unwrap().trim()], vec![])),
+            None => steps
+                .last_mut()
+                .expect("output after a command")
+                .1
+                .push(line),
+        }
+    }
+    assert_eq!(steps.len(), 3, "the session runs three commands");
+
+    let repo = tempfile::tempdir().unwrap();
+    crate::test_helpers::init_git_repo_with_commits(repo.path(), &["initial"]);
+    crate::test_helpers::git_test_ok(repo.path(), &["tag", "-d", "v0.1.0"]);
+    for (cmds, output) in &steps {
+        let mut printed = String::new();
+        for cmd in cmds[0].split("&&") {
+            let args: Vec<&str> = cmd.split_whitespace().collect();
+            assert_eq!(args[0], "git", "{cmd}");
+            printed.push_str(&crate::test_helpers::git_test_stdout(
+                repo.path(),
+                &args[1..],
+            ));
+        }
+        assert_eq!(printed, output.join("\n"), "{}", cmds[0]);
+    }
+
+    let at_head = |gc: Option<&crate::config::GitConfig>| {
+        crate::git::find_family_tag_at_head_in(repo.path(), "v{{ Version }}", gc, None, None, &[])
+            .unwrap()
+    };
+    let dash = crate::config::GitConfig {
+        prerelease_suffix: Some("-".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(at_head(None).as_deref(), Some("v1.2.0-rc.1"));
+    assert_eq!(at_head(Some(&dash)).as_deref(), Some("v1.2.0"));
+}

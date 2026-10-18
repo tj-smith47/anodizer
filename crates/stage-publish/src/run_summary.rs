@@ -462,6 +462,7 @@ fn outcome_to_status_string(outcome: &PublisherOutcome) -> String {
             SkipReason::NotApplicable => "skipped-not-applicable".into(),
             SkipReason::AlreadyPublished => "skipped-already-published".into(),
             SkipReason::Deselected => "skipped-deselected".into(),
+            SkipReason::WorkspaceSkipped => "skipped-workspace".into(),
             SkipReason::VerifyGateBlocked => "skipped-verify-gate-blocked".into(),
             SkipReason::ConfigSkipped => "skipped-config".into(),
             SkipReason::EntriesSkipped => "skipped-entries-skipped".into(),
@@ -1100,7 +1101,8 @@ mod tests {
                 SkipReason::Nightly => SkipReason::NotApplicable,
                 SkipReason::NotApplicable => SkipReason::AlreadyPublished,
                 SkipReason::AlreadyPublished => SkipReason::Deselected,
-                SkipReason::Deselected => SkipReason::VerifyGateBlocked,
+                SkipReason::Deselected => SkipReason::WorkspaceSkipped,
+                SkipReason::WorkspaceSkipped => SkipReason::VerifyGateBlocked,
                 SkipReason::VerifyGateBlocked => SkipReason::ConfigSkipped,
                 SkipReason::ConfigSkipped => SkipReason::EntriesSkipped,
                 SkipReason::EntriesSkipped => return None,
@@ -1158,6 +1160,7 @@ mod tests {
                 | SkipReason::NotApplicable
                 | SkipReason::AlreadyPublished
                 | SkipReason::Deselected
+                | SkipReason::WorkspaceSkipped
                 | SkipReason::VerifyGateBlocked
                 | SkipReason::ConfigSkipped
                 | SkipReason::EntriesSkipped => false,
@@ -1180,6 +1183,7 @@ mod tests {
                 SkipReason::NotApplicable => "skipped-not-applicable",
                 SkipReason::AlreadyPublished => "skipped-already-published",
                 SkipReason::Deselected => "skipped-deselected",
+                SkipReason::WorkspaceSkipped => "skipped-workspace",
                 SkipReason::VerifyGateBlocked => "skipped-verify-gate-blocked",
                 SkipReason::ConfigSkipped => "skipped-config",
                 SkipReason::EntriesSkipped => "skipped-entries-skipped",

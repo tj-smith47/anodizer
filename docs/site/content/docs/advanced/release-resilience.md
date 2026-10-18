@@ -603,7 +603,7 @@ Per-publisher `outcome` in the report uses this fixed set:
 
 ```
 Succeeded
-Skipped(AlreadyPublished | SubmitterGated | NotConfigured | Snapshot | DryRun | ConfigSkipped | EntriesSkipped | VerifyGateBlocked)
+Skipped(AlreadyPublished | SubmitterGated | NotConfigured | Snapshot | DryRun | ConfigSkipped | EntriesSkipped | WorkspaceSkipped | VerifyGateBlocked)
 Failed(<message>)
 RolledBack
 RollbackFailed(<message>)
@@ -628,6 +628,13 @@ one of those inactive entries. Distinct from `NotConfigured` (the block is
 absent entirely): a `ConfigSkipped` publisher was registered but had nothing
 active to publish, so it is recorded, does not reach `run()`, and is not
 reported as `Succeeded`.
+
+`WorkspaceSkipped` (`skipped-workspace` in the run summary and
+`--summary-json` output) fires when the `workspaces:` entry declaring the
+crate a publisher acts for lists the publisher, or `publish`, in its `skip:`.
+The row carries that crate, and the default-level line names the crate and
+its workspace (`skipped cargo for crate 'core' — workspace 'core' skips
+cargo`). A publisher the operator's own `--skip` names stays `Deselected`.
 
 `EntriesSkipped` (`skipped-entries-skipped` in the run summary and
 `--summary-json` output) fires when `run()` did execute, at least one entry it

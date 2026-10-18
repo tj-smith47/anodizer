@@ -47,17 +47,29 @@ pub fn validate_announce_templates(ctx: &mut Context, log: &StageLogger) -> Resu
     // crate tag resolved yet the root render still runs, so a config-shape
     // error (a zero `category_id`, an empty SMTP username) fails the guard.
     let separately = anodizer_core::crate_scope::crates_tagged_separately(ctx);
+    let mut workspace_skips: Vec<String> = vec![];
     let released: Vec<String> = if separately {
         crate::run::crates_released_in_this_run(ctx)
             .into_iter()
             .filter(|name| !release_skip_configured(ctx, name))
-            .filter(|name| ctx.workspace_skip_reason(name, "announce").is_none())
+            .filter(|name| match ctx.workspace_skip_reason(name, "announce") {
+                Some(reason) => {
+                    workspace_skips.push(reason);
+                    false
+                }
+                None => true,
+            })
             .collect()
     } else {
         vec![]
     };
     if separately && released.is_empty() && any_crate_tag_known(ctx) {
-        log.status(crate::run::NOTHING_RELEASED);
+        if workspace_skips.is_empty() {
+            log.status(crate::run::NOTHING_RELEASED);
+        }
+        for reason in &workspace_skips {
+            log.status(reason);
+        }
         return Ok(());
     }
     if !released.is_empty() {
@@ -640,6 +652,55 @@ mod tests {
                     "v1.0.0"
                 }),
                 "{mode}: the root scope is restored"
+            );
+        }
+    }
+    /// A run whose only released crate's workspace skips announce names that
+    /// crate and its workspace, and says no crate was released only when
+    /// none was.
+    #[test]
+    fn a_workspace_skipped_announce_is_named_by_the_render_check() {
+        use anodizer_core::config::ReleaseConfig;
+        use anodizer_core::log::LogLevel;
+        use anodizer_core::test_helpers::tag_families::{
+            in_workspaces, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let repo = two_family_repo();
+        for app_released in [false, true] {
+            let config = scope_mode_config("per-crate", |c| {
+                c.release = Some(ReleaseConfig::default());
+            });
+            let mut config = in_workspaces(config, "core", &["announce"]);
+            config.announce = Some(AnnounceConfig {
+                webhook: Some(WebhookConfig {
+                    enabled: enabled(),
+                    endpoint_url: Some("https://hooks.example.com/x".to_string()),
+                    message_template: Some("{{ .Tag }}".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+            ctx.stage_outputs.release_stage_ran = true;
+            if !app_released {
+                ctx.stage_outputs.release_skipped_crates = vec!["app".to_string()];
+            }
+            let capture = anodizer_core::log::LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let log = ctx.logger("prepublish-guard");
+            validate_announce_templates(&mut ctx, &log).expect("guard");
+            let status = capture.printed_messages(LogLevel::Status);
+            let named = "skipped announce for crate 'core' — workspace 'core' skips announce";
+            if app_released {
+                assert!(!status.iter().any(|l| l.contains(named)), "{status:?}");
+            } else {
+                assert!(status.iter().any(|l| l.contains(named)), "{status:?}");
+            }
+            assert!(
+                !status
+                    .iter()
+                    .any(|l| l.contains(crate::run::NOTHING_RELEASED)),
+                "{status:?}"
             );
         }
     }

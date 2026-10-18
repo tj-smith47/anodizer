@@ -812,6 +812,188 @@ fn a_pass_whose_workspace_skips_publish_or_the_publisher_publishes_nothing_in_ev
     }
 }
 
+/// A run whose every pass is left out by its workspace's `skip: [publish]`
+/// dispatches nothing, and the summary reads the publish stage as not run;
+/// a run with one pass that dispatches keeps it attempted.
+#[test]
+fn a_run_whose_every_pass_skips_publish_reads_as_not_run_in_every_config_mode() {
+    use anodizer_core::config::WorkspaceConfig;
+    for mode in SCOPE_MODES {
+        for (selection, dispatches) in [(vec!["core".to_string()], false), (vec![], true)] {
+            let repo = two_family_repo();
+            let dist = tempfile::tempdir().expect("dist");
+            let mut ctx = mode_ctx(mode, repo.path(), dist.path());
+            let crates = std::mem::take(&mut ctx.config.crates);
+            ctx.config.workspaces = Some(
+                crates
+                    .into_iter()
+                    .map(|c| WorkspaceConfig {
+                        name: format!("ws-{}", c.name),
+                        skip: if c.name == "core" {
+                            vec!["publish".to_string()]
+                        } else {
+                            vec![]
+                        },
+                        crates: vec![c],
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            ctx.options.selected_crates = selection.clone();
+            ctx.set_publish_attempted();
+            let seen: Seen = Arc::default();
+            let publishers: Vec<Box<dyn Publisher>> =
+                vec![Box::new(Recording { seen: seen.clone() })];
+            let log = ctx.logger("publish-test");
+            PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+                .unwrap_or_else(|e| panic!("{mode} {selection:?}: {e:#}"));
+            let ran = !seen.lock().expect("lock").is_empty();
+            let expect_ran = dispatches || mode != "per-crate";
+            assert_eq!(ran, expect_ran, "{mode} {selection:?}: dispatched");
+            assert_eq!(
+                ctx.publish_attempted(),
+                expect_ran,
+                "{mode} {selection:?}: attempted"
+            );
+        }
+    }
+}
+
+/// A publisher named by its token, recording the crate selection of each
+/// run.
+struct Named {
+    name: &'static str,
+    seen: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Publisher for Named {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn group(&self) -> PublisherGroup {
+        PublisherGroup::Assets
+    }
+    fn required(&self) -> bool {
+        false
+    }
+    fn skips_on_nightly(&self) -> bool {
+        false
+    }
+    fn run(&self, ctx: &mut Context) -> anyhow::Result<PublishEvidence> {
+        self.seen
+            .lock()
+            .expect("lock")
+            .push(ctx.options.selected_crates.clone());
+        Ok(PublishEvidence::new(self.name))
+    }
+}
+
+/// A workspace's `skip:` list (`core`'s workspace skips `publish`, `cargo`,
+/// a publisher whose work is one object per crate, or `uploads`, one that
+/// runs once for the repository) in every run shape that applies no
+/// overlay:
+///
+/// - per crate, both crates tagged at HEAD: core's pass publishes nothing;
+/// - per crate, `--crate core`, and a push that tagged `core` alone with no
+///   `--crate`: nothing runs, and the row names core and its workspace;
+/// - per crate, `--crate app`: app publishes;
+/// - lockstep (two workspaces, one tag): `cargo` runs for app alone,
+///   `publish` and `uploads` run once for both (the release names them at
+///   setup, `a_workspace_skip_is_applied_or_named_in_every_config_mode`).
+///
+/// A single crate is one workspace, whose whole list is in the run's
+/// `--skip`.
+#[test]
+fn a_workspace_skip_reaches_every_run_shape_of_the_publish_stage() {
+    use anodizer_core::log::{LogCapture, LogLevel};
+    use anodizer_core::publish_report::SkipReason;
+    use anodizer_core::test_helpers::tag_families::{in_workspaces, one_tagged_crate_repo};
+    let shapes: [(&str, &str, &[&str], bool); 5] = [
+        ("per-crate", "passes", &[], false),
+        ("per-crate", "--crate core", &["core"], false),
+        ("per-crate", "core tagged alone", &[], true),
+        ("per-crate", "--crate app", &["app"], false),
+        ("lockstep", "one tag", &[], false),
+    ];
+    for token in ["publish", "cargo", "uploads"] {
+        for (mode, shape, selected, core_alone) in shapes {
+            let repo = if core_alone {
+                one_tagged_crate_repo()
+            } else {
+                two_family_repo()
+            };
+            let dist = tempfile::tempdir().expect("dist");
+            let mut config = in_workspaces(scope_mode_config(mode, |_| {}), "core", &[token]);
+            config.dist = dist.path().to_path_buf();
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                config,
+                ContextOptions {
+                    selected_crates: selected.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
+                },
+            );
+            let capture = LogCapture::new();
+            ctx.with_log_capture(capture.clone());
+            let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+            let name = if token == "publish" { "cargo" } else { token };
+            let publishers: Vec<Box<dyn Publisher>> = vec![Box::new(Named {
+                name,
+                seen: seen.clone(),
+            })];
+            let log = ctx.logger("publish-test");
+            let label = format!("{token}: {mode} {shape}");
+            PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
+                .unwrap_or_else(|e| panic!("{label}: {e:#}"));
+
+            let runs = seen.lock().expect("lock").clone();
+            let core_skipped = shape != "--crate app";
+            let expected: Vec<Vec<String>> = match (mode, shape) {
+                ("lockstep", _) if token == "cargo" => vec![vec!["app".to_string()]],
+                ("lockstep", _) => vec![vec![]],
+                (_, "passes") | (_, "--crate app") => vec![vec!["app".to_string()]],
+                _ => vec![],
+            };
+            assert_eq!(runs, expected, "{label}");
+            let line = format!("skipped {token} for crate 'core' — workspace 'core' skips {token}");
+            let printed = capture.printed_messages(LogLevel::Status);
+            let lockstep_run_once = mode == "lockstep" && token != "cargo";
+            assert_eq!(
+                printed.iter().any(|l| l == &line),
+                core_skipped && !lockstep_run_once,
+                "{label}: {printed:#?}"
+            );
+            if token != "publish" && core_skipped && !lockstep_run_once && mode == "per-crate" {
+                let rows: Vec<(Option<String>, PublisherOutcome)> = ctx
+                    .publish_report()
+                    .expect("report")
+                    .results
+                    .iter()
+                    .filter(|r| r.name == token)
+                    .map(|r| (r.crate_name.clone(), r.outcome.clone()))
+                    .collect();
+                assert!(
+                    rows.contains(&(
+                        Some("core".to_string()),
+                        PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped)
+                    )),
+                    "{label}: {rows:?}"
+                );
+            }
+            assert_eq!(
+                ctx.options.selected_crates,
+                selected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "{label}: selection restored"
+            );
+            assert!(ctx.options.skip_stages.is_empty(), "{label}: skip restored");
+            assert!(
+                ctx.workspace_skip.is_none(),
+                "{label}: no workspace skip left"
+            );
+        }
+    }
+}
+
 /// Every top-level field of `Config`, sorted by what a run that tags its
 /// crates separately does with it. A field added to `Config` fails
 /// [`every_top_level_config_field_is_classified_by_its_publish_pass`] until

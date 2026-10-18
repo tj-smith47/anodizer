@@ -307,11 +307,22 @@ release --publish-only   before → [core → post-core.sh] → [cli → post-cl
 ```
 
 A per-crate block renders against that crate's own `{{ Version }}` /
-`{{ Tag }}`. A root block renders against the release owner's, the first
-crate with a `release:` block, as the source archive and the other
-repository-level artifacts do. With one tag (a single crate, a lockstep
-workspace) that is the run's tag. With several tag families it is the
-owner's tag, whichever crate the run lists first:
+`{{ Tag }}`. A root block renders in the scope of one crate. With one tag
+(a single crate, a lockstep workspace) that is the run's tag. With several
+tag families it is a crate this run released:
+
+1. the release owner, the first crate with a `release:` block, as the
+   source archive and the other repository-level artifacts use, when the
+   run released it;
+2. else the first released crate with a `release:` block;
+3. else the first released crate.
+
+A crate whose release the run skips (its `release.skip`, or a workspace
+`skip:` naming `release`) is not one of them. `{{ ProjectName }}` stays the
+project's name in every case, and `{{ ReleaseURL }}` is the chosen crate's
+release URL, or empty when it has none. A run that released no crate renders
+against the run's own variables, with `{{ ReleaseURL }}` empty. Whichever
+crate the run lists first, the owner's tag is the one reported:
 
 ```yaml
 after:

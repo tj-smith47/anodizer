@@ -1,5 +1,12 @@
 use super::*;
 
+/// The AUR `pkgver` of a release version: pacman refuses `-` in a pkgver,
+/// so each one becomes `_` (`1.3.0-rc.1` sends `1.3.0_rc.1`); the rest is
+/// the tag's version as written (`2024.01.15` stays `2024.01.15`).
+pub(crate) fn aur_pkgver(version: &str) -> String {
+    version.replace('-', "_")
+}
+
 // PkgbuildParams
 
 /// Parameters for generating an Arch Linux PKGBUILD file.

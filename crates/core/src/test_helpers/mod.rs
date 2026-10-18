@@ -584,6 +584,7 @@ impl TestContextBuilder {
             verbose: self.verbose,
             debug: self.debug,
             skip_stages: self.skip_stages,
+            workspace_run_skip: Default::default(),
             selected_crates: self.selected_crates,
             token: self.token,
             parallelism: self.parallelism,

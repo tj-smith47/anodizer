@@ -3,6 +3,7 @@ use anyhow::Result;
 use anodizer_core::artifact::{Artifact, ArtifactKind};
 use anodizer_core::config::CrateConfig;
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::WorkspaceNarrowing;
 use anodizer_core::stage::Stage;
 use anodizer_core::{PublisherOutcome, SkipReason};
 
@@ -65,12 +66,8 @@ fn run_snapcraft_pass(stage: &SnapcraftPublishStage, ctx: &mut Context) -> Resul
     // so the run summary counts it; never silent.
     if ctx.publisher_deselected("snapcraft-publish") {
         log.status(&ctx.deselected_reason("snapcraft-publish"));
-        record_snapcraft_result(
-            ctx,
-            None,
-            PublisherOutcome::Skipped(SkipReason::Deselected),
-            required,
-        );
+        let reason = ctx.deselected_skip_reason("snapcraft-publish");
+        record_snapcraft_result(ctx, None, PublisherOutcome::Skipped(reason), required);
         return Ok(());
     }
 
@@ -109,7 +106,30 @@ fn run_snapcraft_pass(stage: &SnapcraftPublishStage, ctx: &mut Context) -> Resul
         return Ok(());
     }
 
-    let selected = ctx.options.selected_crates.clone();
+    // The crates whose workspace lists `snapcraft-publish` in `skip:` are
+    // left out; only the crate list below reads the narrowed selection.
+    let run_selection = ctx.options.selected_crates.clone();
+    match anodizer_core::crate_scope::narrow_selection_for(ctx, "snapcraft-publish") {
+        WorkspaceNarrowing::Unchanged => {}
+        WorkspaceNarrowing::Narrowed(reasons) => {
+            for reason in reasons {
+                log.status(&reason);
+            }
+        }
+        WorkspaceNarrowing::AllSkipped(reasons) => {
+            for reason in reasons {
+                log.status(&reason);
+            }
+            record_snapcraft_result(
+                ctx,
+                None,
+                PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped),
+                required,
+            );
+            return Ok(());
+        }
+    }
+    let selected = std::mem::replace(&mut ctx.options.selected_crates, run_selection);
 
     // Collect crates that have snapcraft config with publish: true
     let crates: Vec<CrateConfig> = ctx

@@ -75,6 +75,10 @@ pub struct Context {
     /// separately publishes each of its crates in a pass of its own
     /// ([`crate::crate_scope::for_each_publish_pass`]). `None` outside one.
     pub publish_pass: Option<crate::crate_scope::PublishPass>,
+    /// The entries the `skip:` list of one crate's workspace added to the
+    /// run's `--skip` set while the publishing stages act for that crate
+    /// ([`crate::crate_scope::for_each_publish_pass`]). `None` outside.
+    pub workspace_skip: Option<crate::crate_scope::WorkspaceSkip>,
     /// The version each crate would release from this tree, keyed by crate
     /// name, when that differs from what the tree records. Empty on a run
     /// whose HEAD carries the release tag: the manifests and the crate tags
@@ -282,6 +286,7 @@ impl Context {
             publish_report: None,
             publish_attempted: false,
             publish_pass: None,
+            workspace_skip: None,
             planned_crate_versions: std::collections::HashMap::new(),
             head_family_tags: std::collections::BTreeMap::new(),
             release_stops: Vec::new(),

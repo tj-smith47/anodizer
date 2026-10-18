@@ -223,7 +223,7 @@ pub fn publish_to_aur(
         .unwrap_or(&package_name)
         .to_string();
     let install_filename = format!("{}.install", install_base);
-    let version = ctx.version().replace('-', "_");
+    let version = super::aur_pkgver(&ctx.version());
 
     // Clone AUR repo, write PKGBUILD, commit, push.
     let tmp_dir = tempfile::tempdir().context("aur: create temp dir")?;

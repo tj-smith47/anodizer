@@ -72,47 +72,6 @@ pub(crate) fn validate_strict_vs_allowlist(opts: &ReleaseOpts) -> Result<()> {
     Ok(())
 }
 
-/// Apply the workspace overlay (explicit `--workspace`, or inferred from the
-/// `--crate` selection when it resolves into a single workspace). Returns the
-/// list of workspace-level skip stages to merge later. Delegates to the
-/// shared [`helpers::apply_workspace_scope`] so `release`, `build`, and every
-/// other crate-selecting command scope and validate identically.
-pub(crate) fn apply_workspace_overlay_for_opts(
-    config: &mut Config,
-    opts: &ReleaseOpts,
-    log: &StageLogger,
-) -> Result<Vec<String>> {
-    helpers::apply_workspace_scope(config, opts.workspace.as_deref(), &opts.crate_names, log)
-}
-
-/// Warn once per entry of a workspace's `skip:` list that a run with no
-/// workspace overlay cannot apply to that workspace's crates alone. An entry
-/// every workspace lists is in the run's `--skip`
-/// ([`Config::workspace_skip_shared`]). Otherwise a stage that acts on every
-/// crate at once reads only the run's `--skip`, and when the crates share
-/// one tag the publish and announce stages run once for all of them; the
-/// release stage reads each crate's workspace in every mode.
-pub(crate) fn warn_workspace_skips_not_applied_per_crate(config: &Config, log: &StageLogger) {
-    let shared = config.workspace_skip_shared();
-    let separately = config.crates_tag_separately();
-    for ws in config.workspaces.iter().flatten() {
-        for token in ws.skip.iter().filter(|t| !shared.contains(t)) {
-            let why = if !anodizer_core::context::workspace_skip_applies_per_crate(token) {
-                format!("{token} acts on every crate at once")
-            } else if !separately && !["release", "github-release"].contains(&token.as_str()) {
-                format!("the crates share one tag, so {token} runs once for all of them")
-            } else {
-                continue;
-            };
-            log.warn(&format!(
-                "workspace '{}' skips {token}, which a run without --workspace applies to \
-                 no crate: {why}; run `anodizer release --workspace {}` to skip it",
-                ws.name, ws.name
-            ));
-        }
-    }
-}
-
 /// Apply CLI overrides that mutate `config.release` (draft / header / footer
 /// and their `_tmpl` variants). `*_tmpl` flags override their plain
 /// counterparts; the template stage renders the content later.
@@ -583,6 +542,7 @@ pub(crate) fn build_context_options(
         verbose: opts.verbose,
         debug: opts.debug,
         skip_stages,
+        workspace_run_skip: Default::default(),
         selected_crates: selected_sorted,
         token: opts.token.clone(),
         parallelism: opts.parallelism,

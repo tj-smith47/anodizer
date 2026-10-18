@@ -89,13 +89,14 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
     // `--publishers npm`) is suppressed rather than printed as noise.
     let mut config = pipeline::load_config(&config_path)?;
 
-    let mut workspace_skip = apply_workspace_overlay_for_opts(&mut config, &opts, &log)?;
-    for token in config.workspace_skip_shared() {
-        if !workspace_skip.contains(&token) {
-            workspace_skip.push(token);
-        }
-    }
-    warn_workspace_skips_not_applied_per_crate(&config, &log);
+    let workspace_skip = helpers::workspace_skips_for_run(
+        &mut config,
+        opts.workspace.as_deref(),
+        &opts.crate_names,
+        "release",
+        |_| true,
+        &log,
+    )?;
 
     helpers::infer_project_name(&mut config, &log);
     helpers::auto_detect_github(&mut config, &log, opts.snapshot)?;
@@ -127,7 +128,8 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         resolve_host_targets(&mut opts, &config, &selected_sorted, &log)?;
     }
 
-    let skip_stages = compute_skip_stages(opts.skip.clone(), &workspace_skip, opts.snapshot);
+    let skip_stages = compute_skip_stages(opts.skip.clone(), &workspace_skip.tokens, opts.snapshot);
+    let workspace_run_skip = helpers::workspace_run_skip(workspace_skip, &opts.skip);
 
     let release_notes_path = read_release_notes_template(&opts)?;
     let simulate_failure_publishers = resolve_simulate_failure(&mut opts.simulate_failure)?;
@@ -169,7 +171,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         )?;
         let changelog_aggregate_set = single_track.then_some(render_set);
 
-        let ctx_opts = build_context_options(
+        let mut ctx_opts = build_context_options(
             &opts,
             skip_stages,
             selected_sorted,
@@ -178,6 +180,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
             project_root,
             changelog_aggregate_set,
         );
+        ctx_opts.workspace_run_skip = workspace_run_skip;
         ctx = Context::new(config.clone(), ctx_opts);
         // Install the pre-submitter verify-release gate once, at the single
         // production `Context::new` call site for the whole release

@@ -162,6 +162,12 @@ pub enum SkipReason {
     /// publisher would otherwise have run, but the operator's selection
     /// suppressed it.
     Deselected,
+    /// Listed in the `skip:` of the workspace declaring the crate this run,
+    /// or the publish pass in progress, releases: the workspace's own
+    /// opt-out, applied to that crate without a `--workspace` overlay.
+    /// Distinct from `Deselected`, which the run's own `--skip` /
+    /// `--publishers` decide.
+    WorkspaceSkipped,
     /// The pre-submitter verify-release gate ([`Context::verify_gate`](crate::context::Context::verify_gate))
     /// blocked every Submitter-group publisher this run: the gate returned
     /// `Ok(false)` (asset-content defects found against the just-published

@@ -202,10 +202,17 @@ Each workspace's crates produce their own tags (`core-v0.3.5`, `v0.3.5`) and the
 |---|---|
 | listed by every workspace | to the whole run, as `--skip` |
 | `release`, `github-release` | to that workspace's crates, in every mode |
-| `publish`, `announce`, a publisher (`cargo`, `homebrew`, …), `blob`, `snapcraft-publish` | to that workspace's crates when the crates tag separately; a run whose crates share one tag publishes and announces once, and warns |
+| a publisher that publishes each crate on its own (`cargo`, `homebrew`, `scoop`, `nix`, `aur`, `upstream-aur`, `krew`, `chocolatey`, `winget`, `blob`, `snapcraft-publish`) | to that workspace's crates, in every mode, in a run of one crate or of several, under `--crate` too |
+| `publish`, `announce`, any other publisher (`npm`, `pypi`, `dockerhub`, …) | to that workspace's crates when the crates tag separately; a run whose crates share one tag publishes and announces once, and warns |
 | any other stage (`sign`, `archive`, …) | not applied: the stage acts on every crate at once, and the run warns |
 
-With the config above, a run that releases `my-core` and `my-cli` together sends no announcement for `my-core`.
+With the config above, a run that releases `my-core` and `my-cli` together sends no announcement for `my-core`, and names the workspace that left it out:
+
+```text
+skipped announce for crate 'my-core' — workspace 'core' skips announce
+```
+
+A publisher prints the same line for each crate it leaves out, and its row in the run report reads `skipped-workspace` for a publish pass in which it leaves out every crate. An entry the run skips as a whole (under `--workspace`, or listed by every workspace) names the workspace too, `skipped cargo — workspace 'core' skips cargo`, or `skipped cargo — every workspace skips cargo` when several list it, and its row reads `skipped-workspace`. An entry you also pass with `--skip` reads `excluded via --skip`. A workspace that skips `publish` skips `announce` for its crates too, as `--skip=publish` does: `skipped announce for crate 'my-core' — workspace 'core' skips publish`.
 
 ## Key features
 
@@ -224,6 +231,8 @@ anodizer release --crate my-cli
 ### Per-crate template variables
 
 {{ crate_scope_vars(what="every artifact, package, upload, release and announcement of a crate") }}
+
+`ReleaseURL` in a crate's scope is the URL of that crate's own release. A crate this run did not release (it has no `release:` block, or its release was skipped) has no `ReleaseURL`, and a sibling's URL is never lent to it, so a template rendered for such a crate writes `{{ ReleaseURL or "" }}` ([when `ReleaseURL` is defined](@/docs/general/templates.md#release-state)).
 
 A top-level entry that is not declared under a crate renders in the scope of the crate whose artifacts it handles. `uploads:`, `artifactories:` and a custom publisher render each artifact under its own crate's tag. An `npms:` entry, or a `makeselfs:` or `appimages:` group, makes one package from its artifacts, so one over several separately tagged crates renders under the run's own tag and warns naming the crates. The repository-level artifacts (the source archive, the source RPM, the install script, templated files, SBOMs of the whole project) render under the release owner, the first crate with a `release:` block.
 

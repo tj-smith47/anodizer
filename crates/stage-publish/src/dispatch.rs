@@ -58,6 +58,7 @@
 //! observes upstream required failures.
 
 use anodizer_core::context::Context;
+use anodizer_core::crate_scope::WorkspaceNarrowing;
 use anodizer_core::{
     PublishReport, Publisher, PublisherGroup, PublisherOutcome, PublisherResult, ReconcileState,
     SkipReason,
@@ -244,8 +245,10 @@ pub fn dispatch(
     let mut report = ctx.publish_report.take().unwrap_or_default();
     let group_order = crate::registry::group_dispatch_order();
 
+    let run_selection = ctx.options.selected_crates.clone();
     'outer: for group in group_order {
         for p in publishers.iter().filter(|p| p.group() == group) {
+            ctx.options.selected_crates = run_selection.clone();
             // One-way-door gate, re-checked per publisher. It covers BOTH
             // the Manager and Submitter groups — every publisher that
             // writes somewhere that cannot be cleanly reclaimed — while leaving
@@ -308,13 +311,41 @@ pub fn dispatch(
                     name: p.name().into(),
                     group,
                     required: p.required(),
-                    outcome: PublisherOutcome::Skipped(SkipReason::Deselected),
+                    outcome: PublisherOutcome::Skipped(ctx.deselected_skip_reason(p.name())),
                     evidence: None,
                     entry_skips: Vec::new(),
-                    crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
+                    crate_name: ctx.deselected_crate(p.name()),
                 });
                 snapshot(ctx, &report);
                 continue;
+            }
+
+            // A publisher acting on each crate leaves out the crates whose
+            // workspace lists it in `skip:`; the selection is put back at the
+            // top of the next iteration and after the loop.
+            match anodizer_core::crate_scope::narrow_selection_for(ctx, p.name()) {
+                WorkspaceNarrowing::Unchanged => {}
+                WorkspaceNarrowing::Narrowed(reasons) => {
+                    for reason in reasons {
+                        ctx.logger("publish").status(&reason);
+                    }
+                }
+                WorkspaceNarrowing::AllSkipped(reasons) => {
+                    for reason in reasons {
+                        ctx.logger("publish").status(&reason);
+                    }
+                    report.results.push(PublisherResult {
+                        name: p.name().into(),
+                        group,
+                        required: p.required(),
+                        outcome: PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped),
+                        evidence: None,
+                        entry_skips: Vec::new(),
+                        crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
+                    });
+                    snapshot(ctx, &report);
+                    continue;
+                }
             }
 
             // A repository-level publisher is one remote object for the
@@ -635,6 +666,7 @@ pub fn dispatch(
             }
         }
     }
+    ctx.options.selected_crates = run_selection;
 
     Ok(report)
 }

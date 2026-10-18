@@ -383,7 +383,24 @@ crates:
 | `IsSnapshot` | `true` in snapshot mode | `true` |
 | `IsDraft` | `true` if draft release | `false` |
 | `IsNightly` | `true` in nightly mode | `false` |
-| `ReleaseURL` | URL of created GitHub release | `https://github.com/...` |
+| `ReleaseURL` | URL of the release this run created (see below) | `https://github.com/...` |
+
+`ReleaseURL` is set by the release stage when it creates the release, so a
+template can be rendered where it does not exist:
+
+| Where the template renders | `ReleaseURL` |
+|---|---|
+| after the release stage created the release | the release's URL |
+| before the release stage, or in a run that skips the release | not defined |
+| in the scope of a separately tagged crate this run did not release (no `release:` block, or its release skipped) | not defined; a sibling crate's URL is never lent |
+| a root hook (`before:`, `after:`, `always:`, `on_error:`) | the URL of the crate the hook reports, else empty |
+
+A template that may render where it is not defined writes the fallback
+itself, since an undefined variable is a render error:
+
+```yaml,fragment
+message_template: "{{ ProjectName }} {{ Tag }} {{ ReleaseURL or \"\" }}"
+```
 
 The `Is*` flags (`IsSnapshot`, `IsNightly`, `IsHarness`, `IsDraft`,
 `IsRelease`, `IsSingleTarget`, `IsMerging`, `IsGitDirty`, `IsGitClean`,

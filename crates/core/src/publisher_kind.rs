@@ -183,6 +183,47 @@ impl PublisherKind {
         }
     }
 
+    /// Whether this publisher's work is one object per crate, read from the
+    /// crate's own config (`crates[].publish.*`, `crates[].blobs`,
+    /// `crates[].snapcrafts`), even when the crates share one tag: a
+    /// workspace's `skip:` entry for it then leaves that workspace's crates
+    /// out of its run ([`crate::crate_scope::narrow_selection_for`]).
+    ///
+    /// `false` for a publisher that runs once for the repository (a top-level
+    /// block, a repository-level object) and for `github-release`, which
+    /// creates one release per tag, so crates sharing a tag share it.
+    /// Exhaustive `match` so a new variant must declare which side it is on.
+    pub const fn publishes_each_crate(self) -> bool {
+        match self {
+            Self::Cargo
+            | Self::Homebrew
+            | Self::Scoop
+            | Self::Nix
+            | Self::Aur
+            | Self::Krew
+            | Self::Chocolatey
+            | Self::Winget
+            | Self::UpstreamAur
+            | Self::Blob
+            | Self::SnapcraftPublish => true,
+            Self::Dockerhub
+            | Self::Artifactory
+            | Self::Uploads
+            | Self::Cloudsmith
+            | Self::GithubRelease
+            | Self::Mcp
+            | Self::Schemastore
+            | Self::Npm
+            | Self::Gemfury
+            | Self::Iru
+            | Self::Pypi
+            | Self::HomebrewCore
+            | Self::Docker
+            | Self::DockerSign
+            | Self::Announce => false,
+        }
+    }
+
     /// Whether this publisher fires its external publish from a pipeline
     /// **stage** rather than the trait-based dispatch chokepoint.
     ///

@@ -18,9 +18,10 @@ use anodizer_core::hooks::HookRunContext;
 use anodizer_core::log::StageLogger;
 use anyhow::Result;
 
-/// The variables a root hook lane renders with: the release owner's scope
-/// ([`anodizer_core::crate_scope::release_owner_vars`]), so a run of several
-/// tag families reports the owner's release in every lane. An owner tag that
+/// The variables a root hook lane renders with: the scope of a crate this
+/// run released ([`anodizer_core::crate_scope::release_owner_vars`]), so a
+/// run of several tag families reports one of its own releases in every
+/// lane. An owner tag that
 /// is not a version leaves the run's own variables, with one warning, since
 /// a hook lane is no place to fail a release over its scope.
 pub(crate) fn root_hook_vars(
@@ -33,7 +34,11 @@ pub(crate) fn root_hook_vars(
             "the {lane} hooks render with the run's own variables, as the release owner's scope \
              could not be read: {e:#}"
         ));
-        ctx.template_vars().clone()
+        let mut vars = ctx.template_vars().clone();
+        if vars.get("ReleaseURL").is_none() {
+            vars.set("ReleaseURL", "");
+        }
+        vars
     })
 }
 

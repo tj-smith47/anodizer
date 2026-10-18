@@ -581,6 +581,23 @@ fn version_form_lines() -> HashMap<&'static str, &'static str> {
     let pep440 = "**Version form:** PEP 440: a tag `v2024.01.15` sends `2024.1.15`, and `v1.3.0-rc.1` sends `1.3.0rc1`.";
     let krew =
         "**Version form:** `v` and the normalized version: a tag `v2024.01.15` sends `v2024.1.15`.";
+    assert_eq!(crate::aur::aur_pkgver("2024.01.15"), "2024.01.15");
+    assert_eq!(crate::aur::aur_pkgver("1.3.0-rc.1"), "1.3.0_rc.1");
+    for (file, source) in [
+        ("aur/resolve.rs", include_str!("aur/resolve.rs")),
+        ("aur/publish.rs", include_str!("aur/publish.rs")),
+        (
+            "aur_source/publish.rs",
+            include_str!("aur_source/publish.rs"),
+        ),
+        ("aur_source/render.rs", include_str!("aur_source/render.rs")),
+    ] {
+        assert!(
+            source.contains("aur_pkgver(") && !source.contains(".replace('-', \"_\")"),
+            "{file} writes the AUR pkgver through aur_pkgver"
+        );
+    }
+    let aur = "**Version form:** the tag's version as written, with each `-` written as `_`, which pacman refuses in a `pkgver`: a tag `v2024.01.15` sends `2024.01.15`, and `v1.3.0-rc.1` sends `1.3.0_rc.1`.";
     let none = "**Version form:** none: this publisher sends no version to the registry.";
     let nfpm = "**Version form:** the parsed version nfpm writes: a tag `v2024.01.15` packages as `2024.1.15`.";
     HashMap::from([
@@ -588,6 +605,7 @@ fn version_form_lines() -> HashMap<&'static str, &'static str> {
         ("normalized", normalized),
         ("pep440", pep440),
         ("krew", krew),
+        ("aur", aur),
         ("none", none),
         ("nfpm", nfpm),
         (
@@ -602,8 +620,8 @@ fn version_form_lines() -> HashMap<&'static str, &'static str> {
 /// the same table with the test that holds each form in code.
 const PAGE_FORMS: &[(&str, &[&str])] = &[
     ("publish/artifactory.md", &["text"]),
-    ("publish/aur-sources.md", &["text"]),
-    ("publish/aur.md", &["text"]),
+    ("publish/aur-sources.md", &["aur"]),
+    ("publish/aur.md", &["aur"]),
     ("publish/blob-storage.md", &["text"]),
     ("publish/chocolatey.md", &["normalized"]),
     ("publish/cloudsmith.md", &["normalized"]),

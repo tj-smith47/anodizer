@@ -367,20 +367,24 @@ impl PublishStage {
         log: &StageLogger,
         publishers: &[Box<dyn anodizer_core::Publisher>],
     ) -> Result<()> {
+        let mut dispatched = false;
         anodizer_core::crate_scope::for_each_publish_pass(ctx, |ctx| {
             // `publish` in the run's `--skip` never starts the stage, so here
             // it comes from the skip list of the pass's workspace.
             if ctx.should_skip("publish") {
-                let crate_name = ctx.publish_pass.as_ref().map(|p| p.crate_name.clone());
-                if let Some(reason) =
-                    crate_name.and_then(|c| ctx.workspace_skip_reason(&c, "publish"))
-                {
+                if let Some(reason) = ctx.workspace_skipped("publish") {
                     log.status(&reason);
                 }
                 return Ok(());
             }
+            dispatched = true;
             Self::run_with_publishers(ctx, log, publishers)
         })?;
+        // Every pass's workspace skipped publish: the summary reads the stage
+        // as not run, not as aborted.
+        if !dispatched {
+            ctx.publish_attempted = false;
+        }
 
         // Persist end-of-pipeline state to dist/run-<id>/report.json
         //

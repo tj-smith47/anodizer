@@ -429,7 +429,8 @@ impl PreflightChecker for Aur {
 /// `results: [{ Name, Version, Maintainer, ... }]`. The `Version` field
 /// uses the `<pkgver>-<pkgrel>` format (e.g. `"12.5.7-1"`), so a parser
 /// looking for the semver alone must accept both an exact match and a
-/// `<version>-` prefix.
+/// `<pkgver>-` prefix. `version` is the release version, asked about in the
+/// pkgver the publisher writes ([`crate::aur::aur_pkgver`]).
 pub(super) fn query_aur_rpc(
     package: &str,
     version: &str,
@@ -480,13 +481,14 @@ pub(super) fn query_aur_rpc_at(
     // indistinguishable from "no results" (Clean).
     let v: serde_json::Value = serde_json::from_str(&body)
         .map_err(|e| anyhow::anyhow!("malformed AUR RPC response: {}", e))?;
+    let pkgver = crate::aur::aur_pkgver(version);
     let found_version = v
         .get("results")
         .and_then(|r| r.as_array())
         .and_then(|arr| arr.first())
         .and_then(|pkg| pkg.get("Version"))
         .and_then(|v| v.as_str())
-        .is_some_and(|v| v == version || v.starts_with(&format!("{}-", version)));
+        .is_some_and(|v| v == pkgver || v.starts_with(&format!("{pkgver}-")));
 
     Ok(found_version)
 }

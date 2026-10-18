@@ -180,6 +180,29 @@ fn aur_rpc_absent_on_empty_results() {
     assert!(!result.unwrap(), "absent on empty results");
 }
 
+/// A prerelease is published under the pkgver the AUR publisher writes,
+/// with `_` for `-`, so the probe asks about that form.
+#[test]
+fn aur_rpc_finds_a_prerelease_under_its_pkgver() {
+    let body = r#"{"version":5,"type":"multiinfo","resultcount":1,"results":[{"Name":"mypkg","Version":"1.3.0_rc.1-1"}]}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let (addr, _calls) = spawn_oneshot_http_responder(vec![Box::leak(response.into_boxed_str())]);
+    let url = format!("http://{}/rpc/v5/info?arg[]=mypkg", addr);
+    let found = query_aur_rpc_at(
+        &url,
+        "1.3.0-rc.1",
+        &fast_retry(),
+        None,
+        anodizer_core::test_helpers::test_logger(),
+    )
+    .expect("the probe answers");
+    assert!(found, "1.3.0-rc.1 is published as 1.3.0_rc.1");
+}
+
 #[test]
 fn aur_rpc_present_when_version_matches() {
     let body = r#"{"version":5,"type":"multiinfo","resultcount":1,"results":[{"Name":"mypkg","Version":"1.0.0-1"}]}"#;

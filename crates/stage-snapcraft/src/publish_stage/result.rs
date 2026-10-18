@@ -1,6 +1,6 @@
 use anodizer_core::context::Context;
 use anodizer_core::{
-    PublishEvidence, PublishReport, PublisherGroup, PublisherOutcome, PublisherResult,
+    PublishEvidence, PublishReport, PublisherGroup, PublisherOutcome, PublisherResult, SkipReason,
 };
 
 use crate::targets::SnapcraftTarget;
@@ -45,7 +45,12 @@ pub(crate) fn record_snapcraft_result(
     outcome: PublisherOutcome,
     required: bool,
 ) {
-    let crate_name = anodizer_core::crate_scope::publish_pass_crate(ctx);
+    let crate_name = match outcome {
+        PublisherOutcome::Skipped(SkipReason::WorkspaceSkipped) => {
+            ctx.deselected_crate("snapcraft-publish")
+        }
+        _ => anodizer_core::crate_scope::publish_pass_crate(ctx),
+    };
     if ctx.publish_report.is_none() {
         ctx.publish_report = Some(PublishReport::default());
     }

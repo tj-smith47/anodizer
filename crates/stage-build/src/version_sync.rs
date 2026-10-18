@@ -6,7 +6,8 @@ use anodizer_core::log::StageLogger;
 use anodizer_core::path_util::display_under_root;
 
 /// Synchronize the `[package].version` field in a crate's Cargo.toml to the
-/// given version string.  Skips writing if the version already matches.
+/// given version string.  Skips writing if the version already matches, and
+/// leaves a manifest that inherits `version.workspace = true` as written.
 /// In dry-run mode, logs what would happen without modifying the file.
 ///
 /// `crate_path` is the crate directory as the config spells it (repo-root
@@ -30,7 +31,20 @@ pub fn sync_version(
         .parse::<toml_edit::DocumentMut>()
         .with_context(|| format!("failed to parse {shown}"))?;
 
-    // Read current version
+    // `version.workspace = true` takes the workspace's version, which the
+    // workspace's own bump writes; a literal here would end the inheritance.
+    if doc
+        .get("package")
+        .and_then(|p| p.get("version"))
+        .and_then(|v| v.get("workspace"))
+        .is_some()
+    {
+        log.verbose(&format!(
+            "{shown} inherits its version from the workspace; left as written"
+        ));
+        return Ok(());
+    }
+
     let current_version = doc
         .get("package")
         .and_then(|p| p.get("version"))
@@ -347,6 +361,25 @@ mod tests {
             anodizer_core::config::package_version(&tmp.path().join("crates/core")),
             Some("2.4.6".to_string())
         );
+    }
+
+    /// A member inheriting the workspace version keeps `version.workspace =
+    /// true`, on a real run and a dry run alike.
+    #[test]
+    fn an_inheriting_member_is_left_as_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("crates/core")).unwrap();
+        let manifest = "[package]\nname = \"core\"\nversion.workspace = true\n";
+        std::fs::write(root.join("crates/core/Cargo.toml"), manifest).unwrap();
+        for dry_run in [false, true] {
+            sync_version(root, "crates/core", "1.3.0", dry_run, &test_logger()).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("crates/core/Cargo.toml")).unwrap(),
+                manifest,
+                "dry_run={dry_run}"
+            );
+        }
     }
 
     #[test]

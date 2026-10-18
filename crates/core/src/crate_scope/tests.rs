@@ -2489,3 +2489,154 @@ fn a_publish_pass_is_not_split_again_and_needs_two_tagged_crates() {
     });
     assert!(publish_pass_crates(&ctx).is_empty(), "inside a pass");
 }
+
+/// The argument text of each `name(` call in `body`, read to its matching
+/// parenthesis.
+fn call_arguments(body: &str, name: &str) -> Vec<String> {
+    let needle = format!("{name}(");
+    let mut out = Vec::new();
+    for (at, _) in body.match_indices(&needle) {
+        let rest = &body[at + needle.len()..];
+        let mut depth = 1usize;
+        let end = rest.char_indices().find_map(|(i, ch)| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(i)
+        });
+        if let Some(end) = end {
+            out.push(rest[..end].trim().to_string());
+        }
+    }
+    out
+}
+
+/// A workspace's `skip:` list reaches every per-crate publishing stage in
+/// every run shape. `for_each_publish_pass` applies it around each pass and
+/// around the run of one tagged crate (both through `with_workspace_skip`),
+/// and every body that reports a deselected publisher whose work is one
+/// object per crate (`p.name()` in the dispatch loop, or the token of such
+/// a publisher) narrows the crate selection through `narrow_selection_for`
+/// with the same argument, so crates sharing one tag drop the workspace's
+/// crates alone. The release and announce stages read
+/// `workspace_skip_reason` per crate.
+#[test]
+fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
+    use crate::test_helpers::test_sources::{production_corpus, without_comments};
+    let corpus = production_corpus();
+    let body_of = |path_suffix: &str, fn_name: &str| -> String {
+        corpus
+            .iter()
+            .filter(|s| s.path.ends_with(path_suffix))
+            .flat_map(|s| s.bodies.iter())
+            .find(|b| {
+                b.contains(&format!("fn {fn_name}(")) || b.contains(&format!("fn {fn_name}<"))
+            })
+            .map(|b| without_comments(b))
+            .unwrap_or_else(|| panic!("{path_suffix}: no fn {fn_name}"))
+    };
+    let pass = body_of("core/src/crate_scope.rs", "for_each_publish_pass");
+    assert_eq!(
+        pass.matches("with_workspace_skip(").count(),
+        2,
+        "for_each_publish_pass applies the workspace skip around each pass and around the one tagged crate"
+    );
+    for (path, fn_name) in [
+        ("stage-release/src/run.rs", "run"),
+        ("stage-announce/src/run.rs", "announce_body"),
+        (
+            "stage-announce/src/render_check.rs",
+            "validate_announce_templates",
+        ),
+    ] {
+        let body = body_of(path, fn_name);
+        assert!(
+            body.contains("workspace_skip_reason("),
+            "{path}::{fn_name} reads each crate's workspace skip"
+        );
+    }
+
+    let mut narrowing: Vec<String> = Vec::new();
+    for source in corpus {
+        for body in &source.bodies {
+            let body = without_comments(body);
+            for arg in call_arguments(&body, "deselected_reason") {
+                let per_crate = arg == "p.name()"
+                    || arg
+                        .strip_prefix('"')
+                        .and_then(|a| a.strip_suffix('"'))
+                        .is_some_and(publishes_each_crate);
+                if !per_crate {
+                    continue;
+                }
+                let place = format!("{}: deselected_reason({arg})", source.path.display());
+                assert!(
+                    call_arguments(&body, "narrow_selection_for")
+                        .iter()
+                        .any(|n| n.ends_with(&arg)),
+                    "{place} reports a per-crate publisher without narrow_selection_for"
+                );
+                narrowing.push(place);
+            }
+        }
+    }
+    assert_eq!(
+        narrowing.len(),
+        3,
+        "the dispatch loop, blob and snapcraft-publish: {narrowing:#?}"
+    );
+}
+
+/// The `ReleaseURL` fallback the templates and monorepo pages quote renders
+/// in the scope of a separately tagged crate this run did not release, where
+/// the bare variable is an undefined-variable error, and renders the
+/// crate's own URL in the scope of a crate it did release.
+#[test]
+fn the_release_url_fallback_quoted_in_the_docs_renders_where_release_url_is_not_defined() {
+    use crate::test_helpers::docs_pages::read_docs_page;
+    use crate::test_helpers::tag_families::{scope_mode_config, scope_mode_ctx, two_family_repo};
+    let idiom = r#"{{ ReleaseURL or "" }}"#;
+    let templates = read_docs_page("general/templates.md");
+    let quoted: Vec<&str> = templates
+        .lines()
+        .filter(|l| l.contains("ReleaseURL or"))
+        .collect();
+    assert_eq!(quoted.len(), 1, "{quoted:#?}");
+    let template = quoted[0]
+        .trim_start()
+        .strip_prefix("message_template: \"")
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("the quoted line is a message_template")
+        .replace("\\\"", "\"");
+    assert!(template.ends_with(idiom), "{template}");
+    assert!(
+        read_docs_page("advanced/monorepo.md").contains(&format!("`{idiom}`")),
+        "monorepo.md quotes the same fallback"
+    );
+
+    let repo = two_family_repo();
+    let mut ctx = scope_mode_ctx(
+        repo.path(),
+        scope_mode_config("per-crate", |_| {}),
+        crate::context::ContextOptions::default(),
+    );
+    ctx.stage_outputs
+        .crate_release_urls
+        .insert("core".to_string(), "https://example.com/core".to_string());
+    let app = crate_scoped_vars(&ctx, "app").expect("app scope");
+    assert_eq!(
+        crate::template::render(&template, &app).expect("the fallback renders"),
+        "app app-v2.0.0 "
+    );
+    assert!(
+        crate::template::render("{{ ReleaseURL }}", &app).is_err(),
+        "the bare variable is not defined in a crate this run did not release"
+    );
+    let core = crate_scoped_vars(&ctx, "core").expect("core scope");
+    assert_eq!(
+        crate::template::render(&template, &core).expect("renders"),
+        "core core-v1.0.0 https://example.com/core"
+    );
+}

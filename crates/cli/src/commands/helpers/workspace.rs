@@ -1,4 +1,5 @@
 use anodizer_core::config::{Config, WorkspaceConfig};
+use anodizer_core::context::WorkspaceRunSkip;
 use anodizer_core::log::StageLogger;
 use anyhow::Result;
 
@@ -282,6 +283,97 @@ pub fn merge_skip_stages<S: AsRef<str>>(skip_stages: &mut Vec<String>, extra: &[
         let stage = stage.as_ref();
         if !skip_stages.iter().any(|s| s == stage) {
             skip_stages.push(stage.to_string());
+        }
+    }
+}
+
+/// The run's `--skip` entries taken from its config's workspaces: the
+/// workspace overlay's `skip:` list ([`apply_workspace_scope`]), then every
+/// entry all workspaces list ([`Config::workspace_skip_shared`]). Each other
+/// entry that `command` reads (`reads`) and cannot apply to its workspace's
+/// crates alone is named in a warning
+/// ([`warn_workspace_skips_not_applied_per_crate`]). The result names the
+/// workspace the entries come from, for the skip lines.
+pub fn workspace_skips_for_run(
+    config: &mut Config,
+    workspace: Option<&str>,
+    crate_names: &[String],
+    command: &str,
+    reads: impl Fn(&str) -> bool,
+    log: &StageLogger,
+) -> Result<WorkspaceRunSkip> {
+    let overlay = match workspace {
+        Some(name) => Some(name.to_string()),
+        None => infer_workspace_for_selection(config, crate_names)?,
+    };
+    let mut tokens = apply_workspace_scope(config, workspace, crate_names, log)?;
+    let shared = config.workspace_skip_shared();
+    merge_skip_stages(&mut tokens, &shared);
+    warn_workspace_skips_not_applied_per_crate(config, command, reads, log);
+    let only_workspace = match config.workspaces.as_deref() {
+        Some([ws]) => Some(ws.name.clone()),
+        _ => None,
+    };
+    let source = match overlay.or(only_workspace) {
+        Some(name) => format!("workspace '{name}'"),
+        None => "every workspace".to_string(),
+    };
+    Ok(WorkspaceRunSkip { source, tokens })
+}
+
+/// The entries a workspace put in the run's `--skip` set and the operator's
+/// own `--skip` does not hold, with `announce` when the workspace skips
+/// `publish` (a release skips announce with publish).
+pub fn workspace_run_skip(
+    mut from_workspace: WorkspaceRunSkip,
+    operator_skip: &[String],
+) -> WorkspaceRunSkip {
+    from_workspace.tokens.retain(|t| !operator_skip.contains(t));
+    let announce = "announce".to_string();
+    if from_workspace.tokens.iter().any(|t| t == "publish")
+        && !operator_skip.contains(&announce)
+        && !from_workspace.tokens.contains(&announce)
+    {
+        from_workspace.tokens.push(announce);
+    }
+    from_workspace
+}
+
+/// Warn once per entry of a workspace's `skip:` list that `command` reads
+/// (`reads`) and that a run with no workspace overlay cannot apply to that
+/// workspace's crates alone. An entry every workspace lists is in the run's
+/// `--skip` ([`Config::workspace_skip_shared`]). Otherwise a stage that acts
+/// on every crate at once reads only the run's `--skip`, and when the crates
+/// share one tag the publish and announce stages and every publisher that
+/// runs once for the repository run once for all of them. The release stage
+/// and every publisher whose work is one object per crate
+/// ([`anodizer_core::crate_scope::publishes_each_crate`]) read each crate's
+/// workspace in every mode.
+pub fn warn_workspace_skips_not_applied_per_crate(
+    config: &Config,
+    command: &str,
+    reads: impl Fn(&str) -> bool,
+    log: &StageLogger,
+) {
+    let shared = config.workspace_skip_shared();
+    let separately = config.crates_tag_separately();
+    for ws in config.workspaces.iter().flatten() {
+        for token in ws.skip.iter().filter(|t| !shared.contains(t) && reads(t)) {
+            let why = if !anodizer_core::context::workspace_skip_applies_per_crate(token) {
+                format!("{token} acts on every crate at once")
+            } else if !separately
+                && !["release", "github-release"].contains(&token.as_str())
+                && !anodizer_core::crate_scope::publishes_each_crate(token)
+            {
+                format!("the crates share one tag, so {token} runs once for all of them")
+            } else {
+                continue;
+            };
+            log.warn(&format!(
+                "workspace '{}' skips {token}, which a run without --workspace applies to \
+                 no crate: {why}; run `anodizer {command} --workspace {}` to skip it",
+                ws.name, ws.name
+            ));
         }
     }
 }

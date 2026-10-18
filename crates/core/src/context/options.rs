@@ -8,6 +8,10 @@ pub struct ContextOptions {
     pub verbose: bool,
     pub debug: bool,
     pub skip_stages: Vec<String>,
+    /// The entries of `skip_stages` a workspace's `skip:` list put there for
+    /// the whole run and the run's own `--skip` did not, so a skip line names
+    /// the workspace instead of `--skip`.
+    pub workspace_run_skip: WorkspaceRunSkip,
     /// `--publishers`: per-publisher allowlist. Empty means "no allowlist" —
     /// every publisher runs (subject to `skip_stages`). Non-empty restricts
     /// the publish stage to exactly the named publishers. Entries are
@@ -221,6 +225,7 @@ impl Default for ContextOptions {
             verbose: false,
             debug: false,
             skip_stages: Vec::new(),
+            workspace_run_skip: WorkspaceRunSkip::default(),
             publisher_allowlist: Vec::new(),
             selected_crates: Vec::new(),
             token: None,
@@ -252,5 +257,27 @@ impl Default for ContextOptions {
             allow_snapshot_publish: false,
             changelog_aggregate_set: None,
         }
+    }
+}
+
+/// Entries a workspace's `skip:` list added to a run's `--skip` set for the
+/// whole run: the `--workspace` overlay's list (also when inferred from
+/// `--crate`), or the entries every workspace lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceRunSkip {
+    /// Who skips them, as a skip line names it: `workspace '<name>'`, or
+    /// `every workspace` when several workspaces list them.
+    pub source: String,
+    /// The entries, each one the run's own `--skip` does not hold.
+    pub tokens: Vec<String>,
+}
+
+impl WorkspaceRunSkip {
+    /// The skip line for `name` when this list holds it.
+    pub fn reason(&self, name: &str) -> Option<String> {
+        self.tokens
+            .iter()
+            .any(|t| t == name)
+            .then(|| format!("skipped {name} — {} skips {name}", self.source))
     }
 }
