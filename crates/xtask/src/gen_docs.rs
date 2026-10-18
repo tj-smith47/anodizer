@@ -544,97 +544,62 @@ fn extract_fields(
     fields
 }
 
-/// Inner types (typically per-crate fields or per-crate `publish.*` entries)
-/// that warrant their own `## <qualified-name>` schema section even though
-/// they are not top-level `Config` fields. Each entry is
-/// `(qualified_section_name, parent_definition, field_name)`.
-///
-/// Without this list, a consumer reading the configuration reference cannot
-/// see the field shape for the canonical Docker API (`crates[].dockers_v2`),
-/// the per-crate publishers (`crates[].publish.<name>`), and similar
-/// per-crate publisher / packager sub-structs — they show up only as a type
-/// name in the parent table.
-const SECOND_LEVEL_SECTIONS: &[(&str, &str, &str)] = &[
-    ("crates[].archives", "CrateConfig", "archives"),
-    ("crates[].dockers_v2", "CrateConfig", "dockers_v2"),
-    (
-        "crates[].docker_manifests",
-        "CrateConfig",
-        "docker_manifests",
-    ),
-    ("crates[].docker_digest", "CrateConfig", "docker_digest"),
-    ("crates[].nfpms", "CrateConfig", "nfpms"),
-    ("crates[].dmgs", "CrateConfig", "dmgs"),
-    ("crates[].msis", "CrateConfig", "msis"),
-    ("crates[].pkgs", "CrateConfig", "pkgs"),
-    ("crates[].nsis", "CrateConfig", "nsis"),
-    ("crates[].flatpaks", "CrateConfig", "flatpaks"),
-    ("crates[].snapcrafts", "CrateConfig", "snapcrafts"),
-    ("crates[].publish", "CrateConfig", "publish"),
-    ("crates[].publish.cargo", "PublishConfig", "cargo"),
-    (
-        "crates[].publish.cargo.wait_for_workspace_deps",
-        "CargoPublishConfig",
-        "wait_for_workspace_deps",
-    ),
-    ("crates[].publish.homebrew", "PublishConfig", "homebrew"),
-    (
-        "crates[].publish.homebrew_cask",
-        "PublishConfig",
-        "homebrew_cask",
-    ),
-    ("crates[].publish.scoop", "PublishConfig", "scoop"),
-    ("crates[].publish.chocolatey", "PublishConfig", "chocolatey"),
-    (
-        "crates[].publish.chocolatey.post_publish_poll",
-        "ChocolateyConfig",
-        "post_publish_poll",
-    ),
-    ("crates[].publish.winget", "PublishConfig", "winget"),
-    (
-        "crates[].publish.winget.post_publish_poll",
-        "WingetConfig",
-        "post_publish_poll",
-    ),
-    ("crates[].publish.aur", "PublishConfig", "aur"),
-    ("crates[].publish.aur_source", "PublishConfig", "aur_source"),
-    ("crates[].publish.krew", "PublishConfig", "krew"),
-    ("crates[].publish.nix", "PublishConfig", "nix"),
-    ("release.preflight", "ReleaseConfig", "preflight"),
-    ("changelog.ai", "ChangelogConfig", "ai"),
-    ("changelog.ai.prompt", "ChangelogAiConfig", "prompt"),
-    ("hooks[]", "HooksConfig", "hooks"),
-    ("notarize.macos", "NotarizeConfig", "macos"),
-    (
-        "notarize.macos[].notarize",
-        "MacOSSignNotarizeConfig",
-        "notarize",
-    ),
-    ("notarize.macos[].sign", "MacOSSignNotarizeConfig", "sign"),
-    ("notarize.macos_native", "NotarizeConfig", "macos_native"),
-    (
-        "notarize.macos_native[].notarize",
-        "MacOSNativeSignNotarizeConfig",
-        "notarize",
-    ),
-    (
-        "notarize.macos_native[].sign",
-        "MacOSNativeSignNotarizeConfig",
-        "sign",
-    ),
-];
+/// Every definition a schema names as the value itself: a direct `$ref`,
+/// each `$ref` among its `anyOf` / `oneOf` / `allOf` variants at any depth,
+/// and the `$ref` of a list's items. A `$ref` inside an inline object's
+/// properties is a field of that object and is not read.
+fn value_refs(schema: &Value) -> Vec<String> {
+    let Some(obj) = schema.as_object() else {
+        return Vec::new();
+    };
+    if let Some(name) = obj
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/definitions/"))
+    {
+        return vec![name.to_string()];
+    }
+    let mut refs: Vec<String> = ["anyOf", "oneOf", "allOf"]
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_array))
+        .flatten()
+        .flat_map(value_refs)
+        .collect();
+    if let Some(items) = obj.get("items") {
+        let items = match items {
+            Value::Array(items) => items.first(),
+            other => Some(other),
+        };
+        refs.extend(items.into_iter().flat_map(value_refs));
+    }
+    refs
+}
 
-/// The struct a union definition holds, for a definition with no properties
-/// of its own (`HookEntry`: a string or a `StructuredHook`); any other
-/// definition is returned as it is.
-fn through_union(defs: &Map<String, Value>, def_name: String) -> String {
-    let Some(def) = defs.get(&def_name) else {
-        return def_name;
+/// The structs a definition stands for: the definition itself when it has
+/// properties of its own or names no other definition, else every struct its
+/// variants name, read through any union definition among them
+/// (`HookEntry`: a string or a `StructuredHook`).
+fn union_structs(
+    defs: &Map<String, Value>,
+    def_name: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<String> {
+    let Some(def) = defs.get(def_name) else {
+        return vec![def_name.to_string()];
     };
     if def.get("properties").is_some() {
-        return def_name;
+        return vec![def_name.to_string()];
     }
-    resolve_ref_type_name(def).unwrap_or(def_name)
+    let refs = value_refs(def);
+    if refs.is_empty() {
+        return vec![def_name.to_string()];
+    }
+    if !seen.insert(def_name.to_string()) {
+        return Vec::new();
+    }
+    refs.iter()
+        .flat_map(|r| union_structs(defs, r, seen))
+        .collect()
 }
 
 /// Build a [`NestedSection`] for the schema definition `def_name`, titled
@@ -696,24 +661,53 @@ impl SectionAnchors {
     }
 }
 
-/// The definition a field's sections document: the struct a `$ref`, an
-/// option, a list or a union names, or the value struct of a map
-/// (`additionalProperties`), read through a union definition to the struct it
-/// holds. `None` for a field with no struct type.
-fn field_struct(defs: &Map<String, Value>, schema: &Value) -> Option<String> {
-    let name = resolve_ref_type_name(schema).or_else(|| {
+/// The definitions a field's sections document: every struct its schema
+/// names (a `$ref`, an option, a list, each variant of a union), or for a map
+/// the value struct (`additionalProperties`), each read through a union
+/// definition to every struct it holds. Empty for a field with no struct type.
+fn field_structs(defs: &Map<String, Value>, schema: &Value) -> Vec<String> {
+    let mut refs = value_refs(schema);
+    if refs.is_empty() {
         let mut values = vec![schema];
         for key in ["anyOf", "oneOf", "allOf"] {
             if let Some(Value::Array(variants)) = schema.get(key) {
                 values.extend(variants.iter());
             }
         }
-        values.into_iter().find_map(|v| {
-            v.get("additionalProperties")
-                .and_then(resolve_ref_type_name)
+        refs = values
+            .into_iter()
+            .filter_map(|v| v.get("additionalProperties"))
+            .flat_map(value_refs)
+            .collect();
+    }
+    let mut structs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for name in refs {
+        for found in union_structs(defs, &name, &mut seen) {
+            if !structs.contains(&found) {
+                structs.push(found);
+            }
+        }
+    }
+    structs
+}
+
+/// The section name of each struct a field holds: the field's path for the
+/// first, and the path followed by the definition for any other, so two
+/// structs behind one field never share a heading.
+fn struct_section_names(path: &str, structs: Vec<String>) -> Vec<(String, String)> {
+    structs
+        .into_iter()
+        .enumerate()
+        .map(|(at, def)| {
+            let name = if at == 0 {
+                path.to_string()
+            } else {
+                format!("{path} ({def})")
+            };
+            (name, def)
         })
-    })?;
-    Some(through_union(defs, name))
+        .collect()
 }
 
 /// Whether a field holds a list (`crates`, `archives: false | list`), so the
@@ -767,21 +761,24 @@ fn documentable(defs: &Map<String, Value>, def_name: &str) -> bool {
 }
 
 /// Every section the reference emits, in order, as `(section name,
-/// definition)`: a section per top-level field holding a struct, then
-/// [`SECOND_LEVEL_SECTIONS`], then a section for every other struct reachable
-/// from `Config`, at the first path a breadth-first read of the schema meets
-/// it (`crates[].publish.homebrew_cask.url`). A struct documented by an
-/// earlier section gets no second one, so every struct a config can hold has
-/// exactly the sections the first two passes give it, or one.
+/// definition)`: a section per top-level field holding a struct, then a
+/// section for every struct the `crates[]` block holds, at the first path a
+/// breadth-first read of that block meets it, then a section for every other
+/// struct reachable from `Config`, at the first path a breadth-first read of
+/// the rest of the schema meets it (`changelog.ai.prompt`).
+///
+/// A crate repeats most of the top-level config (`crates[].archives`,
+/// `crates[].publish.homebrew`), so the `crates[]` read documents each struct
+/// it reaches under its own path even when a top-level section documents the
+/// same struct. Outside it, a struct documented by an earlier section gets no
+/// second one.
 fn section_plan(
     root_props: &Map<String, Value>,
     defs: &Map<String, Value>,
 ) -> Vec<(String, String)> {
     let mut plan: Vec<(String, String)> = Vec::new();
-    // Each section's name and whether its field holds a list, so a field of
-    // its struct is named `<section>[].<field>`.
-    let mut queue: std::collections::VecDeque<(String, String, bool)> =
-        std::collections::VecDeque::new();
+    let mut crates_queue = std::collections::VecDeque::new();
+    let mut rest_queue = std::collections::VecDeque::new();
 
     let mut sorted_props: Vec<(&String, &Value)> = root_props.iter().collect();
     sorted_props.sort_by(|a, b| a.0.cmp(b.0));
@@ -789,82 +786,79 @@ fn section_plan(
         if schema.as_bool().is_some() {
             continue;
         }
-        let Some(def_name) = field_struct(defs, schema) else {
-            continue;
-        };
-        if documentable(defs, &def_name) {
-            plan.push((field_name.clone(), def_name.clone()));
-        }
-        queue.push_back((field_name.clone(), def_name, holds_a_list(schema)));
-    }
-
-    for (section_name, parent_def, field_name) in SECOND_LEVEL_SECTIONS {
-        let Some(field) = defs
-            .get(*parent_def)
-            .and_then(Value::as_object)
-            .and_then(|o| o.get("properties"))
-            .and_then(Value::as_object)
-            .and_then(|p| p.get(*field_name))
-        else {
-            continue;
-        };
-        let Some(def_name) = field_struct(defs, field) else {
-            continue;
-        };
-        if documentable(defs, &def_name) {
-            plan.push((section_name.to_string(), def_name.clone()));
-            queue.push_back((section_name.to_string(), def_name, holds_a_list(field)));
+        for (name, def_name) in struct_section_names(field_name, field_structs(defs, schema)) {
+            if documentable(defs, &def_name) {
+                plan.push((name.clone(), def_name.clone()));
+            }
+            let queue = if field_name == "crates" {
+                &mut crates_queue
+            } else {
+                &mut rest_queue
+            };
+            queue.push_back((name, def_name, holds_a_list(schema)));
         }
     }
-
-    let mut documented: std::collections::HashSet<String> =
+    let top_level: std::collections::HashSet<String> =
         plan.iter().map(|(_, def)| def.clone()).collect();
+
+    let mut crate_documented: std::collections::HashSet<String> =
+        crates_queue.iter().map(|(_, def, _)| def.clone()).collect();
+    read_sections(defs, crates_queue, &mut crate_documented, &mut plan);
+    let mut documented = top_level;
+    read_sections(defs, rest_queue, &mut documented, &mut plan);
+    plan
+}
+
+/// Read the schema breadth-first from `queue` (each entry a section's name,
+/// its definition and whether its field holds a list) and add a section to
+/// `plan` for every documentable struct not yet in `documented`, at the first
+/// path the read meets it.
+fn read_sections(
+    defs: &Map<String, Value>,
+    mut queue: std::collections::VecDeque<(String, String, bool)>,
+    documented: &mut std::collections::HashSet<String>,
+    plan: &mut Vec<(String, String)>,
+) {
     let mut read: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some((section, def_name, list)) = queue.pop_front() {
         if !read.insert(def_name.clone()) {
             continue;
         }
+        let parent = if list && !section.ends_with("[]") {
+            format!("{section}[]")
+        } else {
+            section.clone()
+        };
         let mut fields = struct_fields(defs, &def_name);
         fields.sort_by(|a, b| a.0.cmp(b.0));
         for (field_name, schema) in fields {
-            let Some(child) = field_struct(defs, schema) else {
-                continue;
-            };
-            if !documentable(defs, &child) {
-                // A union of inline objects (`includes`: a path, a
-                // `from_file:` or a `from_url:`) has no section of its own,
-                // and the structs its variants hold are documented under it.
-                if !struct_fields(defs, &child).is_empty() {
-                    let parent = if list && !section.ends_with("[]") {
-                        format!("{section}[]")
-                    } else {
-                        section.clone()
-                    };
-                    queue.push_back((
-                        format!("{parent}.{field_name}"),
-                        child,
-                        holds_a_list(schema),
-                    ));
-                }
-                continue;
-            }
-            let parent = if list && !section.ends_with("[]") {
-                format!("{section}[]")
-            } else {
-                section.clone()
-            };
-            let name = if holds_a_map(schema) {
+            let path = if holds_a_map(schema) {
                 format!("{parent}.{field_name}.<key>")
             } else {
                 format!("{parent}.{field_name}")
             };
-            if documented.insert(child.clone()) {
-                plan.push((name.clone(), child.clone()));
+            for (name, child) in struct_section_names(&path, field_structs(defs, schema)) {
+                if !documentable(defs, &child) {
+                    // A union of inline objects (`includes`: a path, a
+                    // `from_file:` or a `from_url:`) has no section of its
+                    // own, and the structs its variants hold are documented
+                    // under it.
+                    if !struct_fields(defs, &child).is_empty() {
+                        queue.push_back((
+                            format!("{parent}.{field_name}"),
+                            child,
+                            holds_a_list(schema),
+                        ));
+                    }
+                    continue;
+                }
+                if documented.insert(child.clone()) {
+                    plan.push((name.clone(), child.clone()));
+                }
+                queue.push_back((name, child, holds_a_list(schema)));
             }
-            queue.push_back((name, child, holds_a_list(schema)));
         }
     }
-    plan
 }
 
 /// Every section the reference will emit, keyed by the definition it
@@ -1510,10 +1504,10 @@ mod tests {
         assert!(checked > 0, "the schema names duration fields");
     }
 
-    /// A definition that is a string or a struct (`HookEntry`, `EnvFilesConfig`,
-    /// `VersionFileEntry`, `ChangelogAiPrompt`) has no properties of its own,
-    /// so the reference documents the struct it holds; every such struct has
-    /// a section.
+    /// Every struct a union names has a section. A union is read from the
+    /// raw schema: a definition with an `anyOf` or `oneOf`, and every
+    /// definition named anywhere under those variants, through any union
+    /// among them, so a second struct in one union is seen.
     #[test]
     fn every_struct_inside_a_union_has_a_section() {
         let root = anodizer_core::config::config_schema();
@@ -1521,28 +1515,70 @@ mod tests {
         let anchors =
             collect_section_anchors(object_properties(&root, "Config schema").unwrap(), defs);
         let mut unions = Vec::new();
-        for name in defs.keys() {
-            let inner = through_union(defs, name.clone());
-            if inner != *name
-                && defs[&inner]
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .is_some_and(|p| !p.is_empty())
-            {
-                assert!(
-                    anchors.0.contains_key(&inner),
-                    "{name} holds {inner}, which no section documents"
-                );
+        let mut missing = Vec::new();
+        for (name, def) in defs {
+            let mut pending = Vec::new();
+            for key in ["anyOf", "oneOf"] {
+                if let Some(variants) = def.get(key) {
+                    referenced_definitions(variants, &mut pending);
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            let mut structs = std::collections::BTreeSet::new();
+            while let Some(inner) = pending.pop() {
+                if !seen.insert(inner.clone()) {
+                    continue;
+                }
+                if documentable(defs, &inner) {
+                    structs.insert(inner);
+                } else {
+                    for key in ["anyOf", "oneOf"] {
+                        if let Some(variants) = defs[&inner].get(key) {
+                            referenced_definitions(variants, &mut pending);
+                        }
+                    }
+                }
+            }
+            for inner in &structs {
+                if !anchors.0.contains_key(inner) {
+                    missing.push(format!("{name} holds {inner}, which no section documents"));
+                }
+            }
+            if !structs.is_empty() {
                 unions.push(name.as_str());
             }
         }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+        assert!(
+            unions.len() >= 4,
+            "the schema reads as {} unions holding a struct: {unions:?}",
+            unions.len()
+        );
+    }
+
+    /// A union definition holding two structs gives each its own section.
+    #[test]
+    fn a_union_of_two_structs_documents_both() {
+        let defs: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "Either": { "anyOf": [
+                { "type": "string" },
+                { "$ref": "#/definitions/Left" },
+                { "anyOf": [{ "$ref": "#/definitions/Inner" }] }
+            ] },
+            "Inner": { "oneOf": [{ "$ref": "#/definitions/Right" }] },
+            "Left": { "properties": { "l": { "type": "string" } } },
+            "Right": { "properties": { "r": { "type": "string" } } }
+        }))
+        .unwrap();
+        let root: Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "pick": { "$ref": "#/definitions/Either" }
+        }))
+        .unwrap();
         assert_eq!(
-            unions,
+            section_plan(&root, &defs),
             [
-                "ChangelogAiPrompt",
-                "EnvFilesConfig",
-                "HookEntry",
-                "VersionFileEntry"
+                ("pick".to_string(), "Left".to_string()),
+                ("pick (Right)".to_string(), "Right".to_string())
             ]
         );
     }

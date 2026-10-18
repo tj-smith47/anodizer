@@ -31,7 +31,7 @@ use anodizer_core::promote::{
     Promotable, PromoteOutcome, PromoteRequest, PromoteSelector, PromoteSkipReason,
     is_canonical_pretrack, partial_promotion_error,
 };
-use anodizer_core::run::run_checked;
+use anodizer_core::run::run_checked_timeout;
 use anodizer_core::{PublishEvidenceExtra, PublishReport};
 use anyhow::{Context as _, Result, bail};
 use tempfile::TempDir;
@@ -359,8 +359,13 @@ impl<'a> ReTagger<'a> {
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
         let log = super::publish::redacting_registry(self.log, registry);
-        match run_checked(&mut cmd, &log, "npm dist-tag add")
-            .with_context(|| format!("failed to re-tag {label} to {}", self.req.to))
+        match run_checked_timeout(
+            &mut cmd,
+            &log,
+            "npm dist-tag add",
+            super::publish::NPM_REGISTRY_TIMEOUT,
+        )
+        .with_context(|| format!("failed to re-tag {label} to {}", self.req.to))
         {
             Ok(_) => self.applied.push(label),
             Err(err) => self.failed.push((label, format!("{err:#}"))),
@@ -377,7 +382,7 @@ impl<'a> ReTagger<'a> {
         cmd.args(&args[1..]);
         super::publish::strip_ambient_npm_config(&mut cmd);
         let log = super::publish::redacting_registry(self.log, registry);
-        let out = run_checked(&mut cmd, &log, label)?;
+        let out = run_checked_timeout(&mut cmd, &log, label, super::publish::NPM_REGISTRY_TIMEOUT)?;
         Ok(log.redact(&String::from_utf8_lossy(&out.stdout)))
     }
 }

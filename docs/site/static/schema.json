@@ -482,7 +482,8 @@
     "preflight": {
       "description": "Pre-publish preflight tuning. `preflight.strict: true` promotes indeterminate probe outcomes (5xx / rate-limit / network failure / undeterminable permissions) from warnings to hard blockers. The probes themselves always run read-only before any publisher mutates a registry; the default (lenient) behavior needs no config.",
       "default": {
-        "strict": false
+        "strict": false,
+        "cargo_dry_run_timeout": null
       },
       "allOf": [
         {
@@ -5950,7 +5951,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
+          "description": "The longest one image signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -12896,6 +12897,18 @@
       "description": "Top-level `preflight:` block.",
       "type": "object",
       "properties": {
+        "cargo_dry_run_timeout": {
+          "description": "The longest the `cargo publish --dry-run` simulation may take, as a duration (`\"30m\"`, `\"1h\"`). The dry run packages and builds every crate the release publishes, so its time grows with the project: a cold build of a large workspace can take longer than the default. A run past the limit is ended with every process it started and the simulation reads as unavailable. Default: `15m`, below the 25-minute `timeout-minutes` of anodizer's own preflight job. Zero is refused when the config loads.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HumanDuration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "strict": {
           "description": "Promote INDETERMINATE preflight outcomes to hard blockers. An indeterminate outcome is one where a probe could not reach a verdict — a 5xx, a 429 / rate-limit, a transport failure, or a response that hides the permission the publish path needs. By default those degrade to warnings so a transient upstream blip cannot abort a release whose credentials are actually valid; `strict: true` makes them abort the release (fail-closed). Definitive failures (credentials rejected, target missing) keep their required→blocker / optional→warning severity regardless of this setting.\n\nThe global `--strict` flag does the same, and three more things this field does not do: a missing rollback scope becomes a blocker, a configured feature that would skip itself with a warning fails the run, and a template that fails to render fails the run (without `--strict` a publisher template render error logs a warning and keeps the raw text).",
           "default": false,
@@ -14917,7 +14930,7 @@
           ]
         },
         "timeout": {
-          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
+          "description": "The longest one signer run may take, as a duration (`\"10m\"`, `\"90s\"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -16236,10 +16249,12 @@
     },
     "StructuredHook": {
       "type": "object",
+      "required": [
+        "cmd"
+      ],
       "properties": {
         "artifacts": {
           "description": "Artifact-kind filter (`before_publish:` only). When set, the hook fires only for artifacts whose kind matches the filter. Unset is the same as `all` (every artifact). Ignored by lifecycle hook sites for the same reason as `ids`.",
-          "default": null,
           "anyOf": [
             {
               "$ref": "#/definitions/BeforePublishArtifactFilter"
@@ -16251,12 +16266,10 @@
         },
         "cmd": {
           "description": "Command to run.\n\nThe entire string is run by the host's shell: `sh -c` on Linux and macOS and on a Windows host with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin), and `cmd.exe` on a Windows host without `sh`. A one-line `cmd` goes on `cmd.exe`'s command line; a multi-line one is written to a temporary `.cmd` file so every line runs, and a batch file reads `%` by batch rules (write `%%` for a literal `%`). Shell metacharacters (`|`, `;`, `&&`, backticks, `$()`, redirects, globs; `&`, `^` and `%NAME%` under `cmd.exe`) are honoured, so any templated values folded into `cmd` become part of the shell command and are subject to word-splitting and metacharacter expansion. Keep templated user-config values out of `cmd` when possible, or quote them defensively (`'{{ Env.FOO }}'` under `sh`; `cmd.exe` reads single quotes as text). A hook inherits the whole process environment, with `env` layered on top.",
-          "default": "",
           "type": "string"
         },
         "dir": {
           "description": "Working directory for the command (defaults to project root).",
-          "default": null,
           "type": [
             "string",
             "null"
@@ -16275,7 +16288,6 @@
         },
         "ids": {
           "description": "Artifact-id allow-list (`before_publish:` only). When set, the hook fires only for artifacts whose id matches one of these strings. Unset (the default) imposes no id constraint. Ignored by lifecycle hook sites (`before:` / `after:` / per-build / per-archive) — those run once per pipeline tick and never per artifact.",
-          "default": null,
           "type": [
             "array",
             "null"
@@ -16286,7 +16298,6 @@
         },
         "if": {
           "description": "Template-conditional: when set, the hook only runs if the rendered result is truthy (not `\"false\"` / `\"0\"` / `\"no\"` / empty). Render failure hard-errors and is never skipped silently. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. The gate is evaluated before the hook's own `env:` is rendered, so it cannot read those entries: a skipped hook's env is never rendered and cannot fail.",
-          "default": null,
           "type": [
             "string",
             "null"
@@ -16294,7 +16305,6 @@
         },
         "output": {
           "description": "When true, capture and log stdout/stderr of the command.",
-          "default": null,
           "type": [
             "boolean",
             "null"
@@ -16306,7 +16316,7 @@
           "type": "boolean"
         },
         "timeout": {
-          "description": "The longest one run of this hook may take, as a duration (`\"45m\"`, `\"2h\"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under a hosted runner's 60-minute job limit. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. A hook that may prompt on the terminal of an interactive run is not limited there. Zero is refused when the config loads.",
+          "description": "The longest one run of this hook may take, as a duration (`\"45m\"`, `\"2h\"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under the 360-minute default job limit of a GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the terminal (an interactive shell), hooks run without the limit. Zero is refused when the config loads.",
           "default": null,
           "anyOf": [
             {
@@ -17040,7 +17050,7 @@
           "type": "string"
         },
         "brute": {
-          "description": "Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `--brute` or `--ultra-brute` written in `args` is the same setting. `check config` warns on an entry the release runs with either, and `--strict` refuses it unless the entry sets `timeout`.",
+          "description": "Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute `timeout-minutes` killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `--brute` or `--ultra-brute` written in `args` is the same setting. `check config` warns on an entry the release runs with either, and `--strict` refuses it unless the entry sets `timeout`.",
           "default": null,
           "type": [
             "boolean",

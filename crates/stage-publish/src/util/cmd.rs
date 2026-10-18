@@ -55,10 +55,10 @@ pub(crate) fn run_git_in_envs(
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         anyhow::bail!(
-            "{}: git {} failed (exit {})\nstderr: {}\nstdout: {}",
+            "{}: git {} failed ({})\nstderr: {}\nstdout: {}",
             label,
             args.join(" "),
-            output.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(output.status.code()),
             stderr,
             stdout
         );
@@ -114,11 +114,11 @@ fn run_bounded(
         let stdout = String::from_utf8_lossy(&output.stdout);
         let joined = redact_str(&args.join(" "), secret);
         anyhow::bail!(
-            "{}: {} {} failed (exit {})\nstderr: {}\nstdout: {}",
+            "{}: {} {} failed ({})\nstderr: {}\nstdout: {}",
             label,
             program,
             joined,
-            output.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(output.status.code()),
             stderr,
             stdout
         );
@@ -153,10 +153,10 @@ pub(crate) fn run_git_in_redacted(
         let stdout = String::from_utf8_lossy(&output.stdout);
         let joined = redact_str(&args.join(" "), secret);
         anyhow::bail!(
-            "{}: git {} failed (exit {})\nstderr: {}\nstdout: {}",
+            "{}: git {} failed ({})\nstderr: {}\nstdout: {}",
             label,
             joined,
-            output.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(output.status.code()),
             stderr,
             stdout
         );

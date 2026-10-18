@@ -355,9 +355,9 @@ fn list_revisions(snap_name: &str, log: &StageLogger) -> Result<Option<String>> 
         return Ok(None);
     }
     bail!(
-        "failed to list revisions for snap '{snap_name}': the Snap Store probe exited {} — \
+        "failed to list revisions for snap '{snap_name}': the Snap Store probe failed ({}) — \
          {}",
-        output.status,
+        anodizer_core::text::exit_text(output.status.code()),
         combined.trim()
     );
 }

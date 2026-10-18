@@ -44,7 +44,7 @@ pub use detect::{
     head_commit_timestamp_in,
 };
 pub use github_api::{
-    GITHUB_TOKEN_ENV_LADDER, GitHubHttpStatus, commit_author_login,
+    GH_API_TIMEOUT, GITHUB_TOKEN_ENV_LADDER, GitHubHttpStatus, commit_author_login,
     commit_author_login_with_binary, create_tag_via_github_api_in, gh_api_delete_with_binary,
     gh_api_get, gh_api_get_paginated, gh_api_get_paginated_with_binary, gh_api_get_with_binary,
     gh_api_get_with_binary_with_env, gh_list_releases_with_binary, gh_stderr_status,

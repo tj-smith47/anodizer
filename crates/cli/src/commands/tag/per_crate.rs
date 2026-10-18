@@ -198,6 +198,7 @@ pub(crate) fn tag_hook_context(tag: &str, version: &str, prev: Option<&str>) -> 
 pub(crate) fn run_group_tag_hooks(
     hooks: &[anodizer_core::config::HookEntry],
     label: &str,
+    key: &anodizer_core::config::HookListKey,
     group: &GroupTagResult,
     dry_run: bool,
     fired: &mut Vec<String>,
@@ -224,7 +225,12 @@ pub(crate) fn run_group_tag_hooks(
             .unwrap_or_default()
     });
     let tv = tag_hook_context(tag, &version, group.prev_tag.as_deref());
-    run_hooks(hooks, label, HookRunContext::new(dry_run, log, Some(&tv)))
+    run_hooks(
+        hooks,
+        label,
+        key,
+        HookRunContext::new(dry_run, log, Some(&tv)),
+    )
 }
 
 /// The `[workspace.package].version` writes a per-crate run makes, one per
@@ -611,6 +617,7 @@ pub(crate) fn run_per_crate_tag(
             run_group_tag_hooks(
                 controls.pre_hooks,
                 "tag-pre",
+                &anodizer_core::config::HookListKey::new("tag.tag_pre_hooks"),
                 group_result,
                 false,
                 &mut pre_fired,
@@ -662,6 +669,7 @@ pub(crate) fn run_per_crate_tag(
             run_group_tag_hooks(
                 controls.pre_hooks,
                 "tag-pre",
+                &anodizer_core::config::HookListKey::new("tag.tag_pre_hooks"),
                 group_result,
                 true,
                 &mut pre_fired,
@@ -750,6 +758,7 @@ pub(crate) fn run_per_crate_tag(
         run_group_tag_hooks(
             controls.post_hooks,
             "tag-post",
+            &anodizer_core::config::HookListKey::new("tag.tag_post_hooks"),
             group_result,
             opts.dry_run,
             &mut post_fired,

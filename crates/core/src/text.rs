@@ -59,7 +59,9 @@ pub fn bracketed<S: AsRef<str>>(items: &[S]) -> String {
 }
 
 /// How a process ended, for a message: `exit 1`, or `ended by a signal`
-/// when it has no exit code.
+/// when it has no exit code. On Windows a code with the high bit set is an
+/// NTSTATUS and prints in hex, the way Windows documents it
+/// (`exit 0xC000013A`, a console closed by Ctrl+C).
 ///
 /// ```
 /// use anodizer_core::text::exit_text;
@@ -67,26 +69,106 @@ pub fn bracketed<S: AsRef<str>>(items: &[S]) -> String {
 /// assert_eq!(exit_text(None), "ended by a signal");
 /// ```
 pub fn exit_text(code: Option<i32>) -> String {
+    exit_text_on(code, cfg!(windows))
+}
+
+/// An exit code alone, as [`exit_text`] spells it: `1`, `0xC000013A` for a
+/// Windows NTSTATUS, or `none (ended by a signal)`.
+///
+/// ```
+/// use anodizer_core::text::exit_code_text;
+/// assert_eq!(exit_code_text(Some(1)), "1");
+/// assert_eq!(exit_code_text(None), "none (ended by a signal)");
+/// ```
+pub fn exit_code_text(code: Option<i32>) -> String {
     match code {
-        Some(code) => format!("exit {code}"),
+        Some(code) => code_on(code, cfg!(windows)),
+        None => "none (ended by a signal)".to_string(),
+    }
+}
+
+fn code_on(code: i32, windows: bool) -> String {
+    if windows && code < 0 {
+        format!("0x{:08X}", code as u32)
+    } else {
+        code.to_string()
+    }
+}
+
+fn exit_text_on(code: Option<i32>, windows: bool) -> String {
+    match code {
+        Some(code) => format!("exit {}", code_on(code, windows)),
         None => "ended by a signal".to_string(),
     }
 }
 
 /// A duration as a message prints it, in the units a config writes
-/// (`1h2m3s`, `45s`, `250ms`), not as Rust's `Debug` (`3723s`, `1.5s`).
+/// (`1h2m3s`, `45s`, `250ms`), not as Rust's `Debug` (`3723s`). A part below
+/// a second is kept, to the millisecond: `1.5s`, `1m0.25s`.
 ///
 /// ```
 /// use anodizer_core::text::duration_text;
-/// assert_eq!(duration_text(std::time::Duration::from_secs(3723)), "1h2m3s");
+/// use std::time::Duration;
+/// assert_eq!(duration_text(Duration::from_secs(3723)), "1h2m3s");
+/// assert_eq!(duration_text(Duration::from_millis(1500)), "1.5s");
+/// assert_eq!(duration_text(Duration::from_millis(500)), "500ms");
 /// ```
 pub fn duration_text(d: std::time::Duration) -> String {
-    crate::config::HumanDuration(d).as_humantime_string()
+    let millis = d.subsec_millis();
+    let total_secs = d.as_secs();
+    if total_secs == 0 {
+        return if millis == 0 {
+            "0s".to_string()
+        } else {
+            format!("{millis}ms")
+        };
+    }
+    let whole = crate::config::HumanDuration(std::time::Duration::from_secs(total_secs))
+        .as_humantime_string();
+    if millis == 0 {
+        return whole;
+    }
+    let fraction = format!("{millis:03}");
+    let fraction = fraction.trim_end_matches('0');
+    // A total of whole minutes prints no seconds part, so one is added to
+    // carry the fraction.
+    match whole.strip_suffix('s') {
+        Some(head) => format!("{head}.{fraction}s"),
+        None => format!("{whole}0.{fraction}s"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_status_with_the_high_bit_set_prints_in_hex() {
+        let ctrl_c = 0xC000_013A_u32 as i32;
+        assert_eq!(exit_text_on(Some(ctrl_c), true), "exit 0xC000013A");
+        assert_eq!(exit_text_on(Some(3), true), "exit 3");
+        assert_eq!(exit_text_on(Some(ctrl_c), false), "exit -1073741510");
+        assert_eq!(exit_text_on(None, true), "ended by a signal");
+        assert_eq!(
+            exit_text(Some(ctrl_c)),
+            exit_text_on(Some(ctrl_c), cfg!(windows))
+        );
+    }
+
+    #[test]
+    fn a_duration_keeps_its_part_below_a_second() {
+        use std::time::Duration;
+        assert_eq!(duration_text(Duration::from_millis(1500)), "1.5s");
+        assert_eq!(duration_text(Duration::from_millis(500)), "500ms");
+        assert_eq!(duration_text(Duration::from_secs(90)), "1m30s");
+        assert_eq!(duration_text(Duration::ZERO), "0s");
+        assert_eq!(duration_text(Duration::from_millis(60_250)), "1m0.25s");
+        assert_eq!(
+            duration_text(Duration::from_millis(3_723_007)),
+            "1h2m3.007s"
+        );
+        assert_eq!(duration_text(Duration::from_secs(600)), "10m");
+    }
 
     #[test]
     fn a_string_inside_the_budget_is_returned_whole() {

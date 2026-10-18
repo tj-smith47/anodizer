@@ -126,8 +126,9 @@ upx:
 
 Every UPX run is held to `timeout`, `10m` unless the entry sets it. That is
 about 16 times what `compress: best` with `lzma: true` takes on a 50 MB
-binary (37.7 s), and well under the 60- and 360-minute job limits of a
-hosted runner. A run still going at the limit is killed together with every
+binary (37.7 s), well under the 360-minute default job limit of a
+GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A run still
+going at the limit is killed together with every
 process it started, and the stage fails with one line that names the tool,
 the binary, the limit and the key that raises it:
 

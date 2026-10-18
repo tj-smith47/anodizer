@@ -280,10 +280,10 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
         })?;
     if !output.status.success() {
         anyhow::bail!(
-            "git_revert: git {} failed in {} (exit {})\nstderr: {}",
+            "git_revert: git {} failed in {} ({})\nstderr: {}",
             args.join(" "),
             repo_path.display(),
-            output.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr),
         );
     }
@@ -315,9 +315,9 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
         .with_context(|| format!("git_revert: git status in {}", path.display()))?;
     if !status.status.success() {
         anyhow::bail!(
-            "git_revert: git status failed in {} (exit {})\nstderr: {}",
+            "git_revert: git status failed in {} ({})\nstderr: {}",
             path.display(),
-            status.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(status.status.code()),
             String::from_utf8_lossy(&status.stderr),
         );
     }
@@ -347,9 +347,9 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
             .current_dir(path)
             .recorded_output();
         anyhow::bail!(
-            "git_revert: git revert {commit} failed in {} (exit {})\nstderr: {}",
+            "git_revert: git revert {commit} failed in {} ({})\nstderr: {}",
             path.display(),
-            output.status.code().unwrap_or(-1),
+            anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr),
         );
     }

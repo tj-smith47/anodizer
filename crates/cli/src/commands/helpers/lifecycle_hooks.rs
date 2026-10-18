@@ -56,13 +56,17 @@ pub(crate) fn run_root_before_hooks(
     if ctx.should_skip("before") {
         return Ok(());
     }
-    let Some(hooks) = config.before.as_ref().and_then(|h| h.hooks.as_deref()) else {
+    let Some(block) = config.before.as_ref() else {
+        return Ok(());
+    };
+    let Some(hooks) = block.hooks.as_deref() else {
         return Ok(());
     };
     let vars = root_hook_vars(ctx, "before", log);
     anodizer_core::hooks::run_hooks(
         hooks,
         "before",
+        &config.block_hook_key("before", block),
         HookRunContext::new(dry_run, log, Some(&vars)),
     )
 }
@@ -87,13 +91,17 @@ pub(crate) fn run_root_after_hooks(
     if ctx.should_skip("after") {
         return Ok(());
     }
-    let Some(hooks) = config.after.as_ref().and_then(|h| h.hooks.as_deref()) else {
+    let Some(block) = config.after.as_ref() else {
+        return Ok(());
+    };
+    let Some(hooks) = block.hooks.as_deref() else {
         return Ok(());
     };
     let vars = root_hook_vars(ctx, "after", log);
     anodizer_core::hooks::run_hooks(
         hooks,
         "after",
+        &config.block_hook_key("after", block),
         HookRunContext::new(dry_run, log, Some(&vars)),
     )
 }
@@ -126,7 +134,10 @@ pub(crate) fn finish_with_always_hooks(
     if ctx.should_skip("always") {
         return outcome;
     }
-    let Some(hooks) = ctx.config.always.as_ref().and_then(|h| h.hooks.as_deref()) else {
+    let Some(block) = ctx.config.always.as_ref() else {
+        return outcome;
+    };
+    let Some(hooks) = block.hooks.as_deref() else {
         return outcome;
     };
     if hooks.is_empty() {
@@ -170,7 +181,8 @@ pub(crate) fn finish_with_always_hooks(
     ];
 
     let hook_ctx = HookRunContext::new(ctx.is_dry_run(), log, Some(&vars)).with_extra_env(&env);
-    match anodizer_core::hooks::run_hooks(hooks, "always", hook_ctx) {
+    let key = ctx.config.block_hook_key("always", block);
+    match anodizer_core::hooks::run_hooks(hooks, "always", &key, hook_ctx) {
         Ok(()) => outcome,
         Err(hook_err) => match outcome {
             Err(original) => {
@@ -229,6 +241,7 @@ mod tests {
     fn ctx_with_always(cmd: String) -> Context {
         let config = Config {
             always: Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Structured(StructuredHook {
                     cmd,
                     ..Default::default()
@@ -342,6 +355,7 @@ mod tests {
             let out = dir.path().join("fired.txt");
             let hook = |label: &str| {
                 Some(HooksConfig {
+                    from_post: false,
                     hooks: Some(vec![HookEntry::Structured(StructuredHook {
                         cmd: format!("printf '{label}\\n' >> {}", out.display()),
                         ..Default::default()

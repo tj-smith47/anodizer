@@ -473,15 +473,11 @@ pub(super) fn run_formatter(nix_cfg: &NixConfig, nix_file: &Path, log: &StageLog
         .recorded_output()
         .with_context(|| format!("nix: spawn formatter '{formatter}'"))?;
     if !output.status.success() {
-        let code = output
-            .status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".to_string());
+        let code = anodizer_core::text::exit_text(output.status.code());
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         anyhow::bail!(
-            "nix: {formatter} formatting failed for {} (exit {code}); \
+            "nix: {formatter} formatting failed for {} ({code}); \
              refusing to push an unformatted derivation\n{stderr}{stdout}",
             nix_file.display()
         );

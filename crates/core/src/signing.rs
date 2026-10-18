@@ -102,7 +102,8 @@ pub struct SignConfig {
     /// run still going at the limit is killed with its whole process tree, and
     /// the stage fails naming this key. Default: `10m`, a signer runs in
     /// seconds and a keyless one also waits on its transparency log; a
-    /// passphrase prompt on the terminal of an interactive run is not bounded.
+    /// passphrase prompt on the terminal of an interactive run is not bounded,
+    /// except where `CI` is `true` or `1`.
     /// A cosign run killed at the limit is not tried again. Zero is refused
     /// when the config loads.
     #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
@@ -519,7 +520,7 @@ pub struct DockerSignConfig {
     /// process tree, and the stage fails naming this key. Default: `10m`, a
     /// signer runs in seconds and a keyless one also waits on its transparency
     /// log; a passphrase prompt on the terminal of an interactive run is not
-    /// bounded.
+    /// bounded, except where `CI` is `true` or `1`.
     /// A cosign run killed at the limit is not tried again. Zero is refused
     /// when the config loads.
     #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]

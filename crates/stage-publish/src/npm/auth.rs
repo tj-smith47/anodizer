@@ -1,7 +1,6 @@
 //! NPM publish auth and registry probes: token/OIDC credential resolution,
 //! the per-package auth decision, and package/version/dist-tag existence probes.
 
-use anodizer_core::run::RecordedCommand as _;
 use std::path::Path;
 
 use anodizer_core::config::{NpmAuthMode, NpmConfig};
@@ -35,22 +34,25 @@ pub(crate) fn version_already_published(
     let mut cmd = super::publish::npm_command(cfg_dir, registry.as_str());
     cmd.arg("view")
         .arg(format!("{}@{}", name, version))
-        .arg("version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let out = match cmd.recorded_output() {
+        .arg("version");
+    let out = match anodizer_core::run::run_capture_timeout(
+        &mut cmd,
+        &super::publish::redacting_registry(log, registry),
+        "npm view",
+        super::publish::NPM_REGISTRY_TIMEOUT,
+    ) {
         Ok(o) => o,
         Err(e) => {
             log.warn(&format!(
-                "could not probe npm for '{}@{}' on {} (spawn failed: {}); \
-                 refusing to publish blind — fix the npm CLI and retry",
+                "could not probe npm for '{}@{}' on {} ({:#}); \
+                 refusing to publish blind — fix the npm CLI or the registry and retry",
                 name,
                 version,
                 registry.display(),
                 e
             ));
             bail!(
-                "npm: idempotency probe for '{}@{}' failed to spawn npm view",
+                "npm: idempotency probe for '{}@{}' did not run npm view to an answer",
                 name,
                 version
             );

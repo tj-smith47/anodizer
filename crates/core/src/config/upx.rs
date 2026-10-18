@@ -31,7 +31,7 @@ pub struct UpxConfig {
     /// Use brute-force compression (`--brute` flag), which tries every method
     /// and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and
     /// `--brute` was still running after 1000 s; a cfgd nightly ran it until
-    /// its job's 60-minute limit killed it. A step that holds the CPU that long
+    /// its job's 60-minute `timeout-minutes` killed it. A step that holds the CPU that long
     /// on a hosted runner can trip GitHub's abuse detection and get the
     /// account's Actions disabled. Use `compress: best` with `lzma: true`
     /// instead. `--brute` or `--ultra-brute` written in `args` is the same

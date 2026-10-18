@@ -386,8 +386,12 @@ fn dry_run_argv(crates: &[String]) -> String {
 /// Best-effort: a spawn failure (cargo absent / not executable) yields
 /// [`DryRunOutcome::Unavailable`] so the caller degrades gracefully rather
 /// than failing the release on a missing toolchain.
-pub(super) fn run_cargo_dry_run(crates: &[String], log: &StageLogger) -> DryRunOutcome {
-    run_cargo_dry_run_with_binary(std::path::Path::new("cargo"), crates, log)
+pub(super) fn run_cargo_dry_run(
+    crates: &[String],
+    log: &StageLogger,
+    limit: std::time::Duration,
+) -> DryRunOutcome {
+    run_cargo_dry_run_with_binary(std::path::Path::new("cargo"), crates, log, limit)
 }
 
 /// Path-taking sibling of [`run_cargo_dry_run`]: `cargo_binary` is the
@@ -401,31 +405,18 @@ pub(super) fn run_cargo_dry_run_with_binary(
     cargo_binary: &std::path::Path,
     crates: &[String],
     log: &StageLogger,
+    limit: std::time::Duration,
 ) -> DryRunOutcome {
     run_cargo_dry_run_spawning(cargo_binary, crates, log, |cmd| {
         let quiet = StageLogger::new("preflight", anodizer_core::log::Verbosity::Quiet);
-        anodizer_core::run::run_capture_timeout(
-            cmd,
-            &quiet,
-            "cargo publish --dry-run",
-            CARGO_DRY_RUN_TIMEOUT,
-        )
-        .map_err(|e| std::io::Error::other(format!("{e:#}")))
+        anodizer_core::run::run_capture_timeout(cmd, &quiet, "cargo publish --dry-run", limit)
+            .map_err(|e| std::io::Error::other(format!("{e:#}")))
     })
 }
 
-/// How long `cargo publish --dry-run` may take before it is ended with its
-/// whole process tree. The dry run packages and builds every published
-/// crate, a cold build included, and `anodizer preflight` has no `--timeout`
-/// of its own; 45 minutes is well past a cold debug build of this size and
-/// under a hosted runner's 60-minute job limit. A run past it reads as an
-/// unavailable simulation, as a missing cargo does.
-pub(super) const CARGO_DRY_RUN_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_secs(45 * 60);
-
 /// Sibling of [`run_cargo_dry_run_with_binary`] taking the spawn as an
 /// argument: `spawn` builds the
-/// `cargo publish --dry-run` output. Production runs it under [`CARGO_DRY_RUN_TIMEOUT`];
+/// `cargo publish --dry-run` output. Production runs it under `preflight.cargo_dry_run_timeout`;
 /// tests that install a `FakeToolDir` stub and exec it immediately inject
 /// `output_retrying_etxtbsy` so the write-then-exec `ETXTBSY` race a sibling
 /// test thread's `fork` window opens does not flake the real spawn+classify

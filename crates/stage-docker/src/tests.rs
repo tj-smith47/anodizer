@@ -8660,6 +8660,40 @@ fn a_build_that_waited_for_a_slot_gets_its_whole_retry_budget() {
     );
 }
 
+/// A retry budget shorter than one build timeout is spent when the killed
+/// first attempt ends, so the build is tried once and the error still names
+/// the key that raises the limit.
+#[test]
+fn a_build_killed_past_a_budget_shorter_than_its_timeout_is_not_retried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("podman").sleeps(30).install();
+    let mut job = limited_build_job(
+        &tools.tool_path("podman"),
+        tmp.path(),
+        Some(Duration::from_secs(1)),
+        3,
+    );
+    job.retry_budget = Duration::from_millis(500);
+    let log = anodizer_core::log::StageLogger::new("docker", anodizer_core::log::Verbosity::Quiet);
+
+    let Err(err) = super::build::execute_docker_build(&job, &log) else {
+        panic!("a build past its limit must fail");
+    };
+    let err = format!("{err:#}");
+    assert!(
+        err.contains(
+            "did not finish within 1s and was killed; raise dockers_v2[0].timeout (crate 'app')"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        tools.calls("podman").len(),
+        1,
+        "a budget spent by the killed attempt starts no second one"
+    );
+}
+
 /// The sentence the docker page and the configuration reference state about
 /// a killed build and `retry.max_elapsed`, with both defaults read from their
 /// constants. A default build killed at its limit has used more than the
@@ -8689,4 +8723,78 @@ fn the_docs_state_how_the_build_timeout_meets_the_retry_budget() {
         let text = anodizer_core::test_helpers::docs_pages::read_docs_page(page);
         assert!(text.contains(&sentence), "{page} states: {sentence}");
     }
+}
+
+/// A docker pre-hook killed at its limit names the key of its own entry,
+/// with the crate's index, as the config check does.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn a_docker_pre_hook_past_its_timeout_names_its_full_key() {
+    use anodizer_core::config::{
+        BuildHooksConfig, Config, CrateConfig, DockerV2Config, HookEntry, HumanDuration,
+        StructuredHook,
+    };
+    use anodizer_core::context::{Context, ContextOptions};
+
+    if !anodizer_core::run::ToolLimit::bounds_a_terminal_prompt() {
+        eprintln!("skipped: anodizer holds the terminal foreground, where a hook runs unlimited");
+        return;
+    }
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("slow-hook").sleeps(30).install();
+    let tmp = TempDir::new().unwrap();
+    let dockerfile = tmp.path().join("Dockerfile");
+    fs::write(&dockerfile, b"FROM alpine:3.20\n").unwrap();
+    let entry = |hooks| DockerV2Config {
+        images: vec!["ghcr.io/o/app".to_string()],
+        tags: vec!["v1".to_string()],
+        dockerfile: dockerfile.to_string_lossy().into_owned(),
+        platforms: Some(vec!["linux/amd64".to_string()]),
+        hooks,
+        ..Default::default()
+    };
+    let slow = BuildHooksConfig {
+        pre: Some(vec![HookEntry::Structured(StructuredHook {
+            cmd: tools.tool_path("slow-hook").display().to_string(),
+            timeout: Some(HumanDuration(std::time::Duration::from_millis(300))),
+            ..Default::default()
+        })]),
+        post: None,
+    };
+    let config = Config {
+        project_name: "p".to_string(),
+        dist: tmp.path().join("dist"),
+        crates: vec![
+            CrateConfig {
+                name: "other".to_string(),
+                tag_template: Some("v{{ .Version }}".to_string()),
+                ..Default::default()
+            },
+            CrateConfig {
+                name: "app".to_string(),
+                path: ".".to_string(),
+                tag_template: Some("v{{ .Version }}".to_string()),
+                dockers_v2: Some(vec![
+                    DockerV2Config {
+                        skip: Some(anodizer_core::config::StringOrBool::Bool(true)),
+                        ..entry(None)
+                    },
+                    entry(Some(slow)),
+                ]),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut ctx = Context::new(config, ContextOptions::default());
+    ctx.template_vars_mut().set("Tag", "v1.0.0");
+    let err = DockerStage::new()
+        .run(&mut ctx)
+        .expect_err("the hook outlives its limit");
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("raise crates[1].dockers_v2[1].hooks.pre[0].timeout if it needs longer"),
+        "{text}"
+    );
 }

@@ -1121,6 +1121,7 @@ fn root_after_hooks_fire_once_per_run_in_every_config_mode() {
             })
             .collect();
         let after = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: format!("printf 'fired\\n' >> {}", out.display()),
                 ..Default::default()
@@ -1411,10 +1412,12 @@ fn per_crate_overlay_does_not_leak_across_workspaces() {
                 Vec::new()
             },
             before: set_overlay.then(|| HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Simple(format!("{name}-before"))]),
                 post: None,
             }),
             after: set_overlay.then(|| HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Simple(format!("{name}-after"))]),
                 post: None,
             }),
@@ -2028,6 +2031,7 @@ use anodizer_core::context::ContextOptions;
 
 fn crate_with_lifecycle(name: &str, before: Option<&str>, after: Option<&str>) -> CrateConfig {
     let mk = |cmd: &str| HooksConfig {
+        from_post: false,
         hooks: Some(vec![HookEntry::Simple(cmd.to_string())]),
         post: None,
     };
@@ -2480,7 +2484,7 @@ fn every_overlay_mutation_is_rewound_by_the_guard() {
     }
     assert_eq!(
         mutated.len(),
-        10,
+        11,
         "the overlay touches a different set of fields than the scan expects: \
          {mutated:?}"
     );
@@ -2578,4 +2582,40 @@ fn ephemeral_signatures_are_stripped_before_the_publish_signs() {
     assert!(tmp.path().join("widget.tar.gz").exists());
     assert!(!tmp.path().join("widget.tar.gz.sig").exists());
     assert!(!tmp.path().join("widget.tar.gz.pem").exists());
+}
+
+/// A workspace's own `before:` block names its hooks under the workspace's
+/// path, and the next pass's overlay of a workspace without one reads the
+/// top-level path again.
+#[test]
+fn a_workspace_hook_block_is_named_under_its_workspace_and_rewound_per_pass() {
+    use anodizer_core::config::{HooksConfig, WorkspaceConfig};
+    let ws = |name: &str, before: Option<HooksConfig>| WorkspaceConfig {
+        name: name.to_string(),
+        before,
+        ..Default::default()
+    };
+    let mut config = Config {
+        project_name: "app".to_string(),
+        workspaces: Some(vec![
+            ws("app", None),
+            ws("op", Some(HooksConfig::default())),
+        ]),
+        ..Default::default()
+    };
+    let baseline = per_crate::OverlayFields::capture(&config);
+    let workspaces = config.workspaces.clone().unwrap();
+
+    crate::commands::helpers::apply_workspace_overlay(&mut config, &workspaces[1]);
+    assert_eq!(
+        config.hook_list_key("before.hooks").timeout_key(0),
+        "workspaces[1].before.hooks[0].timeout"
+    );
+
+    baseline.restore_into(&mut config);
+    crate::commands::helpers::apply_workspace_overlay(&mut config, &workspaces[0]);
+    assert_eq!(
+        config.hook_list_key("before.hooks").timeout_key(0),
+        "before.hooks[0].timeout"
+    );
 }

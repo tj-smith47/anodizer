@@ -1122,6 +1122,7 @@ const NOT_A_PUBLISHER_FIELDS: &[(&str, &str)] = &[
     ("derived_metadata", "filled at load from Cargo metadata"),
     ("derived_tag_template", "filled at load"),
     ("filled_from_defaults", "filled at load"),
+    ("hook_keys", "filled at load"),
     ("repository_crates", "filled by the workspace overlay"),
 ];
 

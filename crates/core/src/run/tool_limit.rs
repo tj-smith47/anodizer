@@ -48,6 +48,12 @@ pub struct ToolLimit {
     limit: Duration,
 }
 
+/// Whether a terminal prompt is bounded, given the `CI` variable and whether
+/// anodizer holds the terminal foreground.
+fn bounds_a_prompt_given(ci: Option<&str>, holds_foreground: bool) -> bool {
+    ci.is_some_and(crate::config::is_true_spelling) || !holds_foreground
+}
+
 impl ToolLimit {
     /// The limit for `tool`: the entry's `timeout:` when it set one, else
     /// `default`. `key` is the config key that raises it (`upx[0].timeout`).
@@ -68,17 +74,16 @@ impl ToolLimit {
     /// passphrase) runs under the limit. It does not while anodizer holds the
     /// terminal foreground: a timed child runs in a process group of its own,
     /// and a terminal read from outside the foreground group stops it, so the
-    /// prompt would hang until the kill. An unattended run (CI) has no
-    /// terminal and is always bounded.
+    /// prompt would hang until the kill. A run with `CI` set to `true` or `1`
+    /// is always bounded, even when its runner was started from a terminal
+    /// and left anodizer in that terminal's foreground group, since nobody
+    /// answers a prompt there.
     pub fn bounds_a_terminal_prompt() -> bool {
         #[cfg(unix)]
-        {
-            !super::untimed::holds_terminal_foreground()
-        }
+        let holds_foreground = super::untimed::holds_terminal_foreground();
         #[cfg(not(unix))]
-        {
-            true
-        }
+        let holds_foreground = false;
+        bounds_a_prompt_given(std::env::var("CI").ok().as_deref(), holds_foreground)
     }
 
     /// The same limit and key for another tool of the same entry (a packager
@@ -97,7 +102,7 @@ impl ToolLimit {
 
     /// Run `cmd` and return its output whatever its exit status, so the caller
     /// classifies a failure itself. `what` names the work (`compressing
-    /// dist/app`) in the timeout error and in the context of a spawn failure.
+    /// dist/app`) in the timeout error and in the context of any other failure.
     pub fn capture(&self, cmd: &mut Command, log: &StageLogger, what: &str) -> Result<Output> {
         let run = run_capture_timeout(cmd, log, &self.tool, self.limit);
         self.name_the_timeout(run, what)
@@ -119,6 +124,19 @@ impl ToolLimit {
     pub fn checked(&self, cmd: &mut Command, log: &StageLogger, what: &str) -> Result<Output> {
         let run = run_checked_timeout(cmd, log, &self.tool, self.limit);
         self.name_the_timeout(run, what)
+    }
+
+    /// [`ToolLimit::checked`] for a tool whose name already says what it
+    /// runs (a hook's command): a failure that is not a timeout is returned
+    /// as the run helper made it, one line naming the tool and its exit.
+    pub fn checked_as_is(
+        &self,
+        cmd: &mut Command,
+        log: &StageLogger,
+        what: &str,
+    ) -> Result<Output> {
+        run_checked_timeout(cmd, log, &self.tool, self.limit)
+            .map_err(|e| self.timeout_or(e, what, |e| e))
     }
 
     /// Hand a captured `output` to the logger's failure check without
@@ -144,17 +162,25 @@ impl ToolLimit {
     }
 
     fn name_the_timeout(&self, run: Result<Output>, what: &str) -> Result<Output> {
-        run.map_err(|e| {
-            let timed_out = crate::retry::error_links(e.as_ref()).any(|link| {
-                link.downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
-            });
-            if timed_out {
-                anyhow::Error::new(ToolTimedOut(self.timeout_message(what)))
-            } else {
-                e.context(format!("{}: {what}", self.tool))
-            }
-        })
+        run.map_err(|e| self.timeout_or(e, what, |e| e.context(format!("{}: {what}", self.tool))))
+    }
+
+    /// The timeout error when `e` is a run killed at the limit, else `other(e)`.
+    fn timeout_or(
+        &self,
+        e: anyhow::Error,
+        what: &str,
+        other: impl FnOnce(anyhow::Error) -> anyhow::Error,
+    ) -> anyhow::Error {
+        let timed_out = crate::retry::error_links(e.as_ref()).any(|link| {
+            link.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
+        });
+        if timed_out {
+            anyhow::Error::new(ToolTimedOut(self.timeout_message(what)))
+        } else {
+            other(e)
+        }
     }
 }
 
@@ -172,6 +198,17 @@ mod tests {
             Some(&HumanDuration(limit)),
             Duration::MAX,
         )
+    }
+
+    #[test]
+    fn a_ci_run_bounds_a_prompt_even_when_it_holds_the_terminal_foreground() {
+        for ci in ["true", "TRUE", "1", " true "] {
+            assert!(bounds_a_prompt_given(Some(ci), true), "CI={ci:?}");
+        }
+        for ci in [None, Some("false"), Some("0"), Some("")] {
+            assert!(!bounds_a_prompt_given(ci, true), "CI={ci:?}");
+            assert!(bounds_a_prompt_given(ci, false), "CI={ci:?}");
+        }
     }
 
     #[test]
@@ -226,6 +263,35 @@ mod tests {
         }
     }
 
+    /// A tool that exits non-zero inside its limit fails with the work named
+    /// over the run helper's line, and through `checked_as_is` with that line
+    /// alone.
+    #[test]
+    fn a_tool_that_fails_inside_its_limit_keeps_the_run_helpers_message() {
+        let tools = FakeToolDir::new();
+        tools.tool("broken").stderr("boom").exit(3).install();
+        let limit = limit_of("broken", Duration::from_secs(60));
+        let (log, _cap) = StageLogger::with_capture("upx", Verbosity::Normal);
+        let mut cmd = std::process::Command::new(tools.tool_path("broken"));
+        let err = limit
+            .checked(&mut cmd, &log, "compressing dist/app")
+            .expect_err("the stub exits 3");
+        assert_eq!(
+            format!("{err:#}"),
+            "broken: compressing dist/app: broken failed with exit code: 3; stderr: boom"
+        );
+        assert!(!is_tool_timeout(&err));
+        let mut cmd = std::process::Command::new(tools.tool_path("broken"));
+        let err = limit
+            .checked_as_is(&mut cmd, &log, "compressing dist/app")
+            .expect_err("the stub exits 3");
+        assert_eq!(
+            format!("{err:#}"),
+            "broken failed with exit code: 3; stderr: boom"
+        );
+        assert!(!is_tool_timeout(&err));
+    }
+
     #[test]
     fn a_tool_inside_its_limit_runs_with_its_args_unchanged() {
         let tools = FakeToolDir::new();
@@ -260,6 +326,7 @@ mod tests {
         let text = format!("{err:#}");
         assert!(text.starts_with("ghost: compressing dist/app: "), "{text}");
         assert!(!text.contains("did not finish"), "{text}");
+        assert!(!is_tool_timeout(&err), "{text}");
     }
 
     /// Every production body in a stage crate that runs a tool is bounded:
@@ -357,7 +424,7 @@ mod tests {
                 "core/src/git/github_api.rs",
                 "gh_credential",
                 1,
-                "gh auth token prints the stored credential and makes no request",
+                "gh auth token makes no request; it reads the OS keyring, where gh waits at most 60 s a call and makes at most 2 calls",
             ),
             (
                 "core/src/git/github_api.rs",
@@ -624,12 +691,6 @@ mod tests {
                 "an upload to the crates.io registry, retried by the publisher",
             ),
             (
-                "stage-publish/src/cargo/publisher.rs",
-                "rollback",
-                1,
-                "a cargo yank, one registry call",
-            ),
-            (
                 "stage-publish/src/schema_validation/nfpm.rs",
                 "check_deb_control",
                 1,
@@ -654,46 +715,10 @@ mod tests {
                 "maturin packs the source tree into a tarball, with no compile",
             ),
             (
-                "stage-publish/src/npm/promote.rs",
-                "dist_tag_add",
-                1,
-                "one npm registry call",
-            ),
-            (
-                "stage-publish/src/npm/promote.rs",
-                "capture",
-                1,
-                "one npm registry call",
-            ),
-            (
                 "stage-publish/src/npm/publish.rs",
                 "run_npm_publish",
                 1,
                 "an upload to the npm registry",
-            ),
-            (
-                "stage-publish/src/npm/auth.rs",
-                "version_already_published",
-                1,
-                "one npm registry call",
-            ),
-            (
-                "stage-publish/src/npm/unpublish.rs",
-                "run_npm_unpublish",
-                1,
-                "one npm registry call",
-            ),
-            (
-                "stage-publish/src/npm/unpublish.rs",
-                "confirm_absent",
-                1,
-                "one npm registry call",
-            ),
-            (
-                "stage-publish/src/npm/unpublish.rs",
-                "npm_read",
-                1,
-                "one npm registry call",
             ),
             (
                 "stage-publish/src/util/git_revert.rs",
@@ -742,18 +767,6 @@ mod tests {
                 "default_sign_cmd",
                 1,
                 "a probe that reports a version or a state and returns at once",
-            ),
-            (
-                "stage-sign/src/verify.rs",
-                "derive_cosign_public_key",
-                1,
-                "cosign prints the public half of a key file",
-            ),
-            (
-                "stage-sign/src/keyload.rs",
-                "verify_cosign_key_loads_with_env",
-                1,
-                "cosign prints the public half of a key file",
             ),
             (
                 "stage-source/src/archive.rs",
@@ -896,8 +909,9 @@ mod tests {
                 "docker buildx build (determinism harness)",
             ),
         ];
-        let limit_run =
-            cached_regex(r"\.(capture|capture_with_stdin|checked|run_limited)\s*\(".to_string());
+        let limit_run = cached_regex(
+            r"\.(capture|capture_with_stdin|checked|checked_as_is|run_limited)\s*\(".to_string(),
+        );
         let mut limited_hits = vec![0usize; LIMITED.len()];
         let mut offenders = Vec::new();
         let mut counted = vec![None::<usize>; UNBOUNDED.len()];
@@ -1107,7 +1121,12 @@ mod tests {
             (
                 "core/src/hooks.rs",
                 "timeout_key",
-                r#"format!("{label} hooks[{index}].timeout")"#,
+                "let timeout_key = key.timeout_key(",
+            ),
+            (
+                "core/src/config/hook_keys.rs",
+                "timeout_key",
+                r#"format!("{}.timeout", self.entry(index))"#,
             ),
         ];
         // One entry list per key, each the config path of a `timeout` field.

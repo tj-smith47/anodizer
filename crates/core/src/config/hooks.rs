@@ -27,6 +27,11 @@ pub struct HooksConfig {
     // it into `hooks` and leaves this field empty.
     #[doc(hidden)]
     pub post: Option<Vec<HookEntry>>,
+    /// Whether `hooks` holds the commands of the older `post:` key, so a
+    /// message names the key the commands were written under.
+    #[doc(hidden)]
+    #[schemars(skip)]
+    pub from_post: bool,
 }
 
 impl HooksConfig {
@@ -56,6 +61,7 @@ impl HooksConfig {
                      but will be removed in a future release; switch to 'hooks:'."
                 );
                 self.hooks = self.post.take();
+                self.from_post = true;
             }
             _ => {}
         }
@@ -92,6 +98,7 @@ impl<'de> Deserialize<'de> for HooksConfig {
         let mut out = HooksConfig {
             hooks: raw.hooks,
             post: raw.post,
+            from_post: false,
         };
         out.merge_hook_aliases();
         Ok(out)
@@ -99,7 +106,7 @@ impl<'de> Deserialize<'de> for HooksConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct StructuredHook {
     /// Command to run.
     ///
@@ -161,10 +168,11 @@ pub struct StructuredHook {
     /// process tree and the command fails naming the hook. Default: `30m`. A
     /// hook may build the project (a `cargo run --release` that generates man
     /// pages from a cold cache takes minutes), and 30 minutes leaves room for
-    /// that while staying under a hosted runner's 60-minute job limit. A hook
+    /// that while staying under the 360-minute default job limit of a
+    /// GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook
     /// written as a plain string takes the default; write it as
-    /// `{ cmd: …, timeout: 1h }` to raise it. A hook that may prompt on the
-    /// terminal of an interactive run is not limited there.
+    /// `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the
+    /// terminal (an interactive shell), hooks run without the limit.
     /// Zero is refused when the config loads.
     #[serde(default, deserialize_with = "crate::config::deserialize_time_limit")]
     pub timeout: Option<HumanDuration>,
@@ -318,6 +326,7 @@ mod tests {
     fn legacy_post_only_folds_and_warns() {
         let captured = capture_tracing_warnings(|| {
             let mut cfg = HooksConfig {
+                from_post: false,
                 hooks: None,
                 post: Some(vec![HookEntry::Simple("legacy.sh".to_string())]),
             };
@@ -377,6 +386,7 @@ mod tests {
     fn both_present_keeps_hooks_drops_post_and_warns() {
         let captured = capture_tracing_warnings(|| {
             let mut cfg = HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Simple("modern.sh".to_string())]),
                 post: Some(vec![HookEntry::Simple("legacy.sh".to_string())]),
             };
@@ -410,6 +420,7 @@ mod tests {
     fn canonical_hooks_only_emits_no_warning() {
         let captured = capture_tracing_warnings(|| {
             let mut cfg = HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Simple("modern.sh".to_string())]),
                 post: None,
             };
@@ -582,6 +593,7 @@ mod tests {
     fn empty_block_neither_spelling_stays_empty_and_silent() {
         let captured = capture_tracing_warnings(|| {
             let mut cfg = HooksConfig {
+                from_post: false,
                 hooks: None,
                 post: None,
             };
@@ -600,6 +612,7 @@ mod tests {
     fn empty_post_vec_does_not_trigger_fold_or_warn() {
         let captured = capture_tracing_warnings(|| {
             let mut cfg = HooksConfig {
+                from_post: false,
                 hooks: None,
                 post: Some(vec![]),
             };

@@ -962,6 +962,7 @@ mod tests {
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: "exit 1".to_string(),
                 ..Default::default()
@@ -1021,6 +1022,7 @@ mod tests {
         // Configure a hook that would FAIL — `--skip` must prevent it from
         // running so subsequent stages still execute.
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: "exit 1".to_string(),
                 ..Default::default()
@@ -1064,6 +1066,7 @@ mod tests {
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: "exit 1".to_string(),
                 ..Default::default()
@@ -1102,6 +1105,7 @@ mod tests {
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: "exit 1".to_string(),
                 if_condition: Some("{{ IsSnapshot }}".to_string()),
@@ -1136,6 +1140,7 @@ mod tests {
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: "echo hello-from-before-publish".to_string(),
                 output: Some(true),
@@ -1177,6 +1182,7 @@ mod tests {
         let log_path = tmp.path().join("env.log");
         let shell = anodizer_core::test_helpers::shell_script::HookShell::on_this_host();
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook(&format!("FOO={}", shell.var("FOO")), &log_path),
                 env: Some(vec!["FOO=bar".to_string()]),
@@ -1254,6 +1260,7 @@ before_publish:
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook("{{ ArtifactPath }}", &log_path),
                 artifacts: Some(BeforePublishArtifactFilter::Archive),
@@ -1315,6 +1322,7 @@ before_publish:
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook("{{ ArtifactID }}", &log_path),
                 ids: Some(vec!["a".to_string()]),
@@ -1372,6 +1380,7 @@ before_publish:
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook("{{ ArtifactKind }}={{ ArtifactName }}", &log_path),
                 artifacts: Some(BeforePublishArtifactFilter::Archive),
@@ -1441,6 +1450,7 @@ before_publish:
         // space-separated onto one line. The pipe character is
         // deliberately avoided (it has shell meaning under both shells).
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook(
                     "{{ ArtifactPath }} {{ ArtifactName }} {{ ArtifactExt }} {{ Os }} {{ Arch }}",
@@ -1520,6 +1530,7 @@ before_publish:
             shell.fail(""),
         );
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd,
                 ..Default::default()
@@ -1583,6 +1594,7 @@ before_publish:
             ..Default::default()
         };
         config.before_publish = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: append_hook("{{ ArtifactKind }}", &log_path),
                 ..Default::default()

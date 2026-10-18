@@ -2307,7 +2307,7 @@ crates:
             .flatten()
         {
             path.push(Step::Key(key.clone()));
-            if key == "timeout" && is_duration(prop) {
+            if (key == "timeout" || key.ends_with("_timeout")) && is_duration(prop) {
                 out.push((path.clone(), holder.to_string()));
             } else {
                 duration_timeouts(defs, prop, path, open, holder, out);
@@ -2344,6 +2344,36 @@ crates:
         }
     }
 
+    /// A structured hook names its command; one written without `cmd` is
+    /// refused when the config loads, naming the entry, in YAML and in TOML.
+    #[test]
+    fn a_structured_hook_without_cmd_is_refused_naming_its_entry() {
+        let tmp = TempDir::new().unwrap();
+        let yaml = tmp.path().join("anodizer.yaml");
+        fs::write(
+            &yaml,
+            "project_name: test\nbefore:\n  hooks:\n    - dir: scripts\n",
+        )
+        .unwrap();
+        let msg = format!("{:#}", load_config(&yaml).expect_err("no cmd is refused"));
+        assert!(
+            msg.contains("before.hooks[0]: missing field `cmd`"),
+            "{msg}"
+        );
+
+        let toml = tmp.path().join("anodizer.toml");
+        fs::write(
+            &toml,
+            "project_name = \"test\"\n[[before.hooks]]\ndir = \"scripts\"\n",
+        )
+        .unwrap();
+        let msg = format!("{:#}", load_config(&toml).expect_err("no cmd is refused"));
+        assert!(
+            msg.contains("before.hooks[0]") && msg.contains("missing field `cmd`"),
+            "{msg}"
+        );
+    }
+
     /// The defs whose `timeout` is no time limit on a tool, each with its
     /// reason. Zero there is a value the field accepts.
     const NOT_A_TOOL_LIMIT: &[(&str, &str)] = &[(
@@ -2355,8 +2385,9 @@ crates:
     /// `deserialize_time_limit`, so `0s` fails the load naming the key, at
     /// every place the schema lets the field be written: top level, under
     /// `crates[]`, under `workspaces[].crates[]` and under `defaults`.
-    #[test]
-    fn a_zero_timeout_is_refused_at_load_naming_its_key_wherever_it_is_written() {
+    /// Every time limit on a tool the schema lets a config write, with the
+    /// config type that holds it.
+    fn tool_limit_keys() -> Vec<(Vec<Step>, String)> {
         let schema = anodizer_core::config::config_schema();
         let defs = schema["definitions"].as_object().expect("definitions");
         let mut found = Vec::new();
@@ -2375,6 +2406,69 @@ crates:
             );
         }
         found.retain(|(_, h)| !NOT_A_TOOL_LIMIT.iter().any(|(n, _)| n == h));
+        found
+    }
+
+    /// A hook list's path with its indexes left out, and a block's older
+    /// `post` read as the `hooks` it is loaded into, so the same list
+    /// written in two places reads as one name.
+    fn hook_list_name(path: &str) -> String {
+        let path = path.replace("[i]", "");
+        match path.strip_suffix(".post") {
+            Some(block) if !block.contains('.') => format!("{block}.hooks"),
+            _ => path,
+        }
+    }
+
+    /// The hooks page lists every hook list the time limit covers, and the
+    /// list is every place the schema holds a hook, spelled below a crate
+    /// with each index written `[i]`: a hook list at the top level, in a
+    /// crate, in a workspace crate and under `defaults` is one row.
+    #[test]
+    fn the_hooks_page_lists_every_hook_list_the_schema_holds() {
+        let mut schema_lists = std::collections::BTreeSet::new();
+        for (path, holder) in tool_limit_keys() {
+            if holder != "StructuredHook" {
+                continue;
+            }
+            let mut key = spell(&path);
+            key = key
+                .strip_suffix("[0].timeout")
+                .expect("a hook timeout sits on a list entry")
+                .replace("[0]", "[i]");
+            for prefix in ["workspaces[i].", "crates[i].", "defaults."] {
+                if let Some(rest) = key.strip_prefix(prefix) {
+                    key = rest.to_string();
+                }
+            }
+            schema_lists.insert(hook_list_name(&key));
+        }
+
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page("general/hooks.md");
+        let section = page
+            .split_once("## Time limit")
+            .expect("the time limit section")
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap_or_default();
+        let listed: std::collections::BTreeSet<String> = section
+            .split_once("every hook list:")
+            .expect("the section names the hook lists")
+            .1
+            .lines()
+            .skip_while(|l| !l.starts_with("- `"))
+            .take_while(|l| l.starts_with("- `"))
+            .flat_map(|l| l.split('`').skip(1).step_by(2))
+            .filter(|span| !span.starts_with("defaults.") && !span.contains(' '))
+            .map(hook_list_name)
+            .collect();
+        assert_eq!(listed, schema_lists, "the hook lists on the hooks page");
+    }
+
+    #[test]
+    fn a_zero_timeout_is_refused_at_load_naming_its_key_wherever_it_is_written() {
+        let found = tool_limit_keys();
 
         let tmp = TempDir::new().unwrap();
         let mut holders = std::collections::BTreeSet::new();
@@ -2422,6 +2516,7 @@ crates:
             "NfpmConfig",
             "NsisConfig",
             "PkgConfig",
+            "PreflightConfig",
             "SbomConfig",
             "SignConfig",
             "SnapcraftConfig",
@@ -2444,6 +2539,7 @@ crates:
             "docker_signs[0].timeout",
             "sboms[0].timeout",
             "before.hooks[0].timeout",
+            "preflight.cargo_dry_run_timeout",
         ] {
             assert!(keys.contains(key), "{key} is read: {keys:?}");
         }

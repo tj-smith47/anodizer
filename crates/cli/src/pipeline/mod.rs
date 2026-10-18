@@ -283,8 +283,13 @@ impl Pipeline {
                 }
                 Err(e) => {
                     // The message names the failing stage; the section header
-                    // already scopes it inside `::group::<name>`.
-                    log.error(&format!("{name} failed: {e:#}"));
+                    // already scopes it inside `::group::<name>`. A tool killed
+                    // at its limit already names the tool, the work and the key
+                    // that raises the limit, and the run's final error prints
+                    // that line, so it is not printed twice.
+                    if !anodizer_core::run::is_tool_timeout(&e) {
+                        log.error(&format!("{name} failed: {e:#}"));
+                    }
                     return Err(e);
                 }
             }

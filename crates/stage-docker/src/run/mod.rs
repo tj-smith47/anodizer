@@ -62,6 +62,8 @@ use super::staging::{
 mod build;
 mod labels;
 mod manifest;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use build::*;
 pub use labels::*;
@@ -125,7 +127,7 @@ impl Stage for super::DockerStage {
         // Each job is fully self-contained after preparation.
         let mut build_jobs: Vec<DockerBuildJob> = Vec::new();
         let mut config_post_hooks: Vec<PerConfigPostHook> = Vec::new();
-        let mut config_first_digest: std::collections::BTreeMap<usize, String> =
+        let mut config_first_digest: std::collections::BTreeMap<(String, usize), String> =
             std::collections::BTreeMap::new();
         // Pre-hook failures for individual docker_v2 configs are isolated:
         // parallel-per-config error semantic: a failed config
@@ -290,19 +292,22 @@ fn run_docker_post_hooks(
     ctx: &Context,
     log: &anodizer_core::log::StageLogger,
     config_post_hooks: &[PerConfigPostHook],
-    config_first_digest: &std::collections::BTreeMap<usize, String>,
+    config_first_digest: &std::collections::BTreeMap<(String, usize), String>,
 ) -> Result<()> {
     for cph in config_post_hooks {
-        let digest_val = config_first_digest.get(&cph.idx).cloned().ok_or_else(|| {
-            anyhow::anyhow!(
-                "dockers_v2[{}]: post-hooks configured but no image digest captured \
+        let digest_val = config_first_digest
+            .get(&(cph.crate_name.clone(), cph.idx))
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "dockers_v2[{}]: post-hooks configured but no image digest captured \
                  (a cache-only build exports no image, so buildx writes no \
                  `containerimage.digest` to its metadata file and podman's push \
                  writes no digestfile) — remove the post-hook, or export the \
                  image with `push:` or a snapshot `--load` build",
-                cph.id.as_deref().unwrap_or(&cph.idx.to_string())
-            )
-        })?;
+                    cph.id.as_deref().unwrap_or(&cph.idx.to_string())
+                )
+            })?;
         let mut hook_vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &cph.crate_name)?;
         hook_vars.set_structured("Images", cph.images_json.clone());
         hook_vars.set("Dockerfile", &cph.dockerfile_path);
@@ -317,6 +322,10 @@ fn run_docker_post_hooks(
         run_hooks(
             &cph.hooks,
             &post_label,
+            &ctx.config.crate_hook_list_key(
+                &cph.crate_name,
+                &format!("dockers_v2[{}].hooks.post", cph.idx),
+            ),
             HookRunContext::new(false, log, Some(&hook_vars)),
         )?;
     }
@@ -351,7 +360,7 @@ fn execute_jobs_and_register(
     build_jobs: &[DockerBuildJob],
     parallelism: usize,
     new_artifacts: &mut Vec<Artifact>,
-    config_first_digest: &mut std::collections::BTreeMap<usize, String>,
+    config_first_digest: &mut std::collections::BTreeMap<(String, usize), String>,
 ) -> Result<()> {
     use std::sync::mpsc;
 
@@ -474,10 +483,11 @@ fn execute_jobs_and_register(
         // mode anodizer emits one job per platform — any platform's digest
         // is representative since the post-hook lifecycle has only one
         // digest variable per config.
-        if !config_first_digest.contains_key(&job.idx)
+        let key = (job.crate_name.clone(), job.idx);
+        if !config_first_digest.contains_key(&key)
             && let Some(d) = build_result.tag_digests.values().next()
         {
-            config_first_digest.insert(job.idx, d.clone());
+            config_first_digest.insert(key, d.clone());
         }
     }
 

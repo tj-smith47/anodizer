@@ -114,6 +114,38 @@ retry:
   max_elapsed: "30m"   # room for a forge that asks for a long 429 wait
 ```
 
+## Fixed time limits
+
+A command that talks to a remote can wait on an answer that never comes.
+`anodizer release` is bounded by its own `--timeout`, but `anodizer tag`,
+`tag rollback`, `promote` and `preflight` take no `--timeout`, so each
+network call those commands make runs under a fixed limit. A call past its
+limit is ended with every process it started and fails with an error naming
+the call.
+
+| Limit | Value | Bounds |
+|---|---|---|
+| `GH_API_TIMEOUT` | 5m | each `gh api` call (one request, or one per page under `--paginate`) |
+| `GIT_PUSH_TIMEOUT` | 10m | a `git push`: a tag, a release branch, a remote tag delete |
+| `GIT_REMOTE_READ_TIMEOUT` | 5m | a `git fetch`, `pull`, `clone` or `ls-remote` |
+| `CARGO_UPDATE_TIMEOUT` | 10m | `cargo update --workspace` after a version bump |
+| `CARGO_PACKAGE_TIMEOUT` | 10m | `cargo package` in `check determinism` and the cargo reconcile |
+| `CARGO_YANK_TIMEOUT` | 5m | each `cargo yank` of a rollback |
+| `NPM_REGISTRY_TIMEOUT` | 5m | each `npm view`, `whoami`, `access`, `unpublish` and `dist-tag` call |
+| `COSIGN_PUBLIC_KEY_TIMEOUT` | 5m | `cosign public-key`, which reads a `kms://` or `hashivault://` key over the network |
+
+These limits have no config key. Each is many times what the call takes
+against a registry that answers, so one that runs out is a remote that
+stopped answering, and a longer limit would only make the run wait longer
+before it fails. A limit that a large project can outgrow has a key:
+`preflight.cargo_dry_run_timeout` (default 15m) bounds the `cargo publish
+--dry-run` simulation, which compiles every crate it packs.
+
+```yaml
+preflight:
+  cargo_dry_run_timeout: 40m   # a workspace whose dry-run compile takes longer
+```
+
 ## Publisher groups
 
 Every publisher is classified into exactly one group, based on how recoverable

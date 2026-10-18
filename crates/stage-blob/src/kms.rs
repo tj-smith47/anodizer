@@ -110,8 +110,8 @@ fn preflight_kms_cli_with_binary(binary: &std::path::Path, tool: &str) -> Result
                 Ok(())
             } else {
                 anyhow::bail!(
-                    "blobs: '{tool} --version' exited {} — install or repair the CLI before running KMS-backed blob upload",
-                    status.code().unwrap_or(-1)
+                    "blobs: '{tool} --version' failed ({}) — install or repair the CLI before running KMS-backed blob upload",
+                    anodizer_core::text::exit_text(status.code())
                 )
             }
         })
@@ -543,7 +543,7 @@ mod tests {
             .expect_err("gcloud --version exit 3 must be rejected");
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("gcloud") && msg.contains("exited"),
+            msg.contains("gcloud") && msg.contains("failed (exit 3)"),
             "nonzero-version error must name the tool and the bad exit; got: {msg}"
         );
     }

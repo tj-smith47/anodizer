@@ -756,6 +756,14 @@ pub(crate) fn npm_config_flags(npmrc: &Path, registry: &str) -> [String; 4] {
 /// another registry's view of the package, which is the answer that decides
 /// whether the publish happens at all. Flags precede the subcommand, which npm
 /// accepts wherever they appear.
+/// The time limit on one npm registry call that uploads nothing (`npm view`,
+/// `npm whoami`, `npm access`, `npm unpublish`, `npm dist-tag`). npm's own
+/// `fetch-timeout` bounds each request, but npm retries a failed fetch and
+/// a registry that accepts the connection and never answers is waited on
+/// past it, so five minutes ends a call no registry answer takes that long
+/// for, and bounds `tag rollback` and `promote`, which take no `--timeout`.
+pub const NPM_REGISTRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub(crate) fn npm_command(cfg_dir: &Path, registry: &str) -> Command {
     let mut cmd = anodizer_core::tool_detect::command("npm");
     cmd.args(npm_config_flags(&cfg_dir.join(".npmrc"), registry));

@@ -239,8 +239,8 @@ fn provision_cosign(tmpdir: &Path) -> Result<String> {
         .context("harness signing: spawn `cosign generate-key-pair`")?;
     if !output.status.success() {
         bail!(
-            "harness signing: cosign generate-key-pair failed (exit {}):\n{}\n{}",
-            output.status,
+            "harness signing: cosign generate-key-pair failed ({}):\n{}\n{}",
+            crate::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
@@ -379,8 +379,8 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
         .context("harness signing: spawn `gpg --batch --gen-key`")?;
     if !gen_out.status.success() {
         bail!(
-            "harness signing: gpg --gen-key failed (exit {}):\n{}\n{}",
-            gen_out.status,
+            "harness signing: gpg --gen-key failed ({}):\n{}\n{}",
+            crate::text::exit_text(gen_out.status.code()),
             String::from_utf8_lossy(&gen_out.stdout),
             String::from_utf8_lossy(&gen_out.stderr)
         );
@@ -393,8 +393,8 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
         .context("harness signing: spawn `gpg --list-secret-keys`")?;
     if !list_out.status.success() {
         bail!(
-            "harness signing: gpg --list-secret-keys failed (exit {}):\n{}",
-            list_out.status,
+            "harness signing: gpg --list-secret-keys failed ({}):\n{}",
+            crate::text::exit_text(list_out.status.code()),
             String::from_utf8_lossy(&list_out.stderr)
         );
     }
@@ -414,8 +414,8 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
         .context("harness signing: spawn `gpg --export-secret-keys`")?;
     if !export_out.status.success() {
         bail!(
-            "harness signing: gpg --export-secret-keys failed (exit {}):\n{}",
-            export_out.status,
+            "harness signing: gpg --export-secret-keys failed ({}):\n{}",
+            crate::text::exit_text(export_out.status.code()),
             String::from_utf8_lossy(&export_out.stderr)
         );
     }

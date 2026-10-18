@@ -230,7 +230,8 @@ caller's single skip list does not have to vary by command.
   them the same way before anodizer exits. The same holds for every tool
   anodizer runs (`cargo`, `docker`, `git`, a signing tool). On Linux and
   macOS the hook runs in a process group of its own, which gets `SIGTERM`;
-  while anodizer is the foreground job of a terminal the hook stays in
+  while anodizer is the foreground job of a terminal (and `CI` is not
+  `true` or `1`) the hook stays in
   anodizer's group instead, so a hook can still read a passphrase from the
   terminal, and anodizer sends `SIGTERM` to the hook and every process
   below it. On Windows the hook's whole process tree is ended.
@@ -238,7 +239,7 @@ caller's single skip list does not have to vary by command.
   is ended this way while anodizer still waits on the hook: on Linux and
   macOS, until the hook's shell exits and for up to 5 seconds more while
   that process holds the hook's output. While anodizer is the foreground
-  job of a terminal, and on Windows, it is ended only until the hook's
+  job of a terminal outside CI, and on Windows, it is ended only until the hook's
   shell exits. After that, anodizer does not end it
 - If any `before` or `before_publish` hook fails (non-zero exit), the
   pipeline aborts before any subsequent stage runs
@@ -270,12 +271,13 @@ its limit is ended with every process it started, and the run fails with
 one line naming the key that raises it:
 
 ```text
-before hook (through sh -c): ./scripts/stage.sh: running the hook did not finish within 30m and was killed; raise before hooks[0].timeout if it needs longer (a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled)
+Error before hook (through sh -c): ./scripts/stage.sh: running the hook did not finish within 30m and was killed; raise before.hooks[0].timeout if it needs longer (a step that holds the CPU until the job's time limit can get the account's GitHub Actions disabled)
 ```
 
 30 minutes covers a hook that builds the project from a cold cache (a
 `cargo run --release` that writes man pages) and stays under the
-60-minute job limit of a hosted runner. A hook that needs longer sets
+360-minute default job limit of a GitHub-hosted runner, and under a
+60-minute `timeout-minutes`. A hook that needs longer sets
 `timeout:` in the structured form; a plain-string hook takes the default:
 
 ```yaml
@@ -287,12 +289,28 @@ before:
 ```
 
 `timeout: 0s` is refused when the config loads. The limit applies to
-every hook list: `before`, `after`, `before_publish`, `on_error`,
-`always`, the build hooks, the per-image docker hooks, the msi hooks, and
-the hooks of `anodizer tag`. While anodizer is the foreground job of an
-interactive terminal a hook runs without the limit, so it can read a
-passphrase from the terminal; you end it with Ctrl+C. The release's own
-`--timeout` still applies on top.
+every hook list:
+
+- `before.hooks` and `after.hooks`, at the top level and in a crate
+- `always.hooks` and `on_error.hooks`
+- `before_publish.hooks`, at the top level and in a crate
+- `builds[i].hooks.pre` and `builds[i].hooks.post`, also under `defaults.builds`
+- `universal_binaries[i].hooks.pre` and `universal_binaries[i].hooks.post`
+- `archives[i].hooks.before` and `archives[i].hooks.after`, also under `defaults.archives`
+- `msis[i].hooks.pre` and `msis[i].hooks.post`, also under `defaults.msis`
+- `dockers_v2[i].hooks.pre` and `dockers_v2[i].hooks.post`, also under `defaults.dockers_v2`
+- `publish.on_error` and `publish.on_rollback`, in a crate and under `defaults.publish`
+- `tag.tag_pre_hooks` and `tag.tag_post_hooks`, the hooks of `anodizer tag`
+
+A block written with the older `post:` list in place of `hooks:` is
+covered the same way.
+
+In a run that holds the terminal (an interactive shell), hooks run without
+the limit, so a hook can read a passphrase from the terminal; you end it
+with Ctrl+C. The release's own `--timeout` still applies on top. A run with
+`CI` set to `true` or `1` keeps the limit even when it holds a terminal,
+which is how a self-hosted runner started by hand from a shell runs its
+jobs.
 
 ## `always` and multi-host releases
 

@@ -390,10 +390,10 @@ fn prefetch_deps_with(
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
                 let stderr = log.redact(String::from_utf8_lossy(&out.stderr).trim());
-                last = Some(match out.status.code() {
-                    Some(code) => format!("cargo fetch exited {code}: {stderr}"),
-                    None => format!("cargo fetch was ended by a signal: {stderr}"),
-                });
+                last = Some(format!(
+                    "cargo fetch failed ({}): {stderr}",
+                    crate::text::exit_text(out.status.code())
+                ));
             }
             Err(e) => last = Some(format!("{e:#}")),
         }

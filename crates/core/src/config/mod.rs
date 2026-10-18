@@ -442,6 +442,12 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub filled_from_defaults: BTreeSet<&'static str>,
+    /// Where each hook list was written, recorded when the config loads, so
+    /// a hook killed at its limit names the key the config check names.
+    /// NOT a user-facing YAML field.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub hook_keys: HookKeyRecord,
     /// The repository's whole crate universe, recorded by a workspace
     /// overlay before it narrowed `crates` to one workspace. NOT a
     /// user-facing YAML field: questions about the repository rather than
@@ -556,6 +562,7 @@ impl Default for Config {
             derived_metadata: BTreeMap::new(),
             derived_tag_template: None,
             filled_from_defaults: BTreeSet::new(),
+            hook_keys: HookKeyRecord::default(),
             repository_crates: None,
         }
     }
@@ -785,6 +792,9 @@ pub use publisher::*;
 
 mod hooks;
 pub use hooks::*;
+
+mod hook_keys;
+pub use hook_keys::*;
 
 // GitConfig
 

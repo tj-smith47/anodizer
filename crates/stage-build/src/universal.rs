@@ -161,6 +161,7 @@ fn describe_slice(a: &Artifact) -> String {
 
 pub(crate) fn build_universal_binary(
     crate_name: &str,
+    ub_index: usize,
     ub: &UniversalBinaryConfig,
     ctx: &mut Context,
     dry_run: bool,
@@ -225,6 +226,10 @@ pub(crate) fn build_universal_binary(
         run_hooks(
             pre,
             "pre-universal-binary",
+            &ctx.config.crate_hook_list_key(
+                crate_name,
+                &format!("universal_binaries[{ub_index}].hooks.pre"),
+            ),
             HookRunContext::new(dry_run, &log, Some(&template_vars)),
         )?;
     }
@@ -285,6 +290,10 @@ pub(crate) fn build_universal_binary(
         run_hooks(
             post,
             "post-universal-binary",
+            &ctx.config.crate_hook_list_key(
+                crate_name,
+                &format!("universal_binaries[{ub_index}].hooks.post"),
+            ),
             HookRunContext::new(dry_run, &log, Some(&template_vars)),
         )?;
     }

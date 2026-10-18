@@ -806,6 +806,7 @@ fn test_universal_binary_dry_run_registers_artifact() {
 
     let result = build_universal_binary(
         "myapp",
+        0,
         &UniversalBinaryConfig {
             id: None,
             name_template: None,
@@ -872,7 +873,7 @@ fn test_universal_binary_dry_run_uses_name_template() {
         mod_timestamp: None,
     };
 
-    let result = build_universal_binary("myapp", &ub, &mut ctx, true);
+    let result = build_universal_binary("myapp", 0, &ub, &mut ctx, true);
     assert!(result.is_ok());
 
     let universals: Vec<_> = ctx
@@ -921,7 +922,7 @@ fn test_universal_binary_skips_when_missing_arch() {
         mod_timestamp: None,
     };
 
-    let result = build_universal_binary("myapp", &ub, &mut ctx, true);
+    let result = build_universal_binary("myapp", 0, &ub, &mut ctx, true);
     assert!(result.is_ok(), "missing arch should not error, just skip");
 
     // No universal artifact should have been registered
@@ -976,7 +977,7 @@ fn test_universal_binary_refuses_two_binaries_on_one_darwin_target() {
         mod_timestamp: None,
     };
 
-    let err = build_universal_binary("myapp", &ub, &mut ctx, true)
+    let err = build_universal_binary("myapp", 0, &ub, &mut ctx, true)
         .expect_err("two x86_64 slices cannot both go into one universal binary");
     let msg = err.to_string();
     assert!(
@@ -1042,7 +1043,7 @@ fn test_universal_binary_ids_selects_one_of_two_builds_on_one_darwin_target() {
         mod_timestamp: None,
     };
 
-    build_universal_binary("myapp", &ub, &mut ctx, true)
+    build_universal_binary("myapp", 0, &ub, &mut ctx, true)
         .expect("ids narrowed to one build merges without a duplicate slice");
     let universals = ctx.artifacts.by_kind(ArtifactKind::UniversalBinary);
     assert_eq!(universals.len(), 1, "one universal binary is registered");
@@ -1088,7 +1089,7 @@ fn test_universal_binary_names_an_arm64_duplicate_without_an_amd64_level() {
         mod_timestamp: None,
     };
 
-    let msg = build_universal_binary("myapp", &ub, &mut ctx, true)
+    let msg = build_universal_binary("myapp", 0, &ub, &mut ctx, true)
         .expect_err("two arm64 slices cannot both go into one universal binary")
         .to_string();
     assert!(
@@ -1133,7 +1134,7 @@ fn test_universal_binary_skips_for_different_crate() {
     };
 
     // Ask for "myapp" universal — should be skipped since myapp has no arch binaries
-    let result = build_universal_binary("myapp", &ub, &mut ctx, true);
+    let result = build_universal_binary("myapp", 0, &ub, &mut ctx, true);
     assert!(result.is_ok());
 
     let universals: Vec<_> = ctx
@@ -1183,7 +1184,7 @@ fn test_universal_binary_artifact_has_correct_metadata() {
         mod_timestamp: None,
     };
 
-    build_universal_binary("myapp", &ub, &mut ctx, true).unwrap();
+    build_universal_binary("myapp", 0, &ub, &mut ctx, true).unwrap();
 
     let universals: Vec<_> = ctx
         .artifacts
@@ -1247,7 +1248,14 @@ fn test_universal_binary_copies_full_extras_from_first_source() {
         std::path::PathBuf::from("target/x86_64-apple-darwin/release/myapp"),
     );
 
-    build_universal_binary("myapp", &UniversalBinaryConfig::default(), &mut ctx, true).unwrap();
+    build_universal_binary(
+        "myapp",
+        0,
+        &UniversalBinaryConfig::default(),
+        &mut ctx,
+        true,
+    )
+    .unwrap();
 
     let universals: Vec<_> = ctx
         .artifacts
@@ -1319,7 +1327,7 @@ fn test_universal_binary_filter_id_only_no_binary_fallback() {
         ..Default::default()
     };
 
-    build_universal_binary("myapp", &ub, &mut ctx, true).unwrap();
+    build_universal_binary("myapp", 0, &ub, &mut ctx, true).unwrap();
 
     // Filter rejects binary-key matches → no universal binary produced.
     let universals = ctx.artifacts.by_kind(ArtifactKind::UniversalBinary);
@@ -1377,7 +1385,7 @@ fn test_universal_binary_default_name_uses_project_name() {
         mod_timestamp: None,
     };
 
-    build_universal_binary("myapp", &ub, &mut ctx, true).unwrap();
+    build_universal_binary("myapp", 0, &ub, &mut ctx, true).unwrap();
 
     let universals: Vec<_> = ctx
         .artifacts
@@ -1559,6 +1567,7 @@ fn test_per_target_build_env_reaches_only_its_targets_hook() {
         run_hooks(
             &hooks,
             "post-build",
+            &anodizer_core::config::HookListKey::new("crates[0].builds[0].hooks.post"),
             HookRunContext {
                 dry_run: false,
                 log: &log,
@@ -3266,6 +3275,7 @@ fn test_universal_binary_default_id_matches_project_name() {
 
     build_universal_binary(
         "different-crate",
+        0,
         &UniversalBinaryConfig::default(),
         &mut ctx,
         true,
@@ -3328,7 +3338,14 @@ fn test_universal_binary_default_id_falls_back_to_crate_name() {
     ctx.artifacts.add(mk("aarch64-apple-darwin"));
     ctx.artifacts.add(mk("x86_64-apple-darwin"));
 
-    build_universal_binary("crate-a", &UniversalBinaryConfig::default(), &mut ctx, true).unwrap();
+    build_universal_binary(
+        "crate-a",
+        0,
+        &UniversalBinaryConfig::default(),
+        &mut ctx,
+        true,
+    )
+    .unwrap();
 
     let universals: Vec<_> = ctx
         .artifacts
@@ -3468,8 +3485,14 @@ fn a_failed_lipo_redacts_secrets_from_its_error() {
         tmp.path().join("x86_64/myapp"),
     );
 
-    let err = build_universal_binary("myapp", &UniversalBinaryConfig::default(), &mut ctx, false)
-        .unwrap_err();
+    let err = build_universal_binary(
+        "myapp",
+        0,
+        &UniversalBinaryConfig::default(),
+        &mut ctx,
+        false,
+    )
+    .unwrap_err();
     let text = format!("{err:#}");
     assert!(text.contains("lipo failed for myapp"), "{text}");
     assert!(
@@ -4077,4 +4100,90 @@ fn rustup_prep_dedups_per_target_and_directory() {
         ]),
         "one preparation per distinct build directory"
     );
+}
+
+/// A universal-binary hook killed at its limit names the key of its own
+/// entry, with the crate's index, as the config check does.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn a_universal_binary_hook_past_its_timeout_names_its_full_key() {
+    use anodizer_core::config::{
+        BuildHooksConfig, Config, CrateConfig, HookEntry, HumanDuration, StructuredHook,
+        UniversalBinaryConfig,
+    };
+    use anodizer_core::context::{Context, ContextOptions};
+    use anodizer_core::test_helpers::fake_tool::FakeToolDir;
+
+    if !anodizer_core::run::ToolLimit::bounds_a_terminal_prompt() {
+        eprintln!("skipped: anodizer holds the terminal foreground, where a hook runs unlimited");
+        return;
+    }
+    let tools = FakeToolDir::new();
+    tools.tool("lipo").install();
+    tools.tool("slow-hook").sleeps(30).install();
+    let _path = tools.activate();
+    let slow = vec![HookEntry::Structured(StructuredHook {
+        cmd: tools.tool_path("slow-hook").display().to_string(),
+        timeout: Some(HumanDuration(std::time::Duration::from_millis(300))),
+        ..Default::default()
+    })];
+    for (list, hooks) in [
+        (
+            "pre",
+            BuildHooksConfig {
+                pre: Some(slow.clone()),
+                post: None,
+            },
+        ),
+        (
+            "post",
+            BuildHooksConfig {
+                pre: None,
+                post: Some(slow.clone()),
+            },
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let ub = UniversalBinaryConfig {
+            hooks: Some(hooks),
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.project_name = "myapp".to_string();
+        config.dist = tmp.path().join("dist");
+        config.crates = vec![
+            CrateConfig {
+                name: "other".to_string(),
+                ..Default::default()
+            },
+            CrateConfig {
+                name: "myapp".to_string(),
+                universal_binaries: Some(vec![UniversalBinaryConfig::default(), ub.clone()]),
+                ..Default::default()
+            },
+        ];
+        let mut ctx = Context::new(config, ContextOptions::default());
+        register_binary(
+            &mut ctx,
+            "myapp",
+            "aarch64-apple-darwin",
+            tmp.path().join("arm64/myapp"),
+        );
+        register_binary(
+            &mut ctx,
+            "myapp",
+            "x86_64-apple-darwin",
+            tmp.path().join("x86_64/myapp"),
+        );
+        let err = build_universal_binary("myapp", 1, &ub, &mut ctx, false)
+            .expect_err("the hook outlives its limit");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&format!(
+                "raise crates[1].universal_binaries[1].hooks.{list}[0].timeout if it needs longer"
+            )),
+            "{text}"
+        );
+    }
 }

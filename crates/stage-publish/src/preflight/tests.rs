@@ -2198,8 +2198,12 @@ mod publish_simulation_spawn {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let missing = tmp.path().join("nonexistent-cargo");
 
-        let out =
-            run_cargo_dry_run_with_binary(&missing, &["anodizer-core".to_string()], &quiet_log());
+        let out = run_cargo_dry_run_with_binary(
+            &missing,
+            &["anodizer-core".to_string()],
+            &quiet_log(),
+            anodizer_core::config::PreflightConfig::DEFAULT_CARGO_DRY_RUN_TIMEOUT,
+        );
 
         match out {
             DryRunOutcome::Unavailable(reason) => {

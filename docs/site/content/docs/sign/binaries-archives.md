@@ -32,7 +32,7 @@ signs:
 | `env` | list | none | Environment variables passed to the signing command (`KEY=VALUE` strings). Entries render in order; a later one can read an earlier one through `.Env`. |
 | `output` | bool/template | `false` | Capture and log the signing command's stdout/stderr. Accepts a bool or a template (e.g. `"{{ IsSnapshot }}"`). |
 | `if` | string | none | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `timeout` | duration | `10m` | The longest one signer run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. A cosign run that fails for a transient reason is tried up to 5 times; a run killed at the limit is not tried again. Zero is refused when the config loads. A passphrase prompt on the terminal of an interactive run is not bounded |
+| `timeout` | duration | `10m` | The longest one signer run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. A cosign run that fails for a transient reason is tried up to 5 times; a run killed at the limit is not tried again. Zero is refused when the config loads. A passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1` |
 
 ### Argument substitution variables
 

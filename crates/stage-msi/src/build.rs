@@ -125,7 +125,15 @@ pub(super) fn process_msi_crate(
     for (entry, msi_cfg) in msi_configs.iter().enumerate() {
         let msi_id_for_log = msi_cfg.id.as_deref().unwrap_or("default").to_string();
 
-        if should_skip_msi_config(ctx, msi_cfg, &msi_id_for_log, &krate.name, dry_run, log)? {
+        if should_skip_msi_config(
+            ctx,
+            msi_cfg,
+            entry,
+            &msi_id_for_log,
+            &krate.name,
+            dry_run,
+            log,
+        )? {
             continue;
         }
 
@@ -176,6 +184,7 @@ pub(super) fn process_msi_crate(
             run_msi_post_hook(
                 ctx,
                 msi_cfg.hooks.as_ref().and_then(|h| h.post.as_ref()),
+                &msi_hook_key(ctx, &krate.name, entry, "post"),
                 &msi_path,
                 &msi_id_for_log,
                 &krate.name,
@@ -351,6 +360,7 @@ fn build_msi_target(
 fn should_skip_msi_config(
     ctx: &mut Context,
     msi_cfg: &anodizer_core::config::MsiConfig,
+    entry: usize,
     msi_id_for_log: &str,
     crate_name: &str,
     dry_run: bool,
@@ -381,6 +391,7 @@ fn should_skip_msi_config(
     run_msi_hook(
         ctx,
         msi_cfg.hooks.as_ref().and_then(|h| h.pre.as_ref()),
+        &msi_hook_key(ctx, crate_name, entry, "pre"),
         "pre-msi",
         msi_id_for_log,
         crate_name,
@@ -781,14 +792,28 @@ fn execute_msi_build(
     Ok(())
 }
 
+/// The config key of `msis[entry].hooks.<list>` under `crate_name`, which
+/// a hook killed at its limit names.
+fn msi_hook_key(
+    ctx: &Context,
+    crate_name: &str,
+    entry: usize,
+    list: &str,
+) -> anodizer_core::config::HookListKey {
+    ctx.config
+        .crate_hook_list_key(crate_name, &format!("msis[{entry}].hooks.{list}"))
+}
+
 /// Run the pre-MSI hook chain with the current template-var snapshot.
 ///
 /// Pre-hooks do not receive artifact path variables — no `.msi` exists yet.
 /// A failing hook aborts the entire MSI stage for the crate (matching
 /// `before:` semantics in adjacent stages).
+#[allow(clippy::too_many_arguments)]
 fn run_msi_hook(
     ctx: &Context,
     hook: Option<&Vec<anodizer_core::config::HookEntry>>,
+    key: &anodizer_core::config::HookListKey,
     kind: &'static str,
     msi_id_for_log: &str,
     crate_name: &str,
@@ -802,6 +827,7 @@ fn run_msi_hook(
     anodizer_core::hooks::run_hooks(
         hook,
         kind,
+        key,
         anodizer_core::hooks::HookRunContext::new(dry_run, log, Some(&tmpl_vars)),
     )
     .with_context(|| {
@@ -819,9 +845,11 @@ fn run_msi_hook(
 /// `ArtifactName` (filename only), and `ArtifactExt` (`.msi`). These are
 /// injected into a clone of the current vars so global state is not mutated.
 /// A failing hook aborts the stage.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_msi_post_hook(
     ctx: &Context,
     hook: Option<&Vec<anodizer_core::config::HookEntry>>,
+    key: &anodizer_core::config::HookListKey,
     msi_path: &std::path::Path,
     msi_id_for_log: &str,
     crate_name: &str,
@@ -835,6 +863,7 @@ pub(super) fn run_msi_post_hook(
     anodizer_core::hooks::run_hooks(
         hook,
         "post-msi",
+        key,
         anodizer_core::hooks::HookRunContext::new(dry_run, log, Some(&tmpl_vars)),
     )
     .with_context(|| {
@@ -940,5 +969,65 @@ mod tests {
         // this check could give, so it must not pre-empt it.
         let missing = Path::new("/nonexistent/pkg.wxs");
         assert!(check_wixl_supports_environment(WixVersion::Wixl, missing).is_ok());
+    }
+
+    /// An MSI hook killed at its limit names the key of its own entry, with
+    /// the crate's index, as the config check does; the pre and post hooks
+    /// name their keys through the same helper.
+    #[cfg(unix)]
+    #[test]
+    fn an_msi_hook_past_its_timeout_names_its_full_key() {
+        use anodizer_core::config::{
+            BuildHooksConfig, Config, CrateConfig, HookEntry, HumanDuration, MsiConfig,
+            StructuredHook,
+        };
+        use anodizer_core::context::{Context, ContextOptions};
+
+        if !anodizer_core::run::ToolLimit::bounds_a_terminal_prompt() {
+            eprintln!(
+                "skipped: anodizer holds the terminal foreground, where a hook runs unlimited"
+            );
+            return;
+        }
+        let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+        tools.tool("slow-hook").sleeps(30).install();
+        let msi = MsiConfig {
+            hooks: Some(BuildHooksConfig {
+                pre: Some(vec![HookEntry::Structured(StructuredHook {
+                    cmd: tools.tool_path("slow-hook").display().to_string(),
+                    timeout: Some(HumanDuration(std::time::Duration::from_millis(300))),
+                    ..Default::default()
+                })]),
+                post: None,
+            }),
+            ..Default::default()
+        };
+        let config = Config {
+            crates: vec![
+                CrateConfig {
+                    name: "other".to_string(),
+                    ..Default::default()
+                },
+                CrateConfig {
+                    name: "myapp".to_string(),
+                    msis: Some(vec![MsiConfig::default(), msi.clone()]),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut ctx = Context::new(config, ContextOptions::default());
+        let log = ctx.logger("msi");
+        let err = super::should_skip_msi_config(&mut ctx, &msi, 1, "default", "myapp", false, &log)
+            .expect_err("the hook outlives its limit");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("raise crates[1].msis[1].hooks.pre[0].timeout if it needs longer"),
+            "{text}"
+        );
+        assert_eq!(
+            super::msi_hook_key(&ctx, "myapp", 1, "post").timeout_key(0),
+            "crates[1].msis[1].hooks.post[0].timeout"
+        );
     }
 }

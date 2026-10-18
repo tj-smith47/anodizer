@@ -53,7 +53,7 @@ Anodizer uses `.anodizer.yaml` (or `.anodizer.toml`) in your project root.
 | `npms` | list of [object](#npms) | — | NPM package registry publishing configurations. One entry per published package. In the default `optional-deps` mode anodizer emits npm's native per-platform packages (biome / git-cliff pattern); in `postinstall` mode it emits a download shim (the `npms:` parity). |
 | `on_error` | [object](#on-error) | — | Hooks run when the release pipeline fails at ANY stage (build, sign, publish, ...). The pipeline holds on failure: published state is left exactly where the failed run put it, so `{{ .RolledBack }}` is always `false`. Recover by re-running the identical command (publishers reconcile against what already shipped and skip it), or withdraw the release deliberately with `anodizer tag rollback`.<br><br>Notification / cleanup hooks: a hook's own failure is logged as a warning and never masks the pipeline error. The failure context is exposed both as template vars (`{{ .Error }}`, `{{ .RolledBack }}`) and as `ANODIZER_*` env vars (`ANODIZER_ERROR`, `ANODIZER_ROLLED_BACK`, `ANODIZER_VERSION`, `ANODIZER_TAG`) so hooks can consume the error text without shell interpolation. On a Windows host without `sh` the hook runs through `cmd.exe`, which expands `%ANODIZER_ERROR%` before it parses the line; read the variable inside PowerShell, as `publish.on_error` shows.<br><br>Use `--skip=on-error` to bypass — one token covers this block and every `publish.on_error:` block.<br><br><code>on_error:</code><br><code>  hooks:</code><br><code>    - cmd: ./notify-release-failed.sh</code> |
 | `partial` | [object](#partial) | — | Partial/split build configuration for fan-out CI pipelines. |
-| `preflight` | [object](#preflight) | `{"strict":false}` | Pre-publish preflight tuning. `preflight.strict: true` promotes indeterminate probe outcomes (5xx / rate-limit / network failure / undeterminable permissions) from warnings to hard blockers. The probes themselves always run read-only before any publisher mutates a registry; the default (lenient) behavior needs no config. |
+| `preflight` | [object](#preflight) | `{"strict":false,"cargo_dry_run_timeout":null}` | Pre-publish preflight tuning. `preflight.strict: true` promotes indeterminate probe outcomes (5xx / rate-limit / network failure / undeterminable permissions) from warnings to hard blockers. The probes themselves always run read-only before any publisher mutates a registry; the default (lenient) behavior needs no config. |
 | `project_name` | string | — | Human-readable project name used in templates and release titles. |
 | `publishers` | list of [object](#publishers) | — | Generic artifact publisher configurations. |
 | `pypis` | list of [object](#pypis) | — | PyPI publishing configurations. One entry per published project. Emits native `py3-none-<platform>` binary wheels from the built binaries (plus an optional `maturin sdist`) and uploads them via PyPI's legacy (twine-protocol) upload API. The `pypis:` block. |
@@ -82,8 +82,8 @@ A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_
 The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `hooks` | list of ([object](#hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
-| `post` | list of ([object](#hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+| `hooks` | list of ([object](#after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
 
 ## `always` {#always}
 A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_publish:`. Each block carries a list of hook commands that run around the entire pipeline (not individual stages); which block a list sits under decides when it fires.
@@ -91,8 +91,8 @@ A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_
 The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `hooks` | list of ([object](#hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
-| `post` | list of ([object](#hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+| `hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
 
 ## `announce` {#announce}
 Announce-stage integrations.
@@ -220,7 +220,7 @@ attestations:
 | `arches` | list of string | — | Pacman architectures for `arch=()`. Defaults to the architectures of the Linux build targets, `x86_64` when there are none. |
 | `backup` | list of string | — | Backup files to preserve on upgrade. |
 | `build` | string | — | Custom `build()` function body for PKGBUILD. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
 | `commit_msg_template` | string | — | Custom commit message template. |
 | `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
 | `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
@@ -255,8 +255,8 @@ A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_
 The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `hooks` | list of ([object](#hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
-| `post` | list of ([object](#hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+| `hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
 
 ## `before_publish` {#before-publish}
 A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_publish:`. Each block carries a list of hook commands that run around the entire pipeline (not individual stages); which block a list sits under decides when it fires.
@@ -264,8 +264,8 @@ A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_
 The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `hooks` | list of ([object](#hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
-| `post` | list of ([object](#hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+| `hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
 
 ## `binary_signs` {#binary-signs}
 | Field | Type | Default | Description |
@@ -284,7 +284,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 | `signature` | string | — | Signature output filename template (supports templates). |
 | `stdin` | string | — | Content written to the signing command's stdin (e.g. a passphrase), rendered as a template (`{{ Env.GPG_PASSPHRASE }}`). The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `signs[<id or index>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
-| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | [object](#binary-signs-verify) | — | Post-sign verification knobs. Verification is ON by default wherever its inputs are derivable (keyed cosign, keyless cosign on GitHub Actions, gpg); set `verify: { enabled: false }` to disable, or supply the keyless certificate identity / issuer when they cannot be derived from the environment. |
 
 ## `changelog` {#changelog}
@@ -383,29 +383,29 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 "Merged" means the default fills every field the entry left unset, nested blocks field by field; a list field the entry sets keeps its own list whole. An empty block (`{}`) in a crate inherits every field. A block or list entry with `skip: true` (or a `skip` string reading `true` or `1`) takes nothing from defaults, and a list default that shares a skipped entry's identity key is not appended; a build's `skip` does not stop the `builds` merge. A list default that matches no entry, including one with no identity key, is appended to the crate's list; an empty or absent list gets it as its one entry.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `app_bundles` | [object](#crates-app-bundles) | — | Default app-bundle settings, merged into each crate's app-bundle entry with the same `id`, or appended when none matches. |
-| `archives` | [object](#crates-archives) | — | Default archive settings, merged into each crate's archive whose first format matches this block's first format, or appended when none matches. A crate with `archives: false` takes nothing. |
+| `app_bundles` | [object](#defaults-app-bundles) | — | Default app-bundle settings, merged into each crate's app-bundle entry with the same `id`, or appended when none matches. |
+| `archives` | [object](#defaults-archives) | — | Default archive settings, merged into each crate's archive whose first format matches this block's first format, or appended when none matches. A crate with `archives: false` takes nothing. |
 | `binary_signs` | [object](#binary-signs) | — | Default binary-signing settings, used as the one top-level `binary_signs` entry when that list is empty. |
-| `builds` | [object](#crates-builds) | — | Default build settings merged into every `crates[].builds[]` entry; a field the build sets keeps its value. A crate with no `builds` gets one build made from this block. |
-| `checksum` | [object](#crates-checksum) | — | Default checksum settings, merged into every crate's `checksum` block. Same shape as `crates[].checksum`. |
+| `builds` | [object](#defaults-builds) | — | Default build settings merged into every `crates[].builds[]` entry; a field the build sets keeps its value. A crate with no `builds` gets one build made from this block. |
+| `checksum` | [object](#defaults-checksum) | — | Default checksum settings, merged into every crate's `checksum` block. Same shape as `crates[].checksum`. |
 | `crates` | [object](#defaults-crates) | — | Per-crate fallbacks for a config with a top-level `crates:` list: `tag_template` is used by every crate whose own `tag_template` is unset or empty. Setting this block without a top-level `crates:` list, or together with `defaults.workspaces`, fails when the config loads. |
 | `cross` | "auto" \| "zigbuild" \| "cross" \| "cargo" | — | Cross-compilation strategy for every crate that sets no `cross`: auto, zigbuild, cross, or cargo. Same values as `crates[].cross`. |
-| `dmgs` | [object](#crates-dmgs) | — | Default DMG settings, merged into each crate's DMG entry with the same `id`, or appended when none matches. |
+| `dmgs` | [object](#defaults-dmgs) | — | Default DMG settings, merged into each crate's DMG entry with the same `id`, or appended when none matches. |
 | `docker_signs` | [object](#docker-signs) | — | Default Docker image signing settings, used as the one top-level `docker_signs` entry when that list is unset or empty. |
-| `dockers_v2` | [object](#crates-dockers-v2) | — | Default Docker (V2 API) image settings, merged into each crate's `dockers_v2` entry with the same `id`, or appended when none matches. The `docker_v2:` spelling is still accepted. |
+| `dockers_v2` | [object](#defaults-dockers-v2) | — | Default Docker (V2 API) image settings, merged into each crate's `dockers_v2` entry with the same `id`, or appended when none matches. The `docker_v2:` spelling is still accepted. |
 | `env` | list of string | — | Environment variables (`KEY=VALUE` strings) put before the top-level `env`, so a top-level entry with the same key wins. |
-| `flatpaks` | [object](#crates-flatpaks) | — | Default flatpak settings, merged into each crate's flatpak entry with the same `id`, or appended when none matches. |
+| `flatpaks` | [object](#defaults-flatpaks) | — | Default flatpak settings, merged into each crate's flatpak entry with the same `id`, or appended when none matches. |
 | `install_scripts` | [object](#install-scripts) | — | Default install-script settings, used as the one top-level `install_scripts` entry when that list is empty. |
 | `makeselves` | [object](#makeselfs) | — | Default makeself settings, used as the one top-level `makeselfs` entry when that list is empty. |
-| `msis` | [object](#crates-msis) | — | Default MSI settings, merged into each crate's MSI entry with the same `id`, or appended when none matches. |
-| `nfpms` | [object](#crates-nfpms) | — | Default nfpm (deb/rpm/apk) settings, merged into each crate's nfpm entry with the same `id` (or, with no `id`, `package_name`), or appended when none matches. |
+| `msis` | [object](#defaults-msis) | — | Default MSI settings, merged into each crate's MSI entry with the same `id`, or appended when none matches. |
+| `nfpms` | [object](#defaults-nfpms) | — | Default nfpm (deb/rpm/apk) settings, merged into each crate's nfpm entry with the same `id` (or, with no `id`, `package_name`), or appended when none matches. |
 | `notarize` | [object](#notarize) | — | Default macOS notarization settings, merged into the top-level `notarize` block. |
-| `nsis` | [object](#crates-nsis) | — | Default NSIS settings, merged into each crate's NSIS entry with the same `id`, or appended when none matches. |
-| `pkgs` | [object](#crates-pkgs) | — | Default macOS PKG settings, merged into each crate's PKG entry with the same `id`, or appended when none matches. |
+| `nsis` | [object](#defaults-nsis) | — | Default NSIS settings, merged into each crate's NSIS entry with the same `id`, or appended when none matches. |
+| `pkgs` | [object](#defaults-pkgs) | — | Default macOS PKG settings, merged into each crate's PKG entry with the same `id`, or appended when none matches. |
 | `publish` | [object](#defaults-publish) | — | Default publisher settings, one block per publisher, each merged into every crate's matching `publish.*` block. |
 | `sbom` | [object](#sboms) | — | Default SBOM settings, used as the one top-level `sboms` entry when that list is empty. |
 | `sign` | [object](#binary-signs) | — | Default artifact signing settings, used as the one top-level `signs` entry when that list is empty. |
-| `snapcrafts` | [object](#crates-snapcrafts) | — | Default snapcraft settings, merged into each crate's snapcraft entry with the same `name`, or appended when none matches. |
+| `snapcrafts` | [object](#defaults-snapcrafts) | — | Default snapcraft settings, merged into each crate's snapcraft entry with the same `name`, or appended when none matches. |
 | `source` | [object](#source) | — | Default source-archive settings, merged into the top-level `source` block. |
 | `srpms` | [object](#srpms) | — | Default SRPM settings, merged into the top-level `srpms` block. |
 | `targets` | list of string | — | Build targets for every build that sets no `targets` of its own (e.g. `["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]`). When unset or empty, anodizer's built-in target list applies. |
@@ -428,7 +428,7 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 | `signature` | string | — | Ignored. A container signature is stored in the registry beside the image, and no file is written, so the docker sign stage synthesizes the `<image>@<digest>.sig` name its argv substitutes and reads this template nowhere. |
 | `stdin` | string | — | Content written to the signing command's stdin. Rendered as a template with nothing substituted first, so neither `{{ .Artifact }}` nor `${artifact}` names anything here. The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `docker_signs[<id>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
-| `timeout` | string | — | The longest one image signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timeout` | string | — | The longest one image signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | [object](#binary-signs-verify) | — | Verification of each signature after signing. Docker signatures are verified with `cosign verify` against the registry the signature was just pushed to. |
 
 ## `dockerhub` {#dockerhub}
@@ -528,35 +528,35 @@ Every key is optional in both places.
 | `binaries` | list of (object \| string) | — | Binary stubs to create in /usr/local/bin.<br><br>Each entry is either a bare string (`"my-cli"` → emits `binary "my-cli"`) or a structured `{ name, target }` object (`{ name: "my-cli", target: "mycli" }` → emits `binary "my-cli", target: "mycli"`). The `target:` form mirrors the Homebrew Ruby cask DSL for binary renames — without it, a wrapped binary installs at the wrong path. Cask binary entry. |
 | `binary` | string | — | Deprecated singular spelling of `binaries`. The upstream replaced `binary: foo` with `binaries: [foo]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `binaries` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
 | `caveats` | string | — | Custom caveats shown after install. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
 | `commit_msg_template` | string | — | Custom commit message template. Default: "Brew cask update for {{ ProjectName }} version {{ Tag }}" |
-| `completions` | [object](#homebrew-casks-completions) | — | Shell completion definitions. |
-| `conflicts` | list of [object](#homebrew-casks-conflicts) | — | Conflicting casks or formulae. |
+| `completions` | [object](#crates-publish-homebrew-completions) | — | Shell completion definitions. |
+| `conflicts` | list of [object](#crates-publish-homebrew-cask-conflicts) | — | Conflicting casks or formulae. |
 | `custom_block` | string | — | Arbitrary Ruby code inserted into the cask block. Templates: allowed. `{{ .StagedPath }}` and `{{ .AppDir }}` are written as Homebrew's `{{staged_path}}` and `{{appdir}}` inside a `*_steps do … end` stanza at the top level of the block, and are an error anywhere else in it. |
-| `dependencies` | list of [object](#homebrew-casks-dependencies) | — | Cask dependencies (other casks or formulae). Rendered casks first, then formulae, each group sorted by name without regard to case with the names written as given, the order `brew style` requires. |
+| `dependencies` | list of [object](#crates-publish-homebrew-cask-dependencies) | — | Cask dependencies (other casks or formulae). Rendered casks first, then formulae, each group sorted by name without regard to case with the names written as given, the order `brew style` requires. |
 | `depends_on_macos` | bool | — | Whether the cask renders `depends_on :macos`. When unset, anodizer decides from the downloads and the `custom_block`: a cask with no Linux download gets `depends_on :macos` unless its `custom_block` gives it a Linux side or declares an OS dependency.<br><br>The block is read as code, with these set aside, each one carrying on into the next lines until it closes: `"…"`, `'…'` and `` `…` `` strings (inside `"…"` and `` `…` ``, `#{…}` is read as code, so the string ends at its own quote, and `#$"` interpolates `$"`); heredoc bodies (`<<~TAG`, `<<-TAG`, `<<TAG`, a `<<` before a space or a digit being a shift; unless the tag is single-quoted, a body line ending in an odd run of `\` joins the next one, so a tag there does not close it, and `#{…}` in a body line is code, so a heredoc opened there has its body read from the next line, before the rest of the body around it, and a `#{…}` left open at the end of a body line reads on into the next); `%()`, `%q`, `%Q`, `%w`, `%W`, `%i`, `%I`, `%r`, `%s` and `%x` literals delimited by nesting brackets or one repeated punctuation character, a typed one also by a space or the end of the line (a list, `%w` `%W` `%i` `%I`, splits its words on whitespace, so whitespace never closes it), and a bare `%` where an operand must stand (with nothing before it on its statement but an operator, or after a label `a:`, the `:` of a ternary or a keyword that takes an operand: `and`, `begin`, `break`, `case`, `do`, `else`, `elsif`, `ensure`, `if`, `in`, `next`, `or`, `rescue`, `return`, `then`, `unless`, `until`, `when` or `while`) also by a space, a tab, `=` or the end of the line (a literal delimited by the end of its line holds the next line, and the one after while the held line ends in an odd run of `\`, and a `%r` closed that way takes the letters that start the line after as its options); `?x` character literals (not `?ab`, nor `?"a"` after a word that may be a local); a `/…/` regex where an operand stands; `#` comments; and `=begin` … `=end` comments, opened on any line that starts in code, the code of a `#{…}` left open at the end of the line before included. The code inside `#{…}` is kept apart from the code around it, in every literal that interpolates (`"…"` and `` `…` `` strings, `:"…"` symbols, heredocs whose tag is not single-quoted, `%()`, `%Q`, `%W`, `%I`, `%r` and `%x` literals and `/…/` regexes), and each `#{…}` is read as statements of its own: its words count toward the Linux side, a `depends_on` opening one of its statements toward the OS dependency, and a `;` in it ends no statement around the literal; it is read in the scopes around the literal by the rules below, as Ruby reads it, so the names it assigns are locals after it and the parameters and locals of a block, lambda or `def` inside it end with that block, lambda or `def` (`"#{on_linux}"` names a Linux side, `'#{on_linux}'` does not). None opens after a `:` that makes a symbol (one written against a method call that heads its statement or follows `.`, `&.` or `::` does, as in `` foo:` ``, since such a call takes no label), in a special global (`$"`), or where it names a method: after `.`, `&.` or `::` (with or without a space, whatever the name looks like, so `x. %` and `a&.!~` are method names) or `def`, and as the `?` or `!` of a method name. Straight after a name Ruby reads as a method call, a `?` opens a character literal (`EOS!?"`, `foo?=`, `x&.def??"`, `foo.nil?=`). Ruby reads a name as a method call after `.`, `&.` or `::`, whatever it spells, and elsewhere unless it is a local variable, a parameter, a number, a variable with a sigil, or `self`, `nil`, `true`, `false`, `end`, `__FILE__`, `__LINE__` or `__ENCODING__`. A `?` or `!` read as an operator ends no word, so a `/` after it opens a regex (`!/a/`).<br><br>A `<<`, `%`, `?` or `/` after a value is a shift, a modulo, a ternary or a division: after `)`, `]`, `}`, a number, a literal, a symbol (the operator ones and `:a=`, `:a?`, `:a!` included), `self`, `nil`, `true`, `false`, `end`, `class`, `def`, an `@` or `$` variable, a local assigned earlier in its scope (`name =`, `name \|\|=` and the other operator assignments wherever they stand, as in `f(b += 1)`, unless the target follows `.`, `&.` or `::` or has a sigil, `a, b =`, `a, (b, c) =`, `(a, b) =`, `a, =`, `for a in`, `rescue => a`, a named group before `=~` in a regex with no `#{…}`, a name in an `in` pattern, the target of a rightward `=>`), a parameter of a block (`\|a, b; c\|`, also over several lines), method (`def name(a, b = 1)`, with or without parentheses; a setter `def name=(v)` binds `v` alone) or lambda (`->(x)`, `-> (x)`), or a word other than a keyword written straight against a `<<`, `%` or `/`. A `def` body sees none of the locals outside it; a block, a lambda body (`-> { … }`) included, sees them, and its parameters and the locals first assigned in it end at its `end` or `}`; `if`, `while`, `case` and `begin` open no scope. A statement continued with a `\` at the end of a line, with a `?\` character literal holding the newline, with a `.`, `&.` or `::` that ends a line (past blank and comment lines) or with a literal the newline closes, is read as one statement, so the code before the break decides what the operator, `if` or `until` after it is. After a word, a `/` followed by a space or `=` divides, and a `:` after a value ends a ternary and starts no symbol, so an operand stands after it. The word after a `::` is a constant path or a method, also when the `::` ended an earlier line. After an operator, `(`, `,`, `;`, the start of a line, a label, a Ruby keyword, any method of the cask DSL, a common method such as `puts` or a name ending in `?` or `!` followed by a space (no local or parameter is spelled that way) the operator opens a literal, and after any other word followed by a space it is read as an opener too, which is a guess.<br><br>A Linux side is the word `on_linux`, `on_system` or `app_image` in that code. An OS dependency is a statement whose first word is `depends_on` (at the start of a line or after a `;`, in the code around the literals or in a `#{…}`, after any opening `(`) that names the key `macos:`, `maximum_macos:` or `linux:`, or the symbol `:macos` or `:linux`; the statement continues onto the next line while a line ends with `,`, `(`, `[`, `{`, `\|`, `.`, `&&`, `\|\|`, `=>` or `\`, ends inside an open literal, or while it has opened more `(`, `[` and `{` than it closed.<br><br>The checks fall back to a word scan of the raw text, comments and strings included, which may over-match, when a literal is still open after the last line, when a guess opens a literal that spans several lines, or when a parameter still in scope is followed by a `<<` whose heredoc tag closes on a later line. A word scan that finds a Linux-side word leaves `depends_on :macos` out and moves a flat download into `on_macos`, one that finds a `depends_on` OS key leaves the bare dependency out, and one that finds neither adds `depends_on :macos`; the render warns once per command unless this field is set.<br><br>Read wrongly with no warning: a stanza built at runtime (through `send` or `define_method`), a `depends_on` after a `do` on the same line, and a guess whose literal closes on the same line, whose content is set aside.<br><br>`true` renders `depends_on :macos` with a flat download; `false` renders no dependency and places a flat download inside `on_macos`. |
 | `description` | string | — | Cask description. |
 | `directory` | string | — | Subdirectory in the tap repo for cask placement (default: "Casks"). |
-| `generate_completions_from_executable` | [object](#homebrew-casks-generate-completions-from-executable) | — | Auto-generate shell completions from an executable. |
+| `generate_completions_from_executable` | [object](#crates-publish-homebrew-generate-completions-from-executable) | — | Auto-generate shell completions from an executable. |
 | `homepage` | string | — | Project homepage URL. |
-| `hooks` | [object](#homebrew-casks-hooks) | — | Pre/post install/uninstall hooks. |
+| `hooks` | [object](#crates-publish-homebrew-cask-hooks) | — | Pre/post install/uninstall hooks. |
 | `ids` | list of string | — | Build IDs filter: only include artifacts from builds whose `id` is in this list. |
 | `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew Cask config is skipped. Render failure hard-errors. Config key: `homebrew_casks[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `license` | string | — | License identifier (SPDX). |
-| `livecheck` | [object](#homebrew-casks-livecheck) | — | `livecheck` stanza configuration for the cask. When unset, the cask emits `livecheck do\n  skip "Auto-generated on release."\nend` (a binary cask's download URL/sha256 are rewritten on every release, so `brew livecheck` has nothing stable to poll). Setting any of `strategy:`, `url:` or `regex:` turns on active version detection, unless `skip: true` is also set. Reuses the formula `livecheck` config type; an active cask livecheck with no `url:` reads `url :url`. |
+| `livecheck` | [object](#crates-publish-homebrew-livecheck) | — | `livecheck` stanza configuration for the cask. When unset, the cask emits `livecheck do\n  skip "Auto-generated on release."\nend` (a binary cask's download URL/sha256 are rewritten on every release, so `brew livecheck` has nothing stable to poll). Setting any of `strategy:`, `url:` or `regex:` turns on active version detection, unless `skip: true` is also set. Reuses the formula `livecheck` config type; an active cask livecheck with no `url:` reads `url :url`. |
 | `manpage` | string | — | Deprecated singular spelling of `manpages`. The upstream replaced `manpage: foo.1` with `manpages: [foo.1]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `manpages` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
 | `manpages` | list of string | — | Manual page references to install. |
 | `name` | string | — | Cask name (default: crate / project name). |
-| `repository` | [object](#homebrew-casks-repository) | — | Unified repository config for the Homebrew tap. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config for the Homebrew tap. |
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `service` | string | — | Path of a macOS Services bundle (for example `MyTool.workflow`) inside the download, written as `service "<path>"`. |
 | `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `uninstall` | [object](#homebrew-casks-uninstall) | — | Structured uninstall stanza configuration. |
+| `uninstall` | [object](#crates-publish-homebrew-cask-uninstall) | — | Structured uninstall stanza configuration. |
 | `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated cask file to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
-| `url` | [object](#homebrew-casks-url) | — | Structured download URL configuration (top-level axis). |
+| `url` | [object](#crates-publish-homebrew-cask-url) | — | Structured download URL configuration (top-level axis). |
 | `url_template` | string | — | Simple URL template for the .dmg/.zip download (per-crate shorthand).<br><br>Cannot be combined with `url.template:` — set one or the other. If both are present, config validation rejects the config at parse time. Use `url:` for the structured form (verified domain, custom headers, etc.) or `url_template:` for a bare string shorthand — never both simultaneously. |
-| `zap` | [object](#homebrew-casks-uninstall) | — | Deep uninstall (zap) stanza configuration. |
+| `zap` | [object](#crates-publish-homebrew-cask-uninstall) | — | Deep uninstall (zap) stanza configuration. |
 
 ## `homebrew_cores` {#homebrew-cores}
 homebrew-core formula-bump publisher configuration.
@@ -571,7 +571,7 @@ homebrew_cores:
 ```
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author for the formula-bump commit, with optional signing. Its `use_github_app_token` is the canonical homebrew-core knob: when set, the `author`/`committer` fields are omitted from the contents-API commit so GitHub attributes it to the token's own account — the `<app-slug>[bot]` identity a GitHub App workflow needs to satisfy homebrew-core's DCO/CLA policy. Otherwise the resolved `name`/`email` (config → local git identity → the anodizer default) author the commit.<br><br>Note: `signing` has no effect here — formula bumps commit through the GitHub contents API, which GitHub signs server-side; the git `-c commit.gpgsign` path the tap/winget/krew publishers use does not apply.<br><br><code>homebrew_cores:</code><br><code>  - commit_author:</code><br><code>      use_github_app_token: true</code> |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author for the formula-bump commit, with optional signing. Its `use_github_app_token` is the canonical homebrew-core knob: when set, the `author`/`committer` fields are omitted from the contents-API commit so GitHub attributes it to the token's own account — the `<app-slug>[bot]` identity a GitHub App workflow needs to satisfy homebrew-core's DCO/CLA policy. Otherwise the resolved `name`/`email` (config → local git identity → the anodizer default) author the commit.<br><br>Note: `signing` has no effect here — formula bumps commit through the GitHub contents API, which GitHub signs server-side; the git `-c commit.gpgsign` path the tap/winget/krew publishers use does not apply.<br><br><code>homebrew_cores:</code><br><code>  - commit_author:</code><br><code>      use_github_app_token: true</code> |
 | `commit_msg_template` | string | — | Templated commit message (also the PR title). Default: `"<formula> <version>"` — the message form homebrew-core's CI expects for version bumps. |
 | `direct_commit` | 0 \| 1 \| bool \| string | — | Commit straight to the base branch and open no pull request. Accepts bool or template string. Only honored for formula repositories you can push to — bumps targeting `Homebrew/homebrew-core` always go through a fork + PR, because homebrew-core never accepts direct pushes.<br><br>A back-compat alias for `repository.pull_request.enabled: false`, the preferred spelling shared with the tap/scoop/nix publishers — either one selects the direct-commit path (both are still overridden by the always-fork-and-PR rule for `Homebrew/homebrew-core`). |
 | `download_url` | string | — | Templated download URL written into the formula's `url` stanza. Defaults to the GitHub source tarball for the release tag: `https://github.com/<owner>/<repo>/archive/refs/tags/<tag>.tar.gz` (owner/repo derived from the crate's release repository, then the git remote). |
@@ -580,7 +580,7 @@ homebrew_cores:
 | `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), this entry is skipped. Render failure hard-errors. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `name` | string | — | Formula name (templated). Defaults to the name of the entry's owner crate (see `ids:`). |
 | `path` | string | — | Formula file path inside the repository (templated). Defaults to the homebrew-core sharded layout `Formula/<first-letter>/<name>.rb`, falling back to the flat `Formula/<name>.rb` used by most personal taps when the sharded path does not exist. |
-| `repository` | [object](#homebrew-casks-repository) | — | Target formula repository. Defaults to `Homebrew/homebrew-core`. Carries the auth token override (`repository.token`), the base branch (`repository.branch`, default: the repo's default branch), and PR settings (`repository.pull_request.draft` / `.body`).<br><br><code>homebrew_cores:</code><br><code>  - repository: { owner: my-org, name: my-formulas }</code> |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Target formula repository. Defaults to `Homebrew/homebrew-core`. Carries the auth token override (`repository.token`), the base branch (`repository.branch`, default: the repo's default branch), and PR settings (`repository.pull_request.draft` / `.body`).<br><br><code>homebrew_cores:</code><br><code>  - repository: { owner: my-org, name: my-formulas }</code> |
 | `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — the bump is a PR that can be re-opened by hand, so a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves the opened pull request in place and does not close it. Default `false`. |
 | `sha256` | string | — | Hex SHA-256 of the new download (templated). When unset, anodizer downloads `download_url` and hashes it — the same behavior as `brew bump-formula-pr` without `--sha256`. |
@@ -685,7 +685,7 @@ Publishes a `server.json` server description to the MCP registry (`https://regis
 ## `metadata` {#metadata}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author identity for commit workflows: `name`, `email`, `signing` and `use_github_app_token`, the same keys as a publisher's `commit_author`. Exposed as `{{ Metadata.CommitAuthor.Name }}` / `{{ Metadata.CommitAuthor.Email }}`. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author identity for commit workflows: `name`, `email`, `signing` and `use_github_app_token`, the same keys as a publisher's `commit_author`. Exposed as `{{ Metadata.CommitAuthor.Name }}` / `{{ Metadata.CommitAuthor.Email }}`. |
 | `description` | string | — | Human-readable project description (exposed as `{{ Metadata.Description }}`). |
 | `documentation` | string | — | Project documentation URL, e.g. a docs.rs or hosted-docs link (exposed as `{{ Metadata.Documentation }}`). Derived from `Cargo.toml [package].documentation` when unset. |
 | `full_description` | object \| string | — | Long-form project description. Supports inline string, `from_file`, or `from_url`. Exposed as `{{ Metadata.FullDescription }}`. A `from_url` source is fetched in the release stage; a `from_file` path is template-rendered and read when the run starts. |
@@ -701,7 +701,7 @@ Publishes a `server.json` server description to the MCP registry (`https://regis
 | `close` | bool | — | Close the milestone on release. Default: false. |
 | `fail_on_error` | bool | — | Fail the pipeline if milestone close fails. Default: false. |
 | `name_template` | string | — | Milestone name template (default: "{{ Tag }}"). |
-| `repo` | [object](#milestones-repo) | — | Repository owner/name. Auto-detected from git remote if not set. |
+| `repo` | [object](#crates-release-gitea) | — | Repository owner/name. Auto-detected from git remote if not set. |
 
 ## `monorepo` {#monorepo}
 Monorepo configuration.
@@ -797,8 +797,8 @@ A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_
 The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `hooks` | list of ([object](#hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
-| `post` | list of ([object](#hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+| `hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
 
 ## `partial` {#partial}
 | Field | Type | Default | Description |
@@ -809,6 +809,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 Top-level `preflight:` block.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `cargo_dry_run_timeout` | string | — | The longest the `cargo publish --dry-run` simulation may take, as a duration (`"30m"`, `"1h"`). The dry run packages and builds every crate the release publishes, so its time grows with the project: a cold build of a large workspace can take longer than the default. A run past the limit is ended with every process it started and the simulation reads as unavailable. Default: `15m`, below the 25-minute `timeout-minutes` of anodizer's own preflight job. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `strict` | bool | `false` | Promote INDETERMINATE preflight outcomes to hard blockers. An indeterminate outcome is one where a probe could not reach a verdict — a 5xx, a 429 / rate-limit, a transport failure, or a response that hides the permission the publish path needs. By default those degrade to warnings so a transient upstream blip cannot abort a release whose credentials are actually valid; `strict: true` makes them abort the release (fail-closed). Definitive failures (credentials rejected, target missing) keep their required→blocker / optional→warning severity regardless of this setting.<br><br>The global `--strict` flag does the same, and three more things this field does not do: a missing rollback scope becomes a blocker, a configured feature that would skip itself with a warning fails the run, and a template that fails to render fails the run (without `--strict` a publisher template render error logs a warning and keeps the raw text). |
 
 ## `publishers` {#publishers}
@@ -827,7 +828,7 @@ Top-level `preflight:` block.
 | `name` | string | — | Human-readable name for this publisher (used in logs). |
 | `signature` | bool | — | Include signatures in published artifacts. |
 | `skip` | 0 \| 1 \| bool \| string | — | Template-conditional skip: skip this publisher when the value is, or a template renders, `true` or `1` (any letter case). Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"`). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before publishing. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before publishing. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
 
 ## `pypis` {#pypis}
 PyPI publisher configuration.
@@ -881,9 +882,9 @@ pypis:
 | `extra_files` | list of (object \| string) | — | Extra files to upload to the release beyond build artifacts.<br><br>Paths / globs are resolved relative to the project root. `..` segments are accepted, so an entry like `../sibling/dist/*` will reach outside the project tree — security-conscious users should keep the entries inside the repo or canonicalise them before invoking the release pipeline. |
 | `footer` | object \| string | — | Text appended to the release body (inline string, from_file, or from_url).<br><br>REPLACES anodizer's default attribution footer; the two are never combined. Set to `""` for no footer at all. |
 | `full_changelog_link` | bool | — | Append a derived `**Full Changelog**: <compare-url>` line to the release body, below the changelog and above the footer. The compare range is `<previous tag>...<tag>` on the repository this release publishes to. Suppressed automatically when no previous tag exists (a first release) or when the changelog body already carries such a line (`changelog.use: github-native`). Default: `true`.<br><br><code>release:</code><br><code>  full_changelog_link: false   # do not append the derived compare link</code> |
-| `gitea` | [object](#milestones-repo) | — | Gitea repository to release to (owner and name, inferred from the `origin` remote when omitted). |
-| `github` | [object](#milestones-repo) | — | GitHub repository to release to (owner and name, inferred from the `origin` remote when omitted). |
-| `gitlab` | [object](#milestones-repo) | — | GitLab repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `gitea` | [object](#crates-release-gitea) | — | Gitea repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `github` | [object](#crates-release-gitea) | — | GitHub repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `gitlab` | [object](#crates-release-gitea) | — | GitLab repository to release to (owner and name, inferred from the `origin` remote when omitted). |
 | `header` | object \| string | — | Text prepended to the release body (inline string, from_file, or from_url). |
 | `ids` | list of string | — | Artifact IDs filter for uploads. Release-wide artifacts (checksums, source archive, extra files, metadata) always upload regardless of the filter, and derived artifacts (signatures, certificates, SBOMs) inherit the verdict of the artifact they derive from — a signature uploads iff the artifact it signs uploads. |
 | `include_meta` | bool | — | Upload `dist/metadata.json` as a release asset. The sibling `dist/artifacts.json` manifest is never uploaded — it stays local to the dist directory. |
@@ -902,7 +903,7 @@ pypis:
 | `skip_upload` | 0 \| 1 \| bool \| string | — | Skip uploading artifacts: true, false, or "auto" (skip for snapshots). Accepts bool or template string. A template that does not render fails the release. |
 | `tag` | string | — | Override the release tag (template string). When set, this tag is used as the `tag_name` in the GitHub release API in place of the crate's `tag_template`. Useful in monorepo setups to strip a tag prefix (e.g. `"{{ Tag }}"` to publish `v1.0.0` for the tag `myapp/v1.0.0`). A cross-platform publishing feature provided for free by anodizer. |
 | `target_commitish` | string | — | Target branch or SHA for the release tag. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded.<br><br>Same path-traversal caveat as `extra_files`: `..` segments reach outside the project tree. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded.<br><br>Same path-traversal caveat as `extra_files`: `..` segments reach outside the project tree. |
 | `upload_concurrency` | integer | — | Maximum number of asset-upload requests in flight simultaneously. Applies to asset uploads on every release forge (GitHub, GitLab, Gitea).<br><br>GitHub's secondary rate-limit is triggered by burst traffic. Keeping this value low avoids tripping the limit even for releases with many artifacts. Default: 4. Override at runtime with `ANODIZER_GITHUB_UPLOAD_CONCURRENCY`. |
 | `upload_pace` | string | — | Minimum interval between successive asset-upload *starts* (a humantime string, e.g. `"200ms"`, `"1s"`, `"0s"`). Applies to asset uploads on every release forge (GitHub, GitLab, Gitea).<br><br>This is a *proactive* pace that smooths the initial burst of upload requests, layered on top of `upload_concurrency` (the concurrency cap) and the reactive secondary-rate-limit backoff. With the concurrency cap alone, the first N uploads fire in the same instant — exactly the burst pattern that trips GitHub's secondary rate limit. Spacing each upload's *start* by this interval (with ±20% jitter so concurrent releases don't synchronise) makes the burst far less likely to trip the limit in the first place.<br><br>Default: `"200ms"` — at the default concurrency of 4 this caps the initial start rate at ~5/s, which is below the burst threshold yet adds negligible wall-clock to a normal release (upload time is dominated by transfer; start-spacing adds little). Set to `"0s"` to disable pacing entirely (rely on the concurrency cap + reactive backoff). Override at runtime with `ANODIZER_GITHUB_UPLOAD_PACE_MS` (integer milliseconds; `0` disables).<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `use_existing_draft` | bool | — | Reuse an existing draft release whose name matches the rendered `name_template` in place of creating a new one. |
@@ -935,9 +936,9 @@ All fields are optional in YAML; missing fields fall back to the defaults (10 at
 Top-level `schemastore:` block. Shared fields here are defaults for every entry in `schemas`; a per-entry field overrides them (cascade).
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author for the SchemaStore commit (defaults to git config). |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author for the SchemaStore commit (defaults to git config). |
 | `if` | string | — | Tera condition; when it renders `false`, `0`, `no` or empty (any letter case) the publisher is skipped. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `repository` | [object](#homebrew-casks-repository) | — | Fork of `SchemaStore/schemastore` to push branches to and open the PR from. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Fork of `SchemaStore/schemastore` to push branches to and open the PR from. |
 | `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
 | `schemas` | list of [object](#schemastore-schemas) | `[]` | The schema entries to register/refresh. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip the whole publisher. Alias: `disable`. |
@@ -960,7 +961,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `signature` | string | — | Signature output filename template (supports templates). |
 | `stdin` | string | — | Content written to the signing command's stdin (e.g. a passphrase), rendered as a template (`{{ Env.GPG_PASSPHRASE }}`). The rendered value is a credential: leading and trailing whitespace is removed, and a template that does not render is an error naming `signs[<id or index>].stdin` without the template's text. |
 | `stdin_file` | string | — | Path to a file whose content is written to the signing command's stdin. |
-| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timeout` | string | — | The longest one signer run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, a signer runs in seconds and a keyless one also waits on its transparency log; a passphrase prompt on the terminal of an interactive run is not bounded, except where `CI` is `true` or `1`. A cosign run killed at the limit is not tried again. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `verify` | [object](#binary-signs-verify) | — | Post-sign verification knobs. Verification is ON by default wherever its inputs are derivable (keyed cosign, keyless cosign on GitHub Actions, gpg); set `verify: { enabled: false }` to disable, or supply the keyless certificate identity / issuer when they cannot be derived from the environment. |
 
 ## `snapshot` {#snapshot}
@@ -1033,8 +1034,8 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `sign` | bool | — | When true, anodizer creates the version tag with `git tag -s` (a cryptographically signed annotated tag). The default is `git tag -a` (unsigned annotated tag). The signing key and method are taken entirely from the user's git configuration (`user.signingkey`, and `gpg.format` to select GPG vs SSH signing) — anodizer adds no key field of its own, so both GPG and SSH signing work with no anodizer-specific setup. Applies in every workspace mode: single-crate, lockstep, and per-crate — every tag anodizer cuts is signed when this is enabled. The CLI `--sign` / `--no-sign` flags override this per invocation. Default (unset or false) leaves the existing unsigned annotated-tag behavior unchanged.<br><br>Mutually exclusive with `git_api_tagging` on a pushed tag: the GitHub API creates the tag object on the remote and cannot apply a local signature, so combining the two on a push is a hard error. Signing works with local tagging and with `--push-tags-only` (both cut the tag locally first). |
 | `skip_ci_on_bump` | bool | — | Append `[skip ci]` to the version-sync bump commit subject.<br><br>Off by default. Only enable with a `workflow_run`-triggered release workflow: `[skip ci]` on the bump commit (which becomes the tag target) ALSO suppresses an `on: push: tags:` release trigger, so enabling this with a tag-push-triggered release silently skips the release. Leave off for the tag-push pattern; enable for the `workflow_run` pattern to skip the (already crate-gated, harmless) redundant CI re-run. |
 | `tag_context` | string | — | Source for determining the previous tag: "repo" (default) or "branch". |
-| `tag_post_hooks` | list of ([object](#hooks) \| string) | — | Commands to run after `anodizer tag` successfully creates the tag (and, when a push was requested, pushes it). Env and template vars same as `tag_pre_hooks`. |
-| `tag_pre_hooks` | list of ([object](#hooks) \| string) | — | Commands to run before `anodizer tag` creates the tag. Useful for updating lockfiles or committing sibling changes that must be part of the tagged commit. Env: `ANODIZER_CURRENT_TAG`, `ANODIZER_PREVIOUS_TAG` are set; template vars `{{ Tag }}`, `{{ PreviousTag }}`, `{{ Version }}`, `{{ PrefixedTag }}` are available. |
+| `tag_post_hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run after `anodizer tag` successfully creates the tag (and, when a push was requested, pushes it). Env and template vars same as `tag_pre_hooks`. |
+| `tag_pre_hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run before `anodizer tag` creates the tag. Useful for updating lockfiles or committing sibling changes that must be part of the tagged commit. Env: `ANODIZER_CURRENT_TAG`, `ANODIZER_PREVIOUS_TAG` are set; template vars `{{ Tag }}`, `{{ PreviousTag }}`, `{{ Version }}`, `{{ PrefixedTag }}` are available. |
 | `tag_prefix` | string | — | Prefix prepended to version tags (e.g., "v" produces "v1.2.3").<br><br>Also names the tag family every crate that omits `tag_template` releases under: a crate with no template of its own and no `defaults.crates.tag_template` derives `<tag_prefix>{{ Version }}` at config load, so `tag`, `release`, `bump` and `changelog` all agree on the same tag.<br><br><code>tag:</code><br><code>  tag_prefix: "rel-"</code><br><code>crates:</code><br><code>  - { name: core, path: crates/core }   # tag family rel-{{ Version }}</code><br><code>  - { name: cli, path: crates/cli }     # tag family rel-{{ Version }}</code> |
 | `verbose` | bool | — | When true, print verbose tag calculation output. |
 
@@ -1084,7 +1085,7 @@ All rendered template files are uploaded to the release by default. Both `src` a
 |-------|------|---------|-------------|
 | `args` | list of string | `[]` | Extra arguments passed to UPX after every other flag (e.g., `["--force-macos"]`). |
 | `binary` | string | `upx` | UPX executable path or name (default: "upx"). |
-| `brute` | bool | — | Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute limit killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `--brute` or `--ultra-brute` written in `args` is the same setting. `check config` warns on an entry the release runs with either, and `--strict` refuses it unless the entry sets `timeout`. |
+| `brute` | bool | — | Use brute-force compression (`--brute` flag), which tries every method and filter. On a 50 MB binary `--best --lzma` takes 37.7 s and `--brute` was still running after 1000 s; a cfgd nightly ran it until its job's 60-minute `timeout-minutes` killed it. A step that holds the CPU that long on a hosted runner can trip GitHub's abuse detection and get the account's Actions disabled. Use `compress: best` with `lzma: true` instead. `--brute` or `--ultra-brute` written in `args` is the same setting. `check config` warns on an entry the release runs with either, and `--strict` refuses it unless the entry sets `timeout`. |
 | `compress` | string | — | UPX compression level string (e.g., "1"-"9", "best"). Maps to `--compress` flag. |
 | `enabled` | 0 \| 1 \| bool \| string | — | Whether to compress binaries with UPX. Accepts a bool or a template string that evaluates to a bool. |
 | `id` | string | — | Unique identifier for this UPX config. |
@@ -1127,6 +1128,31 @@ A workspace represents an independent project root within a monorepo. Each works
 | `signs` | list of [object](#signs) | `[]` | Signing configurations for binaries, archives, and checksums. |
 | `skip` | list of string | `[]` | Pipeline stages to skip when releasing this workspace. Stage names match the CLI `--skip` flag (e.g., `announce`, `publish`). |
 
+## `crates[].after` {#crates-after}
+A lifecycle hook block: `before:`, `after:`, `on_error:`, `always:`, or `before_publish:`. Each block carries a list of hook commands that run around the entire pipeline (not individual stages); which block a list sits under decides when it fires.
+
+The key is `hooks:` in every block. The older `post:` spelling is still accepted, so `after: { post: [...] }` keeps working, with a deprecation warning. When a block sets a non-empty `hooks:` list and `post:`, the `hooks:` list runs and `post:` is ignored; an empty `hooks: []` beside a non-empty `post:` list runs the `post:` commands.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `hooks` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run when the block fires. The older `post:` key is read as this list. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Deprecated spelling of `hooks:` (anodizer before v0.4). Its commands run as the `hooks:` list, and it is ignored when `hooks:` is also set and non-empty. |
+
+## `crates[].app_bundles` {#crates-app-bundles}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bundle` | string | — | Bundle identifier in reverse-DNS notation (e.g. `com.example.myapp`). Required.<br><br>Must be set explicitly; there is no default. A missing value is caught at validation time with an actionable error message. |
+| `extra_files` | list of (object \| string) | — | Additional files to include in the bundle (glob strings, or objects with `src`, `dst`, `info` and `strip_parent` keys). |
+| `icon` | string | — | Path to .icns icon file for the app bundle (supports templates). |
+| `id` | string | — | Unique identifier for this app bundle config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this app bundle config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `min_os_version` | string | — | Minimum macOS version written to `LSMinimumSystemVersion` in `Info.plist`.<br><br>Defaults to `"10.13"` when unset. The same default as `pkgs[].min_os_version`. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output .app bundle name (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the app bundle.<br><br>Anodizer-additive: `replace:` on `app_bundles`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this app bundle config. Accepts bool or template string. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+
 ## `crates[].archives` {#crates-archives}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1148,6 +1174,118 @@ A workspace represents an independent project root within a monorepo. Each works
 | `templated_files` | list of [object](#template-files) | — | Templated files scoped to this archive entry. Rendered per-archive (so each entry's `dst:` and contents see `.Os`, `.Arch`, `.Target`, `.Format`, etc.) and packed into the archive at the rendered `dst:` path. The `archives[].templated_files:` field. |
 | `wrap_in_directory` | 0 \| 1 \| bool \| string | — | When set, wrap archive contents in a top-level directory. Accepts `true` (use archive stem as directory name), `false` (no wrapping), or a string template for a custom directory name. An unquoted `1` / `0` is `true` / `false`; a quoted `"1"` is a directory name. |
 
+## `crates[].binstall` {#crates-binstall}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bin_dir` | string | — | Directory within the archive where binaries are located. |
+| `enabled` | bool | — | When true, write `[package.metadata.binstall]` into the crate's Cargo.toml so `cargo binstall` can install prebuilt release archives.<br><br># Auto-derivation<br><br>With `enabled: true` and **no** `pkg_url` and **no** `overrides`, anodizer fills in correct per-target metadata automatically: for every configured build target it emits an `overrides.<rust-triple>` whose `pkg_url` is the GitHub release download URL for that target's archive, with the asset name rendered through the *same* `archive.name_template` the archive stage uses (so the URL can never drift from the asset the release uploads) and the version positions expressed as cargo-binstall's own `{ version }` token. The matching `pkg_fmt` (`tar.gz`→`tgz`, `zip`→`zip`, …) is set per target.<br><br><code>binstall:</code><br><code>  enabled: true   # nothing else required</code> |
+| `overrides` | map | — | Per-target overrides keyed by Rust target triple (e.g. `x86_64-unknown-linux-gnu`). Each entry overrides `pkg_url`/`pkg_fmt`/`bin_dir` for the matching triple, emitted as a `[package.metadata.binstall.overrides.<triple>]` sub-table.<br><br>You rarely need to set this by hand: with `enabled: true` and no `pkg_url`/`overrides`, anodizer auto-derives a correct per-target override for every build target (see `enabled`). Supplying any override here (like supplying `pkg_url`) **disables auto-derivation** and takes full manual control of the table. |
+| `pkg_fmt` | string | — | Package format hint for cargo-binstall: tgz, tar.gz, tar.xz, zip, bin, etc. |
+| `pkg_url` | string | — | Custom download URL template for cargo-binstall (supports templates).<br><br>Setting this (or any `overrides` entry) **disables auto-derivation** — anodizer writes your value verbatim and computes nothing. Use it only when the auto-derived per-target URLs don't fit (manual values always win). |
+
+## `crates[].blobs` {#crates-blobs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `acl` | string | — | Canned ACL for uploaded objects. **S3**: one of `private` (default), `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control`. The accepted ACL set; AWS's `log-delivery-write` is intentionally omitted because it is only valid on an S3 log-delivery bucket and would silently fail on a normal bucket. **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`, `bucketOwnerFullControl`); not validated up-front, so a typo shows up as a 400 from the GCS API at upload time. |
+| `bucket` | string | — | Bucket or container name (supports templates). |
+| `cache_control` | list of string | — | HTTP Cache-Control header values, joined with ", " when uploading. Accepts a string (single value) or array of strings in YAML. |
+| `content_disposition` | string | — | HTTP Content-Disposition header (supports templates). Default: `"attachment;filename={{Filename}}"`. Set to `"-"` to disable. |
+| `directory` | string | — | Directory/folder within the bucket (supports templates). Default: `{{ ProjectName }}/{{ Tag }}`. |
+| `disable_ssl` | bool | — | Disable SSL for the connection (S3 only, default: false). |
+| `endpoint` | string | — | Custom endpoint URL for S3-compatible storage (e.g. MinIO, R2, DO Spaces). |
+| `exclude` | list of string | — | Glob patterns matched against each artifact's file name; anodizer drops any artifact whose name matches at least one glob from THIS blob target only (other destinations are unaffected). Use it to keep heavy sidecars off a mirror — e.g. checksums, signatures, and SBOMs — while archives still upload. Composes with `ids:` (both filters apply). Unset or empty keeps everything.<br><br><code>blobs:</code><br><code>  - provider: s3</code><br><code>    bucket: my-mirror</code><br><code>    exclude: ["*.sha256", "*.sig", "*.cdx.json"]</code> |
+| `extra_files` | list of (object \| string) | — | Pre-existing files to upload (supports glob patterns). |
+| `extra_files_only` | bool | — | Upload only extra files (skip artifacts). |
+| `id` | string | — | Unique identifier for this blob config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all artifacts. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the blob config is skipped. Render failure hard-errors. The `blobs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `include_meta` | bool | — | Also upload `dist/metadata.json`. The sibling `dist/artifacts.json` manifest is never uploaded — it stays local to the dist directory. |
+| `kms_key` | string | — | AWS KMS encryption key for server-side encryption (S3 only). |
+| `parallelism` | integer | — | Maximum number of parallel uploads for this blob config. Overrides the global `--parallelism` setting when set. |
+| `provider` | string | — | Cloud storage provider: s3, gcs (or gs), or azblob (or azure). |
+| `region` | string | — | AWS region (S3 only). |
+| `required` | bool | — | When `true`, a failed blob upload counts as a required-publisher failure: trips the submitter gate (chocolatey/winget/snapcraft/aur don't run if blob failed) and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false`. Snapshot release pipelines typically don't require blobs; production pipelines that ship binaries via S3/GCS often do.<br><br>When multiple blob configs exist, the blob stage reports ONE result: it is required if ANY config opted in. Same semantics as "any required blob target failing should fail the release." |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `s3_force_path_style` | bool | — | Enable path-style addressing for S3-compatible backends. Defaults to `true` when `endpoint` is set (MinIO, R2, DO Spaces need this), `false` otherwise (standard AWS virtual-hosted style). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this blob config. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+
+## `crates[].builds` {#crates-builds}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | Declared x86-64 micro-architecture level for this build's artifacts: `"v2"`, `"v3"`, `"v4"`, or the `"v1"` baseline. When set, it overrides the level anodizer detects from the resolved build env — the config-map and inherited process environment merged under cargo's own mutually-exclusive source order (`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, first present wins) carrying `-Ctarget-cpu=x86-64-v<N>` — for BOTH the artifact's `amd64_variant` metadata — which names a v2/v3-tuned group's archives (`…_amd64v3.tar.gz`) — and the config-time asset-name derivation feeding cargo-binstall `pkg_url` and the `curl \| sh` installer's case table. Declare it when the tuning value is only resolvable at build time (e.g. `RUSTFLAGS: "{{ .Env.CI_FLAGS }}"`) or when importing a tuned binary via `builder: prebuilt`. Ignored for non-x86_64 targets.<br><br>Typed as `Amd64Variant`, so any value outside `"v1"`..`"v4"` is rejected when the config is parsed — on every axis the field can be set from (`crates[]`, `workspaces[].crates[]`, and `defaults.builds`). |
+| `binary` | string | — | Binary name to build (must match a Cargo binary target in the crate).<br><br>Optional so that `defaults.builds` (a path-mirrored template that applies to every crate) can omit `binary` — the per-crate `builds[]` entry supplies it. When the binary is absent at the per-crate level it falls back to the crate's `name` field. |
+| `builder` | "cargo" \| "prebuilt" | — | Builder to use for this entry. `cargo` (the default when omitted) runs `cargo build`. `prebuilt` skips compilation and imports a binary the operator already produced via the `prebuilt:` block.<br><br>When `builder: prebuilt`, `targets:` MUST be set explicitly — no `defaults.targets` fallback — and the `prebuilt.path` template is rendered per target then stat()-ed before the import. |
+| `command` | string | — | Override the cargo subcommand (default: auto-detected "build" or "zigbuild"). Enables e.g. `cargo auditable build` by setting `command: "auditable build"`. |
+| `copy_from` | string | — | Copy the binary from another build ID. The binary is not built. |
+| `cross_tool` | string | — | Override the cross-compilation tool binary path (e.g., a custom `cross` wrapper). When set, this binary replaces cargo/cross/zigbuild. |
+| `env` | map | — | Per-target environment variables keyed as {target: {KEY: VALUE}}. |
+| `features` | list of string | — | Cargo features to enable for this build. |
+| `flags` | list of string | — | Extra flags passed to cargo build, one per list entry (e.g., `["--release", "--locked"]`).<br><br>Each entry is template-rendered then passed verbatim as a single argv token — there is no `sh -c` step and no shell tokenization, so a rendered value containing spaces stays one argv entry (it is NOT re-split). Use one list entry per flag, including the flag and its value as separate entries (`["--target-dir", "/tmp/{{ Version }}"]`) when the value itself may contain spaces. |
+| `gobinary` | string | — | Accepted-but-ignored legacy key. anodizer always drives the cargo toolchain (or `cross` / `zigbuild`) directly, so there is no pluggable build binary to point at. The field is parsed only so that configs imported from a Go-style tool keep loading and do not hard-fail under `deny_unknown_fields`; its value is never read. Use `command:` to override the cargo subcommand. |
+| `hooks` | [object](#crates-builds-hooks) | — | Per-build hooks executed before and after compilation. |
+| `id` | string | — | Unique identifier for this build, used to reference it from archives and other configs. Default: the binary name. |
+| `ignore` | list of [object](#crates-builds-ignore) | — | Exclude specific os/arch combinations from this build's target matrix. Falls back to `defaults.builds.ignore` when not set. |
+| `mod_timestamp` | string | — | Override the modification timestamp of built binaries for reproducible builds. Template string (e.g. `"{{ CommitTimestamp }}"`) or unix timestamp. |
+| `no_default_features` | bool | — | When true, pass --no-default-features to cargo build. |
+| `no_unique_dist_dir` | 0 \| 1 \| bool \| string | — | When true (or template evaluating to "true"), place binaries in flat dist/. When false, each goes to dist/{target}/. Overrides the crate-level setting. |
+| `overrides` | list of [object](#crates-builds-overrides) | — | Per-target overrides for env, flags, and features for this build. Falls back to `defaults.builds.overrides` when not set. |
+| `prebuilt` | [object](#crates-builds-prebuilt) | — | Options for the `prebuilt` builder. Required when `builder: prebuilt`; ignored (with a config-load warning) otherwise. |
+| `reproducible` | bool | — | When true, enable reproducible builds by stripping timestamps. |
+| `skip` | 0 \| 1 \| bool \| string | — | When true (or template evaluating to "true"), skip this build entirely. |
+| `targets` | list of string | — | Target triples to build for. When set, REPLACES `defaults.targets` for this build: the per-build list is used as written and is not combined with the default list. When unset, this build uses `defaults.targets`. |
+
+## `crates[].checksum` {#crates-checksum}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `algorithm` | string | — | Hash algorithm (default: `sha256`). Accepted values: `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha3-224`, `sha3-256`, `sha3-384`, `sha3-512`, `blake2b`, `blake2s`, `blake3`, `crc32`, `md5`. An unrecognized value is rejected when the checksum stage starts. |
+| `extra_files` | list of (object \| string) | — | Extra files to include in the checksum file (beyond build artifacts). |
+| `ids` | list of string | — | Build IDs filter: only checksum artifacts from builds whose `id` is in this list. |
+| `name_template` | string | — | Checksum filename template (default: "{{ ProjectName }}_{{ Version }}_checksums.txt"). |
+| `skip` | 0 \| 1 \| bool \| string | — | Disable checksums. Accepts bool or template string. In a config whose crates tag separately a template is read in each crate's own scope, so `{{ .Version }}` is that crate's version. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `split` | bool | — | When true, produce one checksum file per artifact. When false, one combined file is produced. |
+| `split_format` | "bare" \| "coreutils" | — | Sidecar content format when `split: true` (default: `bare`). Set to `coreutils` to write `<hash>  <filename>` so each sidecar verifies with `shasum -c`. Ignored in combined mode (the combined file is always coreutils-format). |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+
+## `crates[].dmgs` {#crates-dmgs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. When unset, all amd64 variants are included (no filtering). Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extra_files` | list of (object \| string) | — | Additional files to include in the DMG (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this DMG config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this DMG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output DMG filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only DMG. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this DMG config. Accepts bool or template string. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one hdiutil attempt may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
+| `volume_name` | string | — | Volume label shown in Finder when the image is mounted.<br><br>Supports template variables. Defaults to the project name. |
+
+## `crates[].docker_digest` {#crates-docker-digest}
+Controls docker image digest file creation.
+
+After each docker image push, a digest file (containing the sha256 digest) is written to the dist directory. This config controls whether that happens and how the files are named.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name_template` | string | — | Template for the digest artifact filename. Default: tag-based naming (e.g., "ghcr.io_owner_app_v1.0.0.digest"). |
+| `skip` | 0 \| 1 \| bool \| string | — | Disable docker digest artifact creation when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+
+## `crates[].docker_manifests` {#crates-docker-manifests}
+Deprecated: prefer `dockers_v2`, which produces multi-arch manifests from its `platforms:` field. `docker_manifests` is kept so imported configs still load, and for stitching together manifest lists from images that were not built by `dockers_v2` in the same run.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `create_flags` | list of string | — | Extra flags for `docker manifest create`. |
+| `id` | string | — | Unique identifier for this manifest config. |
+| `image_templates` | list of string | `[]` | Image references to include in the manifest. |
+| `name_template` | string | — | Template for the manifest name, e.g. "ghcr.io/owner/app:{{ Version }}". |
+| `push_flags` | list of string | — | Extra flags for `docker manifest push`. |
+| `retry` | [object](#crates-docker-manifests-retry) | — | Retry configuration for manifest push (handles transient registry errors). |
+| `skip_push` | 0 \| 1 \| bool \| string | — | Skip push: `true`, `false`, `"auto"` (skip for prereleases), or a template rendered at run time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template.<br><br><code>skip_push: "{{ IsSnapshot }}"</code> |
+| `use` | string | — | Docker backend for manifest commands: `"docker"` (default) or `"podman"`; any other value (including `"buildx"`) fails the docker stage. The `"podman"` backend is **Linux-only**: on a macOS or Windows host the docker stage fails before any `podman` command runs. `check config` does not check the host. |
+
 ## `crates[].dockers_v2` {#crates-dockers-v2}
 Docker V2 configuration — the canonical Docker build API.
 
@@ -1166,41 +1304,55 @@ Notable fields:
 | `dockerfile` | string | — | Path to the Dockerfile relative to the project root. |
 | `extra_files` | list of string | — | Extra files to copy into the Docker build context. |
 | `flags` | list of string | — | Arbitrary extra flags passed to the docker build command. |
-| `hooks` | [object](#crates-dockers-v2-hooks) | — | Pre/post hooks for this dockers_v2 config. Each hook accepts the same `cmd`/`dir`/`env`/`output` shape as build/archive hooks. `pre` hooks run after the staging directory is prepared but before `docker buildx build`; `post` hooks run after the image digest is captured. Hook commands, working directories, and env values are template-expanded; in addition to the standard template variables, hooks see:<br><br>- `{{ Images }}` — list of `image:tag` references for this build. Iterate via `{% for img in Images %}{{ img }}{% endfor %}` to mirror a list exposure of the same field; `{{ Images \| join(sep=",") }}` reproduces a flat comma-separated string for legacy templates. - `{{ Dockerfile }}` — path to the rendered Dockerfile - `{{ ContextDir }}` — path to the buildx context staging directory - `{{ Digest }}` — the digest the registry stores for the build (post hooks only): the image manifest single-platform, the image index multi-platform. Read from buildx's `--metadata-file` (`containerimage.digest`), or from `podman push --digestfile` under `use: podman`. A build that exports no image has no digest, and a post hook that needs one then fails the build - `{{ BaseImage }}` / `{{ BaseImageDigest }}` — final-stage base image (the `BaseImage` / `BaseImageDigest` overlay) |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post hooks for this dockers_v2 config. Each hook accepts the same `cmd`/`dir`/`env`/`output` shape as build/archive hooks. `pre` hooks run after the staging directory is prepared but before `docker buildx build`; `post` hooks run after the image digest is captured. Hook commands, working directories, and env values are template-expanded; in addition to the standard template variables, hooks see:<br><br>- `{{ Images }}` — list of `image:tag` references for this build. Iterate via `{% for img in Images %}{{ img }}{% endfor %}` to mirror a list exposure of the same field; `{{ Images \| join(sep=",") }}` reproduces a flat comma-separated string for legacy templates. - `{{ Dockerfile }}` — path to the rendered Dockerfile - `{{ ContextDir }}` — path to the buildx context staging directory - `{{ Digest }}` — the digest the registry stores for the build (post hooks only): the image manifest single-platform, the image index multi-platform. Read from buildx's `--metadata-file` (`containerimage.digest`), or from `podman push --digestfile` under `use: podman`. A build that exports no image has no digest, and a post hook that needs one then fails the build - `{{ BaseImage }}` / `{{ BaseImageDigest }}` — final-stage base image (the `BaseImage` / `BaseImageDigest` overlay) |
 | `id` | string | — | Unique identifier for this Docker V2 config. |
 | `ids` | list of string | — | Build IDs filter: only include binary artifacts whose metadata `id` is in this list. |
 | `images` | list of string | `[]` | Base image names (e.g., ["ghcr.io/owner/app"]). Combined with `tags` to form full references. |
 | `labels` | map | — | OCI labels to apply to the image via `--label key=value` flags. |
 | `oci_labels` | 0 \| 1 \| bool \| string | — | Auto-inject the standard predefined `org.opencontainers.image.*` labels (created, source, revision, version, title, description, licenses, url, documentation, vendor), derived from project/git/Cargo context. Default ON; set `oci_labels: false` to opt out. Each auto-label is emitted only when its value is derivable, and any key the user also supplies in `labels:` wins (the auto value never clobbers an explicit user label). `created` is derived from `SOURCE_DATE_EPOCH` for byte-reproducibility (never wall-clock) and is omitted when no reproducible source date is resolvable. |
 | `platforms` | list of string | — | Target platforms for multi-arch builds (e.g., ["linux/amd64", "linux/arm64"]). |
-| `retry` | [object](#crates-dockers-v2-retry) | — | Retry configuration for docker push operations. |
+| `retry` | [object](#crates-docker-manifests-retry) | — | Retry configuration for docker push operations. |
 | `sbom` | 0 \| 1 \| bool \| string | — | Adds `--attest=type=sbom` to the buildx build when the value is, or a template renders, `true` or `1` (any letter case). Default: `true`. A snapshot run never adds it. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this docker build entirely when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
 | `tags` | list of string | `[]` | Tag suffixes (e.g., ["latest", "{{ Version }}"]). Each image is tagged with each tag. |
 | `timeout` | string | — | The longest one build attempt may take, as a duration (`"60m"`, `"2h"`). A build still going at the limit is killed with its whole process tree, and the failure names this key. Default: `60m`; a multi-arch build under QEMU that needs longer sets it. A build killed at the limit is tried again only while `retry.max_elapsed`, counted from the start of the build, leaves room for the next attempt: with the defaults (`timeout: 60m`, `retry.max_elapsed: 15m`) a killed build is not tried again, and a config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the retry delay. A build waiting for a free parallel slot starts its budget when it starts. Each attempt may take up to `timeout`, and no attempt starts once `retry.max_elapsed` has passed since the build started, so a build ends within `retry.max_elapsed` plus one `timeout`. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `use` | string | — | Docker backend for build commands: `"buildx"` (default) or `"podman"`.<br><br>The default `"buildx"` invokes `docker buildx build` with the full set of BuildKit features (multi-platform, attestations, `--rewrite-timestamp`, SBOM, OCI exporter). Setting `use: podman` swaps the binary to `podman build` and drops every buildx-only flag. The docker stage fails an entry that combines `use: podman` with `sbom` reading true outside a snapshot (`sbom` defaults to `true`, so set `sbom: false`), or with a `--rewrite-timestamp`, `--sbom`, `--provenance`, `--attest`, `--output`, `--cache-from` or `--cache-to` flag, because plain podman does not recognise them. Any value other than `buildx` or `podman` fails the same way.<br><br>**Linux-only.** On a macOS or Windows host the docker stage fails an entry with `use: podman` with an error naming the entry, before any `podman` command runs. `check config` does not check the host. |
 
-## `crates[].docker_manifests` {#crates-docker-manifests}
-Deprecated: prefer `dockers_v2`, which produces multi-arch manifests from its `platforms:` field. `docker_manifests` is kept so imported configs still load, and for stitching together manifest lists from images that were not built by `dockers_v2` in the same run.
+## `crates[].flatpaks` {#crates-flatpaks}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `create_flags` | list of string | — | Extra flags for `docker manifest create`. |
-| `id` | string | — | Unique identifier for this manifest config. |
-| `image_templates` | list of string | `[]` | Image references to include in the manifest. |
-| `name_template` | string | — | Template for the manifest name, e.g. "ghcr.io/owner/app:{{ Version }}". |
-| `push_flags` | list of string | — | Extra flags for `docker manifest push`. |
-| `retry` | [object](#crates-dockers-v2-retry) | — | Retry configuration for manifest push (handles transient registry errors). |
-| `skip_push` | 0 \| 1 \| bool \| string | — | Skip push: `true`, `false`, `"auto"` (skip for prereleases), or a template rendered at run time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template.<br><br><code>skip_push: "{{ IsSnapshot }}"</code> |
-| `use` | string | — | Docker backend for manifest commands: `"docker"` (default) or `"podman"`; any other value (including `"buildx"`) fails the docker stage. The `"podman"` backend is **Linux-only**: on a macOS or Windows host the docker stage fails before any `podman` command runs. `check config` does not check the host. |
+| `app_id` | string | — | Flatpak application ID in reverse-DNS notation (e.g. org.example.MyApp). Required. |
+| `command` | string | — | Command to run inside the Flatpak sandbox. Defaults to first binary name. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the binary (glob or {glob, name_template}). |
+| `finish_args` | list of string | — | Sandbox permissions (e.g. --share=network, --socket=x11). |
+| `id` | string | — | Unique identifier for this Flatpak config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name_template` | string | — | Output .flatpak filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the Flatpak bundle. |
+| `runtime` | string | — | Flatpak runtime (e.g. org.freedesktop.Platform). Required. |
+| `runtime_version` | string | — | Flatpak runtime version (e.g. "24.08"). Required. |
+| `sdk` | string | — | Flatpak SDK (e.g. org.freedesktop.Sdk). Required. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Flatpak config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `timeout` | string | — | The longest one flatpak-builder or bundle run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
-## `crates[].docker_digest` {#crates-docker-digest}
-Controls docker image digest file creation.
-
-After each docker image push, a digest file (containing the sha256 digest) is written to the dist directory. This config controls whether that happens and how the files are named.
+## `crates[].msis` {#crates-msis}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name_template` | string | — | Template for the digest artifact filename. Default: tag-based naming (e.g., "ghcr.io_owner_app_v1.0.0.digest"). |
-| `skip` | 0 \| 1 \| bool \| string | — | Disable docker digest artifact creation when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extensions` | list of string | — | WiX extensions to enable (e.g., "WixUIExtension"). Templates allowed. |
+| `extra_files` | list of string | — | Additional files available in the WiX build context (simple filenames). |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post MSI-build hooks, under the keys `pre` and `post`. Runs before / after candle+light for each matched artifact. |
+| `id` | string | — | Unique identifier for this MSI config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this MSI config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output MSI filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only MSI. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this MSI config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `timeout` | string | — | The longest one WiX tool run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `version` | string | — | WiX schema version: v3 or v4 (auto-detected from .wxs if omitted). |
+| `wxs` | string | — | Path to the WiX source file (.wxs). Goes through template engine. Required. |
 
 ## `crates[].nfpms` {#crates-nfpms}
 | Field | Type | Default | Description |
@@ -1212,7 +1364,7 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `bindir` | string | — | Installation directory for binaries (default: /usr/bin). |
 | `changelog` | string | — | Path to a YAML-format changelog file for deb/rpm packages. |
 | `conflicts` | list of string | — | Packages this package conflicts with. |
-| `contents` | list of [object](#srpms-contents) | — | Files to include in the package beyond the main binary. |
+| `contents` | list of [object](#crates-nfpms-contents) | — | Files to include in the package beyond the main binary. |
 | `deb` | [object](#crates-nfpms-deb) | — | Deb-specific configuration. |
 | `dependencies` | map | — | Runtime package dependencies keyed by format (e.g., {"deb": ["libc6"], "rpm": ["glibc"]}). |
 | `description` | string | — | Package description (multiline supported). |
@@ -1242,47 +1394,28 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `scripts` | [object](#crates-nfpms-scripts) | — | Package lifecycle scripts (preinstall, postinstall, preremove, postremove). |
 | `section` | string | — | Package section (e.g. "utils", "devel"). |
 | `suggests` | list of string | — | Packages suggested (weaker than recommends) by this package. |
-| `templated_contents` | list of [object](#srpms-contents) | — | Extra file contents whose source files are Tera-rendered before packaging. Each entry mirrors `contents`; the difference is that at stage time the file at `src` is read, rendered through the template engine, written to a temp file, and then included in the package at `dst` using the temp file as the real source. Useful for shipping config files with templated values (version, commit, maintainer, etc.). |
+| `templated_contents` | list of [object](#crates-nfpms-contents) | — | Extra file contents whose source files are Tera-rendered before packaging. Each entry mirrors `contents`; the difference is that at stage time the file at `src` is read, rendered through the template engine, written to a temp file, and then included in the package at `dst` using the temp file as the real source. Useful for shipping config files with templated values (version, commit, maintainer, etc.). |
 | `templated_scripts` | [object](#crates-nfpms-scripts) | — | Lifecycle scripts whose script-file bodies are Tera-rendered before packaging Each path is read, rendered through the template engine, written to a temp file, and used as the real script. If a field is set on both `scripts` and `templated_scripts`, the templated version wins. |
 | `timeout` | string | — | The longest one nfpm run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `umask` | integer | — | File permission umask. Accepts a YAML int (`18`), an octal-prefixed string (`"0o022"`), or a leading-zero octal string (`"022"`). |
 | `vendor` | string | — | Package vendor name — the distributing entity recorded in the rpm/deb Vendor field. When unset, derived from the crate's first `Cargo.toml [package].authors` entry with any `<email>` suffix stripped (e.g. `"Ada Lovelace <ada@x>"` → `"Ada Lovelace"`). |
 | `version_metadata` | string | — | Version metadata (e.g. git commit hash). |
 
-## `crates[].dmgs` {#crates-dmgs}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. When unset, all amd64 variants are included (no filtering). Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `extra_files` | list of (object \| string) | — | Additional files to include in the DMG (glob or {glob, name_template}). |
-| `id` | string | — | Unique identifier for this DMG config. |
-| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
-| `if` | string | — | Template-conditional: skip this DMG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
-| `name` | string | — | Output DMG filename (supports templates). |
-| `replace` | bool | — | Remove source archives from artifacts, keeping only DMG. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this DMG config. Accepts bool or template string. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
-| `timeout` | string | — | The longest one hdiutil attempt may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
-| `volume_name` | string | — | Volume label shown in Finder when the image is mounted.<br><br>Supports template variables. Defaults to the project name. |
-
-## `crates[].msis` {#crates-msis}
+## `crates[].nsis` {#crates-nsis}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `extensions` | list of string | — | WiX extensions to enable (e.g., "WixUIExtension"). Templates allowed. |
-| `extra_files` | list of string | — | Additional files available in the WiX build context (simple filenames). |
-| `hooks` | [object](#crates-dockers-v2-hooks) | — | Pre/post MSI-build hooks, under the keys `pre` and `post`. Runs before / after candle+light for each matched artifact. |
-| `id` | string | — | Unique identifier for this MSI config. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the installer (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this NSIS config. |
 | `ids` | list of string | — | Build IDs to include. Empty means all builds. |
-| `if` | string | — | Template-conditional: skip this MSI config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `if` | string | — | Template-conditional: skip this NSIS config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
-| `name` | string | — | Output MSI filename (supports templates). |
-| `replace` | bool | — | Remove source archives from artifacts, keeping only MSI. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this MSI config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
-| `timeout` | string | — | The longest one WiX tool run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `version` | string | — | WiX schema version: v3 or v4 (auto-detected from .wxs if omitted). |
-| `wxs` | string | — | Path to the WiX source file (.wxs). Goes through template engine. Required. |
+| `name` | string | — | Output installer filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the installer. |
+| `script` | string | — | Path to the NSIS script template (.nsi). Goes through template engine. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this NSIS config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one makensis run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `crates[].pkgs` {#crates-pkgs}
 | Field | Type | Default | Description |
@@ -1299,43 +1432,60 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `replace` | bool | — | Remove source archives from artifacts, keeping only PKG. |
 | `scripts` | string | — | Path to scripts directory containing preinstall/postinstall scripts. Templates allowed. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this PKG config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Anodizer-additive. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Anodizer-additive. |
 | `timeout` | string | — | The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
 
-## `crates[].nsis` {#crates-nsis}
+## `crates[].publish` {#crates-publish}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `extra_files` | list of (object \| string) | — | Additional files to include alongside the installer (glob or {glob, name_template}). |
-| `id` | string | — | Unique identifier for this NSIS config. |
-| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
-| `if` | string | — | Template-conditional: skip this NSIS config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
-| `name` | string | — | Output installer filename (supports templates). |
-| `replace` | bool | — | Remove source archives from artifacts, keeping only the installer. |
-| `script` | string | — | Path to the NSIS script template (.nsi). Goes through template engine. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this NSIS config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
-| `timeout` | string | — | The longest one makensis run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `aur` | [object](#crates-publish-aur) | — | AUR (Arch User Repository) binary package publishing configuration. |
+| `aur_source` | [object](#crates-publish-aur-source) | — | AUR source package publishing configuration (source-only PKGBUILD; no -bin package). |
+| `cargo` | [object](#crates-publish-cargo) | — | Publish to crates.io. Presence opts in; use `cargo: { skip: true }` to opt out. |
+| `chocolatey` | [object](#crates-publish-chocolatey) | — | Chocolatey package publishing configuration. |
+| `homebrew` | [object](#crates-publish-homebrew) | — | Homebrew formula publishing configuration. |
+| `homebrew_cask` | [object](#crates-publish-homebrew-cask) | — | Homebrew Cask for this crate (macOS `.app` bundles and binaries), with the same fields as a top-level `homebrew_casks:` entry. Beside a `homebrew:` formula block the cask goes into the formula's tap in the same commit, unless its own `repository:` names a different tap; without one it is pushed to its own `repository:`. `homebrew.cask:` is the same setting; set one of the two. |
+| `krew` | [object](#crates-publish-krew) | — | Krew (kubectl plugin manager) manifest publishing configuration. |
+| `nix` | [object](#crates-publish-nix) | — | Nix derivation publishing configuration. |
+| `on_error` | list of ([object](#crates-after-hooks) \| string) | — | Hooks that fire once per FAILED publisher. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`), and its templates can also read `{{ .Publisher }}`, `{{ .Error }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RolledBack }}` — always `false` during a release, which never withdraws anything on its own; withdrawal is `anodizer tag rollback` — and `{{ .RunReport }}`, the path of this run's already-written `dist/run-<id>/report.json` (per-publisher outcomes including rollback results; empty in snapshot/dry-run or when the report could not be persisted). The same values are also exported to the hook process as environment variables: `ANODIZER_PUBLISHER`, `ANODIZER_ERROR`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLED_BACK`, `ANODIZER_RUN_REPORT`. A hook's own failure is logged as a warning and never changes the release outcome.<br><br>Security: the rendered `cmd` string is parsed by the host's shell (`sh -c`, or `cmd.exe` on a Windows host without `sh`), and `{{ .Error }}` carries untrusted remote text (HTTP error bodies, git stderr) — interpolating it into `cmd` lets crafted error content break quoting and execute. Read untrusted values from the env vars instead (`$ANODIZER_ERROR`), and pass `anodizer notify --raw` so the text is sent literally with no Tera rendering. The outbound notification body is secret-redacted by default, so a secret reference smuggled into the error body is masked (sent as `$NAME`) even without `--raw`; `--raw` stays recommended because it avoids re-rendering already-final text and keeps untrusted content out of the shell-parsed `cmd` string:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER failed @ $ANODIZER_VERSION: $ANODIZER_ERROR"'</code><br><br>On a Windows host without `sh` the hook runs through `cmd.exe`, which leaves `$ANODIZER_ERROR` as written and expands `%ANODIZER_ERROR%` before it parses the line, so `%ANODIZER_ERROR%` is as unsafe as `{{ .Error }}`. Read the variable inside PowerShell, escaping its quotes and backslashes so it reaches `anodizer` as one argument after `--`:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: &gt;-</code><br><code>        powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))"</code> |
+| `on_rollback` | list of ([object](#crates-after-hooks) \| string) | — | Hooks that fire once per publisher `anodizer tag rollback` REVERTED — including a publisher that itself `Succeeded` and is being withdrawn because the whole release is (the case `on_error`, which fires solely for a failed publisher, does not cover). A publisher whose rollback was attempted but could not complete fires this too, with `{{ .RollbackFailed }}` set to `true` so the hook can escalate the orphaned-artifact case, and so does one whose work no rollback can remove (a version a registry never deletes, a merged pull request), with `{{ .RollbackStatus }}` set to `left-in-place-by-design`. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`); the template variables add `{{ .Publisher }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RollbackFailed }}` (`true` when the revert itself failed or could not be attempted), `{{ .RollbackStatus }}` (`rolled-back`, `rollback-failed` or `left-in-place-by-design`), `{{ .Error }}` (the rollback failure message or the targets left in place by design, empty on a clean revert), and `{{ .Reason }}` (the trigger cause, distinct from `{{ .Error }}` — empty here, because the unwind replays state a prior process persisted). The same values are exported to the hook process as `ANODIZER_PUBLISHER`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLBACK_FAILED`, `ANODIZER_ROLLBACK_STATUS`, `ANODIZER_ERROR`, and `ANODIZER_ROLLBACK_REASON`. A hook's own failure is logged as a warning and never changes the release outcome or aborts the remaining rollbacks. It is independent of `on_error`: a publisher that both failed and was rolled back fires both. On a Windows host without `sh` the hook runs through `cmd.exe`, where `$NAME` is not expanded and `%ANODIZER_ERROR%` is parsed as part of the command; read the variables inside PowerShell the way the `on_error` example does.<br><br><code>publish:</code><br><code>  on_rollback:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER reverted @ $ANODIZER_VERSION (rollback_failed=$ANODIZER_ROLLBACK_FAILED)"'</code> |
+| `scoop` | [object](#crates-publish-scoop) | — | Scoop manifest publishing configuration. |
+| `winget` | [object](#crates-publish-winget) | — | WinGet manifest publishing configuration. |
 
-## `crates[].flatpaks` {#crates-flatpaks}
+## `crates[].release` {#crates-release}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `app_id` | string | — | Flatpak application ID in reverse-DNS notation (e.g. org.example.MyApp). Required. |
-| `command` | string | — | Command to run inside the Flatpak sandbox. Defaults to first binary name. |
-| `extra_files` | list of (object \| string) | — | Additional files to include alongside the binary (glob or {glob, name_template}). |
-| `finish_args` | list of string | — | Sandbox permissions (e.g. --share=network, --socket=x11). |
-| `id` | string | — | Unique identifier for this Flatpak config. |
-| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
-| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
-| `name_template` | string | — | Output .flatpak filename (supports templates). |
-| `replace` | bool | — | Remove source archives from artifacts, keeping only the Flatpak bundle. |
-| `runtime` | string | — | Flatpak runtime (e.g. org.freedesktop.Platform). Required. |
-| `runtime_version` | string | — | Flatpak runtime version (e.g. "24.08"). Required. |
-| `sdk` | string | — | Flatpak SDK (e.g. org.freedesktop.Sdk). Required. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this Flatpak config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `timeout` | string | — | The longest one flatpak-builder or bundle run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `discussion_category_name` | string | — | GitHub Discussion category name for the release. |
+| `draft` | bool | — | When true, create the release as a draft (unpublished). |
+| `exclude` | list of string | — | Glob patterns matched against each release asset's file name; anodizer drops any asset whose name matches at least one glob before attaching it to THIS GitHub release only (a mirror configured elsewhere is unaffected). Use it to keep heavy sidecars (checksums, signatures, SBOMs) off the GitHub release while archives still attach. Composes with `ids:` (both filters apply). Unset or empty keeps everything.<br><br><code>release:</code><br><code>  github: { owner: my-org, name: my-repo }</code><br><code>  exclude: ["*.sha256", "*.sig", "*.cdx.json"]</code> |
+| `extra_files` | list of (object \| string) | — | Extra files to upload to the release beyond build artifacts.<br><br>Paths / globs are resolved relative to the project root. `..` segments are accepted, so an entry like `../sibling/dist/*` will reach outside the project tree — security-conscious users should keep the entries inside the repo or canonicalise them before invoking the release pipeline. |
+| `footer` | object \| string | — | Text appended to the release body (inline string, from_file, or from_url).<br><br>REPLACES anodizer's default attribution footer; the two are never combined. Set to `""` for no footer at all. |
+| `full_changelog_link` | bool | — | Append a derived `**Full Changelog**: <compare-url>` line to the release body, below the changelog and above the footer. The compare range is `<previous tag>...<tag>` on the repository this release publishes to. Suppressed automatically when no previous tag exists (a first release) or when the changelog body already carries such a line (`changelog.use: github-native`). Default: `true`.<br><br><code>release:</code><br><code>  full_changelog_link: false   # do not append the derived compare link</code> |
+| `gitea` | [object](#crates-release-gitea) | — | Gitea repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `github` | [object](#crates-release-gitea) | — | GitHub repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `gitlab` | [object](#crates-release-gitea) | — | GitLab repository to release to (owner and name, inferred from the `origin` remote when omitted). |
+| `header` | object \| string | — | Text prepended to the release body (inline string, from_file, or from_url). |
+| `ids` | list of string | — | Artifact IDs filter for uploads. Release-wide artifacts (checksums, source archive, extra files, metadata) always upload regardless of the filter, and derived artifacts (signatures, certificates, SBOMs) inherit the verdict of the artifact they derive from — a signature uploads iff the artifact it signs uploads. |
+| `include_meta` | bool | — | Upload `dist/metadata.json` as a release asset. The sibling `dist/artifacts.json` manifest is never uploaded — it stays local to the dist directory. |
+| `make_latest` | 0 \| 1 \| bool \| string | — | Mark release as latest: `true`, `false`, `"auto"` (GitHub decides: the release is sent with `make_latest: legacy`), or a template rendered at publish time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template. A template that renders `false`, `0` or empty does not mark the release latest, `auto` lets GitHub decide, and `true`, `1` or any other render marks it latest. On a repository that several tag families release into, `auto` (or a template that renders `auto`) is sent as `true` for a stable tag at or above the highest stable tag of its own family and `false` otherwise, since GitHub's own rule would compare releases across the families.<br><br><code>release:</code><br><code>  make_latest: "{{ not IsSnapshot }}"</code> |
+| `mode` | string | — | Release mode: "keep-existing", "append", "prepend", or "replace". |
+| `name_template` | string | — | Release title template (supports templates). |
+| `on_failure` | "hold" \| "rollback" | — | In-process failure policy: what `anodizer release` does after a release-pipeline failure. `hold` is the only accepted value, and it describes what the pipeline now does unconditionally — leave everything in place for forensics. Recovery is a re-run (publishers reconcile and self-skip, so an identical command converges on already-published state) or, for deliberate withdrawal, `anodizer tag rollback`. `rollback` is rejected when the config loads, because automatic rollback was removed; the field exists so a config carrying the removed policy is refused with an error and keeps no other meaning. Root-level policy: in workspace configs (lockstep or per-crate) the top-level `release.on_failure` governs the whole run, and setting it in a crate-level `release:` block is rejected when the config loads. |
+| `preflight` | [object](#crates-release-preflight) | — | How the release preflight treats a failed check. The release preflight runs before anything is built or published and asks the forge the release is created on whether this run can create it.<br><br><code>release:</code><br><code>  preflight:</code><br><code>    fail_on_error: false   # report a failed check as a warning and keep going</code> |
+| `prerelease` | 0 \| 1 \| bool \| string | — | Mark release as pre-release: `true`, `false`, or `"auto"` (inferred from the tag). The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a load error.<br><br><code>release:</code><br><code>  prerelease: auto</code> |
+| `provider` | "github" \| "gitlab" \| "gitea" | — | Explicit publish target: the SCM provider (`github`, `gitlab` or `gitea`) whose `release.<provider>` block the publisher uses. The provider is the first of these that gives an answer:<br><br>1. `release.provider`; 2. the top-level `force_token`; 3. the `ANODIZER_FORCE_TOKEN` environment variable; when it is unset or blank, `GORELEASER_FORCE_TOKEN` is read; both are trimmed (`github`, `gitlab` or `gitea` in any letter case; any other value gives no answer); 4. `GITLAB_TOKEN` set in the environment, or a GitLab token file: GitLab; 5. `GITEA_TOKEN` set in the environment, or a Gitea token file: Gitea; 6. when no forge variable or token file holds a token, the release blocks: every one naming `gitlab:` only gives GitLab, every one naming `gitea:` only gives Gitea; 7. GitHub.<br><br>A token line in a listed env file (the list form of `env_files`) never picks the provider. Once the provider is chosen, its line is the last source of the run token, after `--token`, the provider's variables and its token file.<br><br>Set it for cross-platform publishing, where the source repo lives on one provider (e.g. GitLab) and releases go to another (e.g. GitHub), or whenever more than one forge token is in the environment.<br><br><code>release:</code><br><code>  provider: github</code><br><code>  github:</code><br><code>    owner: my-org</code><br><code>    name: my-app</code> |
+| `replace_existing_artifacts` | bool | — | When true, replace existing release artifacts with the same name.<br><br>A nightly run with `nightly.tag_name` set behaves as if this were `true`: the fixed tag is rolling, so every run after the first meets the assets its predecessor uploaded onto the same release. |
+| `replace_existing_draft` | bool | — | When true, replace an existing draft release. When false, an existing draft fails the release. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `true` — a failure here aborts the release. Set to `false` to log failures but continue. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip the release stage. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). Template strings are supported here. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs (the legacy `disable:` spelling). |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip uploading artifacts: true, false, or "auto" (skip for snapshots). Accepts bool or template string. A template that does not render fails the release. |
+| `tag` | string | — | Override the release tag (template string). When set, this tag is used as the `tag_name` in the GitHub release API in place of the crate's `tag_template`. Useful in monorepo setups to strip a tag prefix (e.g. `"{{ Tag }}"` to publish `v1.0.0` for the tag `myapp/v1.0.0`). A cross-platform publishing feature provided for free by anodizer. |
+| `target_commitish` | string | — | Target branch or SHA for the release tag. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded.<br><br>Same path-traversal caveat as `extra_files`: `..` segments reach outside the project tree. |
+| `upload_concurrency` | integer | — | Maximum number of asset-upload requests in flight simultaneously. Applies to asset uploads on every release forge (GitHub, GitLab, Gitea).<br><br>GitHub's secondary rate-limit is triggered by burst traffic. Keeping this value low avoids tripping the limit even for releases with many artifacts. Default: 4. Override at runtime with `ANODIZER_GITHUB_UPLOAD_CONCURRENCY`. |
+| `upload_pace` | string | — | Minimum interval between successive asset-upload *starts* (a humantime string, e.g. `"200ms"`, `"1s"`, `"0s"`). Applies to asset uploads on every release forge (GitHub, GitLab, Gitea).<br><br>This is a *proactive* pace that smooths the initial burst of upload requests, layered on top of `upload_concurrency` (the concurrency cap) and the reactive secondary-rate-limit backoff. With the concurrency cap alone, the first N uploads fire in the same instant — exactly the burst pattern that trips GitHub's secondary rate limit. Spacing each upload's *start* by this interval (with ±20% jitter so concurrent releases don't synchronise) makes the burst far less likely to trip the limit in the first place.<br><br>Default: `"200ms"` — at the default concurrency of 4 this caps the initial start rate at ~5/s, which is below the burst threshold yet adds negligible wall-clock to a normal release (upload time is dominated by transfer; start-spacing adds little). Set to `"0s"` to disable pacing entirely (rely on the concurrency cap + reactive backoff). Override at runtime with `ANODIZER_GITHUB_UPLOAD_PACE_MS` (integer milliseconds; `0` disables).<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use_existing_draft` | bool | — | Reuse an existing draft release whose name matches the rendered `name_template` in place of creating a new one. |
 
 ## `crates[].snapcrafts` {#crates-snapcrafts}
 | Field | Type | Default | Description |
@@ -1364,25 +1514,346 @@ After each docker image push, a digest file (containing the sha256 digest) is wr
 | `required` | bool | — | When `true`, a failed snap upload counts as a required-publisher failure: trips the submitter gate and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false` — a failed snap upload does not abort the pipeline. It is still reported as a post-publish delivery issue by `verify-release` regardless of this setting: `required` governs only whether the run ABORTS mid-pipeline. It has no say in whether an attempted failure gets certified as a clean release.<br><br>When several snapcraft entries exist, the stage reports one result for all of them, and it is required when ANY entry sets `required: true`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this snapcraft config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
 | `summary` | string | — | Single-line elevator pitch (max 79 characters). |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before bundling. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before bundling. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
 | `timeout` | string | — | The longest one snapcraft pack run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `title` | string | — | Canonical application title (user-facing in store). |
 
-## `crates[].publish` {#crates-publish}
+## `crates[].universal_binaries` {#crates-universal-binaries}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `aur` | [object](#crates-publish-aur) | — | AUR (Arch User Repository) binary package publishing configuration. |
-| `aur_source` | [object](#crates-publish-aur-source) | — | AUR source package publishing configuration (source-only PKGBUILD; no -bin package). |
-| `cargo` | [object](#crates-publish-cargo) | — | Publish to crates.io. Presence opts in; use `cargo: { skip: true }` to opt out. |
-| `chocolatey` | [object](#crates-publish-chocolatey) | — | Chocolatey package publishing configuration. |
-| `homebrew` | [object](#crates-publish-homebrew) | — | Homebrew formula publishing configuration. |
-| `homebrew_cask` | [object](#crates-publish-homebrew-cask) | — | Homebrew Cask for this crate (macOS `.app` bundles and binaries), with the same fields as a top-level `homebrew_casks:` entry. Beside a `homebrew:` formula block the cask goes into the formula's tap in the same commit, unless its own `repository:` names a different tap; without one it is pushed to its own `repository:`. `homebrew.cask:` is the same setting; set one of the two. |
-| `krew` | [object](#crates-publish-krew) | — | Krew (kubectl plugin manager) manifest publishing configuration. |
-| `nix` | [object](#crates-publish-nix) | — | Nix derivation publishing configuration. |
-| `on_error` | list of ([object](#hooks) \| string) | — | Hooks that fire once per FAILED publisher. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`), and its templates can also read `{{ .Publisher }}`, `{{ .Error }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RolledBack }}` — always `false` during a release, which never withdraws anything on its own; withdrawal is `anodizer tag rollback` — and `{{ .RunReport }}`, the path of this run's already-written `dist/run-<id>/report.json` (per-publisher outcomes including rollback results; empty in snapshot/dry-run or when the report could not be persisted). The same values are also exported to the hook process as environment variables: `ANODIZER_PUBLISHER`, `ANODIZER_ERROR`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLED_BACK`, `ANODIZER_RUN_REPORT`. A hook's own failure is logged as a warning and never changes the release outcome.<br><br>Security: the rendered `cmd` string is parsed by the host's shell (`sh -c`, or `cmd.exe` on a Windows host without `sh`), and `{{ .Error }}` carries untrusted remote text (HTTP error bodies, git stderr) — interpolating it into `cmd` lets crafted error content break quoting and execute. Read untrusted values from the env vars instead (`$ANODIZER_ERROR`), and pass `anodizer notify --raw` so the text is sent literally with no Tera rendering. The outbound notification body is secret-redacted by default, so a secret reference smuggled into the error body is masked (sent as `$NAME`) even without `--raw`; `--raw` stays recommended because it avoids re-rendering already-final text and keeps untrusted content out of the shell-parsed `cmd` string:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER failed @ $ANODIZER_VERSION: $ANODIZER_ERROR"'</code><br><br>On a Windows host without `sh` the hook runs through `cmd.exe`, which leaves `$ANODIZER_ERROR` as written and expands `%ANODIZER_ERROR%` before it parses the line, so `%ANODIZER_ERROR%` is as unsafe as `{{ .Error }}`. Read the variable inside PowerShell, escaping its quotes and backslashes so it reaches `anodizer` as one argument after `--`:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: &gt;-</code><br><code>        powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))"</code> |
-| `on_rollback` | list of ([object](#hooks) \| string) | — | Hooks that fire once per publisher `anodizer tag rollback` REVERTED — including a publisher that itself `Succeeded` and is being withdrawn because the whole release is (the case `on_error`, which fires solely for a failed publisher, does not cover). A publisher whose rollback was attempted but could not complete fires this too, with `{{ .RollbackFailed }}` set to `true` so the hook can escalate the orphaned-artifact case, and so does one whose work no rollback can remove (a version a registry never deletes, a merged pull request), with `{{ .RollbackStatus }}` set to `left-in-place-by-design`. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`); the template variables add `{{ .Publisher }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RollbackFailed }}` (`true` when the revert itself failed or could not be attempted), `{{ .RollbackStatus }}` (`rolled-back`, `rollback-failed` or `left-in-place-by-design`), `{{ .Error }}` (the rollback failure message or the targets left in place by design, empty on a clean revert), and `{{ .Reason }}` (the trigger cause, distinct from `{{ .Error }}` — empty here, because the unwind replays state a prior process persisted). The same values are exported to the hook process as `ANODIZER_PUBLISHER`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLBACK_FAILED`, `ANODIZER_ROLLBACK_STATUS`, `ANODIZER_ERROR`, and `ANODIZER_ROLLBACK_REASON`. A hook's own failure is logged as a warning and never changes the release outcome or aborts the remaining rollbacks. It is independent of `on_error`: a publisher that both failed and was rolled back fires both. On a Windows host without `sh` the hook runs through `cmd.exe`, where `$NAME` is not expanded and `%ANODIZER_ERROR%` is parsed as part of the command; read the variables inside PowerShell the way the `on_error` example does.<br><br><code>publish:</code><br><code>  on_rollback:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER reverted @ $ANODIZER_VERSION (rollback_failed=$ANODIZER_ROLLBACK_FAILED)"'</code> |
-| `scoop` | [object](#crates-publish-scoop) | — | Scoop manifest publishing configuration. |
-| `winget` | [object](#crates-publish-winget) | — | WinGet manifest publishing configuration. |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post hooks around universal binary creation. |
+| `id` | string | — | Unique identifier for this universal binary, propagated into the artifact's metadata as `id`. |
+| `ids` | list of string | — | Build IDs filter: only combine binaries from builds whose `id` is in this list. A build's `id` defaults to its binary name.<br><br>When unset, the filter is this entry's `id` if set; otherwise the project name when a binary of the crate carries that id; otherwise the crate name. |
+| `mod_timestamp` | string | — | Override the modification timestamp for reproducible universal binaries. |
+| `name_template` | string | — | Output filename template for the universal binary (supports templates). |
+| `replace` | bool | — | When true, remove the individual arch binaries after creating the universal binary. |
+
+## `crates[].version_files` {#crates-version-files}
+A `version_files` entry scoped to the occurrences its regex selects.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `match` | string | — | Regex selecting this enrollment's own occurrences. `{version}` stands for the crate's version (regex-escaped when matching) and must appear at least once. Every match is rewritten; zero matches is an error. |
+| `path` | string | — | Repo-root-relative path of the enrolled file. |
+
+## `crates[].version_sync` {#crates-version-sync}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | — | When true, synchronize the crate version with the git tag during release. |
+| `mode` | string | — | Sync mode: "cargo" (updates Cargo.toml) or "tag" (derives version from tag). |
+
+## `crates[].after.hooks` {#crates-after-hooks}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `artifacts` | "checksum" \| "source" \| "package" \| "installer" \| "disk_image" \| "archive" \| "binary" \| "sbom" \| "image" \| "all" | — | Artifact-kind filter (`before_publish:` only). When set, the hook fires only for artifacts whose kind matches the filter. Unset is the same as `all` (every artifact). Ignored by lifecycle hook sites for the same reason as `ids`. |
+| `cmd` | string | — | Command to run.<br><br>The entire string is run by the host's shell: `sh -c` on Linux and macOS and on a Windows host with `sh` on `PATH` (Git for Windows, MSYS2, Cygwin), and `cmd.exe` on a Windows host without `sh`. A one-line `cmd` goes on `cmd.exe`'s command line; a multi-line one is written to a temporary `.cmd` file so every line runs, and a batch file reads `%` by batch rules (write `%%` for a literal `%`). Shell metacharacters (`\|`, `;`, `&&`, backticks, `$()`, redirects, globs; `&`, `^` and `%NAME%` under `cmd.exe`) are honoured, so any templated values folded into `cmd` become part of the shell command and are subject to word-splitting and metacharacter expansion. Keep templated user-config values out of `cmd` when possible, or quote them defensively (`'{{ Env.FOO }}'` under `sh`; `cmd.exe` reads single quotes as text). A hook inherits the whole process environment, with `env` layered on top. |
+| `dir` | string | — | Working directory for the command (defaults to project root). |
+| `env` | list of string | — | Environment variables for the command. |
+| `ids` | list of string | — | Artifact-id allow-list (`before_publish:` only). When set, the hook fires only for artifacts whose id matches one of these strings. Unset (the default) imposes no id constraint. Ignored by lifecycle hook sites (`before:` / `after:` / per-build / per-archive) — those run once per pipeline tick and never per artifact. |
+| `if` | string | — | Template-conditional: when set, the hook only runs if the rendered result is truthy (not `"false"` / `"0"` / `"no"` / empty). Render failure hard-errors and is never skipped silently. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. The gate is evaluated before the hook's own `env:` is rendered, so it cannot read those entries: a skipped hook's env is never rendered and cannot fail. |
+| `output` | bool | — | When true, capture and log stdout/stderr of the command. |
+| `run_once` | bool | `false` | Run the hook exactly once before the publish stage, with no per-artifact runs (`before_publish:` only). With the default `false`, the hook keeps the per-artifact semantics: it fires once for each artifact passing the `ids` / `artifacts` filters, with the per-artifact template vars (`{{ .ArtifactName }}`, `{{ .ArtifactPath }}`, ...) and the `$ANODIZER_ARTIFACT` channel bound. With `true`, the hook runs a single time with the run-level template vars (`{{ .Version }}`, `{{ .Tag }}`, ...); the `ids` / `artifacts` filters and the per-artifact vars do not apply, so the command is expected to iterate the dist directory itself. |
+| `timeout` | string | — | The longest one run of this hook may take, as a duration (`"45m"`, `"2h"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under the 360-minute default job limit of a GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the terminal (an interactive shell), hooks run without the limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `crates[].app_bundles[].templated_extra_files` {#crates-app-bundles-templated-extra-files}
+A file whose contents are rendered through the template engine before use. Used by `templated_extra_files` across multiple stages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `dst` | string | — | Destination filename for the rendered output. Supports template variables (e.g. `"{{ ProjectName }}-NOTES.txt"`). |
+| `mode` | string | — | File permissions in octal notation as a string, e.g. `"0755"`. Parsed at runtime via `parse_octal_mode()` to avoid YAML interpreting as decimal. |
+| `src` | string | — | Source template file path. |
+
+## `crates[].archives[].builds_info` {#crates-archives-builds-info}
+Shared file metadata (owner, group, mode, mtime) used by both archive entries and nFPM package contents.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `group` | string | — | File group name (e.g., "root"). |
+| `mode` | integer | — | File permission mode. Accepts a YAML int (decimal, e.g. `420` for `0o644`) or an octal-prefixed string (`"0o644"`, `"0644"`). This a `uint32` type for `Mode` on archive/nfpm contents while letting users spell octal naturally in YAML. |
+| `mtime` | string | — | File modification time in RFC3339 format (e.g., "2024-01-01T00:00:00Z"). |
+| `owner` | string | — | File owner name (e.g., "root"). |
+
+## `crates[].archives[].completions` {#crates-archives-completions}
+Shell-completion generation for an archive entry.
+
+At most one of `generate` / `from_build_out` / `copy` may be set (checked when the config loads). Setting none generates nothing; setting more than one is a config error.
+
+YAML examples:
+
+```yaml,fragment
+completions:
+  generate: "{{ ArtifactPath }} completions {{ Shell }}"   # mode A
+  shells: [bash, zsh, fish, powershell, nushell, elvish]
+  dst: "completions/"
+# mode B: from_build_out: "**/out/{{ Binary }}.{bash,fish}"
+# mode C: copy: "contrib/completion/*"
+```
+
+`{{ Binary }}` resolves to the host-native binary's recorded name; when no host artifact exists (modes B/C on a pure cross build) it falls back to the crate name. If your binary name differs from the crate name, spell it literally in the glob in that case.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `copy` | string | — | Mode C: glob/path of committed completion files to copy verbatim. |
+| `dst` | string | — | Destination directory inside the archive (and dist staging tree) for the generated files. Defaults to `"completions/"`. |
+| `from_build_out` | string | — | Mode B: per-target glob harvesting files a `build.rs` wrote into the crate's `OUT_DIR` (e.g. `"**/out/{{ Binary }}.{bash,fish}"`). |
+| `generate` | string | — | Mode A: command run once on the host-native binary, per shell. The `{{ Shell }}` template var is bound to each entry in `shells`, and `{{ ArtifactPath }}` / `{{ Binary }}` reference the built binary. Stdout is captured into one file per shell under `dst`. |
+| `shells` | list of string | — | Shells to generate for in mode A. Arbitrary user-supplied list, open beyond bash/zsh/fish/powershell; `nushell`, `elvish`, `fig`, etc. are all valid. Ignored by modes B and C. Defaults to the four common shells when omitted in mode A. |
+
+## `crates[].archives[].format_overrides` {#crates-archives-format-overrides}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `formats` | list of string | — | Plural format overrides for this OS: tar.gz, tar.xz, tar.zst, tar, zip, gz, xz, or binary. |
+| `os` | string | — | Operating system this override applies to (e.g., "windows", "darwin", "linux"). |
+
+## `crates[].archives[].hooks` {#crates-archives-hooks}
+Pre/post archive hook configuration.
+
+Archive hooks use `before`/`after`; build hooks use `pre`/`post`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `after` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run after the archive step. |
+| `before` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run before the archive step. |
+
+## `crates[].archives[].manpages` {#crates-archives-manpages}
+Man-page generation for an archive entry.
+
+The same three modes as `completions` (set at most one), without the `shells` list, since man pages do not depend on the shell.
+
+YAML examples:
+
+```yaml,fragment
+manpages:
+  generate: "{{ ArtifactPath }} --man"     # mode A
+  dst: "man/man1/"
+# mode B: from_build_out: "**/out/{{ Binary }}.1"
+# mode C: copy: "man/*.1"
+```
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `copy` | string | — | Mode C: glob/path of committed man files to copy verbatim. |
+| `dst` | string | — | Destination directory inside the archive (and dist staging tree) for the generated man files. Defaults to `"man/man1/"`. |
+| `from_build_out` | string | — | Mode B: per-target glob harvesting man files a `build.rs` wrote into the crate's `OUT_DIR` (e.g. `"**/out/{{ Binary }}.1"`). |
+| `generate` | string | — | Mode A: command run once on the host-native binary; stdout is captured into a single man file under `dst` named `<binary>.1`. |
+
+## `crates[].archives[].templated_files` {#crates-archives-templated-files}
+Configuration for a template file that is rendered through the template engine and placed in the dist directory as a release artifact.
+
+All rendered template files are uploaded to the release by default. Both `src` and `dst` paths support template rendering.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `dst` | string | — | Destination filename, prefixed with the dist directory. Templates: allowed. |
+| `id` | string | — | Identifier for this template file entry (default: "default"). |
+| `mode` | string | — | File permissions in octal notation as a string, e.g. `"0755"` (default: `"0655"`). Quote it so YAML does not read it as a decimal number. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this entry when the value is, or a Tera template renders, `true` or `1` (any letter case); `false`, `0` or empty keeps it (e.g. `'{{ if eq .Os "windows" }}true{{ end }}'`). Works like `skip:` in `changelog:`, `checksum:` and the publishers. |
+| `src` | string | — | Source template file path. The file contents are rendered through the template engine. Templates: allowed (in path itself). |
+
+## `crates[].binstall.overrides.<key>` {#crates-binstall-overrides-key}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bin_dir` | string | — | Directory within the archive where binaries are located for this target triple. |
+| `pkg_fmt` | string | — | Package format hint for this target triple: tgz, tar.gz, tar.xz, zip, bin, etc. |
+| `pkg_url` | string | — | Custom download URL template for this target triple (supports templates). Lets you point cargo-binstall at a per-target asset name such as `myapp-{{ Version }}-linux-amd64.tar.gz`. |
+
+## `crates[].builds[].hooks` {#crates-builds-hooks}
+Pre/post hook configuration shared across multiple stages. Despite the `Build` prefix in the name, this type is used by both the **build** stage (pre/post compilation hooks) and the **archive** stage (pre/post archiving hooks). The name is kept for backward compatibility with existing configs. **Not** to be confused with the top-level `before:` / `after:` blocks, whose `hooks:` list runs around the whole release.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run after the build step. |
+| `pre` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run before the build step. |
+
+## `crates[].builds[].ignore` {#crates-builds-ignore}
+Exclude a specific os/arch combination from the build matrix.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `arch` | string | — | Architecture to exclude (e.g., "amd64", "arm64", "386"). |
+| `os` | string | — | Operating system to exclude (e.g., "linux", "darwin", "windows"). |
+
+## `crates[].builds[].overrides` {#crates-builds-overrides}
+Override env, flags, or features for targets matching glob patterns.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `env` | list of string | — | Extra environment variables to set for matching targets. |
+| `features` | list of string | — | Extra features to enable for matching targets. |
+| `flags` | list of string | — | Extra flags to append for matching targets, one per list entry. |
+| `targets` | list of string | `[]` | Glob patterns to match against target triples (e.g., `["x86_64-*", "*-linux-*"]`). |
+
+## `crates[].builds[].prebuilt` {#crates-builds-prebuilt}
+Per-build options for `builder: prebuilt`. Required when `builder: prebuilt` is set on the same `builds[]` entry.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `path` | string | — | Template path to the imported binary on disk. Rendered once per target with these template variables available in addition to the project-wide globals (`Version`, `ProjectName`, ...):<br><br>- `{{ Target }}` — the full Rust target triple (e.g. `x86_64-unknown-linux-gnu`). - `{{ Os }}` — the OS slug (`linux`, `darwin`, `windows`, ...). - `{{ Arch }}` — the architecture slug (`amd64`, `arm64`, `armv7`, ...). - `{{ Amd64 }}` — AMD64 micro-architecture variant (`v1` / `v2` / `v3` / `v4`); set for `x86_64-*` triples. - `{{ Arm64 }}` — ARM64 micro-architecture variant (`v8`); set for `aarch64-*` triples. - `{{ Arm }}` — ARM micro-architecture variant (`6` / `7`); set for `armv6*` / `armv7*` triples. - `{{ I386 }}` — i386 micro-architecture variant (`sse2`); set for `i686-*` / `i386-*` / `i586-*` triples. - `{{ ArtifactExt }}` — `.exe` on Windows targets, empty elsewhere. - `{{ ArtifactID }}` — the build entry's `id:` (empty when unset).<br><br>The rendered path is `stat()`-ed before the import, unless `--dry-run` is active, in which case the stat is skipped and the path is accepted as given. A missing file, a permission error, or any other I/O failure aborts the build with a message that names both the rendered path and the originating target triple, matching the "build will fail" contract.<br><br>Recommendation: place the staged binaries OUTSIDE `dist/`. The release pipeline removes `dist/` on every run; pointing `path:` at `dist/...` will resolve against an empty directory. |
+
+## `crates[].docker_manifests[].retry` {#crates-docker-manifests-retry}
+Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.
+
+**Deprecated**: prefer the top-level `retry:` block, which applies to docker pipes and every other network-bound stage. When a per-pipe block is present alongside the top-level block, the per-pipe values win for back-compat, and the docker stage warns once that the block is deprecated. New configs should leave this field unset.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `attempts` | integer | — | Number of retry attempts for failed docker push operations (default: 10). |
+| `delay` | string | — | Duration string for the initial retry delay (default: `"10s"`), in the duration format every config field uses, at most one year. A bare number is read as seconds. Examples: `"1s"`, `"500ms"`, `"10"`. |
+| `max_delay` | string | — | Maximum delay between retries (default: `"5m"`), in the same format as `delay`. Caps the exponential backoff so attempt-9 with a 10s base does not stretch to ~42 min. Example: `"30s"`. |
+
+## `crates[].nfpms[].apk` {#crates-nfpms-apk}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `scripts` | [object](#crates-nfpms-apk-scripts) | — | APK-specific lifecycle scripts (preupgrade/postupgrade). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | APK signing configuration. |
+
+## `crates[].nfpms[].archlinux` {#crates-nfpms-archlinux}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `packager` | string | — | Packager identity (e.g. "Build Team <build@example.com>"). |
+| `pkgbase` | string | — | Base package name for split packages. |
+| `scripts` | [object](#crates-nfpms-archlinux-scripts) | — | Archlinux-specific lifecycle scripts. |
+
+## `crates[].nfpms[].contents` {#crates-nfpms-contents}
+A single file/directory entry in an nFPM (or SRPM) package's `contents` list. `source` / `destination` / `type` are accepted as aliases for `src` / `dst` / the renamed `type` so srpm-style keys still parse.
+
+`Default` is intentionally **not** derived because `src` and `dst` are required fields with no meaningful defaults — forcing callers to provide them explicitly prevents accidentally packaging empty paths.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `dst` | string | — | Destination path inside the package (absolute path, supports templates).<br><br>Same caveat as `src`: `..` segments are passed through to nfpm verbatim. Templated values from untrusted sources should be canonicalised by the caller before use. |
+| `expand` | bool | — | When true, expand template variables in the `src` and `dst` paths. |
+| `file_info` | [object](#crates-archives-builds-info) | — | File ownership and permission metadata. |
+| `packager` | string | — | Per-packager filter: only include this content entry for the specified packager (e.g. "deb", "rpm", "apk"). |
+| `src` | string | — | Source path on the build machine (supports glob patterns and templates).<br><br>Paths are resolved relative to the project root. `..` segments are NOT stripped, so a templated value resolving to `../../etc/passwd` will reach outside the project tree — avoid splicing untrusted template inputs (e.g. arbitrary `{{ Env.X }}` values) into `src`. |
+| `type` | string | — | Content entry type: "config", "config\|noreplace", "doc", "dir", "symlink", "ghost", or empty for regular file. |
+
+## `crates[].nfpms[].deb` {#crates-nfpms-deb}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `arch_variant` | string | — | Target architecture variant in deb nomenclature (e.g. `amd64v3`).<br><br>Auto-derived from the built binary's `amd64_variant` (`v1`..`v4`) GOAMD64 microarchitecture metadata when unset, so an amd64 deb is tagged with the microarch it was compiled for. Maps to nfpm's `deb.arch_variant`. |
+| `breaks` | list of string | — | Packages this package breaks (Breaks relationship). |
+| `compression` | string | — | Deb compression algorithm (e.g. "gzip", "xz", "zstd", "none"). |
+| `fields` | map | — | Additional control fields (e.g. Bugs, Built-Using). |
+| `lintian_overrides` | list of string | — | Lintian overrides to embed in the package, one `<tag>` per entry.<br><br>A non-empty list under `overrides.deb.deb.lintian_overrides` (or `overrides.termux.deb.deb.lintian_overrides`) replaces this one for that format; an empty or absent per-format list leaves this one in force. |
+| `predepends` | list of string | — | Pre-dependency packages (stronger than Depends). |
+| `scripts` | [object](#crates-nfpms-deb-scripts) | — | Deb-specific maintainer scripts (rules, templates, config). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | Deb signing configuration. |
+| `triggers` | [object](#crates-nfpms-deb-triggers) | — | Deb trigger definitions. |
+
+## `crates[].nfpms[].ipk` {#crates-nfpms-ipk}
+IPK (OpenWrt) package-specific configuration.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `abi_version` | string | — | ABI version string for the package. |
+| `alternatives` | list of [object](#crates-nfpms-ipk-alternatives) | — | Alternative file links managed by the update-alternatives system. |
+| `auto_installed` | bool | — | Whether the package was automatically installed as a dependency. |
+| `essential` | bool | — | Whether the package is essential for the system. |
+| `fields` | map | — | Additional control fields as key-value pairs. |
+| `predepends` | list of string | — | Strong pre-dependencies that must be fully installed before this package. |
+| `tags` | list of string | — | Tags for categorizing the package. |
+
+## `crates[].nfpms[].libdirs` {#crates-nfpms-libdirs}
+Installation directories for CGo library outputs.
+
+Controls where header files, static archives, and shared libraries are installed in the package.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `carchive` | string | — | Installation directory for carchive (.a) static libraries. |
+| `cshared` | string | — | Installation directory for cshared (.so / .dylib) shared libraries. |
+| `header` | string | — | Installation directory for C header files. |
+
+## `crates[].nfpms[].msix` {#crates-nfpms-msix}
+MSIX (Windows app package) specific configuration.
+
+Field names mirror nfpm's `msix:` YAML block. nfpm validates that `publisher`, `properties.logo`, and at least one application (with `id` and `executable`) are set; the remaining fields have derived defaults (e.g. `entry_point` defaults to `Windows.FullTrustApplication`, display names default to the package name, and `dependencies` defaults to a `Windows.Desktop` 10.0.17763.0–10.0.22621.0 target device family).
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `applications` | list of [object](#crates-nfpms-msix-applications) | — | Applications contained in the package (nfpm requires at least one, each with `id` and `executable`). When omitted, anodizer derives one application per packaged binary — `executable` is the binary's file name and `id` its sanitized file stem — so this only needs setting to override entry points or visual elements. |
+| `arch` | string | — | Target architecture override in MSIX nomenclature (`x64`, `x86`, `arm64`, `arm`, `neutral`). When unset, derived from the build target (e.g. `x86_64` → `x64`). |
+| `capabilities` | [object](#crates-nfpms-msix-capabilities) | — | Capability declarations for the package. |
+| `dependencies` | [object](#crates-nfpms-msix-dependencies) | — | Target device family dependencies. Defaults to `Windows.Desktop` min `10.0.17763.0` / max tested `10.0.22621.0`. |
+| `identity` | [object](#crates-nfpms-msix-identity) | — | Package identity fields. |
+| `properties` | [object](#crates-nfpms-msix-properties) | — | Package display properties. |
+| `publisher` | string | — | Publisher identity, matching the signing certificate subject (e.g. `"CN=My Company, O=My Company, C=US"`). Required by nfpm. Templated. |
+| `signature` | [object](#crates-nfpms-msix-signature) | — | MSIX signing configuration. |
+
+## `crates[].nfpms[].rpm` {#crates-nfpms-rpm}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `build_host` | string | — | RPM BuildHost tag value. |
+| `compression` | string | — | RPM compression algorithm (e.g. "lzma", "gzip", "xz", "zstd"). |
+| `group` | string | — | RPM group classification (e.g. "System/Tools"). |
+| `packager` | string | — | RPM packager identity (e.g. "Build Team <build@example.com>"). |
+| `prefixes` | list of string | — | Relocatable RPM prefix paths (e.g. ["/usr", "/etc"]). |
+| `scripts` | [object](#crates-nfpms-rpm-scripts) | — | RPM-specific lifecycle scripts (pretrans/posttrans). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | RPM signing configuration. |
+| `summary` | string | — | One-line package summary (RPM Summary tag). |
+
+## `crates[].nfpms[].scripts` {#crates-nfpms-scripts}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `postinstall` | string | — | Path to script run after package installation. |
+| `postremove` | string | — | Path to script run after package removal. |
+| `preinstall` | string | — | Path to script run before package installation. |
+| `preremove` | string | — | Path to script run before package removal. |
+
+## `crates[].publish.aur` {#crates-publish-aur}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `backup` | list of string | — | List of config files to preserve on upgrade (relative to `/`). |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. Default: "Update to {{ version }}". |
+| `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
+| `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
+| `depends` | list of string | — | Runtime dependencies required by this package. |
+| `description` | string | — | Short description of the package for PKGBUILD. |
+| `directory` | string | — | Subdirectory in the git repo for committed files. |
+| `git_ssh_command` | string | — | Custom SSH command for git operations. Takes precedence over `private_key` when both are set. |
+| `git_url` | string | — | AUR SSH git URL override. Defaults to `ssh://aur@aur.archlinux.org/<package>.git`, derived from the resolved package name; set this only for a non-standard endpoint. |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the AUR publisher is skipped. Render failure hard-errors. The `aurs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Content for a .install file (post-install/pre-remove scripts). |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `maintainers` | list of string | — | PKGBUILD maintainer entries (e.g., "Name <email@example.com>"). |
+| `name` | string | — | Override the package name (default: crate name + "-bin"). |
+| `optdepends` | list of string | — | Optional dependencies with descriptions (e.g., "fzf: fuzzy finder support"). |
+| `package` | string | — | Custom PKGBUILD `package()` function body. |
+| `private_key` | string | — | The SSH private key itself, as its PEM or OpenSSH text. Supports templates, so a key is usually read from the environment: `private_key: "{{ .Env.AUR_SSH_KEY }}"`. Written to a temporary file with mode 0600 for the push. |
+| `provides` | list of string | — | Packages this PKGBUILD provides (virtual package names). |
+| `rel` | string | — | Package release number (default: "1"). |
+| `replaces` | list of string | — | Packages this PKGBUILD replaces (for upgrade paths from old package names). |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this AUR config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `crates[].publish.aur_source` {#crates-publish-aur-source}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | `x86_64` micro-architecture variant — `v1` (baseline), `v2`, `v3` (AVX2), or `v4`. Constrained to a typed enum because AUR source pkgs build from the upstream tarball (no binary artifacts to filter), so the value's only role is as the `Amd64` template var consumed by `prepare:` / `build:` / `package:` script bodies — typos must fail at parse time and never silently render an invalid string into the PKGBUILD. When unset, defaults to `v1` at template-render time. |
+| `arches` | list of string | — | Pacman architectures for `arch=()`. Defaults to the architectures of the Linux build targets, `x86_64` when there are none. |
+| `backup` | list of string | — | Backup files to preserve on upgrade. |
+| `build` | string | — | Custom `build()` function body for PKGBUILD. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
+| `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
+| `depends` | list of string | — | Runtime dependencies. |
+| `description` | string | — | Short description of the package. |
+| `directory` | string | — | Subdirectory in the git repo for committed files. |
+| `git_ssh_command` | string | — | Custom SSH command for git operations. Takes precedence over `private_key` when both are set. |
+| `git_url` | string | — | AUR SSH git URL override. Defaults to `ssh://aur@aur.archlinux.org/<package>.git`, derived from the resolved package name; set this only for a non-standard endpoint. |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Has no effect on a source package: the PKGBUILD builds from the one source archive the release carries and reads no build artifacts. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the AUR source config is skipped. Render failure hard-errors. The `aur_sources[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Content for a .install file (post-install/pre-remove scripts). |
+| `license` | string | — | SPDX license identifier. |
+| `maintainers` | list of string | — | PKGBUILD maintainer entries. |
+| `makedepends` | list of string | — | Build-time dependencies (source packages need these). |
+| `name` | string | — | Override the package name (default: crate name, no -bin suffix). |
+| `optdepends` | list of string | — | Optional dependencies. |
+| `package` | string | — | Custom `package()` function body for PKGBUILD. |
+| `prepare` | string | — | Custom `prepare()` function body for PKGBUILD. |
+| `private_key` | string | — | The SSH private key itself, as its PEM or OpenSSH text. Supports templates, so a key is usually read from the environment: `private_key: "{{ .Env.AUR_SSH_KEY }}"`. Written to a temporary file with mode 0600 for the push. |
+| `provides` | list of string | — | Packages this PKGBUILD provides. |
+| `rel` | string | — | Package release number (default: "1"). |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Download URL of the source archive (template). Defaults to the release asset URL of the archive the `source:` stage produced; `{{ .ArtifactName }}` is that archive's file name. |
 
 ## `crates[].publish.cargo` {#crates-publish-cargo}
 `cargo publish` flags.
@@ -1419,6 +1890,414 @@ Fields intentionally omitted because anodizer owns them:
 | `target_dir` | string | — | Override the cargo target directory (`--target-dir`). |
 | `wait_for_workspace_deps` | [object](#crates-publish-cargo-wait-for-workspace-deps) | — | Pre-publish gate that polls crates.io for every workspace-internal dep of the crate being published, blocking until each is queryable at its expected version. Required for multi-tag-multi-crate workspaces (e.g. cfgd) where per-crate tags fire independent `Release.yml` runs that would otherwise race the sparse-index propagation.<br><br>Single-crate workspaces and lockstep-bumped monorepos (anodizer itself) leave this off — there is no inter-tag race to gate on. |
 
+## `crates[].publish.chocolatey` {#crates-publish-chocolatey}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `api_key` | string | — | Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var. |
+| `authors` | string | — | Package authors displayed in the Chocolatey gallery. |
+| `bug_tracker_url` | string | — | Bug tracker URL (`<bugTrackerUrl>`). Defaults to `{repository}/issues` when unset. |
+| `copyright` | string | — | Copyright notice. |
+| `dependencies` | list of [object](#crates-publish-chocolatey-dependencies) | — | Package dependencies with optional version constraints. |
+| `description` | string | — | Package description (supports markdown). |
+| `docs_url` | string | — | Documentation URL. |
+| `icon_url` | string | — | URL to the package icon image shown in the Chocolatey gallery. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Chocolatey publisher is skipped. Render failure hard-errors. Config key: `chocolateys[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `license` | string | — | SPDX license expression (e.g. "MIT", "Apache-2.0", "MIT OR Apache-2.0"). Not emitted as a nuspec element — Chocolatey CLI does not support the NuGet `<license>` element (it warns CHCU0002: "use `<licenseUrl>` instead") — it gates the `<licenseUrl>` derivation: a single identifier derives a LICENSE blob URL; a compound expression has no single canonical file, so set `license_url` explicitly. |
+| `license_url` | string | — | Optional explicit `<licenseUrl>` — Chocolatey's only supported license metadata. When unset, anodizer derives a real GitHub `…/blob/<tag>/LICENSE` URL from `repository` (what ripgrep / fd / gh ship); when no repository is known or `license` is a compound SPDX expression, no `<licenseUrl>` is emitted. anodizer never synthesizes an `opensource.org/licenses/<spdx>` URL — it 404s for compound SPDX and gets the package rejected at moderation. |
+| `name` | string | — | Override the package name (default: crate name). |
+| `owners` | string | — | Package owners (Chocolatey gallery user). |
+| `package_source_url` | string | — | URL shown as the package source in the Chocolatey gallery. |
+| `post_publish_poll` | [object](#crates-publish-chocolatey-post-publish-poll) | — | Post-publish moderation-queue polling settings. Polling is disabled by default — Chocolatey's community moderation queue routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
+| `project_source_url` | string | — | Source code project URL (`<projectSourceUrl>`). Defaults to the derived `repository` URL when unset. |
+| `project_url` | string | — | Project homepage URL. |
+| `release_notes` | string | — | Release notes for this version. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified project repo config (owner/name). Used to derive `<projectUrl>` (the Chocolatey gallery link) and download URLs. `<projectUrl>` resolves through `project_url:` (if set) → derived `https://github.com/{repository.owner}/{repository.name}`. |
+| `republish_in_moderation` | 0 \| 1 \| bool \| string | — | When true, re-push the nupkg even when a version is already in the community moderation queue (PackageStatus=Submitted). Chocolatey's API accepts re-pushes of in-moderation versions; the new nupkg replaces the queued one. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not push. |
+| `require_license_acceptance` | bool | — | Require license acceptance before install. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip pushing to the Chocolatey community repository. Bool, string, or template expression (e.g. `"{{ IsSnapshot }}"`). Accepts the legacy `skip_publish:` spelling for back-compat with configs; canonical name is `skip:` to align with every other publisher. |
+| `source_repo` | string | — | Push source URL (default: `https://push.chocolatey.org/`). |
+| `summary` | string | — | Short summary of the package. |
+| `tags` | list of string | — | Tags for the Chocolatey gallery (joined with single spaces in the emitted nuspec). Always a typed list — the legacy space-separated-string form was dropped now for IDE-completion friendliness and to remove whitespace ambiguity. |
+| `title` | string | — | Package title (default: project name). |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `crates[].publish.homebrew` {#crates-publish-homebrew}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `arm_variant` | string | — | **Deprecated.** Ignored. Homebrew has no 32-bit ARM variant, so a formula leaves out every 32-bit ARM archive whatever this says. The field still parses so existing configs keep loading, and a deprecation warning names it at config-load time. |
+| `cask` | [object](#homebrew-casks) | — | Homebrew Cask for this crate, the same setting as `publish.homebrew_cask:` (set one of the two). The cask is written into this formula's tap in the same commit, unless its own `repository:` names a different tap. |
+| `caveats` | string | — | Post-install user-facing notes shown by `brew info`. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. Rendered via Tera with the standard release template variables (`ProjectName`, `Tag`, `Version`, etc.). Default: `"Brew formula update for {{ ProjectName }} version {{ Tag }}"`. |
+| `completions` | [object](#crates-publish-homebrew-completions) | — | Prebuilt shell-completion file paths to install. When set, the formula emits `bash_completion.install "<path>"` / `zsh_completion.install` / `fish_completion.install` in its install block — the form used when the archive ships ready-made completion files. |
+| `conflicts` | list of (object \| string) | — | Conflicting formula names with optional reason. |
+| `custom_block` | string | — | Custom Ruby code block inserted into the formula class body. |
+| `custom_require` | string | — | Ruby `require` statement for custom download strategies. |
+| `dependencies` | list of [object](#crates-publish-homebrew-dependencies) | — | Package dependencies (e.g. `openssl`, `libgit2`). |
+| `description` | string | — | Short description of the formula (shown in `brew info`). |
+| `directory` | string | — | Formula directory in the tap (e.g. "Formula"). |
+| `download_strategy` | string | — | Custom download strategy class name (e.g. `:using => GitHubPrivateRepositoryReleaseDownloadStrategy`). |
+| `extra_install` | string | — | Additional install commands appended after the main install block. |
+| `generate_completions_from_executable` | [object](#crates-publish-homebrew-generate-completions-from-executable) | — | Generate completions by running the installed binary at install time. Renders the modern homebrew-core idiom `generate_completions_from_executable(bin/"<exe>", ...)` in the install block. Preferred over `completions` when the binary can emit its own completions; the two are independent and may both be set. |
+| `homepage` | string | — | Project homepage URL. Falls back to the GitHub release URL when unset. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew publisher is skipped. Render failure hard-errors. Config key: `brews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Ruby `install` block content for the formula. |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `livecheck` | [object](#crates-publish-homebrew-livecheck) | — | `livecheck` stanza configuration for the formula. When unset, a binary tap formula emits `livecheck { skip "Auto-generated on release." }` to match the cask (the archive URL/sha are rewritten on every release, so `brew livecheck` cannot meaningfully poll). Set `strategy:` / `regex:`/`url:` to opt into active version detection instead. |
+| `manpages` | list of string | — | Manpage file paths to install into the formula's `man1` (e.g. `["mytool.1"]`). Each entry renders a `man1.install "<path>"` line in the install block, mirroring real Rust-CLI formulae (ripgrep, fd, bat). A path ending in `.N` (where N is 1–8) routes to the matching `manN` section; anything else defaults to `man1`. |
+| `name` | string | — | Override the formula name (default: crate name). |
+| `plist` | string | — | Launchd plist content for `brew services`. |
+| `post_install` | string | — | Post-install commands (separate `def post_install` block in formula). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The tap repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `tap:` key, which took only an owner and a name and is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `service` | string | — | Homebrew service block content (alternative to plist). |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the formula.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `test` | string | — | Ruby `test` block content for the formula (run by `brew test`). |
+| `url_headers` | list of string | — | HTTP headers to include in download requests (e.g. for private repos). |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `crates[].publish.homebrew_cask` {#crates-publish-homebrew-cask}
+Homebrew Cask configuration, with the same keys in two places:
+- `homebrew_casks:`: a top-level list; carries `repository`, `commit_author`, `directory`, `ids`, `url`, structured `uninstall`/`zap`, etc.
+- `crates[].publish.homebrew_cask:`: a per-crate cask, where `url_template` is the simpler alternative to `url`.
+
+Every key is optional in both places.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `alternative_names` | list of string | — | Alternative cask names (aliases). |
+| `app` | string | — | macOS .app bundle name (e.g. "MyApp.app"). |
+| `binaries` | list of (object \| string) | — | Binary stubs to create in /usr/local/bin.<br><br>Each entry is either a bare string (`"my-cli"` → emits `binary "my-cli"`) or a structured `{ name, target }` object (`{ name: "my-cli", target: "mycli" }` → emits `binary "my-cli", target: "mycli"`). The `target:` form mirrors the Homebrew Ruby cask DSL for binary renames — without it, a wrapped binary installs at the wrong path. Cask binary entry. |
+| `binary` | string | — | Deprecated singular spelling of `binaries`. The upstream replaced `binary: foo` with `binaries: [foo]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `binaries` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
+| `caveats` | string | — | Custom caveats shown after install. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. Default: "Brew cask update for {{ ProjectName }} version {{ Tag }}" |
+| `completions` | [object](#crates-publish-homebrew-completions) | — | Shell completion definitions. |
+| `conflicts` | list of [object](#crates-publish-homebrew-cask-conflicts) | — | Conflicting casks or formulae. |
+| `custom_block` | string | — | Arbitrary Ruby code inserted into the cask block. Templates: allowed. `{{ .StagedPath }}` and `{{ .AppDir }}` are written as Homebrew's `{{staged_path}}` and `{{appdir}}` inside a `*_steps do … end` stanza at the top level of the block, and are an error anywhere else in it. |
+| `dependencies` | list of [object](#crates-publish-homebrew-cask-dependencies) | — | Cask dependencies (other casks or formulae). Rendered casks first, then formulae, each group sorted by name without regard to case with the names written as given, the order `brew style` requires. |
+| `depends_on_macos` | bool | — | Whether the cask renders `depends_on :macos`. When unset, anodizer decides from the downloads and the `custom_block`: a cask with no Linux download gets `depends_on :macos` unless its `custom_block` gives it a Linux side or declares an OS dependency.<br><br>The block is read as code, with these set aside, each one carrying on into the next lines until it closes: `"…"`, `'…'` and `` `…` `` strings (inside `"…"` and `` `…` ``, `#{…}` is read as code, so the string ends at its own quote, and `#$"` interpolates `$"`); heredoc bodies (`<<~TAG`, `<<-TAG`, `<<TAG`, a `<<` before a space or a digit being a shift; unless the tag is single-quoted, a body line ending in an odd run of `\` joins the next one, so a tag there does not close it, and `#{…}` in a body line is code, so a heredoc opened there has its body read from the next line, before the rest of the body around it, and a `#{…}` left open at the end of a body line reads on into the next); `%()`, `%q`, `%Q`, `%w`, `%W`, `%i`, `%I`, `%r`, `%s` and `%x` literals delimited by nesting brackets or one repeated punctuation character, a typed one also by a space or the end of the line (a list, `%w` `%W` `%i` `%I`, splits its words on whitespace, so whitespace never closes it), and a bare `%` where an operand must stand (with nothing before it on its statement but an operator, or after a label `a:`, the `:` of a ternary or a keyword that takes an operand: `and`, `begin`, `break`, `case`, `do`, `else`, `elsif`, `ensure`, `if`, `in`, `next`, `or`, `rescue`, `return`, `then`, `unless`, `until`, `when` or `while`) also by a space, a tab, `=` or the end of the line (a literal delimited by the end of its line holds the next line, and the one after while the held line ends in an odd run of `\`, and a `%r` closed that way takes the letters that start the line after as its options); `?x` character literals (not `?ab`, nor `?"a"` after a word that may be a local); a `/…/` regex where an operand stands; `#` comments; and `=begin` … `=end` comments, opened on any line that starts in code, the code of a `#{…}` left open at the end of the line before included. The code inside `#{…}` is kept apart from the code around it, in every literal that interpolates (`"…"` and `` `…` `` strings, `:"…"` symbols, heredocs whose tag is not single-quoted, `%()`, `%Q`, `%W`, `%I`, `%r` and `%x` literals and `/…/` regexes), and each `#{…}` is read as statements of its own: its words count toward the Linux side, a `depends_on` opening one of its statements toward the OS dependency, and a `;` in it ends no statement around the literal; it is read in the scopes around the literal by the rules below, as Ruby reads it, so the names it assigns are locals after it and the parameters and locals of a block, lambda or `def` inside it end with that block, lambda or `def` (`"#{on_linux}"` names a Linux side, `'#{on_linux}'` does not). None opens after a `:` that makes a symbol (one written against a method call that heads its statement or follows `.`, `&.` or `::` does, as in `` foo:` ``, since such a call takes no label), in a special global (`$"`), or where it names a method: after `.`, `&.` or `::` (with or without a space, whatever the name looks like, so `x. %` and `a&.!~` are method names) or `def`, and as the `?` or `!` of a method name. Straight after a name Ruby reads as a method call, a `?` opens a character literal (`EOS!?"`, `foo?=`, `x&.def??"`, `foo.nil?=`). Ruby reads a name as a method call after `.`, `&.` or `::`, whatever it spells, and elsewhere unless it is a local variable, a parameter, a number, a variable with a sigil, or `self`, `nil`, `true`, `false`, `end`, `__FILE__`, `__LINE__` or `__ENCODING__`. A `?` or `!` read as an operator ends no word, so a `/` after it opens a regex (`!/a/`).<br><br>A `<<`, `%`, `?` or `/` after a value is a shift, a modulo, a ternary or a division: after `)`, `]`, `}`, a number, a literal, a symbol (the operator ones and `:a=`, `:a?`, `:a!` included), `self`, `nil`, `true`, `false`, `end`, `class`, `def`, an `@` or `$` variable, a local assigned earlier in its scope (`name =`, `name \|\|=` and the other operator assignments wherever they stand, as in `f(b += 1)`, unless the target follows `.`, `&.` or `::` or has a sigil, `a, b =`, `a, (b, c) =`, `(a, b) =`, `a, =`, `for a in`, `rescue => a`, a named group before `=~` in a regex with no `#{…}`, a name in an `in` pattern, the target of a rightward `=>`), a parameter of a block (`\|a, b; c\|`, also over several lines), method (`def name(a, b = 1)`, with or without parentheses; a setter `def name=(v)` binds `v` alone) or lambda (`->(x)`, `-> (x)`), or a word other than a keyword written straight against a `<<`, `%` or `/`. A `def` body sees none of the locals outside it; a block, a lambda body (`-> { … }`) included, sees them, and its parameters and the locals first assigned in it end at its `end` or `}`; `if`, `while`, `case` and `begin` open no scope. A statement continued with a `\` at the end of a line, with a `?\` character literal holding the newline, with a `.`, `&.` or `::` that ends a line (past blank and comment lines) or with a literal the newline closes, is read as one statement, so the code before the break decides what the operator, `if` or `until` after it is. After a word, a `/` followed by a space or `=` divides, and a `:` after a value ends a ternary and starts no symbol, so an operand stands after it. The word after a `::` is a constant path or a method, also when the `::` ended an earlier line. After an operator, `(`, `,`, `;`, the start of a line, a label, a Ruby keyword, any method of the cask DSL, a common method such as `puts` or a name ending in `?` or `!` followed by a space (no local or parameter is spelled that way) the operator opens a literal, and after any other word followed by a space it is read as an opener too, which is a guess.<br><br>A Linux side is the word `on_linux`, `on_system` or `app_image` in that code. An OS dependency is a statement whose first word is `depends_on` (at the start of a line or after a `;`, in the code around the literals or in a `#{…}`, after any opening `(`) that names the key `macos:`, `maximum_macos:` or `linux:`, or the symbol `:macos` or `:linux`; the statement continues onto the next line while a line ends with `,`, `(`, `[`, `{`, `\|`, `.`, `&&`, `\|\|`, `=>` or `\`, ends inside an open literal, or while it has opened more `(`, `[` and `{` than it closed.<br><br>The checks fall back to a word scan of the raw text, comments and strings included, which may over-match, when a literal is still open after the last line, when a guess opens a literal that spans several lines, or when a parameter still in scope is followed by a `<<` whose heredoc tag closes on a later line. A word scan that finds a Linux-side word leaves `depends_on :macos` out and moves a flat download into `on_macos`, one that finds a `depends_on` OS key leaves the bare dependency out, and one that finds neither adds `depends_on :macos`; the render warns once per command unless this field is set.<br><br>Read wrongly with no warning: a stanza built at runtime (through `send` or `define_method`), a `depends_on` after a `do` on the same line, and a guess whose literal closes on the same line, whose content is set aside.<br><br>`true` renders `depends_on :macos` with a flat download; `false` renders no dependency and places a flat download inside `on_macos`. |
+| `description` | string | — | Cask description. |
+| `directory` | string | — | Subdirectory in the tap repo for cask placement (default: "Casks"). |
+| `generate_completions_from_executable` | [object](#crates-publish-homebrew-generate-completions-from-executable) | — | Auto-generate shell completions from an executable. |
+| `homepage` | string | — | Project homepage URL. |
+| `hooks` | [object](#crates-publish-homebrew-cask-hooks) | — | Pre/post install/uninstall hooks. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts from builds whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew Cask config is skipped. Render failure hard-errors. Config key: `homebrew_casks[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `license` | string | — | License identifier (SPDX). |
+| `livecheck` | [object](#crates-publish-homebrew-livecheck) | — | `livecheck` stanza configuration for the cask. When unset, the cask emits `livecheck do\n  skip "Auto-generated on release."\nend` (a binary cask's download URL/sha256 are rewritten on every release, so `brew livecheck` has nothing stable to poll). Setting any of `strategy:`, `url:` or `regex:` turns on active version detection, unless `skip: true` is also set. Reuses the formula `livecheck` config type; an active cask livecheck with no `url:` reads `url :url`. |
+| `manpage` | string | — | Deprecated singular spelling of `manpages`. The upstream replaced `manpage: foo.1` with `manpages: [foo.1]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `manpages` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
+| `manpages` | list of string | — | Manual page references to install. |
+| `name` | string | — | Cask name (default: crate / project name). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config for the Homebrew tap. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `service` | string | — | Path of a macOS Services bundle (for example `MyTool.workflow`) inside the download, written as `service "<path>"`. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `uninstall` | [object](#crates-publish-homebrew-cask-uninstall) | — | Structured uninstall stanza configuration. |
+| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated cask file to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
+| `url` | [object](#crates-publish-homebrew-cask-url) | — | Structured download URL configuration (top-level axis). |
+| `url_template` | string | — | Simple URL template for the .dmg/.zip download (per-crate shorthand).<br><br>Cannot be combined with `url.template:` — set one or the other. If both are present, config validation rejects the config at parse time. Use `url:` for the structured form (verified domain, custom headers, etc.) or `url_template:` for a bare string shorthand — never both simultaneously. |
+| `zap` | [object](#crates-publish-homebrew-cask-uninstall) | — | Deep uninstall (zap) stanza configuration. |
+
+## `crates[].publish.krew` {#crates-publish-krew}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `arm_variant` | string | — | ARM version filter (e.g. "6", "7"). Only artifacts matching this variant are included. Default: `6`. |
+| `caveats` | string | — | Post-install message shown to the user. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `description` | string | — | Full description of the kubectl plugin. |
+| `homepage` | string | — | Project homepage URL for the plugin. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Krew publisher is skipped. Render failure hard-errors. Config key: `krews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mode` | "auto" \| "bot" \| "pr-direct" | — | Which krew-index submission path to take.<br><br>- `auto` (default): probe whether the plugin already exists in `kubernetes-sigs/krew-index`. Already present → `bot` (the hosted krew-release-bot opens the version-bump PR server-side); definitively absent → `pr-direct` (anodizer opens the initial fork PR). A probe that can't reach a definitive answer (rate-limit, network error) hard-errors and does not guess, so a transient blip never routes an existing plugin into a maintainer-hostile fork PR. - `bot`: always POST to the krew-release-bot webhook. Use when the plugin is known to be in krew-index and you want to skip the membership probe entirely. - `pr-direct`: always open a fork PR against krew-index. Use for the initial submission, or a self-hosted krew-index mirror the hosted bot can't reach. |
+| `name` | string | — | Override the plugin name (default: crate name). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config with branch, token, PR, git SSH support. (Replaces the legacy `manifests_repo:` / `upstream_repo:` form.) The upstream PR target is derived from `repository.pull_request.base` when set, falling back to the canonical kubernetes-sigs/krew-index. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `short_description` | string | — | One-line summary of the kubectl plugin (max 255 chars). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Krew config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can opt out of generating the manifest entirely (common when a project is not a kubectl plugin and has no krew channel). |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated plugin manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `crates[].publish.nix` {#crates-publish-nix}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `changelog` | string | — | URL for `meta.changelog`. When unset, anodizer derives `<host>/<owner>/<repo>/releases/tag/<tag>` from the crate's `release` repository and the release tag (matching what ripgrep/fd set in nixpkgs). Set this to override (e.g. a `…/blob/<tag>/CHANGELOG.md` URL). Templated. Omitted only when no release repo is configured and no explicit value is given. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `dependencies` | list of [object](#crates-publish-nix-dependencies) | — | Nix package dependencies with optional OS filtering. |
+| `description` | string | — | Short description of the Nix derivation. |
+| `extra_install` | string | — | Additional install commands appended after the main install. |
+| `formatter` | string | — | Nix formatter to run on the generated file: "alejandra" or "nixfmt". |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Nix publisher is skipped. Render failure hard-errors. Config key: `nix[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Custom install commands (replaces auto-generated binary install). |
+| `license` | string | — | License for the derivation's `meta.license`. Accepts a nix `lib.licenses` attribute (e.g. `mit`, `asl20`) or an SPDX expression (e.g. `MIT`, `Apache-2.0`, `MIT OR Apache-2.0`). A known single id maps to `lib.licenses.<attr>`; an `OR`/`AND` list of known ids maps to `with lib.licenses; [ … ]`. An unknown id or an unparseable compound (e.g. a `WITH` exception) degrades to a quoted-string `license` in `meta`; it is not rejected and never yields an invalid attr-path. When unset, the license is derived from the crate's `Cargo.toml [package].license`. |
+| `long_description` | string | — | Long-form description for `meta.longDescription`, rendered as a multi-line `longDescription = '' … '';` block. Optional; omitted when unset. Templated. |
+| `main_program` | string | — | Value for `meta.mainProgram` in the generated Nix derivation. When set, the rendered derivation includes `mainProgram = "<value>";` inside the `meta` block, telling Nix which binary `nix run` should execute when the derivation contains multiple executables. Templated: supports `{{ Version }}` etc. Omitted when unset. |
+| `maintainers` | list of string | — | nixpkgs maintainer handles (from `lib.maintainers`) rendered as `maintainers = with lib.maintainers; [ alice bob ];` in the derivation's `meta`. These are nixpkgs *handles* (e.g. `globin`, `zowoq`), NOT `Name <email>` author strings — a nixpkgs review rejects a derivation whose `meta.maintainers` is absent. When unset the derivation still emits `maintainers = [ ];` (an empty-but-present list is valid and clears the "field absent" rejection); a user fills in their handle. Each entry is rendered verbatim as a Nix identifier, so values must be valid `lib.maintainers` attribute names. |
+| `name` | string | — | Override the derivation name (default: crate name). |
+| `path` | string | — | Path for the .nix file in the repository (default: `pkgs/<name>/default.nix`). |
+| `post_install` | string | — | Post-install commands (postInstall phase). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config with branch, token, PR, git SSH support. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Nix config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can model both intents — disable means "don't generate at all", skip_upload means "generate but don't push". Without this field, `nix: { skip: true }` was silently dropped by the serde unknown-field default. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `crates[].publish.scoop` {#crates-publish-scoop}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `checkver` | string | — | Scoop `checkver` strategy used by bucket maintainers to detect new releases. Defaults to `"github"` (derived from the configured GitHub repo) — `ScoopInstaller/Main` requires checkver for automated-update PRs. Override with a homepage regex when GitHub release detection is not appropriate.<br><br>Example: `checkver: "github"` or `checkver: "v([\\d.]+)"`. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `depends` | list of string | — | Application dependencies (other Scoop packages). |
+| `description` | string | — | Short description of the package (shown in `scoop info`). |
+| `directory` | string | — | Subdirectory in the bucket repo for manifest placement. Defaults to `bucket` — scoop resolves manifests only from `bucket/` when that directory exists (root otherwise), so `bucket/` is correct for both layouts. Set to `""` to target the repo root. A stale same-named root-level manifest is removed when publishing into a subdirectory. |
+| `homepage` | string | — | Project homepage URL. Falls back to the GitHub-derived URL when unset. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Scoop publisher is skipped. Render failure hard-errors. Config key: `scoop[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `name` | string | — | Override the manifest name (default: crate name). |
+| `persist` | list of string | — | Data paths persisted between Scoop updates. |
+| `post_install` | list of string | — | Commands to run after installation. |
+| `pre_install` | list of string | — | Commands to run before installation. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The bucket repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `bucket:` key, which took only an owner and a name and is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `shortcuts` | list of list of string | — | Start menu shortcuts as `[executable, label]` pairs. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the manifest.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `crates[].publish.winget` {#crates-publish-winget}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `additional_locales` | list of [object](#crates-publish-winget-additional-locales) | — | Locale manifests published beside the default locale manifest, one `<PackageIdentifier>.locale.<locale>.yaml` per entry. Each entry names its `locale` and may override any localizable field; a field left unset takes the default locale's value, so a translation only has to carry the text that differs. Every field supports templates, and `release_notes` reads `Changelog` the way the top-level field does.<br><br>An entry whose `locale` renders empty, equals `default_locale`, or repeats an earlier entry's locale skips the crate before any manifest is written or pushed.<br><br><code>winget:</code><br><code>  default_locale: "en-US"</code><br><code>  additional_locales:</code><br><code>    - locale: "pt-BR"</code><br><code>      short_description: "Gerencia widgets"</code><br><code>      description: "Uma ferramenta completa para gerenciar widgets."</code><br><code>    - locale: "de-DE"</code><br><code>      short_description: "Verwaltet Widgets"</code> |
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `author` | string | — | Author name. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `copyright` | string | — | Copyright notice. |
+| `copyright_url` | string | — | Copyright URL. |
+| `default_locale` | string | — | Locale stamped into the WinGet manifests: the version manifest's `DefaultLocale`, the installer manifest's `InstallerLocale`, the locale manifest's `PackageLocale`, and the locale manifest's `.locale.<locale>.yaml` file name. Supports templates. Default: `en-US`.<br><br><code>winget:</code><br><code>  default_locale: "pt-BR"</code> |
+| `dependencies` | list of [object](#crates-publish-winget-dependencies) | — | Package dependencies. |
+| `description` | string | — | Full package description displayed in the WinGet gallery. |
+| `documentations` | list of [object](#crates-publish-winget-documentations) | — | Documentation links rendered as the `Documentations[]` block on the locale manifest. Each entry is a `{ label, url }` pair shown in the winget gallery (real ripgrep emits a `FAQ` and a `User Guide` entry). Omitted entirely when empty.<br><br>Example:<br><br><code>documentations:</code><br><code>  - label: "User Guide"</code><br><code>    url: "https://github.com/owner/repo/blob/master/GUIDE.md"</code> |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the WinGet publisher is skipped. Render failure hard-errors. Config key: `winget[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `installation_notes` | string | — | Post-install notes shown to the user. |
+| `license` | string | — | License identifier (required, e.g. "MIT"). |
+| `license_url` | string | — | License URL. |
+| `moniker` | string | — | Short invoke alias shown as the package `Moniker` (e.g. `rg` for ripgrep, `fd` for fd). This is the command users type, NOT the package/crate name. When unset, anodizer derives it from the single published binary name; with multiple binaries and no override the Moniker is omitted (winget treats it as optional).<br><br>Example: `moniker: "rg"`. |
+| `name` | string | — | Override the package name (default: crate name). |
+| `package_identifier` | string | — | WinGet package identifier (e.g. "Publisher.AppName"), template-rendered. Auto-generated as `<publisher>.<name>` if empty. |
+| `package_name` | string | — | Package name as displayed (default: same as name). |
+| `path` | string | — | Manifest file path (auto-generated if empty from publisher/name/version). |
+| `post_publish_poll` | [object](#crates-publish-chocolatey-post-publish-poll) | — | Post-publish PR-validation polling settings. Polling is disabled by default — winget-pkgs PR validation routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
+| `privacy_url` | string | — | Privacy policy URL. |
+| `product_code` | string | — | Product code for the installer (used in Add/Remove Programs). |
+| `publisher` | string | — | Publisher name (required). |
+| `publisher_support_url` | string | — | Publisher support URL. |
+| `publisher_url` | string | — | Publisher homepage URL shown in the WinGet manifest. |
+| `release_notes` | string | — | Release notes for this version. |
+| `release_notes_url` | string | — | URL to full release notes. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The manifests repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `manifests_repo:` key, which is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `short_description` | string | — | Short description (required, max 256 chars). |
+| `silent_switch` | string | — | Silent-install switch string emitted as `InstallerSwitches.Silent` for actual installers (`wix`/`msi`/`exe`/`nsis`). When unset, anodizer derives the switch from the installer type (`/quiet` for msi, `/S` for exe/nsis). Never emitted for `zip`/`portable` artifacts.<br><br>Example: `silent_switch: "/qn"`. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `tags` | list of string | — | Tags for package discovery (lowercased, spaces→hyphens). |
+| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
+| `upgrade_behavior` | string | — | Installer `UpgradeBehavior` for every installer entry. winget accepts `install`, `uninstallPrevious`, and `deny`. Defaults to `install` — the correct behavior for portable-zip CLI tools (`uninstallPrevious` forces a clobbering reinstall).<br><br>Example: `upgrade_behavior: "uninstallPrevious"`. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `crates[].release.gitea` {#crates-release-gitea}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | — | Repository name. Omitted or empty: inferred from the `origin` git remote together with `owner`. |
+| `owner` | string | — | Repository owner (user or organization). Omitted or empty: inferred from the `origin` git remote, so a block may name only `token`. |
+| `token` | string | — | Auth token override for this repository, used in place of the default one. Useful when the release repository requires a different token than the one used to build from — for instance, when publishing to a repository in another organization. Supports templates (environment variables). Unset falls back to the pipeline token.<br><br><code>release:</code><br><code>  github:</code><br><code>    owner: my-org</code><br><code>    name: my-repo</code><br><code>    token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"</code><br><br>The token alone is enough when the release repository is the one `origin` points at:<br><br><code>release:</code><br><code>  github:</code><br><code>    token: "{{ .Env.RELEASE_GITHUB_TOKEN }}"</code> |
+
+## `crates[].release.preflight` {#crates-release-preflight}
+The `release.preflight:` block.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `fail_on_error` | 0 \| 1 \| bool \| string | `true` | Stop the run when a release preflight check fails. Default: `true`.<br><br>The checks, per forge:<br><br>- GitHub: the token can push to the release repository, and when a release already exists at the tag it is not immutable. An immutable release cannot be updated and its assets cannot be replaced, so the release would fail. - GitLab: the token has Developer access or higher on the project. A run authenticating with a CI job token skips this check, since a job token cannot read the project. - Gitea: the token can push to the repository. - A missing token is a failed check on every forge.<br><br>With `false`, a failed check is reported as a warning that ends in `continuing because release.preflight.fail_on_error is false`, and the run continues; the release then fails at creation if the problem is real. The token is also an environment requirement of the release (`ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`; `GITLAB_TOKEN`; `GITEA_TOKEN`; or `--token`), so a missing token still stops the run at the environment check whatever this field says, and with `false` the release preflight's own report of it is a warning beside that failure. A check that `preflight.strict` turns into a failure is a failed check here too.<br><br>A crate's own value wins over the top-level `release:` block's; an empty value counts as unset. Accepts a bool, an unquoted `1` or `0`, or a template that renders to `true`, `false`, `1` or `0` (any letter case). Any other render, an empty one included, stops the run with an error naming the value.<br><br><code>release:</code><br><code>  preflight:</code><br><code>    fail_on_error: "{{ not IsNightly }}"   # warn only on nightly runs</code> |
+
+## `crates[].snapcrafts[].apps.<key>` {#crates-snapcrafts-apps-key}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `adapter` | string | — | Snap adapter type: "none" or "full" (default: "full"). |
+| `after` | list of string | — | Services that must start before this app. |
+| `aliases` | list of string | — | Alternative names for the command. |
+| `args` | string | — | Additional arguments passed to the command. |
+| `autostart` | string | — | Desktop file for autostart. |
+| `before` | list of string | — | Services that must start after this app. |
+| `bus_name` | string | — | D-Bus well-known bus name. |
+| `command` | string | — | Command to run (relative to snap root). |
+| `command_chain` | list of string | — | Wrapper commands run before the main command. |
+| `common_id` | string | — | AppStream metadata common ID. |
+| `completer` | string | — | Path to bash completion script relative to snap. |
+| `daemon` | string | — | Daemon type: simple, forking, oneshot, notify, dbus. |
+| `desktop` | string | — | Path to .desktop file relative to snap. |
+| `environment` | map | — | Environment variables for the app (supports string, integer, and boolean values). |
+| `extensions` | list of string | — | Snap extensions to apply. |
+| `install_mode` | string | — | Installation mode: "enable" or "disable". |
+| `passthrough` | map | — | Arbitrary YAML passed through to snap.yaml. |
+| `plugs` | list of string | — | Interface plugs the app needs. |
+| `post_stop_command` | string | — | Command to run after daemon stops. |
+| `refresh_mode` | string | — | Refresh behavior: "endure" or "restart". |
+| `reload_command` | string | — | Command to reload daemon config. |
+| `restart_condition` | string | — | Restart condition: on-failure, always, on-success, on-abnormal, on-abort, on-watchdog, never. |
+| `restart_delay` | string | — | Delay between restarts (duration string). |
+| `slots` | list of string | — | Interface slots this app provides. |
+| `sockets` | map | — | Socket definitions map. |
+| `start_timeout` | string | — | Start timeout duration string. |
+| `stop_command` | string | — | Command to gracefully stop the daemon. |
+| `stop_mode` | string | — | How to stop the daemon: sigterm, sigkill, etc. |
+| `stop_timeout` | string | — | Stop timeout duration string. |
+| `timer` | string | — | Timer definition (systemd timer syntax). |
+| `watchdog_timeout` | string | — | Watchdog timeout duration string. |
+
+## `crates[].snapcrafts[].layout.<key>` {#crates-snapcrafts-layout-key}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bind` | string | — | Bind-mount a directory to the snap's layout. |
+| `bind_file` | string | — | Bind-mount a single file to the snap's layout. |
+| `symlink` | string | — | Symlink a path to a location in the snap. |
+| `type` | string | — | Layout entry type. |
+
+## `crates[].nfpms[].apk.scripts` {#crates-nfpms-apk-scripts}
+APK-specific upgrade lifecycle scripts.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `postupgrade` | string | — | Script to run after upgrading an existing package. |
+| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+
+## `crates[].nfpms[].apk.signature` {#crates-nfpms-apk-signature}
+Unified signature configuration shared by nFPM (deb/rpm/apk) and SRPM packages — SRPM's fields are a strict subset, so a single struct covers both. The legacy SRPM `passphrase:` key is accepted as a serde alias for `key_passphrase:` so both spellings parse.
+
+nFPM signs rpm, deb and apk packages with overlapping but slightly different fields; this one block carries the union of them.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `key_file` | string | — | Path to the signing key file. |
+| `key_id` | string | — | Key ID to use for signing. |
+| `key_name` | string | — | Public key name for APK signatures (defaults to `<maintainer email>.rsa.pub`). |
+| `key_passphrase` | string | — | Passphrase for the signing key. Falls back to `NFPM_PASSPHRASE` / `SRPM_PASSPHRASE` env vars in their respective stages. |
+| `type` | string | — | Signature type for deb packages: "origin", "maint", or "archive" (default: "origin"). |
+
+## `crates[].nfpms[].archlinux.scripts` {#crates-nfpms-archlinux-scripts}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `postupgrade` | string | — | Script to run after upgrading an existing package. |
+| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+
+## `crates[].nfpms[].deb.scripts` {#crates-nfpms-deb-scripts}
+Deb-specific maintainer scripts for package configuration and rules.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `config` | string | — | Path to debian/config script (debconf configuration). |
+| `rules` | string | — | Path to debian/rules file. |
+| `templates` | string | — | Path to debian/templates file (debconf templates). |
+
+## `crates[].nfpms[].deb.triggers` {#crates-nfpms-deb-triggers}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activate` | list of string | — | Deb activate triggers: package activates these triggers after install. |
+| `activate_await` | list of string | — | Deb activate-await triggers: activate and wait for synchronous trigger processing. |
+| `activate_noawait` | list of string | — | Deb activate-noawait triggers: activate without waiting. |
+| `interest` | list of string | — | Deb interest triggers: package waits for these triggers to complete. |
+| `interest_await` | list of string | — | Deb interest-await triggers: package waits with synchronous trigger processing. |
+| `interest_noawait` | list of string | — | Deb interest-noawait triggers: package registers interest without waiting. |
+
+## `crates[].nfpms[].ipk.alternatives` {#crates-nfpms-ipk-alternatives}
+An alternative file link for IPK's update-alternatives system.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `link_name` | string | — | Symlink name in the alternatives directory. |
+| `priority` | integer | — | Priority for alternative selection (higher wins). |
+| `target` | string | — | Target file path that the alternative points to. |
+
+## `crates[].nfpms[].msix.applications` {#crates-nfpms-msix-applications}
+An application entry in an MSIX package.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `entry_point` | string | — | Application entry point (default: `Windows.FullTrustApplication`). |
+| `executable` | string | — | Executable path inside the package (e.g. `myapp.exe`). Required by nfpm. |
+| `id` | string | — | Application identifier (e.g. `"MyApp"`). Required by nfpm. |
+| `visual_elements` | [object](#crates-nfpms-msix-applications-visual-elements) | — | Visual presentation settings for this application. |
+
+## `crates[].nfpms[].msix.capabilities` {#crates-nfpms-msix-capabilities}
+Capability declarations for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `capabilities` | list of string | — | General capabilities (e.g. `["internetClient"]`). |
+| `device_capabilities` | list of string | — | Device capabilities (e.g. `["microphone"]`). |
+| `restricted` | list of string | — | Restricted capabilities (e.g. `["runFullTrust"]` — added automatically when an application uses the full-trust entry point). |
+
+## `crates[].nfpms[].msix.dependencies` {#crates-nfpms-msix-dependencies}
+Dependency information for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target_device_families` | list of [object](#crates-nfpms-msix-dependencies-target-device-families) | — | Target device families the package supports. |
+
+## `crates[].nfpms[].msix.identity` {#crates-nfpms-msix-identity}
+Identity fields for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `resource_id` | string | — | Resource identifier for the package identity (e.g. `"en-us"`). |
+
+## `crates[].nfpms[].msix.properties` {#crates-nfpms-msix-properties}
+Display properties for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `display_name` | string | — | Package display name (defaults to the package name). Templated. |
+| `logo` | string | — | Path to the package logo image (e.g. `assets/logo.png`). Required by nfpm. Templated. |
+| `publisher_display_name` | string | — | Publisher display name (defaults to the package name). Templated. |
+
+## `crates[].nfpms[].msix.signature` {#crates-nfpms-msix-signature}
+Signing configuration for MSIX packages.
+
+The passphrase is NOT a config field: nfpm reads it from the `NFPM_MSIX_PASSPHRASE` environment variable, which anodizer resolves via the same `NFPM_{ID}_MSIX_PASSPHRASE` → `NFPM_{ID}_PASSPHRASE` → `NFPM_PASSPHRASE` fallback the other signature blocks use and forwards to the nfpm subprocess.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `pfx_file` | string | — | Path to the PFX certificate file used to sign the package. Templated. |
+
+## `crates[].nfpms[].rpm.scripts` {#crates-nfpms-rpm-scripts}
+RPM-specific transaction scripts that run outside the normal install/remove lifecycle.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `posttrans` | string | — | Script to run after the RPM transaction completes. |
+| `pretrans` | string | — | Script to run before the RPM transaction begins. |
+
+## `crates[].publish.aur.commit_author` {#crates-publish-aur-commit-author}
+Shared commit author configuration with optional GPG/SSH signing. Commit-author identity for publisher commits.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `email` | string | — | Git commit author email address. |
+| `name` | string | — | Git commit author display name. |
+| `signing` | [object](#crates-publish-aur-commit-author-signing) | — | Commit signing configuration. |
+| `use_github_app_token` | bool | `false` | When true, omit the explicit `-c user.name=` / `-c user.email=` overrides at commit time and let the running git client use the invoking GitHub App's identity (i.e. the `<app-slug>[bot]@users.noreply.github.com` account that the GitHub Actions checkout step has already configured in the repo's local git config).<br><br>The use-github-app-token toggle uses the local git identity; the canonical use-case is PRs against `homebrew/homebrew-core` / `kubernetes-sigs/krew-index` / `microsoft/winget-pkgs` opened from a GitHub App workflow, where EasyCLA / DCO / signed-commit policies require the App's identity to complete the merge; a per-user bot identity is refused. |
+
 ## `crates[].publish.cargo.wait_for_workspace_deps` {#crates-publish-cargo-wait-for-workspace-deps}
 Pre-publish polling gate for `cargo publish`. When `enabled`, the cargo publisher reads its crate's manifest, identifies every dep that points at another crate in the same anodizer workspace, and polls `https://index.crates.io/<prefix>/<name>` until each `(name, version)` pair is queryable. Only then does `cargo publish` run.
 
@@ -1443,148 +2322,12 @@ crates:
 | `max_wait` | string | — | Hard ceiling on the total wait. The publisher bails with a clear error once `max_wait` elapses without every dep appearing. Humantime-style string (e.g. `"5m"`, `"30s"`). Default: `"5m"`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `poll_interval` | string | — | Time between successive index probes. Humantime-style string (e.g. `"5s"`, `"500ms"`, `"1m"`). Default: `"5s"`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
-## `crates[].publish.homebrew` {#crates-publish-homebrew}
+## `crates[].publish.chocolatey.dependencies` {#crates-publish-chocolatey-dependencies}
+Chocolatey package dependency with optional version constraint.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `arm_variant` | string | — | **Deprecated.** Ignored. Homebrew has no 32-bit ARM variant, so a formula leaves out every 32-bit ARM archive whatever this says. The field still parses so existing configs keep loading, and a deprecation warning names it at config-load time. |
-| `cask` | [object](#homebrew-casks) | — | Homebrew Cask for this crate, the same setting as `publish.homebrew_cask:` (set one of the two). The cask is written into this formula's tap in the same commit, unless its own `repository:` names a different tap. |
-| `caveats` | string | — | Post-install user-facing notes shown by `brew info`. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. Rendered via Tera with the standard release template variables (`ProjectName`, `Tag`, `Version`, etc.). Default: `"Brew formula update for {{ ProjectName }} version {{ Tag }}"`. |
-| `completions` | [object](#homebrew-casks-completions) | — | Prebuilt shell-completion file paths to install. When set, the formula emits `bash_completion.install "<path>"` / `zsh_completion.install` / `fish_completion.install` in its install block — the form used when the archive ships ready-made completion files. |
-| `conflicts` | list of (object \| string) | — | Conflicting formula names with optional reason. |
-| `custom_block` | string | — | Custom Ruby code block inserted into the formula class body. |
-| `custom_require` | string | — | Ruby `require` statement for custom download strategies. |
-| `dependencies` | list of [object](#crates-publish-homebrew-dependencies) | — | Package dependencies (e.g. `openssl`, `libgit2`). |
-| `description` | string | — | Short description of the formula (shown in `brew info`). |
-| `directory` | string | — | Formula directory in the tap (e.g. "Formula"). |
-| `download_strategy` | string | — | Custom download strategy class name (e.g. `:using => GitHubPrivateRepositoryReleaseDownloadStrategy`). |
-| `extra_install` | string | — | Additional install commands appended after the main install block. |
-| `generate_completions_from_executable` | [object](#homebrew-casks-generate-completions-from-executable) | — | Generate completions by running the installed binary at install time. Renders the modern homebrew-core idiom `generate_completions_from_executable(bin/"<exe>", ...)` in the install block. Preferred over `completions` when the binary can emit its own completions; the two are independent and may both be set. |
-| `homepage` | string | — | Project homepage URL. Falls back to the GitHub release URL when unset. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew publisher is skipped. Render failure hard-errors. Config key: `brews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `install` | string | — | Ruby `install` block content for the formula. |
-| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
-| `livecheck` | [object](#homebrew-casks-livecheck) | — | `livecheck` stanza configuration for the formula. When unset, a binary tap formula emits `livecheck { skip "Auto-generated on release." }` to match the cask (the archive URL/sha are rewritten on every release, so `brew livecheck` cannot meaningfully poll). Set `strategy:` / `regex:`/`url:` to opt into active version detection instead. |
-| `manpages` | list of string | — | Manpage file paths to install into the formula's `man1` (e.g. `["mytool.1"]`). Each entry renders a `man1.install "<path>"` line in the install block, mirroring real Rust-CLI formulae (ripgrep, fd, bat). A path ending in `.N` (where N is 1–8) routes to the matching `manN` section; anything else defaults to `man1`. |
-| `name` | string | — | Override the formula name (default: crate name). |
-| `plist` | string | — | Launchd plist content for `brew services`. |
-| `post_install` | string | — | Post-install commands (separate `def post_install` block in formula). |
-| `repository` | [object](#homebrew-casks-repository) | — | The tap repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `tap:` key, which took only an owner and a name and is no longer accepted. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `service` | string | — | Homebrew service block content (alternative to plist). |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the formula.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `test` | string | — | Ruby `test` block content for the formula (run by `brew test`). |
-| `url_headers` | list of string | — | HTTP headers to include in download requests (e.g. for private repos). |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
-
-## `crates[].publish.homebrew_cask` {#crates-publish-homebrew-cask}
-Homebrew Cask configuration, with the same keys in two places:
-- `homebrew_casks:`: a top-level list; carries `repository`, `commit_author`, `directory`, `ids`, `url`, structured `uninstall`/`zap`, etc.
-- `crates[].publish.homebrew_cask:`: a per-crate cask, where `url_template` is the simpler alternative to `url`.
-
-Every key is optional in both places.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `alternative_names` | list of string | — | Alternative cask names (aliases). |
-| `app` | string | — | macOS .app bundle name (e.g. "MyApp.app"). |
-| `binaries` | list of (object \| string) | — | Binary stubs to create in /usr/local/bin.<br><br>Each entry is either a bare string (`"my-cli"` → emits `binary "my-cli"`) or a structured `{ name, target }` object (`{ name: "my-cli", target: "mycli" }` → emits `binary "my-cli", target: "mycli"`). The `target:` form mirrors the Homebrew Ruby cask DSL for binary renames — without it, a wrapped binary installs at the wrong path. Cask binary entry. |
-| `binary` | string | — | Deprecated singular spelling of `binaries`. The upstream replaced `binary: foo` with `binaries: [foo]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `binaries` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
-| `caveats` | string | — | Custom caveats shown after install. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. Default: "Brew cask update for {{ ProjectName }} version {{ Tag }}" |
-| `completions` | [object](#homebrew-casks-completions) | — | Shell completion definitions. |
-| `conflicts` | list of [object](#homebrew-casks-conflicts) | — | Conflicting casks or formulae. |
-| `custom_block` | string | — | Arbitrary Ruby code inserted into the cask block. Templates: allowed. `{{ .StagedPath }}` and `{{ .AppDir }}` are written as Homebrew's `{{staged_path}}` and `{{appdir}}` inside a `*_steps do … end` stanza at the top level of the block, and are an error anywhere else in it. |
-| `dependencies` | list of [object](#homebrew-casks-dependencies) | — | Cask dependencies (other casks or formulae). Rendered casks first, then formulae, each group sorted by name without regard to case with the names written as given, the order `brew style` requires. |
-| `depends_on_macos` | bool | — | Whether the cask renders `depends_on :macos`. When unset, anodizer decides from the downloads and the `custom_block`: a cask with no Linux download gets `depends_on :macos` unless its `custom_block` gives it a Linux side or declares an OS dependency.<br><br>The block is read as code, with these set aside, each one carrying on into the next lines until it closes: `"…"`, `'…'` and `` `…` `` strings (inside `"…"` and `` `…` ``, `#{…}` is read as code, so the string ends at its own quote, and `#$"` interpolates `$"`); heredoc bodies (`<<~TAG`, `<<-TAG`, `<<TAG`, a `<<` before a space or a digit being a shift; unless the tag is single-quoted, a body line ending in an odd run of `\` joins the next one, so a tag there does not close it, and `#{…}` in a body line is code, so a heredoc opened there has its body read from the next line, before the rest of the body around it, and a `#{…}` left open at the end of a body line reads on into the next); `%()`, `%q`, `%Q`, `%w`, `%W`, `%i`, `%I`, `%r`, `%s` and `%x` literals delimited by nesting brackets or one repeated punctuation character, a typed one also by a space or the end of the line (a list, `%w` `%W` `%i` `%I`, splits its words on whitespace, so whitespace never closes it), and a bare `%` where an operand must stand (with nothing before it on its statement but an operator, or after a label `a:`, the `:` of a ternary or a keyword that takes an operand: `and`, `begin`, `break`, `case`, `do`, `else`, `elsif`, `ensure`, `if`, `in`, `next`, `or`, `rescue`, `return`, `then`, `unless`, `until`, `when` or `while`) also by a space, a tab, `=` or the end of the line (a literal delimited by the end of its line holds the next line, and the one after while the held line ends in an odd run of `\`, and a `%r` closed that way takes the letters that start the line after as its options); `?x` character literals (not `?ab`, nor `?"a"` after a word that may be a local); a `/…/` regex where an operand stands; `#` comments; and `=begin` … `=end` comments, opened on any line that starts in code, the code of a `#{…}` left open at the end of the line before included. The code inside `#{…}` is kept apart from the code around it, in every literal that interpolates (`"…"` and `` `…` `` strings, `:"…"` symbols, heredocs whose tag is not single-quoted, `%()`, `%Q`, `%W`, `%I`, `%r` and `%x` literals and `/…/` regexes), and each `#{…}` is read as statements of its own: its words count toward the Linux side, a `depends_on` opening one of its statements toward the OS dependency, and a `;` in it ends no statement around the literal; it is read in the scopes around the literal by the rules below, as Ruby reads it, so the names it assigns are locals after it and the parameters and locals of a block, lambda or `def` inside it end with that block, lambda or `def` (`"#{on_linux}"` names a Linux side, `'#{on_linux}'` does not). None opens after a `:` that makes a symbol (one written against a method call that heads its statement or follows `.`, `&.` or `::` does, as in `` foo:` ``, since such a call takes no label), in a special global (`$"`), or where it names a method: after `.`, `&.` or `::` (with or without a space, whatever the name looks like, so `x. %` and `a&.!~` are method names) or `def`, and as the `?` or `!` of a method name. Straight after a name Ruby reads as a method call, a `?` opens a character literal (`EOS!?"`, `foo?=`, `x&.def??"`, `foo.nil?=`). Ruby reads a name as a method call after `.`, `&.` or `::`, whatever it spells, and elsewhere unless it is a local variable, a parameter, a number, a variable with a sigil, or `self`, `nil`, `true`, `false`, `end`, `__FILE__`, `__LINE__` or `__ENCODING__`. A `?` or `!` read as an operator ends no word, so a `/` after it opens a regex (`!/a/`).<br><br>A `<<`, `%`, `?` or `/` after a value is a shift, a modulo, a ternary or a division: after `)`, `]`, `}`, a number, a literal, a symbol (the operator ones and `:a=`, `:a?`, `:a!` included), `self`, `nil`, `true`, `false`, `end`, `class`, `def`, an `@` or `$` variable, a local assigned earlier in its scope (`name =`, `name \|\|=` and the other operator assignments wherever they stand, as in `f(b += 1)`, unless the target follows `.`, `&.` or `::` or has a sigil, `a, b =`, `a, (b, c) =`, `(a, b) =`, `a, =`, `for a in`, `rescue => a`, a named group before `=~` in a regex with no `#{…}`, a name in an `in` pattern, the target of a rightward `=>`), a parameter of a block (`\|a, b; c\|`, also over several lines), method (`def name(a, b = 1)`, with or without parentheses; a setter `def name=(v)` binds `v` alone) or lambda (`->(x)`, `-> (x)`), or a word other than a keyword written straight against a `<<`, `%` or `/`. A `def` body sees none of the locals outside it; a block, a lambda body (`-> { … }`) included, sees them, and its parameters and the locals first assigned in it end at its `end` or `}`; `if`, `while`, `case` and `begin` open no scope. A statement continued with a `\` at the end of a line, with a `?\` character literal holding the newline, with a `.`, `&.` or `::` that ends a line (past blank and comment lines) or with a literal the newline closes, is read as one statement, so the code before the break decides what the operator, `if` or `until` after it is. After a word, a `/` followed by a space or `=` divides, and a `:` after a value ends a ternary and starts no symbol, so an operand stands after it. The word after a `::` is a constant path or a method, also when the `::` ended an earlier line. After an operator, `(`, `,`, `;`, the start of a line, a label, a Ruby keyword, any method of the cask DSL, a common method such as `puts` or a name ending in `?` or `!` followed by a space (no local or parameter is spelled that way) the operator opens a literal, and after any other word followed by a space it is read as an opener too, which is a guess.<br><br>A Linux side is the word `on_linux`, `on_system` or `app_image` in that code. An OS dependency is a statement whose first word is `depends_on` (at the start of a line or after a `;`, in the code around the literals or in a `#{…}`, after any opening `(`) that names the key `macos:`, `maximum_macos:` or `linux:`, or the symbol `:macos` or `:linux`; the statement continues onto the next line while a line ends with `,`, `(`, `[`, `{`, `\|`, `.`, `&&`, `\|\|`, `=>` or `\`, ends inside an open literal, or while it has opened more `(`, `[` and `{` than it closed.<br><br>The checks fall back to a word scan of the raw text, comments and strings included, which may over-match, when a literal is still open after the last line, when a guess opens a literal that spans several lines, or when a parameter still in scope is followed by a `<<` whose heredoc tag closes on a later line. A word scan that finds a Linux-side word leaves `depends_on :macos` out and moves a flat download into `on_macos`, one that finds a `depends_on` OS key leaves the bare dependency out, and one that finds neither adds `depends_on :macos`; the render warns once per command unless this field is set.<br><br>Read wrongly with no warning: a stanza built at runtime (through `send` or `define_method`), a `depends_on` after a `do` on the same line, and a guess whose literal closes on the same line, whose content is set aside.<br><br>`true` renders `depends_on :macos` with a flat download; `false` renders no dependency and places a flat download inside `on_macos`. |
-| `description` | string | — | Cask description. |
-| `directory` | string | — | Subdirectory in the tap repo for cask placement (default: "Casks"). |
-| `generate_completions_from_executable` | [object](#homebrew-casks-generate-completions-from-executable) | — | Auto-generate shell completions from an executable. |
-| `homepage` | string | — | Project homepage URL. |
-| `hooks` | [object](#homebrew-casks-hooks) | — | Pre/post install/uninstall hooks. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts from builds whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew Cask config is skipped. Render failure hard-errors. Config key: `homebrew_casks[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `license` | string | — | License identifier (SPDX). |
-| `livecheck` | [object](#homebrew-casks-livecheck) | — | `livecheck` stanza configuration for the cask. When unset, the cask emits `livecheck do\n  skip "Auto-generated on release."\nend` (a binary cask's download URL/sha256 are rewritten on every release, so `brew livecheck` has nothing stable to poll). Setting any of `strategy:`, `url:` or `regex:` turns on active version detection, unless `skip: true` is also set. Reuses the formula `livecheck` config type; an active cask livecheck with no `url:` reads `url :url`. |
-| `manpage` | string | — | Deprecated singular spelling of `manpages`. The upstream replaced `manpage: foo.1` with `manpages: [foo.1]`; this field captures the legacy spelling so imported configs keep parsing. `apply_homebrew_cask_legacy_singulars` folds the value into `manpages` at config-load time and emits a one-time deprecation warning per occurrence. The field is excluded from serialization so a round-tripped config emits only the canonical plural form. |
-| `manpages` | list of string | — | Manual page references to install. |
-| `name` | string | — | Cask name (default: crate / project name). |
-| `repository` | [object](#homebrew-casks-repository) | — | Unified repository config for the Homebrew tap. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `service` | string | — | Path of a macOS Services bundle (for example `MyTool.workflow`) inside the download, written as `service "<path>"`. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the cask. `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `uninstall` | [object](#homebrew-casks-uninstall) | — | Structured uninstall stanza configuration. |
-| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated cask file to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
-| `url` | [object](#homebrew-casks-url) | — | Structured download URL configuration (top-level axis). |
-| `url_template` | string | — | Simple URL template for the .dmg/.zip download (per-crate shorthand).<br><br>Cannot be combined with `url.template:` — set one or the other. If both are present, config validation rejects the config at parse time. Use `url:` for the structured form (verified domain, custom headers, etc.) or `url_template:` for a bare string shorthand — never both simultaneously. |
-| `zap` | [object](#homebrew-casks-uninstall) | — | Deep uninstall (zap) stanza configuration. |
-
-## `crates[].publish.scoop` {#crates-publish-scoop}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `checkver` | string | — | Scoop `checkver` strategy used by bucket maintainers to detect new releases. Defaults to `"github"` (derived from the configured GitHub repo) — `ScoopInstaller/Main` requires checkver for automated-update PRs. Override with a homepage regex when GitHub release detection is not appropriate.<br><br>Example: `checkver: "github"` or `checkver: "v([\\d.]+)"`. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. |
-| `depends` | list of string | — | Application dependencies (other Scoop packages). |
-| `description` | string | — | Short description of the package (shown in `scoop info`). |
-| `directory` | string | — | Subdirectory in the bucket repo for manifest placement. Defaults to `bucket` — scoop resolves manifests only from `bucket/` when that directory exists (root otherwise), so `bucket/` is correct for both layouts. Set to `""` to target the repo root. A stale same-named root-level manifest is removed when publishing into a subdirectory. |
-| `homepage` | string | — | Project homepage URL. Falls back to the GitHub-derived URL when unset. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Scoop publisher is skipped. Render failure hard-errors. Config key: `scoop[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
-| `name` | string | — | Override the manifest name (default: crate name). |
-| `persist` | list of string | — | Data paths persisted between Scoop updates. |
-| `post_install` | list of string | — | Commands to run after installation. |
-| `pre_install` | list of string | — | Commands to run before installation. |
-| `repository` | [object](#homebrew-casks-repository) | — | The bucket repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `bucket:` key, which took only an owner and a name and is no longer accepted. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `shortcuts` | list of list of string | — | Start menu shortcuts as `[executable, label]` pairs. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the manifest.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
-| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
-
-## `crates[].publish.chocolatey` {#crates-publish-chocolatey}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `api_key` | string | — | Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var. |
-| `authors` | string | — | Package authors displayed in the Chocolatey gallery. |
-| `bug_tracker_url` | string | — | Bug tracker URL (`<bugTrackerUrl>`). Defaults to `{repository}/issues` when unset. |
-| `copyright` | string | — | Copyright notice. |
-| `dependencies` | list of [object](#crates-publish-chocolatey-dependencies) | — | Package dependencies with optional version constraints. |
-| `description` | string | — | Package description (supports markdown). |
-| `docs_url` | string | — | Documentation URL. |
-| `icon_url` | string | — | URL to the package icon image shown in the Chocolatey gallery. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Chocolatey publisher is skipped. Render failure hard-errors. Config key: `chocolateys[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `license` | string | — | SPDX license expression (e.g. "MIT", "Apache-2.0", "MIT OR Apache-2.0"). Not emitted as a nuspec element — Chocolatey CLI does not support the NuGet `<license>` element (it warns CHCU0002: "use `<licenseUrl>` instead") — it gates the `<licenseUrl>` derivation: a single identifier derives a LICENSE blob URL; a compound expression has no single canonical file, so set `license_url` explicitly. |
-| `license_url` | string | — | Optional explicit `<licenseUrl>` — Chocolatey's only supported license metadata. When unset, anodizer derives a real GitHub `…/blob/<tag>/LICENSE` URL from `repository` (what ripgrep / fd / gh ship); when no repository is known or `license` is a compound SPDX expression, no `<licenseUrl>` is emitted. anodizer never synthesizes an `opensource.org/licenses/<spdx>` URL — it 404s for compound SPDX and gets the package rejected at moderation. |
-| `name` | string | — | Override the package name (default: crate name). |
-| `owners` | string | — | Package owners (Chocolatey gallery user). |
-| `package_source_url` | string | — | URL shown as the package source in the Chocolatey gallery. |
-| `post_publish_poll` | [object](#crates-publish-chocolatey-post-publish-poll) | — | Post-publish moderation-queue polling settings. Polling is disabled by default — Chocolatey's community moderation queue routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
-| `project_source_url` | string | — | Source code project URL (`<projectSourceUrl>`). Defaults to the derived `repository` URL when unset. |
-| `project_url` | string | — | Project homepage URL. |
-| `release_notes` | string | — | Release notes for this version. |
-| `repository` | [object](#homebrew-casks-repository) | — | Unified project repo config (owner/name). Used to derive `<projectUrl>` (the Chocolatey gallery link) and download URLs. `<projectUrl>` resolves through `project_url:` (if set) → derived `https://github.com/{repository.owner}/{repository.name}`. |
-| `republish_in_moderation` | 0 \| 1 \| bool \| string | — | When true, re-push the nupkg even when a version is already in the community moderation queue (PackageStatus=Submitted). Chocolatey's API accepts re-pushes of in-moderation versions; the new nupkg replaces the queued one. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not push. |
-| `require_license_acceptance` | bool | — | Require license acceptance before install. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip pushing to the Chocolatey community repository. Bool, string, or template expression (e.g. `"{{ IsSnapshot }}"`). Accepts the legacy `skip_publish:` spelling for back-compat with configs; canonical name is `skip:` to align with every other publisher. |
-| `source_repo` | string | — | Push source URL (default: `https://push.chocolatey.org/`). |
-| `summary` | string | — | Short summary of the package. |
-| `tags` | list of string | — | Tags for the Chocolatey gallery (joined with single spaces in the emitted nuspec). Always a typed list — the legacy space-separated-string form was dropped now for IDE-completion friendliness and to remove whitespace ambiguity. |
-| `title` | string | — | Package title (default: project name). |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
-| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+| `id` | string | — | Chocolatey package ID of the dependency. |
+| `version` | string | — | Minimum version constraint for the dependency (e.g., "[1.0.0,)"). |
 
 ## `crates[].publish.chocolatey.post_publish_poll` {#crates-publish-chocolatey-post-publish-poll}
 Per-publisher post-publish polling config block.
@@ -1596,204 +2339,222 @@ A submission is accepted long before the package is approved (the Chocolatey mod
 | `interval` | string | `30s` | How long to wait between successive status checks. Default `30s`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 | `timeout` | string | `30m` | Total wall-clock budget for polling. When exhausted, the poller warns that polling timed out and names the last observed state. Default `30m`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
-## `crates[].publish.winget` {#crates-publish-winget}
+## `crates[].publish.chocolatey.repository` {#crates-publish-chocolatey-repository}
+Shared repository configuration used by all git-based publishers (Homebrew, Scoop, Winget, Krew, Nix). A repository reference.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `additional_locales` | list of [object](#crates-publish-winget-additional-locales) | — | Locale manifests published beside the default locale manifest, one `<PackageIdentifier>.locale.<locale>.yaml` per entry. Each entry names its `locale` and may override any localizable field; a field left unset takes the default locale's value, so a translation only has to carry the text that differs. Every field supports templates, and `release_notes` reads `Changelog` the way the top-level field does.<br><br>An entry whose `locale` renders empty, equals `default_locale`, or repeats an earlier entry's locale skips the crate before any manifest is written or pushed.<br><br><code>winget:</code><br><code>  default_locale: "en-US"</code><br><code>  additional_locales:</code><br><code>    - locale: "pt-BR"</code><br><code>      short_description: "Gerencia widgets"</code><br><code>      description: "Uma ferramenta completa para gerenciar widgets."</code><br><code>    - locale: "de-DE"</code><br><code>      short_description: "Verwaltet Widgets"</code> |
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `author` | string | — | Author name. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. |
-| `copyright` | string | — | Copyright notice. |
-| `copyright_url` | string | — | Copyright URL. |
-| `default_locale` | string | — | Locale stamped into the WinGet manifests: the version manifest's `DefaultLocale`, the installer manifest's `InstallerLocale`, the locale manifest's `PackageLocale`, and the locale manifest's `.locale.<locale>.yaml` file name. Supports templates. Default: `en-US`.<br><br><code>winget:</code><br><code>  default_locale: "pt-BR"</code> |
-| `dependencies` | list of [object](#crates-publish-winget-dependencies) | — | Package dependencies. |
-| `description` | string | — | Full package description displayed in the WinGet gallery. |
-| `documentations` | list of [object](#crates-publish-winget-documentations) | — | Documentation links rendered as the `Documentations[]` block on the locale manifest. Each entry is a `{ label, url }` pair shown in the winget gallery (real ripgrep emits a `FAQ` and a `User Guide` entry). Omitted entirely when empty.<br><br>Example:<br><br><code>documentations:</code><br><code>  - label: "User Guide"</code><br><code>    url: "https://github.com/owner/repo/blob/master/GUIDE.md"</code> |
-| `homepage` | string | — | Project homepage URL. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the WinGet publisher is skipped. Render failure hard-errors. Config key: `winget[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `installation_notes` | string | — | Post-install notes shown to the user. |
-| `license` | string | — | License identifier (required, e.g. "MIT"). |
-| `license_url` | string | — | License URL. |
-| `moniker` | string | — | Short invoke alias shown as the package `Moniker` (e.g. `rg` for ripgrep, `fd` for fd). This is the command users type, NOT the package/crate name. When unset, anodizer derives it from the single published binary name; with multiple binaries and no override the Moniker is omitted (winget treats it as optional).<br><br>Example: `moniker: "rg"`. |
-| `name` | string | — | Override the package name (default: crate name). |
-| `package_identifier` | string | — | WinGet package identifier (e.g. "Publisher.AppName"), template-rendered. Auto-generated as `<publisher>.<name>` if empty. |
-| `package_name` | string | — | Package name as displayed (default: same as name). |
-| `path` | string | — | Manifest file path (auto-generated if empty from publisher/name/version). |
-| `post_publish_poll` | [object](#crates-publish-winget-post-publish-poll) | — | Post-publish PR-validation polling settings. Polling is disabled by default — winget-pkgs PR validation routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
-| `privacy_url` | string | — | Privacy policy URL. |
-| `product_code` | string | — | Product code for the installer (used in Add/Remove Programs). |
-| `publisher` | string | — | Publisher name (required). |
-| `publisher_support_url` | string | — | Publisher support URL. |
-| `publisher_url` | string | — | Publisher homepage URL shown in the WinGet manifest. |
-| `release_notes` | string | — | Release notes for this version. |
-| `release_notes_url` | string | — | URL to full release notes. |
-| `repository` | [object](#homebrew-casks-repository) | — | The manifests repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `manifests_repo:` key, which is no longer accepted. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `short_description` | string | — | Short description (required, max 256 chars). |
-| `silent_switch` | string | — | Silent-install switch string emitted as `InstallerSwitches.Silent` for actual installers (`wix`/`msi`/`exe`/`nsis`). When unset, anodizer derives the switch from the installer type (`/quiet` for msi, `/S` for exe/nsis). Never emitted for `zip`/`portable` artifacts.<br><br>Example: `silent_switch: "/qn"`. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `tags` | list of string | — | Tags for package discovery (lowercased, spaces→hyphens). |
-| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
-| `upgrade_behavior` | string | — | Installer `UpgradeBehavior` for every installer entry. winget accepts `install`, `uninstallPrevious`, and `deny`. Defaults to `install` — the correct behavior for portable-zip CLI tools (`uninstallPrevious` forces a clobbering reinstall).<br><br>Example: `upgrade_behavior: "uninstallPrevious"`. |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
-| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+| `branch` | string | — | Branch to push to (default: repo default branch). |
+| `git` | [object](#crates-publish-chocolatey-repository-git) | — | Git-specific settings for SSH-based publishing. |
+| `name` | string | — | Repository name. |
+| `owner` | string | — | Repository owner (GitHub user or organization). |
+| `pull_request` | [object](#crates-publish-chocolatey-repository-pull-request) | — | Pull request settings for fork-based workflows. |
+| `token` | string | — | Auth token for the push to this repository. Supports templates; a value that renders blank falls through to the publisher's own variable (`HOMEBREW_TAP_TOKEN`, `SCOOP_BUCKET_TOKEN`, `KREW_INDEX_TOKEN`, …), then the run's GitHub token (`--token`), then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`.<br><br><code>repository:</code><br><code>  owner: my-org</code><br><code>  name: homebrew-tap</code><br><code>  token: "{{ .Env.TAP_PUSH_TOKEN }}"</code> |
+| `token_type` | string | — | Token type: "github" (default), "gitlab", "gitea". |
 
-## `crates[].publish.winget.post_publish_poll` {#crates-publish-winget-post-publish-poll}
-Per-publisher post-publish polling config block.
-
-A submission is accepted long before the package is approved (the Chocolatey moderation queue) or merged (the winget-pkgs validation pipeline). With polling enabled, the publish stage checks the upstream state every `interval` until it reaches a final state or `timeout` passes, and reports the result in the release summary. Default values: `enabled: false`, `interval: 30s`, `timeout: 30m`.
+## `crates[].publish.homebrew.completions` {#crates-publish-homebrew-completions}
+Shell completion file paths for Homebrew Cask.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `false` | Whether to poll at all. Default `false` — the upstream moderation queues these publishers feed (Chocolatey, winget-pkgs) routinely take HOURS to DAYS; the publish stage cannot reasonably block on them in a CI workflow. Opt in to in-band verification by setting `true` per-publisher (e.g. when running locally and willing to wait). |
-| `interval` | string | `30s` | How long to wait between successive status checks. Default `30s`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `timeout` | string | `30m` | Total wall-clock budget for polling. When exhausted, the poller warns that polling timed out and names the last observed state. Default `30m`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `bash` | string | — | Path to bash completion file. |
+| `fish` | string | — | Path to fish completion file. |
+| `zsh` | string | — | Path to zsh completion file. |
 
-## `crates[].publish.aur` {#crates-publish-aur}
+## `crates[].publish.homebrew.dependencies` {#crates-publish-homebrew-dependencies}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `backup` | list of string | — | List of config files to preserve on upgrade (relative to `/`). |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. Default: "Update to {{ version }}". |
-| `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
-| `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
-| `depends` | list of string | — | Runtime dependencies required by this package. |
-| `description` | string | — | Short description of the package for PKGBUILD. |
-| `directory` | string | — | Subdirectory in the git repo for committed files. |
-| `git_ssh_command` | string | — | Custom SSH command for git operations. Takes precedence over `private_key` when both are set. |
-| `git_url` | string | — | AUR SSH git URL override. Defaults to `ssh://aur@aur.archlinux.org/<package>.git`, derived from the resolved package name; set this only for a non-standard endpoint. |
-| `homepage` | string | — | Project homepage URL. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the AUR publisher is skipped. Render failure hard-errors. The `aurs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `install` | string | — | Content for a .install file (post-install/pre-remove scripts). |
-| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
-| `maintainers` | list of string | — | PKGBUILD maintainer entries (e.g., "Name <email@example.com>"). |
-| `name` | string | — | Override the package name (default: crate name + "-bin"). |
-| `optdepends` | list of string | — | Optional dependencies with descriptions (e.g., "fzf: fuzzy finder support"). |
-| `package` | string | — | Custom PKGBUILD `package()` function body. |
+| `name` | string | — | Homebrew formula name of the dependency. The formula lists its dependencies by type (`build`, `test`, runtime, `recommended`, `optional`) and within a type by name without regard to case, the order `brew style` requires; the names are written as given. |
+| `os` | string | — | Restrict to a specific OS: `"mac"` or `"linux"`. |
+| `type` | string | — | Dependency type, rendered as `depends_on "name" => :type`: `"build"`, `"test"`, `"recommended"` or `"optional"`. Takes precedence over `version`. |
+| `version` | string | — | Version constraint for the dependency (e.g. `">= 1.1"`). |
+
+## `crates[].publish.homebrew.generate_completions_from_executable` {#crates-publish-homebrew-generate-completions-from-executable}
+Auto-generate shell completions from an executable.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `args` | list of string | — | Arguments to pass to the executable. |
+| `base_name` | string | — | Base name for completion files. |
+| `executable` | string | — | Binary to generate completions from. |
+| `shell_parameter_format` | string | — | Shell completion framework type (arg, clap, click, cobra, flag, none, typer). |
+| `shells` | list of string | — | Target shells (bash, zsh, fish, pwsh). |
+
+## `crates[].publish.homebrew.livecheck` {#crates-publish-homebrew-livecheck}
+`livecheck` stanza configuration for a Homebrew formula or cask.
+
+Default (the struct absent from config): the formula emits a `livecheck { skip "Auto-generated on release." }` block — correct for a binary tap whose archive URL/sha256 are rewritten every release. Setting any of `strategy`, `url` or `regex` turns on active version polling:
+
+```yaml,fragment
+livecheck:
+  strategy: github_latest
+```
+
+renders:
+
+```ruby
+livecheck do
+  url :stable
+  strategy :github_latest
+end
+```
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `regex` | string | — | `regex(...)` argument for `page_match`-style strategies. Emitted verbatim inside `regex(...)`, so it is raw Ruby (e.g. `%r{v(\d+\.\d+)}i`). |
+| `skip` | bool | — | `true` forces the `skip "<reason>"` form even when `strategy`, `url` or `regex` is set. When unset or `false`, the livecheck is active when any of `strategy`, `url` or `regex` is set, and takes the skip form otherwise; `false` with none of the three set also logs a warning. |
+| `skip_reason` | string | — | Reason text for the `skip "<reason>"` form. Default: `"Auto-generated on release."`. |
+| `strategy` | string | — | `livecheck` strategy symbol (e.g. `github_latest`, `git`, `page_match`). Rendered as a Ruby symbol: `strategy :github_latest`. |
+| `url` | string | — | `url` for the livecheck: a symbol naming one of the package's own URLs (`stable`, `head` or `homepage` in a formula; `url` or `homepage` in a cask), rendered `url :stable`, or a literal URL string rendered `url "https://..."`. A symbol the package does not have is an error. In an active livecheck that sets no url, a formula reads `:stable` and a cask reads `:url`. |
+
+## `crates[].publish.homebrew_cask.conflicts` {#crates-publish-homebrew-cask-conflicts}
+Cask conflict (with another cask or formula).
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `cask` | string | — | Conflicting cask name. |
+| `formula` | string | — | Deprecated: Homebrew casks can only conflict with casks, so this is left out of the rendered cask and a deprecation warning is logged. |
+
+## `crates[].publish.homebrew_cask.dependencies` {#crates-publish-homebrew-cask-dependencies}
+Cask dependency (on another cask or formula).
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `cask` | string | — | Dependent cask name. |
+| `formula` | string | — | Dependent formula name. |
+
+## `crates[].publish.homebrew_cask.hooks` {#crates-publish-homebrew-cask-hooks}
+Pre/post install/uninstall hooks for Homebrew Cask.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `post` | [object](#crates-publish-homebrew-cask-hooks-post) | — | Post-install/uninstall hooks. |
+| `pre` | [object](#crates-publish-homebrew-cask-hooks-post) | — | Pre-install/uninstall hooks. |
+
+## `crates[].publish.homebrew_cask.uninstall` {#crates-publish-homebrew-cask-uninstall}
+Structured uninstall/zap configuration for Homebrew Cask. Used for both `uninstall` and `zap` stanzas.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `delete` | list of string | — | File paths to delete. |
+| `launchctl` | list of string | — | Launch daemon/agent identifiers to stop. |
+| `login_item` | list of string | — | Login item names to remove. |
+| `quit` | list of string | — | Application bundle IDs to quit. |
+| `trash` | list of string | — | File paths to trash (preserves app state). |
+
+## `crates[].publish.homebrew_cask.url` {#crates-publish-homebrew-cask-url}
+Structured URL configuration for Homebrew Cask downloads.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `cookies` | map | — | HTTP cookies for the download. |
+| `data` | map | — | POST data for form submissions. |
+| `headers` | list of string | — | Custom HTTP headers. |
+| `referer` | string | — | Referer header for the download. |
+| `template` | string | — | URL template for the download. |
+| `user_agent` | string | — | Custom user agent string. |
+| `using` | string | — | Custom downloader (e.g. `:homebrew_curl`, `:post`). |
+| `verified` | string | — | **Deprecated.** Verification string (domain shown to user). Homebrew removed the `verified:` stanza (Homebrew/brew#23280) and now applies its default URL verification, so anodizer no longer writes it into the cask. The field still parses so existing configs keep loading, and a deprecation warning names it at config-load time. |
+
+## `crates[].publish.nix.dependencies` {#crates-publish-nix-dependencies}
+Nix package dependency with optional OS restriction.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | — | Nix attribute path for the dependency (e.g., "openssl", "pkgs.libgit2"). |
+| `os` | string | — | OS restriction: "linux", "darwin", or empty for all. |
+
+## `crates[].publish.winget.additional_locales` {#crates-publish-winget-additional-locales}
+One additional locale manifest of a WinGet package. Every field but `locale` is optional and falls back to the same-named field of the default locale, so an entry carries only the translated text.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `author` | string | — | Author name for this locale. |
+| `copyright` | string | — | Copyright notice for this locale. |
+| `copyright_url` | string | — | Copyright URL for this locale. |
+| `description` | string | — | Full package description for this locale. |
+| `homepage` | string | — | Project homepage URL for this locale. |
+| `installation_notes` | string | — | Post-install notes shown to the user for this locale. |
+| `license` | string | — | License identifier for this locale. |
+| `license_url` | string | — | License URL for this locale. |
+| `locale` | string | — | BCP 47 locale tag stamped into `PackageLocale` and the `.locale.<locale>.yaml` file name (e.g. `pt-BR`). Required; supports templates. Must differ from `default_locale` and from every other entry. |
+| `package_name` | string | — | Display name shown in the WinGet gallery for this locale. |
+| `privacy_url` | string | — | Privacy policy URL for this locale. |
+| `publisher` | string | — | Publisher name for this locale. |
+| `publisher_support_url` | string | — | Publisher support URL for this locale. |
+| `publisher_url` | string | — | Publisher homepage URL for this locale. |
+| `release_notes` | string | — | Release notes for this locale. `Changelog` is available to the template. |
+| `release_notes_url` | string | — | URL to the full release notes for this locale. |
+| `short_description` | string | — | Short description for this locale (max 256 chars). |
+| `tags` | list of string | — | Tags for this locale (lowercased, spaces replaced with hyphens). An empty or unset list takes the default locale's tags. |
+
+## `crates[].publish.winget.dependencies` {#crates-publish-winget-dependencies}
+WinGet package dependency.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `architectures` | list of string | — | Architecture scope: attach this dependency only to installers whose architecture matches one of these WinGet architecture names (`x64`, `arm64`, `x86`). When unset or empty the dependency applies to every installer (the default — preserves the manifest-wide behavior).<br><br>Use this when a runtime dependency is architecture-specific: e.g. an `x64` build needs the x64 VC++ runtime while the native `arm64` build needs the arm64 one, so each must be scoped to its own installer and left off the others.<br><br>Example:<br><br><code>dependencies:</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.x64"</code><br><code>    architectures: ["x64"]</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.arm64"</code><br><code>    architectures: ["arm64"]</code><br><code>  # unscoped — applies to every installer:</code><br><code>  - package_identifier: "Acme.CommonRuntime"</code> |
+| `minimum_version` | string | — | Minimum required version of the dependency. |
+| `package_identifier` | string | — | WinGet package identifier of the dependency (e.g., "Publisher.App"). |
+
+## `crates[].publish.winget.documentations` {#crates-publish-winget-documentations}
+A single documentation link rendered into the winget locale manifest's `Documentations[]` block as `{ DocumentLabel, DocumentUrl }`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `label` | string | — | Display label for the link (e.g. `FAQ`, `User Guide`). |
+| `url` | string | — | Target URL for the documentation entry. |
+
+## `crates[].nfpms[].msix.applications[].visual_elements` {#crates-nfpms-msix-applications-visual-elements}
+Visual presentation settings for an MSIX application.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `background_color` | string | — | Tile background color (default: `transparent`). |
+| `description` | string | — | Application description (defaults to the package description). |
+| `display_name` | string | — | Application display name (defaults to the package name). |
+| `square150x150_logo` | string | — | Path to the 150x150 tile logo (defaults to `properties.logo`). |
+| `square44x44_logo` | string | — | Path to the 44x44 tile logo (defaults to `properties.logo`). |
+
+## `crates[].nfpms[].msix.dependencies.target_device_families` {#crates-nfpms-msix-dependencies-target-device-families}
+A target device family for an MSIX package.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `max_version_tested` | string | — | Maximum tested OS version (e.g. `"10.0.22621.0"`). |
+| `min_version` | string | — | Minimum OS version (e.g. `"10.0.17763.0"`). |
+| `name` | string | — | Device family name (e.g. `"Windows.Desktop"`). |
+
+## `crates[].publish.aur.commit_author.signing` {#crates-publish-aur-commit-author-signing}
+Commit signing configuration (GPG, x509, or SSH).
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | — | Enable commit signing. |
+| `format` | string | — | Signing format: "openpgp" (default), "x509", or "ssh". |
+| `key` | string | — | Signing key identifier. |
+| `program` | string | — | Signing program (e.g. `gpg`, `gpg2`). |
+
+## `crates[].publish.chocolatey.repository.git` {#crates-publish-chocolatey-repository-git}
+Git-specific repository settings for SSH-based publishing.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
 | `private_key` | string | — | The SSH private key itself, as its PEM or OpenSSH text. Supports templates, so a key is usually read from the environment: `private_key: "{{ .Env.AUR_SSH_KEY }}"`. Written to a temporary file with mode 0600 for the push. |
-| `provides` | list of string | — | Packages this PKGBUILD provides (virtual package names). |
-| `rel` | string | — | Package release number (default: "1"). |
-| `replaces` | list of string | — | Packages this PKGBUILD replaces (for upgrade paths from old package names). |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this AUR config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `ssh_command` | string | — | Custom SSH command (e.g. `ssh -i /path/to/key`). Takes precedence over `private_key` when both are set. |
+| `url` | string | — | Git URL (e.g. `ssh://git@github.com/owner/repo.git`). |
 
-## `crates[].publish.aur_source` {#crates-publish-aur-source}
+## `crates[].publish.chocolatey.repository.pull_request` {#crates-publish-chocolatey-repository-pull-request}
+Pull request configuration for fork-based publisher workflows.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | `x86_64` micro-architecture variant — `v1` (baseline), `v2`, `v3` (AVX2), or `v4`. Constrained to a typed enum because AUR source pkgs build from the upstream tarball (no binary artifacts to filter), so the value's only role is as the `Amd64` template var consumed by `prepare:` / `build:` / `package:` script bodies — typos must fail at parse time and never silently render an invalid string into the PKGBUILD. When unset, defaults to `v1` at template-render time. |
-| `arches` | list of string | — | Pacman architectures for `arch=()`. Defaults to the architectures of the Linux build targets, `x86_64` when there are none. |
-| `backup` | list of string | — | Backup files to preserve on upgrade. |
-| `build` | string | — | Custom `build()` function body for PKGBUILD. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. |
-| `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
-| `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
-| `depends` | list of string | — | Runtime dependencies. |
-| `description` | string | — | Short description of the package. |
-| `directory` | string | — | Subdirectory in the git repo for committed files. |
-| `git_ssh_command` | string | — | Custom SSH command for git operations. Takes precedence over `private_key` when both are set. |
-| `git_url` | string | — | AUR SSH git URL override. Defaults to `ssh://aur@aur.archlinux.org/<package>.git`, derived from the resolved package name; set this only for a non-standard endpoint. |
-| `homepage` | string | — | Project homepage URL. |
-| `ids` | list of string | — | Has no effect on a source package: the PKGBUILD builds from the one source archive the release carries and reads no build artifacts. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the AUR source config is skipped. Render failure hard-errors. The `aur_sources[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `install` | string | — | Content for a .install file (post-install/pre-remove scripts). |
-| `license` | string | — | SPDX license identifier. |
-| `maintainers` | list of string | — | PKGBUILD maintainer entries. |
-| `makedepends` | list of string | — | Build-time dependencies (source packages need these). |
-| `name` | string | — | Override the package name (default: crate name, no -bin suffix). |
-| `optdepends` | list of string | — | Optional dependencies. |
-| `package` | string | — | Custom `package()` function body for PKGBUILD. |
-| `prepare` | string | — | Custom `prepare()` function body for PKGBUILD. |
-| `private_key` | string | — | The SSH private key itself, as its PEM or OpenSSH text. Supports templates, so a key is usually read from the environment: `private_key: "{{ .Env.AUR_SSH_KEY }}"`. Written to a temporary file with mode 0600 for the push. |
-| `provides` | list of string | — | Packages this PKGBUILD provides. |
-| `rel` | string | — | Package release number (default: "1"). |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this config. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `url_template` | string | — | Download URL of the source archive (template). Defaults to the release asset URL of the archive the `source:` stage produced; `{{ .ArtifactName }}` is that archive's file name. |
+| `base` | [object](#crates-publish-chocolatey-repository-pull-request-base) | — | Target base repository/branch for the PR. |
+| `body` | string | — | Body text for the pull request. |
+| `draft` | bool | — | Create PR as draft. |
+| `enabled` | bool | — | Open a pull request. When false, the commit is pushed directly. |
+| `token` | string | — | Token used to open the pull request. Supports templates. Unset, or set to a value that renders blank, it falls through to `repository.token`, then the publisher's own variables (`HOMEBREW_TAP_TOKEN`, `SCOOP_BUCKET_TOKEN`, `KREW_INDEX_TOKEN`, `HOMEBREW_CORE_GITHUB_TOKEN` then `COMMITTER_TOKEN`, …), then the run's GitHub token (`--token`) on a GitHub run, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`. Every publisher that opens a pull request reads this one order. Set it when the token that pushes to the fork may not open pull requests against the upstream repository (a fine-grained token scoped to the fork beside a classic token for `microsoft/winget-pkgs`, for example).<br><br><code>repository:</code><br><code>  token: "{{ .Env.FORK_TOKEN }}"</code><br><code>  pull_request:</code><br><code>    enabled: true</code><br><code>    token: "{{ .Env.UPSTREAM_PR_TOKEN }}"</code> |
 
-## `crates[].publish.krew` {#crates-publish-krew}
+## `crates[].publish.homebrew_cask.hooks.post` {#crates-publish-homebrew-cask-hooks-post}
+Individual hook for install/uninstall phases.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `arm_variant` | string | — | ARM version filter (e.g. "6", "7"). Only artifacts matching this variant are included. Default: `6`. |
-| `caveats` | string | — | Post-install message shown to the user. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. |
-| `description` | string | — | Full description of the kubectl plugin. |
-| `homepage` | string | — | Project homepage URL for the plugin. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Krew publisher is skipped. Render failure hard-errors. Config key: `krews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `mode` | "auto" \| "bot" \| "pr-direct" | — | Which krew-index submission path to take.<br><br>- `auto` (default): probe whether the plugin already exists in `kubernetes-sigs/krew-index`. Already present → `bot` (the hosted krew-release-bot opens the version-bump PR server-side); definitively absent → `pr-direct` (anodizer opens the initial fork PR). A probe that can't reach a definitive answer (rate-limit, network error) hard-errors and does not guess, so a transient blip never routes an existing plugin into a maintainer-hostile fork PR. - `bot`: always POST to the krew-release-bot webhook. Use when the plugin is known to be in krew-index and you want to skip the membership probe entirely. - `pr-direct`: always open a fork PR against krew-index. Use for the initial submission, or a self-hosted krew-index mirror the hosted bot can't reach. |
-| `name` | string | — | Override the plugin name (default: crate name). |
-| `repository` | [object](#homebrew-casks-repository) | — | Unified repository config with branch, token, PR, git SSH support. (Replaces the legacy `manifests_repo:` / `upstream_repo:` form.) The upstream PR target is derived from `repository.pull_request.base` when set, falling back to the canonical kubernetes-sigs/krew-index. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `short_description` | string | — | One-line summary of the kubectl plugin (max 255 chars). |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this Krew config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can opt out of generating the manifest entirely (common when a project is not a kubectl plugin and has no krew channel). |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated plugin manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `install` | string | — | **Deprecated:** use `install_steps`. Ruby code for the `preflight` / `postflight` stanza, which Homebrew deprecated. Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, which are an error here; write Homebrew's `#{staged_path}` and `#{appdir}` inside a double-quoted string. It is still rendered when `install_steps` is set, so it must remain a valid template, but only `install_steps` is written. |
+| `install_steps` | string | — | Install steps written into the `preflight_steps` / `postflight_steps` stanza. The body uses Homebrew's declarative install steps (`run`, `remove`, `mkdir_p`, `on_macos`, …) and cannot hold arbitrary Ruby. Templates: allowed, with `{{ .StagedPath }}` and `{{ .AppDir }}` rendering Homebrew's `{{staged_path}}` and `{{appdir}}` tokens. When set, it is written in place of `install`. |
+| `uninstall` | string | — | **Deprecated:** use `uninstall_steps`. Ruby code for the `uninstall_preflight` / `uninstall_postflight` stanza, which Homebrew deprecated. Templates: allowed, except `{{ .StagedPath }}` and `{{ .AppDir }}`, as in `install`. It is still rendered when `uninstall_steps` is set, but only `uninstall_steps` is written. |
+| `uninstall_steps` | string | — | Install steps written into the `uninstall_preflight_steps` / `uninstall_postflight_steps` stanza, in the same form as `install_steps`. When set, it is written in place of `uninstall`. |
 
-## `crates[].publish.nix` {#crates-publish-nix}
+## `crates[].publish.chocolatey.repository.pull_request.base` {#crates-publish-chocolatey-repository-pull-request-base}
+Target base for pull requests (upstream repo to PR against).
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
-| `changelog` | string | — | URL for `meta.changelog`. When unset, anodizer derives `<host>/<owner>/<repo>/releases/tag/<tag>` from the crate's `release` repository and the release tag (matching what ripgrep/fd set in nixpkgs). Set this to override (e.g. a `…/blob/<tag>/CHANGELOG.md` URL). Templated. Omitted only when no release repo is configured and no explicit value is given. |
-| `commit_author` | [object](#aur-sources-commit-author) | — | Commit author with optional signing. |
-| `commit_msg_template` | string | — | Custom commit message template. |
-| `dependencies` | list of [object](#crates-publish-nix-dependencies) | — | Nix package dependencies with optional OS filtering. |
-| `description` | string | — | Short description of the Nix derivation. |
-| `extra_install` | string | — | Additional install commands appended after the main install. |
-| `formatter` | string | — | Nix formatter to run on the generated file: "alejandra" or "nixfmt". |
-| `homepage` | string | — | Project homepage URL. |
-| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Nix publisher is skipped. Render failure hard-errors. Config key: `nix[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `install` | string | — | Custom install commands (replaces auto-generated binary install). |
-| `license` | string | — | License for the derivation's `meta.license`. Accepts a nix `lib.licenses` attribute (e.g. `mit`, `asl20`) or an SPDX expression (e.g. `MIT`, `Apache-2.0`, `MIT OR Apache-2.0`). A known single id maps to `lib.licenses.<attr>`; an `OR`/`AND` list of known ids maps to `with lib.licenses; [ … ]`. An unknown id or an unparseable compound (e.g. a `WITH` exception) degrades to a quoted-string `license` in `meta`; it is not rejected and never yields an invalid attr-path. When unset, the license is derived from the crate's `Cargo.toml [package].license`. |
-| `long_description` | string | — | Long-form description for `meta.longDescription`, rendered as a multi-line `longDescription = '' … '';` block. Optional; omitted when unset. Templated. |
-| `main_program` | string | — | Value for `meta.mainProgram` in the generated Nix derivation. When set, the rendered derivation includes `mainProgram = "<value>";` inside the `meta` block, telling Nix which binary `nix run` should execute when the derivation contains multiple executables. Templated: supports `{{ Version }}` etc. Omitted when unset. |
-| `maintainers` | list of string | — | nixpkgs maintainer handles (from `lib.maintainers`) rendered as `maintainers = with lib.maintainers; [ alice bob ];` in the derivation's `meta`. These are nixpkgs *handles* (e.g. `globin`, `zowoq`), NOT `Name <email>` author strings — a nixpkgs review rejects a derivation whose `meta.maintainers` is absent. When unset the derivation still emits `maintainers = [ ];` (an empty-but-present list is valid and clears the "field absent" rejection); a user fills in their handle. Each entry is rendered verbatim as a Nix identifier, so values must be valid `lib.maintainers` attribute names. |
-| `name` | string | — | Override the derivation name (default: crate name). |
-| `path` | string | — | Path for the .nix file in the repository (default: `pkgs/<name>/default.nix`). |
-| `post_install` | string | — | Post-install commands (postInstall phase). |
-| `repository` | [object](#homebrew-casks-repository) | — | Unified repository config with branch, token, PR, git SSH support. |
-| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this Nix config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can model both intents — disable means "don't generate at all", skip_upload means "generate but don't push". Without this field, `nix: { skip: true }` was silently dropped by the serde unknown-field default. |
-| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
-| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `branch` | string | — | Base branch of the upstream repository to target with the PR. |
+| `name` | string | — | Name of the upstream repository to PR against. |
+| `owner` | string | — | Owner of the upstream repository to PR against. |
 
-## `release.preflight` {#release-preflight}
-The `release.preflight:` block.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `fail_on_error` | 0 \| 1 \| bool \| string | `true` | Stop the run when a release preflight check fails. Default: `true`.<br><br>The checks, per forge:<br><br>- GitHub: the token can push to the release repository, and when a release already exists at the tag it is not immutable. An immutable release cannot be updated and its assets cannot be replaced, so the release would fail. - GitLab: the token has Developer access or higher on the project. A run authenticating with a CI job token skips this check, since a job token cannot read the project. - Gitea: the token can push to the repository. - A missing token is a failed check on every forge.<br><br>With `false`, a failed check is reported as a warning that ends in `continuing because release.preflight.fail_on_error is false`, and the run continues; the release then fails at creation if the problem is real. The token is also an environment requirement of the release (`ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`; `GITLAB_TOKEN`; `GITEA_TOKEN`; or `--token`), so a missing token still stops the run at the environment check whatever this field says, and with `false` the release preflight's own report of it is a warning beside that failure. A check that `preflight.strict` turns into a failure is a failed check here too.<br><br>A crate's own value wins over the top-level `release:` block's; an empty value counts as unset. Accepts a bool, an unquoted `1` or `0`, or a template that renders to `true`, `false`, `1` or `0` (any letter case). Any other render, an empty one included, stops the run with an error naming the value.<br><br><code>release:</code><br><code>  preflight:</code><br><code>    fail_on_error: "{{ not IsNightly }}"   # warn only on nightly runs</code> |
-
-## `changelog.ai` {#changelog-ai}
-AI-powered changelog enhancement configuration.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `model` | string | — | Model name (e.g. "claude-sonnet-4-6", "gpt-4o-mini", "llama3.1"). Defaults to the provider's default model when unset. |
-| `prompt` | [object](#changelog-ai-prompt) \| string | — | Prompt template for the AI. Can be a string, or use `from_url`/`from_file`. Template variable `{{ ReleaseNotes }}` contains the current changelog. |
-| `use` | string | — | AI provider to use. Valid: "anthropic", "openai", "ollama". Empty disables the feature. |
-
-## `changelog.ai.prompt` {#changelog-ai-prompt}
-Structured prompt source: load from URL or file.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `from_file` | [object](#changelog-ai-prompt-from-file) | — | Load prompt from a local file. Overrides from_url if both set. |
-| `from_url` | [object](#changelog-ai-prompt-from-url) | — | Load prompt from a URL. |
-
-## `hooks[]` {#hooks}
+## `after.hooks` {#after-hooks}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `artifacts` | "checksum" \| "source" \| "package" \| "installer" \| "disk_image" \| "archive" \| "binary" \| "sbom" \| "image" \| "all" | — | Artifact-kind filter (`before_publish:` only). When set, the hook fires only for artifacts whose kind matches the filter. Unset is the same as `all` (every artifact). Ignored by lifecycle hook sites for the same reason as `ids`. |
@@ -1804,66 +2565,7 @@ Structured prompt source: load from URL or file.
 | `if` | string | — | Template-conditional: when set, the hook only runs if the rendered result is truthy (not `"false"` / `"0"` / `"no"` / empty). Render failure hard-errors and is never skipped silently. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. The gate is evaluated before the hook's own `env:` is rendered, so it cannot read those entries: a skipped hook's env is never rendered and cannot fail. |
 | `output` | bool | — | When true, capture and log stdout/stderr of the command. |
 | `run_once` | bool | `false` | Run the hook exactly once before the publish stage, with no per-artifact runs (`before_publish:` only). With the default `false`, the hook keeps the per-artifact semantics: it fires once for each artifact passing the `ids` / `artifacts` filters, with the per-artifact template vars (`{{ .ArtifactName }}`, `{{ .ArtifactPath }}`, ...) and the `$ANODIZER_ARTIFACT` channel bound. With `true`, the hook runs a single time with the run-level template vars (`{{ .Version }}`, `{{ .Tag }}`, ...); the `ids` / `artifacts` filters and the per-artifact vars do not apply, so the command is expected to iterate the dist directory itself. |
-| `timeout` | string | — | The longest one run of this hook may take, as a duration (`"45m"`, `"2h"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under a hosted runner's 60-minute job limit. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. A hook that may prompt on the terminal of an interactive run is not limited there. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-
-## `notarize.macos` {#notarize-macos}
-Cross-platform macOS signing and notarization via `rcodesign`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | 0 \| 1 \| bool \| string | — | Older spelling of `skip:`, inverted: `enabled: true` is `skip: false` and `enabled: false` is `skip: true`. A template skips the entry when it renders empty, `false`, `0` or `no`. When both `enabled` and `skip` are absent, the entry runs. |
-| `ids` | list of string | — | Build IDs whose darwin binaries and universal binaries this entry signs. Default: the project name; with no project name, every darwin binary. |
-| `notarize` | [object](#notarize-macos-notarize) | — | Notarization configuration (App Store Connect API key). Omit for sign-only. |
-| `sign` | [object](#notarize-macos-sign) | — | Signing configuration (P12 certificate). |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this entry. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, the entry runs.<br><br>The older `enabled:` key is still accepted and inverted: `enabled: true` becomes `skip: false`, `enabled: false` becomes `skip: true`. |
-
-## `notarize.macos[].notarize` {#notarize-macos-notarize}
-App Store Connect API key configuration for `rcodesign notary-submit`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `issuer_id` | string | — | App Store Connect API key issuer UUID. Templates allowed. |
-| `key` | string | — | Path to .p8 key file or base64-encoded contents. Templates allowed. |
-| `key_id` | string | — | API key ID. Templates allowed. |
-| `timeout` | string | — | Timeout for notarization status polling. Humantime-style string (e.g. `"10m"`, `"15s"`). Default when omitted: `"10m"`, maximum `"20m"`. The App Store Connect token lifetime is derived from this value and Apple rejects a token that lives longer, so a larger timeout fails config validation. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `wait` | bool | — | Whether to wait for notarization to complete. Default: `false`; `timeout` applies only while waiting. |
-
-## `notarize.macos[].sign` {#notarize-macos-sign}
-P12-certificate signing configuration for `rcodesign sign`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `certificate` | string | — | Path to .p12 certificate file or base64-encoded contents. Templates allowed. |
-| `entitlements` | string | — | Path to entitlements XML file. Templates allowed. |
-| `password` | string | — | Password for the .p12 certificate. Templates allowed. |
-| `timeout` | string | — | The longest one `rcodesign sign` run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key; a run killed at the limit is not tried again. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `timestamp_url` | string | — | RFC-3161 timestamp service URL passed to `rcodesign sign --timestamp-url`. Defaults to Apple's public timestamp service. Override when running behind a corporate proxy or when Apple's service is unreachable. |
-
-## `notarize.macos_native` {#notarize-macos-native}
-Native macOS signing and notarization via `codesign` + `xcrun notarytool`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | 0 \| 1 \| bool \| string | — | Older spelling of `skip:`, inverted: `enabled: true` is `skip: false` and `enabled: false` is `skip: true`. A template skips the entry when it renders empty, `false`, `0` or `no`. When both `enabled` and `skip` are absent, the entry runs. |
-| `ids` | list of string | — | Build IDs whose darwin artifacts this entry signs and notarizes: app bundles and DMGs with `use: dmg`, PKGs with `use: pkg`. Default: the project name; with no project name, every matching artifact. |
-| `notarize` | [object](#notarize-macos-native-notarize) | — | Native notarization configuration (xcrun notarytool). |
-| `sign` | [object](#notarize-macos-native-sign) | — | Native signing configuration (Keychain). |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this entry. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, the entry runs.<br><br>The older `enabled:` key is still accepted and inverted: `enabled: true` becomes `skip: false`, `enabled: false` becomes `skip: true`. |
-| `use` | "dmg" \| "pkg" | — | Artifact type to sign and notarize: `dmg` (default) or `pkg`. Any other value (`zip`, `app`, …) fails when the config loads. |
-
-## `notarize.macos_native[].notarize` {#notarize-macos-native-notarize}
-Native notarization configuration for `xcrun notarytool`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `profile_name` | string | — | Notarytool stored credentials profile name. Templates allowed. |
-| `timeout` | string | — | Timeout for `xcrun notarytool submit --timeout`. Humantime-style string (e.g. `"10m"`, `"15s"`, `"1h"`). Default: `"10m"`. It is also the longest one `xcrun stapler staple` run may take: a run still going at the limit is killed with its whole process tree and the stage fails naming this key. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
-| `wait` | bool | — | Whether to wait for notarization to complete and staple the ticket. Default: `false`. |
-
-## `notarize.macos_native[].sign` {#notarize-macos-native-sign}
-Keychain-based signing configuration for native `codesign`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `entitlements` | string | — | Path to entitlements XML file. Only used for DMGs. Templates allowed. |
-| `identity` | string | — | Keychain identity (e.g., "Developer ID Application: Name"). Templates allowed. |
-| `keychain` | string | — | Path to Keychain file. Templates allowed. |
-| `options` | list of string | — | Options to pass to codesign (e.g., ["runtime"]). Only used for DMGs. |
-| `timeout` | string | — | The longest one `codesign` (DMG mode) or `productsign` (PKG mode) run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timeout` | string | — | The longest one run of this hook may take, as a duration (`"45m"`, `"2h"`). A hook still running at the limit is killed with its whole process tree and the command fails naming the hook. Default: `30m`. A hook may build the project (a `cargo run --release` that generates man pages from a cold cache takes minutes), and 30 minutes leaves room for that while staying under the 360-minute default job limit of a GitHub-hosted runner, and under a 60-minute `timeout-minutes`. A hook written as a plain string takes the default; write it as `{ cmd: …, timeout: 1h }` to raise it. In a run that holds the terminal (an interactive shell), hooks run without the limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
 
 ## `announce.bluesky` {#announce-bluesky}
 | Field | Type | Default | Description |
@@ -2087,6 +2789,14 @@ signs:
 | `certificate_oidc_issuer` | string | — | Expected OIDC issuer of the keyless signing certificate (`cosign --certificate-oidc-issuer`). Overrides the derived GitHub Actions issuer. |
 | `enabled` | bool | — | Whether to verify each produced signature (default: `true`). |
 
+## `changelog.ai` {#changelog-ai}
+AI-powered changelog enhancement configuration.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `model` | string | — | Model name (e.g. "claude-sonnet-4-6", "gpt-4o-mini", "llama3.1"). Defaults to the provider's default model when unset. |
+| `prompt` | [object](#changelog-ai-prompt) \| string | — | Prompt template for the AI. Can be a string, or use `from_url`/`from_file`. Template variable `{{ ReleaseNotes }}` contains the current changelog. |
+| `use` | string | — | AI provider to use. Valid: "anthropic", "openai", "ollama". Empty disables the feature. |
+
 ## `changelog.files` {#changelog-files}
 Which `CHANGELOG.md` files a release writes.
 
@@ -2124,7 +2834,7 @@ A bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reache
 | `regexp` | string | — | Regex pattern matching commit messages to include in this group. |
 | `title` | string | — | Section heading for this group (e.g., "Features", "Bug Fixes"). |
 
-## `crates[].app_bundles` {#crates-app-bundles}
+## `defaults.app_bundles` {#defaults-app-bundles}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `bundle` | string | — | Bundle identifier in reverse-DNS notation (e.g. `com.example.myapp`). Required.<br><br>Must be set explicitly; there is no default. A missing value is caught at validation time with an actionable error message. |
@@ -2138,45 +2848,30 @@ A bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reache
 | `name` | string | — | Output .app bundle name (supports templates). |
 | `replace` | bool | — | Remove source archives from artifacts, keeping only the app bundle.<br><br>Anodizer-additive: `replace:` on `app_bundles`. |
 | `skip` | 0 \| 1 \| bool \| string | — | Skip this app bundle config. Accepts bool or template string. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
 
-## `crates[].binstall` {#crates-binstall}
+## `defaults.archives` {#defaults-archives}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `bin_dir` | string | — | Directory within the archive where binaries are located. |
-| `enabled` | bool | — | When true, write `[package.metadata.binstall]` into the crate's Cargo.toml so `cargo binstall` can install prebuilt release archives.<br><br># Auto-derivation<br><br>With `enabled: true` and **no** `pkg_url` and **no** `overrides`, anodizer fills in correct per-target metadata automatically: for every configured build target it emits an `overrides.<rust-triple>` whose `pkg_url` is the GitHub release download URL for that target's archive, with the asset name rendered through the *same* `archive.name_template` the archive stage uses (so the URL can never drift from the asset the release uploads) and the version positions expressed as cargo-binstall's own `{ version }` token. The matching `pkg_fmt` (`tar.gz`→`tgz`, `zip`→`zip`, …) is set per target.<br><br><code>binstall:</code><br><code>  enabled: true   # nothing else required</code> |
-| `overrides` | map | — | Per-target overrides keyed by Rust target triple (e.g. `x86_64-unknown-linux-gnu`). Each entry overrides `pkg_url`/`pkg_fmt`/`bin_dir` for the matching triple, emitted as a `[package.metadata.binstall.overrides.<triple>]` sub-table.<br><br>You rarely need to set this by hand: with `enabled: true` and no `pkg_url`/`overrides`, anodizer auto-derives a correct per-target override for every build target (see `enabled`). Supplying any override here (like supplying `pkg_url`) **disables auto-derivation** and takes full manual control of the table. |
-| `pkg_fmt` | string | — | Package format hint for cargo-binstall: tgz, tar.gz, tar.xz, zip, bin, etc. |
-| `pkg_url` | string | — | Custom download URL template for cargo-binstall (supports templates).<br><br>Setting this (or any `overrides` entry) **disables auto-derivation** — anodizer writes your value verbatim and computes nothing. Use it only when the auto-derived per-target URLs don't fit (manual values always win). |
+| `allow_different_binary_count` | bool | — | Allow different binary counts across targets. Default false (warn on mismatch). |
+| `binaries` | list of string | — | Binary names to include (defaults to all binaries from matched builds). |
+| `builds_info` | [object](#defaults-archives-builds-info) | — | File permissions applied to binaries in archives. |
+| `completions` | [object](#defaults-archives-completions) | — | Turnkey shell-completion generation: auto-generate (or harvest, or copy) completion files and bundle them into every archive produced by this entry. Set at most one of the three modes: `generate`, `from_build_out` or `copy`; with none set, nothing is generated. |
+| `files` | list of (object \| string) | — | Extra files to include in the archive (glob patterns, or objects with `src`, `dst`, `info` and `strip_parent` keys). |
+| `format_overrides` | list of [object](#defaults-archives-format-overrides) | — | Per-OS format overrides for this archive config. |
+| `formats` | list of string | — | Archive formats: tar.gz, tar.xz, tar.zst, tar, zip, gz, xz, or binary. `gz` and `xz` are single-file compressors — supplying multiple input files errors. Plural list; one archive per format is produced for each target. |
+| `hooks` | [object](#defaults-archives-hooks) | — | Pre/post archive hooks (`before`/`after`). |
+| `id` | string | — | Unique identifier for cross-referencing this archive from other configs. Defaults to `"default"` so a parse->serialise->reparse round-trip is stable (the value is stored verbatim, with no Option wrapper). |
+| `ids` | list of string | — | Build IDs filter: only include artifacts from builds whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the archive entry is skipped entirely (no archives produced for this `id`). Render failure hard-errors. "Filter artifacts with `if` statements" is listed as a blanket promise — anodizer states it explicitly to keep imported configs portable). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `manpages` | [object](#defaults-archives-manpages) | — | Turnkey man-page generation: auto-generate (or harvest, or copy) man pages and bundle them into every archive produced by this entry. Set at most one of the three modes: `generate`, `from_build_out` or `copy`; with none set, nothing is generated. |
+| `meta` | bool | — | When true, create archive with no binaries (metadata-only). |
+| `name_template` | string | — | Archive filename template (supports templates, e.g., "{{ ProjectName }}_{{ Version }}_{{ Os }}_{{ Arch }}"). |
+| `strip_binary_directory` | bool | — | Strip binary parent directory in archive (place binaries at archive root). |
+| `templated_files` | list of [object](#template-files) | — | Templated files scoped to this archive entry. Rendered per-archive (so each entry's `dst:` and contents see `.Os`, `.Arch`, `.Target`, `.Format`, etc.) and packed into the archive at the rendered `dst:` path. The `archives[].templated_files:` field. |
+| `wrap_in_directory` | 0 \| 1 \| bool \| string | — | When set, wrap archive contents in a top-level directory. Accepts `true` (use archive stem as directory name), `false` (no wrapping), or a string template for a custom directory name. An unquoted `1` / `0` is `true` / `false`; a quoted `"1"` is a directory name. |
 
-## `crates[].blobs` {#crates-blobs}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `acl` | string | — | Canned ACL for uploaded objects. **S3**: one of `private` (default), `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control`. The accepted ACL set; AWS's `log-delivery-write` is intentionally omitted because it is only valid on an S3 log-delivery bucket and would silently fail on a normal bucket. **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`, `bucketOwnerFullControl`); not validated up-front, so a typo shows up as a 400 from the GCS API at upload time. |
-| `bucket` | string | — | Bucket or container name (supports templates). |
-| `cache_control` | list of string | — | HTTP Cache-Control header values, joined with ", " when uploading. Accepts a string (single value) or array of strings in YAML. |
-| `content_disposition` | string | — | HTTP Content-Disposition header (supports templates). Default: `"attachment;filename={{Filename}}"`. Set to `"-"` to disable. |
-| `directory` | string | — | Directory/folder within the bucket (supports templates). Default: `{{ ProjectName }}/{{ Tag }}`. |
-| `disable_ssl` | bool | — | Disable SSL for the connection (S3 only, default: false). |
-| `endpoint` | string | — | Custom endpoint URL for S3-compatible storage (e.g. MinIO, R2, DO Spaces). |
-| `exclude` | list of string | — | Glob patterns matched against each artifact's file name; anodizer drops any artifact whose name matches at least one glob from THIS blob target only (other destinations are unaffected). Use it to keep heavy sidecars off a mirror — e.g. checksums, signatures, and SBOMs — while archives still upload. Composes with `ids:` (both filters apply). Unset or empty keeps everything.<br><br><code>blobs:</code><br><code>  - provider: s3</code><br><code>    bucket: my-mirror</code><br><code>    exclude: ["*.sha256", "*.sig", "*.cdx.json"]</code> |
-| `extra_files` | list of (object \| string) | — | Pre-existing files to upload (supports glob patterns). |
-| `extra_files_only` | bool | — | Upload only extra files (skip artifacts). |
-| `id` | string | — | Unique identifier for this blob config. |
-| `ids` | list of string | — | Build IDs to include. Empty means all artifacts. |
-| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the blob config is skipped. Render failure hard-errors. The `blobs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `include_meta` | bool | — | Also upload `dist/metadata.json`. The sibling `dist/artifacts.json` manifest is never uploaded — it stays local to the dist directory. |
-| `kms_key` | string | — | AWS KMS encryption key for server-side encryption (S3 only). |
-| `parallelism` | integer | — | Maximum number of parallel uploads for this blob config. Overrides the global `--parallelism` setting when set. |
-| `provider` | string | — | Cloud storage provider: s3, gcs (or gs), or azblob (or azure). |
-| `region` | string | — | AWS region (S3 only). |
-| `required` | bool | — | When `true`, a failed blob upload counts as a required-publisher failure: trips the submitter gate (chocolatey/winget/snapcraft/aur don't run if blob failed) and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false`. Snapshot release pipelines typically don't require blobs; production pipelines that ship binaries via S3/GCS often do.<br><br>When multiple blob configs exist, the blob stage reports ONE result: it is required if ANY config opted in. Same semantics as "any required blob target failing should fail the release." |
-| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
-| `s3_force_path_style` | bool | — | Enable path-style addressing for S3-compatible backends. Defaults to `true` when `endpoint` is set (MinIO, R2, DO Spaces need this), `false` otherwise (standard AWS virtual-hosted style). |
-| `skip` | 0 \| 1 \| bool \| string | — | Skip this blob config. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
-
-## `crates[].builds` {#crates-builds}
+## `defaults.builds` {#defaults-builds}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | Declared x86-64 micro-architecture level for this build's artifacts: `"v2"`, `"v3"`, `"v4"`, or the `"v1"` baseline. When set, it overrides the level anodizer detects from the resolved build env — the config-map and inherited process environment merged under cargo's own mutually-exclusive source order (`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, first present wins) carrying `-Ctarget-cpu=x86-64-v<N>` — for BOTH the artifact's `amd64_variant` metadata — which names a v2/v3-tuned group's archives (`…_amd64v3.tar.gz`) — and the config-time asset-name derivation feeding cargo-binstall `pkg_url` and the `curl \| sh` installer's case table. Declare it when the tuning value is only resolvable at build time (e.g. `RUSTFLAGS: "{{ .Env.CI_FLAGS }}"`) or when importing a tuned binary via `builder: prebuilt`. Ignored for non-x86_64 targets.<br><br>Typed as `Amd64Variant`, so any value outside `"v1"`..`"v4"` is rejected when the config is parsed — on every axis the field can be set from (`crates[]`, `workspaces[].crates[]`, and `defaults.builds`). |
@@ -2189,19 +2884,19 @@ A bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reache
 | `features` | list of string | — | Cargo features to enable for this build. |
 | `flags` | list of string | — | Extra flags passed to cargo build, one per list entry (e.g., `["--release", "--locked"]`).<br><br>Each entry is template-rendered then passed verbatim as a single argv token — there is no `sh -c` step and no shell tokenization, so a rendered value containing spaces stays one argv entry (it is NOT re-split). Use one list entry per flag, including the flag and its value as separate entries (`["--target-dir", "/tmp/{{ Version }}"]`) when the value itself may contain spaces. |
 | `gobinary` | string | — | Accepted-but-ignored legacy key. anodizer always drives the cargo toolchain (or `cross` / `zigbuild`) directly, so there is no pluggable build binary to point at. The field is parsed only so that configs imported from a Go-style tool keep loading and do not hard-fail under `deny_unknown_fields`; its value is never read. Use `command:` to override the cargo subcommand. |
-| `hooks` | [object](#crates-dockers-v2-hooks) | — | Per-build hooks executed before and after compilation. |
+| `hooks` | [object](#defaults-builds-hooks) | — | Per-build hooks executed before and after compilation. |
 | `id` | string | — | Unique identifier for this build, used to reference it from archives and other configs. Default: the binary name. |
-| `ignore` | list of [object](#crates-builds-ignore) | — | Exclude specific os/arch combinations from this build's target matrix. Falls back to `defaults.builds.ignore` when not set. |
+| `ignore` | list of [object](#defaults-builds-ignore) | — | Exclude specific os/arch combinations from this build's target matrix. Falls back to `defaults.builds.ignore` when not set. |
 | `mod_timestamp` | string | — | Override the modification timestamp of built binaries for reproducible builds. Template string (e.g. `"{{ CommitTimestamp }}"`) or unix timestamp. |
 | `no_default_features` | bool | — | When true, pass --no-default-features to cargo build. |
 | `no_unique_dist_dir` | 0 \| 1 \| bool \| string | — | When true (or template evaluating to "true"), place binaries in flat dist/. When false, each goes to dist/{target}/. Overrides the crate-level setting. |
-| `overrides` | list of [object](#crates-builds-overrides) | — | Per-target overrides for env, flags, and features for this build. Falls back to `defaults.builds.overrides` when not set. |
-| `prebuilt` | [object](#crates-builds-prebuilt) | — | Options for the `prebuilt` builder. Required when `builder: prebuilt`; ignored (with a config-load warning) otherwise. |
+| `overrides` | list of [object](#defaults-builds-overrides) | — | Per-target overrides for env, flags, and features for this build. Falls back to `defaults.builds.overrides` when not set. |
+| `prebuilt` | [object](#defaults-builds-prebuilt) | — | Options for the `prebuilt` builder. Required when `builder: prebuilt`; ignored (with a config-load warning) otherwise. |
 | `reproducible` | bool | — | When true, enable reproducible builds by stripping timestamps. |
 | `skip` | 0 \| 1 \| bool \| string | — | When true (or template evaluating to "true"), skip this build entirely. |
 | `targets` | list of string | — | Target triples to build for. When set, REPLACES `defaults.targets` for this build: the per-build list is used as written and is not combined with the default list. When unset, this build uses `defaults.targets`. |
 
-## `crates[].checksum` {#crates-checksum}
+## `defaults.checksum` {#defaults-checksum}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `algorithm` | string | — | Hash algorithm (default: `sha256`). Accepted values: `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `sha3-224`, `sha3-256`, `sha3-384`, `sha3-512`, `blake2b`, `blake2s`, `blake3`, `crc32`, `md5`. An unrecognized value is rejected when the checksum stage starts. |
@@ -2211,23 +2906,7 @@ A bare `^docs:` matches only the unscoped form, so `docs(cli): …` still reache
 | `skip` | 0 \| 1 \| bool \| string | — | Disable checksums. Accepts bool or template string. In a config whose crates tag separately a template is read in each crate's own scope, so `{{ .Version }}` is that crate's version. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
 | `split` | bool | — | When true, produce one checksum file per artifact. When false, one combined file is produced. |
 | `split_format` | "bare" \| "coreutils" | — | Sidecar content format when `split: true` (default: `bare`). Set to `coreutils` to write `<hash>  <filename>` so each sidecar verifies with `shasum -c`. Ignored in combined mode (the combined file is always coreutils-format). |
-| `templated_extra_files` | list of [object](#publishers-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
-
-## `crates[].universal_binaries` {#crates-universal-binaries}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `hooks` | [object](#crates-dockers-v2-hooks) | — | Pre/post hooks around universal binary creation. |
-| `id` | string | — | Unique identifier for this universal binary, propagated into the artifact's metadata as `id`. |
-| `ids` | list of string | — | Build IDs filter: only combine binaries from builds whose `id` is in this list. A build's `id` defaults to its binary name.<br><br>When unset, the filter is this entry's `id` if set; otherwise the project name when a binary of the crate carries that id; otherwise the crate name. |
-| `mod_timestamp` | string | — | Override the modification timestamp for reproducible universal binaries. |
-| `name_template` | string | — | Output filename template for the universal binary (supports templates). |
-| `replace` | bool | — | When true, remove the individual arch binaries after creating the universal binary. |
-
-## `crates[].version_sync` {#crates-version-sync}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | — | When true, synchronize the crate version with the git tag during release. |
-| `mode` | string | — | Sync mode: "cargo" (updates Cargo.toml) or "tag" (derives version from tag). |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
 
 ## `defaults.crates` {#defaults-crates}
 Block under `defaults.crates:` that supplies workspace-wide fallbacks for per-crate fields. Also drives the axis-mismatch validator (present only when top-level `crates:` is non-empty).
@@ -2237,22 +2916,220 @@ Block under `defaults.crates:` that supplies workspace-wide fallbacks for per-cr
 |-------|------|---------|-------------|
 | `tag_template` | string | — | Git tag template used by every crate whose own `tag_template` is unset or empty. A crate's own non-empty `tag_template` wins. When neither is set, the tag template falls through the rest of the order documented on `crates[].tag_template`. |
 
+## `defaults.dmgs` {#defaults-dmgs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. When unset, all amd64 variants are included (no filtering). Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extra_files` | list of (object \| string) | — | Additional files to include in the DMG (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this DMG config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this DMG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output DMG filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only DMG. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this DMG config. Accepts bool or template string. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one hdiutil attempt may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
+| `volume_name` | string | — | Volume label shown in Finder when the image is mounted.<br><br>Supports template variables. Defaults to the project name. |
+
+## `defaults.dockers_v2` {#defaults-dockers-v2}
+Docker V2 configuration — the canonical Docker build API.
+
+Notable fields:
+- `images` + `tags`, two lists that together name every pushed reference
+- `annotations` map for OCI annotations (`--annotation`)
+- `build_args` map for build-time variables
+- `skip` as a bool or a template for conditional opt-out
+- `sbom` as a bool or a template; when `true` or `1`, adds `--attest=type=sbom` to buildx
+- `flags` for arbitrary extra `docker build` flags
+- `platforms` is the only target selector — no per-arch field overrides
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `annotations` | map | — | OCI annotations to apply via `--annotation key=value` flags.<br><br>On a multi-platform build a key is written to the image index (`index:key=value`) unless it already names a buildx scope: a comma-separated list of `index`, `manifest`, `index-descriptor` and `manifest-descriptor`, each optionally platform-qualified, as in `manifest:key`, `index,manifest:key` or `manifest[linux/amd64]:key`. A prefix holding any other entry is part of the key and is scoped to the index too. A single-platform build passes every key as written. |
+| `build_args` | map | — | Build arguments passed as `--build-arg KEY=VALUE`.<br><br>Each value is template-expanded and forwarded verbatim to buildx (one argv token per pair, no shell tokenization). Prefer `{{ Env.VAR }}` over raw user-config strings for secrets — buildx records build-args in image history by default, so plaintext values here propagate into the image metadata.<br><br>A key naming a global `ARG` (one declared before the first `FROM`) also replaces that `ARG`'s default when resolving the base image behind `{{ BaseImage }}` and `{{ BaseImageDigest }}`, when its value renders non-empty. Build args render before the base image resolves, so they cannot reference `{{ BaseImage }}` themselves. |
+| `dockerfile` | string | — | Path to the Dockerfile relative to the project root. |
+| `extra_files` | list of string | — | Extra files to copy into the Docker build context. |
+| `flags` | list of string | — | Arbitrary extra flags passed to the docker build command. |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post hooks for this dockers_v2 config. Each hook accepts the same `cmd`/`dir`/`env`/`output` shape as build/archive hooks. `pre` hooks run after the staging directory is prepared but before `docker buildx build`; `post` hooks run after the image digest is captured. Hook commands, working directories, and env values are template-expanded; in addition to the standard template variables, hooks see:<br><br>- `{{ Images }}` — list of `image:tag` references for this build. Iterate via `{% for img in Images %}{{ img }}{% endfor %}` to mirror a list exposure of the same field; `{{ Images \| join(sep=",") }}` reproduces a flat comma-separated string for legacy templates. - `{{ Dockerfile }}` — path to the rendered Dockerfile - `{{ ContextDir }}` — path to the buildx context staging directory - `{{ Digest }}` — the digest the registry stores for the build (post hooks only): the image manifest single-platform, the image index multi-platform. Read from buildx's `--metadata-file` (`containerimage.digest`), or from `podman push --digestfile` under `use: podman`. A build that exports no image has no digest, and a post hook that needs one then fails the build - `{{ BaseImage }}` / `{{ BaseImageDigest }}` — final-stage base image (the `BaseImage` / `BaseImageDigest` overlay) |
+| `id` | string | — | Unique identifier for this Docker V2 config. |
+| `ids` | list of string | — | Build IDs filter: only include binary artifacts whose metadata `id` is in this list. |
+| `images` | list of string | `[]` | Base image names (e.g., ["ghcr.io/owner/app"]). Combined with `tags` to form full references. |
+| `labels` | map | — | OCI labels to apply to the image via `--label key=value` flags. |
+| `oci_labels` | 0 \| 1 \| bool \| string | — | Auto-inject the standard predefined `org.opencontainers.image.*` labels (created, source, revision, version, title, description, licenses, url, documentation, vendor), derived from project/git/Cargo context. Default ON; set `oci_labels: false` to opt out. Each auto-label is emitted only when its value is derivable, and any key the user also supplies in `labels:` wins (the auto value never clobbers an explicit user label). `created` is derived from `SOURCE_DATE_EPOCH` for byte-reproducibility (never wall-clock) and is omitted when no reproducible source date is resolvable. |
+| `platforms` | list of string | — | Target platforms for multi-arch builds (e.g., ["linux/amd64", "linux/arm64"]). |
+| `retry` | [object](#defaults-dockers-v2-retry) | — | Retry configuration for docker push operations. |
+| `sbom` | 0 \| 1 \| bool \| string | — | Adds `--attest=type=sbom` to the buildx build when the value is, or a template renders, `true` or `1` (any letter case). Default: `true`. A snapshot run never adds it. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this docker build entirely when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `tags` | list of string | `[]` | Tag suffixes (e.g., ["latest", "{{ Version }}"]). Each image is tagged with each tag. |
+| `timeout` | string | — | The longest one build attempt may take, as a duration (`"60m"`, `"2h"`). A build still going at the limit is killed with its whole process tree, and the failure names this key. Default: `60m`; a multi-arch build under QEMU that needs longer sets it. A build killed at the limit is tried again only while `retry.max_elapsed`, counted from the start of the build, leaves room for the next attempt: with the defaults (`timeout: 60m`, `retry.max_elapsed: 15m`) a killed build is not tried again, and a config that wants another attempt sets `retry.max_elapsed` above `timeout` plus the retry delay. A build waiting for a free parallel slot starts its budget when it starts. Each attempt may take up to `timeout`, and no attempt starts once `retry.max_elapsed` has passed since the build started, so a build ends within `retry.max_elapsed` plus one `timeout`. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Docker backend for build commands: `"buildx"` (default) or `"podman"`.<br><br>The default `"buildx"` invokes `docker buildx build` with the full set of BuildKit features (multi-platform, attestations, `--rewrite-timestamp`, SBOM, OCI exporter). Setting `use: podman` swaps the binary to `podman build` and drops every buildx-only flag. The docker stage fails an entry that combines `use: podman` with `sbom` reading true outside a snapshot (`sbom` defaults to `true`, so set `sbom: false`), or with a `--rewrite-timestamp`, `--sbom`, `--provenance`, `--attest`, `--output`, `--cache-from` or `--cache-to` flag, because plain podman does not recognise them. Any value other than `buildx` or `podman` fails the same way.<br><br>**Linux-only.** On a macOS or Windows host the docker stage fails an entry with `use: podman` with an error naming the entry, before any `podman` command runs. `check config` does not check the host. |
+
+## `defaults.flatpaks` {#defaults-flatpaks}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `app_id` | string | — | Flatpak application ID in reverse-DNS notation (e.g. org.example.MyApp). Required. |
+| `command` | string | — | Command to run inside the Flatpak sandbox. Defaults to first binary name. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the binary (glob or {glob, name_template}). |
+| `finish_args` | list of string | — | Sandbox permissions (e.g. --share=network, --socket=x11). |
+| `id` | string | — | Unique identifier for this Flatpak config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name_template` | string | — | Output .flatpak filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the Flatpak bundle. |
+| `runtime` | string | — | Flatpak runtime (e.g. org.freedesktop.Platform). Required. |
+| `runtime_version` | string | — | Flatpak runtime version (e.g. "24.08"). Required. |
+| `sdk` | string | — | Flatpak SDK (e.g. org.freedesktop.Sdk). Required. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Flatpak config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `timeout` | string | — | The longest one flatpak-builder or bundle run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a build can first fetch its runtime and SDK, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `defaults.msis` {#defaults-msis}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extensions` | list of string | — | WiX extensions to enable (e.g., "WixUIExtension"). Templates allowed. |
+| `extra_files` | list of string | — | Additional files available in the WiX build context (simple filenames). |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post MSI-build hooks, under the keys `pre` and `post`. Runs before / after candle+light for each matched artifact. |
+| `id` | string | — | Unique identifier for this MSI config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this MSI config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output MSI filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only MSI. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this MSI config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `timeout` | string | — | The longest one WiX tool run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `version` | string | — | WiX schema version: v3 or v4 (auto-detected from .wxs if omitted). |
+| `wxs` | string | — | Path to the WiX source file (.wxs). Goes through template engine. Required. |
+
+## `defaults.nfpms` {#defaults-nfpms}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | list of ("v1" \| "v2" \| "v3" \| "v4") | — | amd64 microarchitecture variant filter (`["v1"]`, `["v2", "v3"]`, etc.), set via the `amd64_variant:` key. When set, only amd64 binaries with `amd64_variant` matching one of the listed values are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. When unset, all amd64 variants are included (no filtering). Each entry is typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `apk` | [object](#defaults-nfpms-apk) | — | APK-specific configuration. |
+| `archlinux` | [object](#defaults-nfpms-archlinux) | — | Archlinux-specific configuration. |
+| `bin_alias` | string | — | Rename the installed binary inside the package only.<br><br>When set, the auto-emitted binary content entry is installed under this name (in `bindir`) in place of the built file's name; the archive/build output is untouched. Use this to resolve Debian/RPM name clashes — e.g. `fd` ships its binary as `fdfind` in the Debian package while the tarball keeps `fd`. Templated. |
+| `bindir` | string | — | Installation directory for binaries (default: /usr/bin). |
+| `changelog` | string | — | Path to a YAML-format changelog file for deb/rpm packages. |
+| `conflicts` | list of string | — | Packages this package conflicts with. |
+| `contents` | list of [object](#crates-nfpms-contents) | — | Files to include in the package beyond the main binary. |
+| `deb` | [object](#defaults-nfpms-deb) | — | Deb-specific configuration. |
+| `dependencies` | map | — | Runtime package dependencies keyed by format (e.g., {"deb": ["libc6"], "rpm": ["glibc"]}). |
+| `description` | string | — | Package description (multiline supported). |
+| `epoch` | string | — | Package epoch for versioning (integer as string). |
+| `file_name_template` | string | — | Package filename template (supports templates). |
+| `formats` | list of string | `[]` | Package formats to produce: deb, rpm, apk, archlinux, termux.deb, ipk, msix (at least one required). |
+| `homepage` | string | — | Project homepage URL. |
+| `id` | string | — | Unique identifier for cross-referencing this nFPM config. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts from builds whose `id` is in this list. Accepts the deprecated `builds:` spelling via serde alias for back-compat with imported configs (the legacy `builds` key marked `deprecated`, aliasing `ids`). |
+| `if` | string | — | Template-conditional: skip this nfpm config when the gate renders `false`, `0`, `no` or empty (any letter case). Conditional-skip gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `ipk` | [object](#defaults-nfpms-ipk) | — | IPK-specific configuration (OpenWrt packages). |
+| `libdirs` | [object](#defaults-nfpms-libdirs) | — | CGo library installation directories (header, carchive, cshared). |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `maintainer` | string | — | Package maintainer in `Name <email>` format. |
+| `meta` | bool | — | Whether this is a meta-package (no files, only dependencies). |
+| `msix` | [object](#defaults-nfpms-msix) | — | MSIX-specific configuration (Windows app packages).<br><br>Only consumed when `formats` includes `msix`. nfpm requires `publisher`, `properties.logo`, and at least one `applications` entry; everything else has derived defaults.<br><br><code>msix:</code><br><code>  publisher: "CN=My Company, O=My Company, C=US"</code><br><code>  properties:</code><br><code>    logo: assets/logo.png</code><br><code>  applications:</code><br><code>    - id: MyApp</code><br><code>      executable: myapp.exe</code> |
+| `mtime` | string | — | Default modification time for files in the package. |
+| `overrides` | map | — | Per-format setting overrides (e.g., {"deb": {compression: "xz"}}). |
+| `package_name` | string | — | Package name, a template (`{{ .CrateName }}` gives each crate's package its own name). Defaults to the project name, or to the crate name when the crates tag separately and more than one builds a package. |
+| `prerelease` | string | — | Prerelease version suffix. |
+| `priority` | string | — | Package priority (e.g. "optional", "required"). |
+| `provides` | list of string | — | Virtual packages provided by this package. |
+| `recommends` | list of string | — | Packages recommended (soft dependency) by this package. |
+| `release` | string | — | Package release number. |
+| `replaces` | list of string | — | Packages this package replaces (for upgrade paths from old package names). |
+| `rpm` | [object](#defaults-nfpms-rpm) | — | RPM-specific configuration. |
+| `scripts` | [object](#defaults-nfpms-scripts) | — | Package lifecycle scripts (preinstall, postinstall, preremove, postremove). |
+| `section` | string | — | Package section (e.g. "utils", "devel"). |
+| `suggests` | list of string | — | Packages suggested (weaker than recommends) by this package. |
+| `templated_contents` | list of [object](#crates-nfpms-contents) | — | Extra file contents whose source files are Tera-rendered before packaging. Each entry mirrors `contents`; the difference is that at stage time the file at `src` is read, rendered through the template engine, written to a temp file, and then included in the package at `dst` using the temp file as the real source. Useful for shipping config files with templated values (version, commit, maintainer, etc.). |
+| `templated_scripts` | [object](#crates-nfpms-scripts) | — | Lifecycle scripts whose script-file bodies are Tera-rendered before packaging Each path is read, rendered through the template engine, written to a temp file, and used as the real script. If a field is set on both `scripts` and `templated_scripts`, the templated version wins. |
+| `timeout` | string | — | The longest one nfpm run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `umask` | integer | — | File permission umask. Accepts a YAML int (`18`), an octal-prefixed string (`"0o022"`), or a leading-zero octal string (`"022"`). |
+| `vendor` | string | — | Package vendor name — the distributing entity recorded in the rpm/deb Vendor field. When unset, derived from the crate's first `Cargo.toml [package].authors` entry with any `<email>` suffix stripped (e.g. `"Ada Lovelace <ada@x>"` → `"Ada Lovelace"`). |
+| `version_metadata` | string | — | Version metadata (e.g. git commit hash). |
+
+## `defaults.nsis` {#defaults-nsis}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`), set via the `amd64_variant:` key. When set, only artifacts with the matching `amd64_variant` metadata are included. The legacy `goamd64:` spelling is accepted via serde alias for back-compat with imported configs. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `extra_files` | list of (object \| string) | — | Additional files to include alongside the installer (glob or {glob, name_template}). |
+| `id` | string | — | Unique identifier for this NSIS config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this NSIS config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Output installer filename (supports templates). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only the installer. |
+| `script` | string | — | Path to the NSIS script template (.nsi). Goes through template engine. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this NSIS config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Conditional-skip gate. |
+| `timeout` | string | — | The longest one makensis run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `defaults.pkgs` {#defaults-pkgs}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `extra_files` | list of (object \| string) | — | Additional files to include in the package (glob or {glob, name_template}). Anodizer-additive. |
+| `id` | string | — | Unique identifier for this PKG config. |
+| `identifier` | string | — | Package identifier in reverse-domain notation (e.g. com.example.myapp). Required. Templates allowed (e.g. `com.example.{{ ProjectName }}`). |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional: skip this PKG config when the gate renders `false`, `0`, `no` or empty (any letter case). Render failure hard-errors (not silent-skip). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install_location` | string | — | Installation path. Default: /usr/local/bin. Templates allowed. |
+| `min_os_version` | string | — | Minimum macOS version (e.g. "10.13"). Forwarded to `pkgbuild --min-os-version`. |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. Templates allowed (e.g. `{{ CommitTimestamp }}`). |
+| `name` | string | — | Output PKG filename (supports templates). Default: `{{ ProjectName }}_{{ Arch }}` (no extension enforced; user controls it). |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only PKG. |
+| `scripts` | string | — | Path to scripts directory containing preinstall/postinstall scripts. Templates allowed. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this PKG config. Accepts bool or template string. Accepts the legacy `disable:` spelling via serde alias for back-compat with imported configs. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before inclusion. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. Anodizer-additive. |
+| `timeout` | string | — | The longest one pkgbuild run, or one run of a Linux builder tool, may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `10m`, about 16 times what `upx --best --lzma` takes on a 50 MB binary, for a tool that makes one pass over the artifact, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `use` | string | — | Which artifact type to package: "binary" (default) or "appbundle". |
+
 ## `defaults.publish` {#defaults-publish}
 Workspace-default publishers: one block per publisher, merged into the matching `publish.*` block of every crate (the crate's fields win).
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `aur` | [object](#crates-publish-aur) | — | Default AUR (binary) settings, merged into every crate's `publish.aur`. |
+| `aur` | [object](#defaults-publish-aur) | — | Default AUR (binary) settings, merged into every crate's `publish.aur`. |
 | `aur_source` | [object](#aur-sources) | — | Default AUR (source) settings, merged into every crate's `publish.aur_source`. |
-| `cargo` | [object](#crates-publish-cargo) | — | Default crates.io publish settings, merged into every crate's `publish.cargo`. |
-| `chocolatey` | [object](#crates-publish-chocolatey) | — | Default Chocolatey package settings, merged into every crate's `publish.chocolatey`. |
-| `homebrew` | [object](#crates-publish-homebrew) | — | Default Homebrew formula settings, merged into every crate's `publish.homebrew`. |
+| `cargo` | [object](#defaults-publish-cargo) | — | Default crates.io publish settings, merged into every crate's `publish.cargo`. |
+| `chocolatey` | [object](#defaults-publish-chocolatey) | — | Default Chocolatey package settings, merged into every crate's `publish.chocolatey`. |
+| `homebrew` | [object](#defaults-publish-homebrew) | — | Default Homebrew formula settings, merged into every crate's `publish.homebrew`. |
 | `homebrew_cask` | [object](#homebrew-casks) | — | Default Homebrew Cask settings, merged into every crate's `publish.homebrew_cask`. |
-| `krew` | [object](#crates-publish-krew) | — | Default Krew (kubectl plugin manager) settings, merged into every crate's `publish.krew`. |
-| `nix` | [object](#crates-publish-nix) | — | Default Nix derivation settings, merged into every crate's `publish.nix`. |
-| `on_error` | list of ([object](#hooks) \| string) | — | Hooks fired once per failed publisher, the same shape as a crate's `publish.on_error`. Appended after every crate's own `on_error` hooks. |
-| `on_rollback` | list of ([object](#hooks) \| string) | — | Hooks fired once per publisher a triggered rollback reverted, the same shape as a crate's `publish.on_rollback`. Appended after every crate's own `on_rollback` hooks. |
-| `scoop` | [object](#crates-publish-scoop) | — | Default Scoop manifest settings, merged into every crate's `publish.scoop`. |
-| `winget` | [object](#crates-publish-winget) | — | Default WinGet manifest settings, merged into every crate's `publish.winget`. |
+| `krew` | [object](#defaults-publish-krew) | — | Default Krew (kubectl plugin manager) settings, merged into every crate's `publish.krew`. |
+| `nix` | [object](#defaults-publish-nix) | — | Default Nix derivation settings, merged into every crate's `publish.nix`. |
+| `on_error` | list of ([object](#crates-after-hooks) \| string) | — | Hooks fired once per failed publisher, the same shape as a crate's `publish.on_error`. Appended after every crate's own `on_error` hooks. |
+| `on_rollback` | list of ([object](#crates-after-hooks) \| string) | — | Hooks fired once per publisher a triggered rollback reverted, the same shape as a crate's `publish.on_rollback`. Appended after every crate's own `on_rollback` hooks. |
+| `scoop` | [object](#defaults-publish-scoop) | — | Default Scoop manifest settings, merged into every crate's `publish.scoop`. |
+| `winget` | [object](#defaults-publish-winget) | — | Default WinGet manifest settings, merged into every crate's `publish.winget`. |
+
+## `defaults.snapcrafts` {#defaults-snapcrafts}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `apps` | map | — | Application configurations defining daemons, commands, env vars. |
+| `assumes` | list of string | — | Required snapd features/versions. |
+| `base` | string | — | Runtime base snap: core, core18, core20, core22, core24, bare. |
+| `channel_templates` | list of string | — | Distribution channels: edge, beta, candidate, stable. |
+| `confinement` | string | — | Security confinement level: strict, devmode, classic. |
+| `description` | string | — | Extended description (user-facing in store). |
+| `extra_files` | list of (object \| string) | — | Additional static files to bundle (string shorthand or structured form). |
+| `grade` | string | — | Release stability level: stable, devel. |
+| `hooks` | map | — | Snap hooks — maps hook name to arbitrary hook config. |
+| `icon` | string | — | Path to the snap icon image (`.png` or `.svg`).<br><br>When set, anodizer copies the file to `meta/gui/<name>.<ext>` inside the staged prime directory before `snapcraft pack` runs. The icon is delivered to the Snap Store via snapcraft's GUI metadata channel and never appears in `snap.json`, keeping uploads schema-clean. (The Snap Store rejects `snap.json` that contains an `icon:` key with "Additional properties are not allowed ('icon' was unexpected)".)<br><br>The source path may be absolute or relative to the project root. Anodizer errors before staging if the file does not exist. |
+| `id` | string | — | Unique identifier for this snapcraft config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all builds. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the snapcraft config is skipped. Render failure hard-errors. The `snapcrafts[].if:`. Distinct from `skip:` (always-skip predicate). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `layout` | map | — | Directory mappings for sandbox accessibility.<br><br>Accepts the legacy plural `layouts:` spelling via serde alias for back-compat with imported configs. |
+| `license` | string | — | License identifier (SPDX format). |
+| `mod_timestamp` | string | — | Output timestamp for reproducible builds. |
+| `name` | string | — | Snap package name in the store. |
+| `name_template` | string | — | Template for the output snap filename. |
+| `plugs` | map | — | Top-level snap plug definitions (structured map). Keys are plug names, values are either `null` (simple plug) or an object with `interface` and optional attributes (e.g. `{ interface: "content", target: "$SNAP/shared" }`). An arbitrary key/value map for this field. |
+| `publish` | bool | — | Whether to publish to the snapcraft store. |
+| `replace` | bool | — | Remove source archives from artifacts, keeping only snap. |
+| `required` | bool | — | When `true`, a failed snap upload counts as a required-publisher failure: trips the submitter gate and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false` — a failed snap upload does not abort the pipeline. It is still reported as a post-publish delivery issue by `verify-release` regardless of this setting: `required` governs only whether the run ABORTS mid-pipeline. It has no say in whether an attempted failure gets certified as a clean release.<br><br>When several snapcraft entries exist, the stage reports one result for all of them, and it is required when ANY entry sets `required: true`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this snapcraft config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `summary` | string | — | Single-line elevator pitch (max 79 characters). |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before bundling. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
+| `timeout` | string | — | The longest one snapcraft pack run may take, as a duration (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Default: `30m`, since a pack can first fetch its base and build its parts, and well under a hosted runner's job limit. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `title` | string | — | Canonical application title (user-facing in store). |
 
 ## `dockerhub[].full_description` {#dockerhub-full-description}
 Full description source for Docker Hub: either from a URL or a local file.
@@ -2298,7 +3175,7 @@ Pre/post install/uninstall hooks for Homebrew Cask.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `post` | [object](#homebrew-casks-hooks-post) | — | Post-install/uninstall hooks. |
-| `pre` | [object](#homebrew-casks-hooks-post) | — | Pre-install/uninstall hooks. |
+| `pre` | [object](#crates-publish-homebrew-cask-hooks-post) | — | Pre-install/uninstall hooks. |
 
 ## `homebrew_casks[].livecheck` {#homebrew-casks-livecheck}
 `livecheck` stanza configuration for a Homebrew formula or cask.
@@ -2428,6 +3305,27 @@ Retention policy for nightly releases on the publish repo.
 |-------|------|---------|-------------|
 | `keep_last` | integer | `0` | Number of newest nightly releases to keep. `0` is treated as `1` (never delete every nightly), matching the `keep_single_release` minimum. nushell keeps 10. |
 
+## `notarize.macos` {#notarize-macos}
+Cross-platform macOS signing and notarization via `rcodesign`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | 0 \| 1 \| bool \| string | — | Older spelling of `skip:`, inverted: `enabled: true` is `skip: false` and `enabled: false` is `skip: true`. A template skips the entry when it renders empty, `false`, `0` or `no`. When both `enabled` and `skip` are absent, the entry runs. |
+| `ids` | list of string | — | Build IDs whose darwin binaries and universal binaries this entry signs. Default: the project name; with no project name, every darwin binary. |
+| `notarize` | [object](#notarize-macos-notarize) | — | Notarization configuration (App Store Connect API key). Omit for sign-only. |
+| `sign` | [object](#notarize-macos-sign) | — | Signing configuration (P12 certificate). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this entry. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, the entry runs.<br><br>The older `enabled:` key is still accepted and inverted: `enabled: true` becomes `skip: false`, `enabled: false` becomes `skip: true`. |
+
+## `notarize.macos_native` {#notarize-macos-native}
+Native macOS signing and notarization via `codesign` + `xcrun notarytool`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | 0 \| 1 \| bool \| string | — | Older spelling of `skip:`, inverted: `enabled: true` is `skip: false` and `enabled: false` is `skip: true`. A template skips the entry when it renders empty, `false`, `0` or `no`. When both `enabled` and `skip` are absent, the entry runs. |
+| `ids` | list of string | — | Build IDs whose darwin artifacts this entry signs and notarizes: app bundles and DMGs with `use: dmg`, PKGs with `use: pkg`. Default: the project name; with no project name, every matching artifact. |
+| `notarize` | [object](#notarize-macos-native-notarize) | — | Native notarization configuration (xcrun notarytool). |
+| `sign` | [object](#notarize-macos-native-sign) | — | Native signing configuration (Keychain). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this entry. Accepts a bool or a template string; a template skips when it renders `true` or `1`. When absent, the entry runs.<br><br>The older `enabled:` key is still accepted and inverted: `enabled: true` becomes `skip: false`, `enabled: false` becomes `skip: true`. |
+| `use` | "dmg" \| "pkg" | — | Artifact type to sign and notarize: `dmg` (default) or `pkg`. Any other value (`zip`, `app`, …) fails when the config loads. |
+
 ## `npms[].templated_extra_files` {#npms-templated-extra-files}
 Template-rendered file mapping for an `npms[].templated_extra_files` entry.
 | Field | Type | Default | Description |
@@ -2442,6 +3340,12 @@ A file whose contents are rendered through the template engine before use. Used 
 | `dst` | string | — | Destination filename for the rendered output. Supports template variables (e.g. `"{{ ProjectName }}-NOTES.txt"`). |
 | `mode` | string | — | File permissions in octal notation as a string, e.g. `"0755"`. Parsed at runtime via `parse_octal_mode()` to avoid YAML interpreting as decimal. |
 | `src` | string | — | Source template file path. |
+
+## `release.preflight` {#release-preflight}
+The `release.preflight:` block.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `fail_on_error` | 0 \| 1 \| bool \| string | `true` | Stop the run when a release preflight check fails. Default: `true`.<br><br>The checks, per forge:<br><br>- GitHub: the token can push to the release repository, and when a release already exists at the tag it is not immutable. An immutable release cannot be updated and its assets cannot be replaced, so the release would fail. - GitLab: the token has Developer access or higher on the project. A run authenticating with a CI job token skips this check, since a job token cannot read the project. - Gitea: the token can push to the repository. - A missing token is a failed check on every forge.<br><br>With `false`, a failed check is reported as a warning that ends in `continuing because release.preflight.fail_on_error is false`, and the run continues; the release then fails at creation if the problem is real. The token is also an environment requirement of the release (`ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`; `GITLAB_TOKEN`; `GITEA_TOKEN`; or `--token`), so a missing token still stops the run at the environment check whatever this field says, and with `false` the release preflight's own report of it is a warning beside that failure. A check that `preflight.strict` turns into a failure is a failed check here too.<br><br>A crate's own value wins over the top-level `release:` block's; an empty value counts as unset. Accepts a bool, an unquoted `1` or `0`, or a template that renders to `true`, `false`, `1` or `0` (any letter case). Any other render, an empty one included, stops the run with an error naming the value.<br><br><code>release:</code><br><code>  preflight:</code><br><code>    fail_on_error: "{{ not IsNightly }}"   # warn only on nightly runs</code> |
 
 ## `schemastore.schemas` {#schemastore-schemas}
 One schema registration. `url` XOR `schema_file` selects the mode.
@@ -2503,7 +3407,49 @@ Each field is the container image used to install + version-check that package t
 | `deb` | [object](#verify-release-install-smoke-apk) | — | Image override for `.deb` packages. Default `debian:stable-slim`. |
 | `rpm` | [object](#verify-release-install-smoke-apk) | — | Image override for `.rpm` packages. Default `fedora:latest`. |
 
-## `crates[].archives[].builds_info` {#crates-archives-builds-info}
+## `announce.slack.attachments` {#announce-slack-attachments}
+A Slack legacy attachment. Common fields are typed; additional fields are captured via flatten.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `color` | string | — | Attachment sidebar color (hex string, e.g., "#36a64f" for green). |
+| `fallback` | string | — | Plain-text summary shown in notifications that cannot render attachments. |
+| `footer` | string | — | Small text shown at the bottom of the attachment. |
+| `pretext` | string | — | Text shown above the attachment block. |
+| `text` | string | — | Main body text of the attachment (supports template variables). |
+| `title` | string | — | Bold title text at the top of the attachment. |
+
+## `announce.slack.blocks` {#announce-slack-blocks}
+A Slack Block Kit block element. Common fields are typed; additional block-type-specific fields are captured via flatten.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `block_id` | string | — | Block ID for interactive payloads. |
+| `text` | [object](#announce-slack-blocks-text) | — | Text object for the block (used by header, section, context types). |
+| `type` | string | — | Block type (e.g., "header", "section", "divider", "actions", "context", "image"). |
+
+## `aur_sources[].commit_author.signing` {#aur-sources-commit-author-signing}
+Commit signing configuration (GPG, x509, or SSH).
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | — | Enable commit signing. |
+| `format` | string | — | Signing format: "openpgp" (default), "x509", or "ssh". |
+| `key` | string | — | Signing key identifier. |
+| `program` | string | — | Signing program (e.g. `gpg`, `gpg2`). |
+
+## `changelog.ai.prompt` {#changelog-ai-prompt}
+Structured prompt source: load from URL or file.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `from_file` | [object](#changelog-ai-prompt-from-file) | — | Load prompt from a local file. Overrides from_url if both set. |
+| `from_url` | [object](#changelog-ai-prompt-from-url) | — | Load prompt from a URL. |
+
+## `changelog.files.root` {#changelog-files-root}
+Configuration for the single aggregate root `CHANGELOG.md`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `chronology` | "date" \| "tag" | — | Ordering of release sections in the root changelog: `date` (default) or `tag`. |
+| `crates` | list of string | — | Crates that contribute a `### <crate>` subsection to the root changelog. When omitted, every crate contributes a subsection. |
+
+## `defaults.archives.builds_info` {#defaults-archives-builds-info}
 Shared file metadata (owner, group, mode, mtime) used by both archive entries and nFPM package contents.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -2512,7 +3458,7 @@ Shared file metadata (owner, group, mode, mtime) used by both archive entries an
 | `mtime` | string | — | File modification time in RFC3339 format (e.g., "2024-01-01T00:00:00Z"). |
 | `owner` | string | — | File owner name (e.g., "root"). |
 
-## `crates[].archives[].completions` {#crates-archives-completions}
+## `defaults.archives.completions` {#defaults-archives-completions}
 Shell-completion generation for an archive entry.
 
 At most one of `generate` / `from_build_out` / `copy` may be set (checked when the config loads). Setting none generates nothing; setting more than one is a config error.
@@ -2537,22 +3483,22 @@ completions:
 | `generate` | string | — | Mode A: command run once on the host-native binary, per shell. The `{{ Shell }}` template var is bound to each entry in `shells`, and `{{ ArtifactPath }}` / `{{ Binary }}` reference the built binary. Stdout is captured into one file per shell under `dst`. |
 | `shells` | list of string | — | Shells to generate for in mode A. Arbitrary user-supplied list, open beyond bash/zsh/fish/powershell; `nushell`, `elvish`, `fig`, etc. are all valid. Ignored by modes B and C. Defaults to the four common shells when omitted in mode A. |
 
-## `crates[].archives[].format_overrides` {#crates-archives-format-overrides}
+## `defaults.archives.format_overrides` {#defaults-archives-format-overrides}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `formats` | list of string | — | Plural format overrides for this OS: tar.gz, tar.xz, tar.zst, tar, zip, gz, xz, or binary. |
 | `os` | string | — | Operating system this override applies to (e.g., "windows", "darwin", "linux"). |
 
-## `crates[].archives[].hooks` {#crates-archives-hooks}
+## `defaults.archives.hooks` {#defaults-archives-hooks}
 Pre/post archive hook configuration.
 
 Archive hooks use `before`/`after`; build hooks use `pre`/`post`.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `after` | list of ([object](#hooks) \| string) | — | Commands to run after the archive step. |
-| `before` | list of ([object](#hooks) \| string) | — | Commands to run before the archive step. |
+| `after` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run after the archive step. |
+| `before` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run before the archive step. |
 
-## `crates[].archives[].manpages` {#crates-archives-manpages}
+## `defaults.archives.manpages` {#defaults-archives-manpages}
 Man-page generation for an archive entry.
 
 The same three modes as `completions` (set at most one), without the `shells` list, since man pages do not depend on the shell.
@@ -2573,14 +3519,36 @@ manpages:
 | `from_build_out` | string | — | Mode B: per-target glob harvesting man files a `build.rs` wrote into the crate's `OUT_DIR` (e.g. `"**/out/{{ Binary }}.1"`). |
 | `generate` | string | — | Mode A: command run once on the host-native binary; stdout is captured into a single man file under `dst` named `<binary>.1`. |
 
-## `crates[].dockers_v2[].hooks` {#crates-dockers-v2-hooks}
+## `defaults.builds.hooks` {#defaults-builds-hooks}
 Pre/post hook configuration shared across multiple stages. Despite the `Build` prefix in the name, this type is used by both the **build** stage (pre/post compilation hooks) and the **archive** stage (pre/post archiving hooks). The name is kept for backward compatibility with existing configs. **Not** to be confused with the top-level `before:` / `after:` blocks, whose `hooks:` list runs around the whole release.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `post` | list of ([object](#hooks) \| string) | — | Commands to run after the build step. |
-| `pre` | list of ([object](#hooks) \| string) | — | Commands to run before the build step. |
+| `post` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run after the build step. |
+| `pre` | list of ([object](#crates-after-hooks) \| string) | — | Commands to run before the build step. |
 
-## `crates[].dockers_v2[].retry` {#crates-dockers-v2-retry}
+## `defaults.builds.ignore` {#defaults-builds-ignore}
+Exclude a specific os/arch combination from the build matrix.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `arch` | string | — | Architecture to exclude (e.g., "amd64", "arm64", "386"). |
+| `os` | string | — | Operating system to exclude (e.g., "linux", "darwin", "windows"). |
+
+## `defaults.builds.overrides` {#defaults-builds-overrides}
+Override env, flags, or features for targets matching glob patterns.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `env` | list of string | — | Extra environment variables to set for matching targets. |
+| `features` | list of string | — | Extra features to enable for matching targets. |
+| `flags` | list of string | — | Extra flags to append for matching targets, one per list entry. |
+| `targets` | list of string | `[]` | Glob patterns to match against target triples (e.g., `["x86_64-*", "*-linux-*"]`). |
+
+## `defaults.builds.prebuilt` {#defaults-builds-prebuilt}
+Per-build options for `builder: prebuilt`. Required when `builder: prebuilt` is set on the same `builds[]` entry.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `path` | string | — | Template path to the imported binary on disk. Rendered once per target with these template variables available in addition to the project-wide globals (`Version`, `ProjectName`, ...):<br><br>- `{{ Target }}` — the full Rust target triple (e.g. `x86_64-unknown-linux-gnu`). - `{{ Os }}` — the OS slug (`linux`, `darwin`, `windows`, ...). - `{{ Arch }}` — the architecture slug (`amd64`, `arm64`, `armv7`, ...). - `{{ Amd64 }}` — AMD64 micro-architecture variant (`v1` / `v2` / `v3` / `v4`); set for `x86_64-*` triples. - `{{ Arm64 }}` — ARM64 micro-architecture variant (`v8`); set for `aarch64-*` triples. - `{{ Arm }}` — ARM micro-architecture variant (`6` / `7`); set for `armv6*` / `armv7*` triples. - `{{ I386 }}` — i386 micro-architecture variant (`sse2`); set for `i686-*` / `i386-*` / `i586-*` triples. - `{{ ArtifactExt }}` — `.exe` on Windows targets, empty elsewhere. - `{{ ArtifactID }}` — the build entry's `id:` (empty when unset).<br><br>The rendered path is `stat()`-ed before the import, unless `--dry-run` is active, in which case the stat is skipped and the path is accepted as given. A missing file, a permission error, or any other I/O failure aborts the build with a message that names both the rendered path and the originating target triple, matching the "build will fail" contract.<br><br>Recommendation: place the staged binaries OUTSIDE `dist/`. The release pipeline removes `dist/` on every run; pointing `path:` at `dist/...` will resolve against an empty directory. |
+
+## `defaults.dockers_v2.retry` {#defaults-dockers-v2-retry}
 Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.
 
 **Deprecated**: prefer the top-level `retry:` block, which applies to docker pipes and every other network-bound stage. When a per-pipe block is present alongside the top-level block, the per-pipe values win for back-compat, and the docker stage warns once that the block is deprecated. New configs should leave this field unset.
@@ -2590,20 +3558,20 @@ Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.
 | `delay` | string | — | Duration string for the initial retry delay (default: `"10s"`), in the duration format every config field uses, at most one year. A bare number is read as seconds. Examples: `"1s"`, `"500ms"`, `"10"`. |
 | `max_delay` | string | — | Maximum delay between retries (default: `"5m"`), in the same format as `delay`. Caps the exponential backoff so attempt-9 with a 10s base does not stretch to ~42 min. Example: `"30s"`. |
 
-## `crates[].nfpms[].apk` {#crates-nfpms-apk}
+## `defaults.nfpms.apk` {#defaults-nfpms-apk}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `scripts` | [object](#crates-nfpms-apk-scripts) | — | APK-specific lifecycle scripts (preupgrade/postupgrade). |
-| `signature` | [object](#srpms-signature) | — | APK signing configuration. |
+| `scripts` | [object](#defaults-nfpms-apk-scripts) | — | APK-specific lifecycle scripts (preupgrade/postupgrade). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | APK signing configuration. |
 
-## `crates[].nfpms[].archlinux` {#crates-nfpms-archlinux}
+## `defaults.nfpms.archlinux` {#defaults-nfpms-archlinux}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `packager` | string | — | Packager identity (e.g. "Build Team <build@example.com>"). |
 | `pkgbase` | string | — | Base package name for split packages. |
-| `scripts` | [object](#crates-nfpms-archlinux-scripts) | — | Archlinux-specific lifecycle scripts. |
+| `scripts` | [object](#defaults-nfpms-archlinux-scripts) | — | Archlinux-specific lifecycle scripts. |
 
-## `crates[].nfpms[].deb` {#crates-nfpms-deb}
+## `defaults.nfpms.deb` {#defaults-nfpms-deb}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `arch_variant` | string | — | Target architecture variant in deb nomenclature (e.g. `amd64v3`).<br><br>Auto-derived from the built binary's `amd64_variant` (`v1`..`v4`) GOAMD64 microarchitecture metadata when unset, so an amd64 deb is tagged with the microarch it was compiled for. Maps to nfpm's `deb.arch_variant`. |
@@ -2612,23 +3580,23 @@ Per-pipe retry configuration for `docker.retry` / `docker_manifest.retry`.
 | `fields` | map | — | Additional control fields (e.g. Bugs, Built-Using). |
 | `lintian_overrides` | list of string | — | Lintian overrides to embed in the package, one `<tag>` per entry.<br><br>A non-empty list under `overrides.deb.deb.lintian_overrides` (or `overrides.termux.deb.deb.lintian_overrides`) replaces this one for that format; an empty or absent per-format list leaves this one in force. |
 | `predepends` | list of string | — | Pre-dependency packages (stronger than Depends). |
-| `scripts` | [object](#crates-nfpms-deb-scripts) | — | Deb-specific maintainer scripts (rules, templates, config). |
-| `signature` | [object](#srpms-signature) | — | Deb signing configuration. |
-| `triggers` | [object](#crates-nfpms-deb-triggers) | — | Deb trigger definitions. |
+| `scripts` | [object](#defaults-nfpms-deb-scripts) | — | Deb-specific maintainer scripts (rules, templates, config). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | Deb signing configuration. |
+| `triggers` | [object](#defaults-nfpms-deb-triggers) | — | Deb trigger definitions. |
 
-## `crates[].nfpms[].ipk` {#crates-nfpms-ipk}
+## `defaults.nfpms.ipk` {#defaults-nfpms-ipk}
 IPK (OpenWrt) package-specific configuration.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `abi_version` | string | — | ABI version string for the package. |
-| `alternatives` | list of [object](#crates-nfpms-ipk-alternatives) | — | Alternative file links managed by the update-alternatives system. |
+| `alternatives` | list of [object](#defaults-nfpms-ipk-alternatives) | — | Alternative file links managed by the update-alternatives system. |
 | `auto_installed` | bool | — | Whether the package was automatically installed as a dependency. |
 | `essential` | bool | — | Whether the package is essential for the system. |
 | `fields` | map | — | Additional control fields as key-value pairs. |
 | `predepends` | list of string | — | Strong pre-dependencies that must be fully installed before this package. |
 | `tags` | list of string | — | Tags for categorizing the package. |
 
-## `crates[].nfpms[].libdirs` {#crates-nfpms-libdirs}
+## `defaults.nfpms.libdirs` {#defaults-nfpms-libdirs}
 Installation directories for CGo library outputs.
 
 Controls where header files, static archives, and shared libraries are installed in the package.
@@ -2638,22 +3606,22 @@ Controls where header files, static archives, and shared libraries are installed
 | `cshared` | string | — | Installation directory for cshared (.so / .dylib) shared libraries. |
 | `header` | string | — | Installation directory for C header files. |
 
-## `crates[].nfpms[].msix` {#crates-nfpms-msix}
+## `defaults.nfpms.msix` {#defaults-nfpms-msix}
 MSIX (Windows app package) specific configuration.
 
 Field names mirror nfpm's `msix:` YAML block. nfpm validates that `publisher`, `properties.logo`, and at least one application (with `id` and `executable`) are set; the remaining fields have derived defaults (e.g. `entry_point` defaults to `Windows.FullTrustApplication`, display names default to the package name, and `dependencies` defaults to a `Windows.Desktop` 10.0.17763.0–10.0.22621.0 target device family).
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `applications` | list of [object](#crates-nfpms-msix-applications) | — | Applications contained in the package (nfpm requires at least one, each with `id` and `executable`). When omitted, anodizer derives one application per packaged binary — `executable` is the binary's file name and `id` its sanitized file stem — so this only needs setting to override entry points or visual elements. |
+| `applications` | list of [object](#defaults-nfpms-msix-applications) | — | Applications contained in the package (nfpm requires at least one, each with `id` and `executable`). When omitted, anodizer derives one application per packaged binary — `executable` is the binary's file name and `id` its sanitized file stem — so this only needs setting to override entry points or visual elements. |
 | `arch` | string | — | Target architecture override in MSIX nomenclature (`x64`, `x86`, `arm64`, `arm`, `neutral`). When unset, derived from the build target (e.g. `x86_64` → `x64`). |
-| `capabilities` | [object](#crates-nfpms-msix-capabilities) | — | Capability declarations for the package. |
-| `dependencies` | [object](#crates-nfpms-msix-dependencies) | — | Target device family dependencies. Defaults to `Windows.Desktop` min `10.0.17763.0` / max tested `10.0.22621.0`. |
-| `identity` | [object](#crates-nfpms-msix-identity) | — | Package identity fields. |
-| `properties` | [object](#crates-nfpms-msix-properties) | — | Package display properties. |
+| `capabilities` | [object](#defaults-nfpms-msix-capabilities) | — | Capability declarations for the package. |
+| `dependencies` | [object](#defaults-nfpms-msix-dependencies) | — | Target device family dependencies. Defaults to `Windows.Desktop` min `10.0.17763.0` / max tested `10.0.22621.0`. |
+| `identity` | [object](#defaults-nfpms-msix-identity) | — | Package identity fields. |
+| `properties` | [object](#defaults-nfpms-msix-properties) | — | Package display properties. |
 | `publisher` | string | — | Publisher identity, matching the signing certificate subject (e.g. `"CN=My Company, O=My Company, C=US"`). Required by nfpm. Templated. |
-| `signature` | [object](#crates-nfpms-msix-signature) | — | MSIX signing configuration. |
+| `signature` | [object](#defaults-nfpms-msix-signature) | — | MSIX signing configuration. |
 
-## `crates[].nfpms[].rpm` {#crates-nfpms-rpm}
+## `defaults.nfpms.rpm` {#defaults-nfpms-rpm}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `build_host` | string | — | RPM BuildHost tag value. |
@@ -2661,11 +3629,11 @@ Field names mirror nfpm's `msix:` YAML block. nfpm validates that `publisher`, `
 | `group` | string | — | RPM group classification (e.g. "System/Tools"). |
 | `packager` | string | — | RPM packager identity (e.g. "Build Team <build@example.com>"). |
 | `prefixes` | list of string | — | Relocatable RPM prefix paths (e.g. ["/usr", "/etc"]). |
-| `scripts` | [object](#crates-nfpms-rpm-scripts) | — | RPM-specific lifecycle scripts (pretrans/posttrans). |
-| `signature` | [object](#srpms-signature) | — | RPM signing configuration. |
+| `scripts` | [object](#defaults-nfpms-rpm-scripts) | — | RPM-specific lifecycle scripts (pretrans/posttrans). |
+| `signature` | [object](#crates-nfpms-apk-signature) | — | RPM signing configuration. |
 | `summary` | string | — | One-line package summary (RPM Summary tag). |
 
-## `crates[].nfpms[].scripts` {#crates-nfpms-scripts}
+## `defaults.nfpms.scripts` {#defaults-nfpms-scripts}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `postinstall` | string | — | Path to script run after package installation. |
@@ -2673,7 +3641,272 @@ Field names mirror nfpm's `msix:` YAML block. nfpm validates that `publisher`, `
 | `preinstall` | string | — | Path to script run before package installation. |
 | `preremove` | string | — | Path to script run before package removal. |
 
-## `crates[].snapcrafts[].apps.<key>` {#crates-snapcrafts-apps-key}
+## `defaults.publish.aur` {#defaults-publish-aur}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `backup` | list of string | — | List of config files to preserve on upgrade (relative to `/`). |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. Default: "Update to {{ version }}". |
+| `conflicts` | list of string | — | Packages this PKGBUILD conflicts with. |
+| `contributors` | list of string | — | Contributors listed in PKGBUILD comments. |
+| `depends` | list of string | — | Runtime dependencies required by this package. |
+| `description` | string | — | Short description of the package for PKGBUILD. |
+| `directory` | string | — | Subdirectory in the git repo for committed files. |
+| `git_ssh_command` | string | — | Custom SSH command for git operations. Takes precedence over `private_key` when both are set. |
+| `git_url` | string | — | AUR SSH git URL override. Defaults to `ssh://aur@aur.archlinux.org/<package>.git`, derived from the resolved package name; set this only for a non-standard endpoint. |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the AUR publisher is skipped. Render failure hard-errors. The `aurs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Content for a .install file (post-install/pre-remove scripts). |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `maintainers` | list of string | — | PKGBUILD maintainer entries (e.g., "Name <email@example.com>"). |
+| `name` | string | — | Override the package name (default: crate name + "-bin"). |
+| `optdepends` | list of string | — | Optional dependencies with descriptions (e.g., "fzf: fuzzy finder support"). |
+| `package` | string | — | Custom PKGBUILD `package()` function body. |
+| `private_key` | string | — | The SSH private key itself, as its PEM or OpenSSH text. Supports templates, so a key is usually read from the environment: `private_key: "{{ .Env.AUR_SSH_KEY }}"`. Written to a temporary file with mode 0600 for the push. |
+| `provides` | list of string | — | Packages this PKGBUILD provides (virtual package names). |
+| `rel` | string | — | Package release number (default: "1"). |
+| `replaces` | list of string | — | Packages this PKGBUILD replaces (for upgrade paths from old package names). |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this AUR config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `defaults.publish.cargo` {#defaults-publish-cargo}
+`cargo publish` flags.
+
+Presence under `publish:` opts the crate in; use `skip: true` (or a template rendering `true` or `1`) to opt out. There is no `enabled` field — presence is the on-switch.
+
+Fields intentionally omitted because anodizer owns them:
+- `--package` / `--workspace` / `--exclude`: the top-level `crates[]` axis owns crate selection.
+- `--dry-run`: pipeline-level CLI ergonomics (`anodizer release --dry-run`).
+- `-v` / `-q` / `--color`: CLI ergonomics with no config key.
+- `--config` / `-Z`: cargo CLI escape hatches; out of scope.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `all_features` | bool | — | Activate every feature, including `default` (`--all-features`). |
+| `allow_dirty` | bool | — | Allow publishing with an uncommitted working tree (`--allow-dirty`). |
+| `auth` | "auto" \| "oidc" \| "token" | — | Whether the publish authenticates with a long-lived API token (`CARGO_REGISTRY_TOKEN`) or with GitHub Actions OIDC (crates.io Trusted Publishing). Default `auto`: a token when one is present, otherwise a Trusted-Publishing exchange when an OIDC context is available.<br><br>`oidc` creates a short-lived crates.io token from a GitHub Actions id-token — no stored `CARGO_REGISTRY_TOKEN` is needed — and revokes it after the publish loop. The token is workspace-scoped: one token authorizes every crate whose Trusted-Publisher config matches this repository/workflow, so a lockstep workspace creates one token and reuses it for all crates.<br><br>When omitted, `auto` applies. A `defaults.publish.cargo.auth` value is inherited by every crate's `publish.cargo` block that omits `auth`. |
+| `features` | list of string | — | Crate features to activate (`--features`). |
+| `frozen` | bool | — | Both `--locked` and `--offline` (`--frozen`). |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the cargo publisher is skipped. Render failure hard-errors. Config key: the publisher's `if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `index` | string | — | Registry index URL (`--index`). |
+| `index_timeout` | integer | — | Seconds to wait for the crates.io sparse index to publish a crate before its dependents are pushed (anodizer-original — no `cargo publish` equivalent). |
+| `jobs` | integer | — | Number of parallel compile jobs for verification (`--jobs`). |
+| `keep_going` | bool | — | Continue on errors when verifying multiple crates (`--keep-going`). |
+| `locked` | bool | — | Require an up-to-date `Cargo.lock` matching the resolver (`--locked`). |
+| `manifest_path` | string | — | Path to the crate's `Cargo.toml` (`--manifest-path`). |
+| `no_default_features` | bool | — | Disable the `default` feature set (`--no-default-features`). |
+| `no_verify` | bool | — | Skip the local `cargo build --release` verification step (`--no-verify`). |
+| `offline` | bool | — | Require offline resolution with no network access (`--offline`). |
+| `registry` | string | — | Alternate registry name from `~/.cargo/config.toml` (`--registry`). |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `true` — a failure here aborts the release. Set to `false` to log failures but continue. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this publisher; supports template strings or bool. Truthy renders disable the publisher without removing the block. |
+| `target` | string | — | Build target triple for the verification step (`--target`). |
+| `target_dir` | string | — | Override the cargo target directory (`--target-dir`). |
+| `wait_for_workspace_deps` | [object](#defaults-publish-cargo-wait-for-workspace-deps) | — | Pre-publish gate that polls crates.io for every workspace-internal dep of the crate being published, blocking until each is queryable at its expected version. Required for multi-tag-multi-crate workspaces (e.g. cfgd) where per-crate tags fire independent `Release.yml` runs that would otherwise race the sparse-index propagation.<br><br>Single-crate workspaces and lockstep-bumped monorepos (anodizer itself) leave this off — there is no inter-tag race to gate on. |
+
+## `defaults.publish.chocolatey` {#defaults-publish-chocolatey}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `api_key` | string | — | Chocolatey API key for `choco push`. Falls back to `CHOCOLATEY_API_KEY` env var. |
+| `authors` | string | — | Package authors displayed in the Chocolatey gallery. |
+| `bug_tracker_url` | string | — | Bug tracker URL (`<bugTrackerUrl>`). Defaults to `{repository}/issues` when unset. |
+| `copyright` | string | — | Copyright notice. |
+| `dependencies` | list of [object](#defaults-publish-chocolatey-dependencies) | — | Package dependencies with optional version constraints. |
+| `description` | string | — | Package description (supports markdown). |
+| `docs_url` | string | — | Documentation URL. |
+| `icon_url` | string | — | URL to the package icon image shown in the Chocolatey gallery. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Chocolatey publisher is skipped. Render failure hard-errors. Config key: `chocolateys[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `license` | string | — | SPDX license expression (e.g. "MIT", "Apache-2.0", "MIT OR Apache-2.0"). Not emitted as a nuspec element — Chocolatey CLI does not support the NuGet `<license>` element (it warns CHCU0002: "use `<licenseUrl>` instead") — it gates the `<licenseUrl>` derivation: a single identifier derives a LICENSE blob URL; a compound expression has no single canonical file, so set `license_url` explicitly. |
+| `license_url` | string | — | Optional explicit `<licenseUrl>` — Chocolatey's only supported license metadata. When unset, anodizer derives a real GitHub `…/blob/<tag>/LICENSE` URL from `repository` (what ripgrep / fd / gh ship); when no repository is known or `license` is a compound SPDX expression, no `<licenseUrl>` is emitted. anodizer never synthesizes an `opensource.org/licenses/<spdx>` URL — it 404s for compound SPDX and gets the package rejected at moderation. |
+| `name` | string | — | Override the package name (default: crate name). |
+| `owners` | string | — | Package owners (Chocolatey gallery user). |
+| `package_source_url` | string | — | URL shown as the package source in the Chocolatey gallery. |
+| `post_publish_poll` | [object](#defaults-publish-chocolatey-post-publish-poll) | — | Post-publish moderation-queue polling settings. Polling is disabled by default — Chocolatey's community moderation queue routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
+| `project_source_url` | string | — | Source code project URL (`<projectSourceUrl>`). Defaults to the derived `repository` URL when unset. |
+| `project_url` | string | — | Project homepage URL. |
+| `release_notes` | string | — | Release notes for this version. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified project repo config (owner/name). Used to derive `<projectUrl>` (the Chocolatey gallery link) and download URLs. `<projectUrl>` resolves through `project_url:` (if set) → derived `https://github.com/{repository.owner}/{repository.name}`. |
+| `republish_in_moderation` | 0 \| 1 \| bool \| string | — | When true, re-push the nupkg even when a version is already in the community moderation queue (PackageStatus=Submitted). Chocolatey's API accepts re-pushes of in-moderation versions; the new nupkg replaces the queued one. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not push. |
+| `require_license_acceptance` | bool | — | Require license acceptance before install. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip pushing to the Chocolatey community repository. Bool, string, or template expression (e.g. `"{{ IsSnapshot }}"`). Accepts the legacy `skip_publish:` spelling for back-compat with configs; canonical name is `skip:` to align with every other publisher. |
+| `source_repo` | string | — | Push source URL (default: `https://push.chocolatey.org/`). |
+| `summary` | string | — | Short summary of the package. |
+| `tags` | list of string | — | Tags for the Chocolatey gallery (joined with single spaces in the emitted nuspec). Always a typed list — the legacy space-separated-string form was dropped now for IDE-completion friendliness and to remove whitespace ambiguity. |
+| `title` | string | — | Package title (default: project name). |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `defaults.publish.homebrew` {#defaults-publish-homebrew}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `arm_variant` | string | — | **Deprecated.** Ignored. Homebrew has no 32-bit ARM variant, so a formula leaves out every 32-bit ARM archive whatever this says. The field still parses so existing configs keep loading, and a deprecation warning names it at config-load time. |
+| `cask` | [object](#homebrew-casks) | — | Homebrew Cask for this crate, the same setting as `publish.homebrew_cask:` (set one of the two). The cask is written into this formula's tap in the same commit, unless its own `repository:` names a different tap. |
+| `caveats` | string | — | Post-install user-facing notes shown by `brew info`. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. Rendered via Tera with the standard release template variables (`ProjectName`, `Tag`, `Version`, etc.). Default: `"Brew formula update for {{ ProjectName }} version {{ Tag }}"`. |
+| `completions` | [object](#crates-publish-homebrew-completions) | — | Prebuilt shell-completion file paths to install. When set, the formula emits `bash_completion.install "<path>"` / `zsh_completion.install` / `fish_completion.install` in its install block — the form used when the archive ships ready-made completion files. |
+| `conflicts` | list of (object \| string) | — | Conflicting formula names with optional reason. |
+| `custom_block` | string | — | Custom Ruby code block inserted into the formula class body. |
+| `custom_require` | string | — | Ruby `require` statement for custom download strategies. |
+| `dependencies` | list of [object](#defaults-publish-homebrew-dependencies) | — | Package dependencies (e.g. `openssl`, `libgit2`). |
+| `description` | string | — | Short description of the formula (shown in `brew info`). |
+| `directory` | string | — | Formula directory in the tap (e.g. "Formula"). |
+| `download_strategy` | string | — | Custom download strategy class name (e.g. `:using => GitHubPrivateRepositoryReleaseDownloadStrategy`). |
+| `extra_install` | string | — | Additional install commands appended after the main install block. |
+| `generate_completions_from_executable` | [object](#crates-publish-homebrew-generate-completions-from-executable) | — | Generate completions by running the installed binary at install time. Renders the modern homebrew-core idiom `generate_completions_from_executable(bin/"<exe>", ...)` in the install block. Preferred over `completions` when the binary can emit its own completions; the two are independent and may both be set. |
+| `homepage` | string | — | Project homepage URL. Falls back to the GitHub release URL when unset. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Homebrew publisher is skipped. Render failure hard-errors. Config key: `brews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Ruby `install` block content for the formula. |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `livecheck` | [object](#crates-publish-homebrew-livecheck) | — | `livecheck` stanza configuration for the formula. When unset, a binary tap formula emits `livecheck { skip "Auto-generated on release." }` to match the cask (the archive URL/sha are rewritten on every release, so `brew livecheck` cannot meaningfully poll). Set `strategy:` / `regex:`/`url:` to opt into active version detection instead. |
+| `manpages` | list of string | — | Manpage file paths to install into the formula's `man1` (e.g. `["mytool.1"]`). Each entry renders a `man1.install "<path>"` line in the install block, mirroring real Rust-CLI formulae (ripgrep, fd, bat). A path ending in `.N` (where N is 1–8) routes to the matching `manN` section; anything else defaults to `man1`. |
+| `name` | string | — | Override the formula name (default: crate name). |
+| `plist` | string | — | Launchd plist content for `brew services`. |
+| `post_install` | string | — | Post-install commands (separate `def post_install` block in formula). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The tap repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `tap:` key, which took only an owner and a name and is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `service` | string | — | Homebrew service block content (alternative to plist). |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the formula.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `test` | string | — | Ruby `test` block content for the formula (run by `brew test`). |
+| `url_headers` | list of string | — | HTTP headers to include in download requests (e.g. for private repos). |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `defaults.publish.krew` {#defaults-publish-krew}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `arm_variant` | string | — | ARM version filter (e.g. "6", "7"). Only artifacts matching this variant are included. Default: `6`. |
+| `caveats` | string | — | Post-install message shown to the user. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `description` | string | — | Full description of the kubectl plugin. |
+| `homepage` | string | — | Project homepage URL for the plugin. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Krew publisher is skipped. Render failure hard-errors. Config key: `krews[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `mode` | "auto" \| "bot" \| "pr-direct" | — | Which krew-index submission path to take.<br><br>- `auto` (default): probe whether the plugin already exists in `kubernetes-sigs/krew-index`. Already present → `bot` (the hosted krew-release-bot opens the version-bump PR server-side); definitively absent → `pr-direct` (anodizer opens the initial fork PR). A probe that can't reach a definitive answer (rate-limit, network error) hard-errors and does not guess, so a transient blip never routes an existing plugin into a maintainer-hostile fork PR. - `bot`: always POST to the krew-release-bot webhook. Use when the plugin is known to be in krew-index and you want to skip the membership probe entirely. - `pr-direct`: always open a fork PR against krew-index. Use for the initial submission, or a self-hosted krew-index mirror the hosted bot can't reach. |
+| `name` | string | — | Override the plugin name (default: crate name). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config with branch, token, PR, git SSH support. (Replaces the legacy `manifests_repo:` / `upstream_repo:` form.) The upstream PR target is derived from `repository.pull_request.base` when set, falling back to the canonical kubernetes-sigs/krew-index. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `short_description` | string | — | One-line summary of the kubectl plugin (max 255 chars). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Krew config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can opt out of generating the manifest entirely (common when a project is not a kubectl plugin and has no krew channel). |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated plugin manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `defaults.publish.nix` {#defaults-publish-nix}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `changelog` | string | — | URL for `meta.changelog`. When unset, anodizer derives `<host>/<owner>/<repo>/releases/tag/<tag>` from the crate's `release` repository and the release tag (matching what ripgrep/fd set in nixpkgs). Set this to override (e.g. a `…/blob/<tag>/CHANGELOG.md` URL). Templated. Omitted only when no release repo is configured and no explicit value is given. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `dependencies` | list of [object](#defaults-publish-nix-dependencies) | — | Nix package dependencies with optional OS filtering. |
+| `description` | string | — | Short description of the Nix derivation. |
+| `extra_install` | string | — | Additional install commands appended after the main install. |
+| `formatter` | string | — | Nix formatter to run on the generated file: "alejandra" or "nixfmt". |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Nix publisher is skipped. Render failure hard-errors. Config key: `nix[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `install` | string | — | Custom install commands (replaces auto-generated binary install). |
+| `license` | string | — | License for the derivation's `meta.license`. Accepts a nix `lib.licenses` attribute (e.g. `mit`, `asl20`) or an SPDX expression (e.g. `MIT`, `Apache-2.0`, `MIT OR Apache-2.0`). A known single id maps to `lib.licenses.<attr>`; an `OR`/`AND` list of known ids maps to `with lib.licenses; [ … ]`. An unknown id or an unparseable compound (e.g. a `WITH` exception) degrades to a quoted-string `license` in `meta`; it is not rejected and never yields an invalid attr-path. When unset, the license is derived from the crate's `Cargo.toml [package].license`. |
+| `long_description` | string | — | Long-form description for `meta.longDescription`, rendered as a multi-line `longDescription = '' … '';` block. Optional; omitted when unset. Templated. |
+| `main_program` | string | — | Value for `meta.mainProgram` in the generated Nix derivation. When set, the rendered derivation includes `mainProgram = "<value>";` inside the `meta` block, telling Nix which binary `nix run` should execute when the derivation contains multiple executables. Templated: supports `{{ Version }}` etc. Omitted when unset. |
+| `maintainers` | list of string | — | nixpkgs maintainer handles (from `lib.maintainers`) rendered as `maintainers = with lib.maintainers; [ alice bob ];` in the derivation's `meta`. These are nixpkgs *handles* (e.g. `globin`, `zowoq`), NOT `Name <email>` author strings — a nixpkgs review rejects a derivation whose `meta.maintainers` is absent. When unset the derivation still emits `maintainers = [ ];` (an empty-but-present list is valid and clears the "field absent" rejection); a user fills in their handle. Each entry is rendered verbatim as a Nix identifier, so values must be valid `lib.maintainers` attribute names. |
+| `name` | string | — | Override the derivation name (default: crate name). |
+| `path` | string | — | Path for the .nix file in the repository (default: `pkgs/<name>/default.nix`). |
+| `post_install` | string | — | Post-install commands (postInstall phase). |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | Unified repository config with branch, token, PR, git SSH support. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this Nix config. Accepts bool or template string (e.g. `"{{ if .IsSnapshot }}true{{ endif }}"` for conditional skip). Distinct from `skip_upload` so users can model both intents — disable means "don't generate at all", skip_upload means "generate but don't push". Without this field, `nix: { skip: true }` was silently dropped by the serde unknown-field default. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+
+## `defaults.publish.scoop` {#defaults-publish-scoop}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `checkver` | string | — | Scoop `checkver` strategy used by bucket maintainers to detect new releases. Defaults to `"github"` (derived from the configured GitHub repo) — `ScoopInstaller/Main` requires checkver for automated-update PRs. Override with a homepage regex when GitHub release detection is not appropriate.<br><br>Example: `checkver: "github"` or `checkver: "v([\\d.]+)"`. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `depends` | list of string | — | Application dependencies (other Scoop packages). |
+| `description` | string | — | Short description of the package (shown in `scoop info`). |
+| `directory` | string | — | Subdirectory in the bucket repo for manifest placement. Defaults to `bucket` — scoop resolves manifests only from `bucket/` when that directory exists (root otherwise), so `bucket/` is correct for both layouts. Set to `""` to target the repo root. A stale same-named root-level manifest is removed when publishing into a subdirectory. |
+| `homepage` | string | — | Project homepage URL. Falls back to the GitHub-derived URL when unset. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the Scoop publisher is skipped. Render failure hard-errors. Config key: `scoop[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `license` | string | — | SPDX license identifier (e.g., "MIT", "Apache-2.0"). |
+| `name` | string | — | Override the manifest name (default: crate name). |
+| `persist` | list of string | — | Data paths persisted between Scoop updates. |
+| `post_install` | list of string | — | Commands to run after installation. |
+| `pre_install` | list of string | — | Commands to run before installation. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The bucket repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `bucket:` key, which took only an owner and a name and is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `shortcuts` | list of list of string | — | Start menu shortcuts as `[executable, label]` pairs. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing the manifest.  `"true"` always skips; `"auto"` skips for prerelease versions. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `defaults.publish.winget` {#defaults-publish-winget}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `additional_locales` | list of [object](#defaults-publish-winget-additional-locales) | — | Locale manifests published beside the default locale manifest, one `<PackageIdentifier>.locale.<locale>.yaml` per entry. Each entry names its `locale` and may override any localizable field; a field left unset takes the default locale's value, so a translation only has to carry the text that differs. Every field supports templates, and `release_notes` reads `Changelog` the way the top-level field does.<br><br>An entry whose `locale` renders empty, equals `default_locale`, or repeats an earlier entry's locale skips the crate before any manifest is written or pushed.<br><br><code>winget:</code><br><code>  default_locale: "en-US"</code><br><code>  additional_locales:</code><br><code>    - locale: "pt-BR"</code><br><code>      short_description: "Gerencia widgets"</code><br><code>      description: "Uma ferramenta completa para gerenciar widgets."</code><br><code>    - locale: "de-DE"</code><br><code>      short_description: "Verwaltet Widgets"</code> |
+| `amd64_variant` | "v1" \| "v2" \| "v3" \| "v4" | — | amd64 microarchitecture variant filter (`v1` / `v2` / `v3` / `v4`). Only artifacts matching this variant are included. Default: `v1`. Typed as `Amd64Variant`, so any value outside `v1`..`v4` is rejected when the config is parsed. |
+| `author` | string | — | Author name. |
+| `commit_author` | [object](#crates-publish-aur-commit-author) | — | Commit author with optional signing. |
+| `commit_msg_template` | string | — | Custom commit message template. |
+| `copyright` | string | — | Copyright notice. |
+| `copyright_url` | string | — | Copyright URL. |
+| `default_locale` | string | — | Locale stamped into the WinGet manifests: the version manifest's `DefaultLocale`, the installer manifest's `InstallerLocale`, the locale manifest's `PackageLocale`, and the locale manifest's `.locale.<locale>.yaml` file name. Supports templates. Default: `en-US`.<br><br><code>winget:</code><br><code>  default_locale: "pt-BR"</code> |
+| `dependencies` | list of [object](#defaults-publish-winget-dependencies) | — | Package dependencies. |
+| `description` | string | — | Full package description displayed in the WinGet gallery. |
+| `documentations` | list of [object](#defaults-publish-winget-documentations) | — | Documentation links rendered as the `Documentations[]` block on the locale manifest. Each entry is a `{ label, url }` pair shown in the winget gallery (real ripgrep emits a `FAQ` and a `User Guide` entry). Omitted entirely when empty.<br><br>Example:<br><br><code>documentations:</code><br><code>  - label: "User Guide"</code><br><code>    url: "https://github.com/owner/repo/blob/master/GUIDE.md"</code> |
+| `homepage` | string | — | Project homepage URL. |
+| `ids` | list of string | — | Build IDs filter: only include artifacts whose `id` is in this list. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the WinGet publisher is skipped. Render failure hard-errors. Config key: `winget[].if:`. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `installation_notes` | string | — | Post-install notes shown to the user. |
+| `license` | string | — | License identifier (required, e.g. "MIT"). |
+| `license_url` | string | — | License URL. |
+| `moniker` | string | — | Short invoke alias shown as the package `Moniker` (e.g. `rg` for ripgrep, `fd` for fd). This is the command users type, NOT the package/crate name. When unset, anodizer derives it from the single published binary name; with multiple binaries and no override the Moniker is omitted (winget treats it as optional).<br><br>Example: `moniker: "rg"`. |
+| `name` | string | — | Override the package name (default: crate name). |
+| `package_identifier` | string | — | WinGet package identifier (e.g. "Publisher.AppName"), template-rendered. Auto-generated as `<publisher>.<name>` if empty. |
+| `package_name` | string | — | Package name as displayed (default: same as name). |
+| `path` | string | — | Manifest file path (auto-generated if empty from publisher/name/version). |
+| `post_publish_poll` | [object](#crates-publish-chocolatey-post-publish-poll) | — | Post-publish PR-validation polling settings. Polling is disabled by default — winget-pkgs PR validation routinely takes hours to days, and blocking a CI workflow on that wait is wrong. Opt in per-publisher with `post_publish_poll: { enabled: true }` when running locally and willing to wait, or disable globally via `--no-post-publish-poll`. |
+| `privacy_url` | string | — | Privacy policy URL. |
+| `product_code` | string | — | Product code for the installer (used in Add/Remove Programs). |
+| `publisher` | string | — | Publisher name (required). |
+| `publisher_support_url` | string | — | Publisher support URL. |
+| `publisher_url` | string | — | Publisher homepage URL shown in the WinGet manifest. |
+| `release_notes` | string | — | Release notes for this version. |
+| `release_notes_url` | string | — | URL to full release notes. |
+| `repository` | [object](#crates-publish-chocolatey-repository) | — | The manifests repository: owner and name, plus branch, token, pull request and git SSH settings. Replaces the older `manifests_repo:` key, which is no longer accepted. |
+| `required` | bool | — | Override whether this publisher failing should fail the overall release.<br><br>Default: `false` — a failure here is logged but does not abort the release. Set to `true` to fail the release on any error. |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `short_description` | string | — | Short description (required, max 256 chars). |
+| `silent_switch` | string | — | Silent-install switch string emitted as `InstallerSwitches.Silent` for actual installers (`wix`/`msi`/`exe`/`nsis`). When unset, anodizer derives the switch from the installer type (`/quiet` for msi, `/S` for exe/nsis). Never emitted for `zip`/`portable` artifacts.<br><br>Example: `silent_switch: "/qn"`. |
+| `skip_upload` | 0 \| 1 \| bool \| string | — | Skip publishing. `"true"` always skips; `"auto"` skips for prereleases. Accepts bool or template string. A template that does not render fails the publisher, on a strict run and a non-strict one alike. |
+| `tags` | list of string | — | Tags for package discovery (lowercased, spaces→hyphens). |
+| `update_existing_pr` | 0 \| 1 \| bool \| string | — | When true, force-push the updated manifest to the existing PR branch when a PR for the same head branch already exists. The PR content is updated in place, so no duplicate is created. When false (default), the push is skipped and a warning is emitted so the operator sees that the publisher did not update the PR. |
+| `upgrade_behavior` | string | — | Installer `UpgradeBehavior` for every installer entry. winget accepts `install`, `uninstallPrevious`, and `deny`. Defaults to `install` — the correct behavior for portable-zip CLI tools (`uninstallPrevious` forces a clobbering reinstall).<br><br>Example: `upgrade_behavior: "uninstallPrevious"`. |
+| `url_template` | string | — | Custom URL template for download URLs (overrides release URL). |
+| `use` | string | — | Artifact selection: "archive" (default), "msi", or "nsis". |
+
+## `defaults.snapcrafts.apps.<key>` {#defaults-snapcrafts-apps-key}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `adapter` | string | — | Snap adapter type: "none" or "full" (default: "full"). |
@@ -2708,150 +3941,13 @@ Field names mirror nfpm's `msix:` YAML block. nfpm validates that `publisher`, `
 | `timer` | string | — | Timer definition (systemd timer syntax). |
 | `watchdog_timeout` | string | — | Watchdog timeout duration string. |
 
-## `crates[].snapcrafts[].layout.<key>` {#crates-snapcrafts-layout-key}
+## `defaults.snapcrafts.layout.<key>` {#defaults-snapcrafts-layout-key}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `bind` | string | — | Bind-mount a directory to the snap's layout. |
 | `bind_file` | string | — | Bind-mount a single file to the snap's layout. |
 | `symlink` | string | — | Symlink a path to a location in the snap. |
 | `type` | string | — | Layout entry type. |
-
-## `crates[].publish.homebrew.dependencies` {#crates-publish-homebrew-dependencies}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | string | — | Homebrew formula name of the dependency. The formula lists its dependencies by type (`build`, `test`, runtime, `recommended`, `optional`) and within a type by name without regard to case, the order `brew style` requires; the names are written as given. |
-| `os` | string | — | Restrict to a specific OS: `"mac"` or `"linux"`. |
-| `type` | string | — | Dependency type, rendered as `depends_on "name" => :type`: `"build"`, `"test"`, `"recommended"` or `"optional"`. Takes precedence over `version`. |
-| `version` | string | — | Version constraint for the dependency (e.g. `">= 1.1"`). |
-
-## `crates[].publish.chocolatey.dependencies` {#crates-publish-chocolatey-dependencies}
-Chocolatey package dependency with optional version constraint.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `id` | string | — | Chocolatey package ID of the dependency. |
-| `version` | string | — | Minimum version constraint for the dependency (e.g., "[1.0.0,)"). |
-
-## `crates[].publish.winget.additional_locales` {#crates-publish-winget-additional-locales}
-One additional locale manifest of a WinGet package. Every field but `locale` is optional and falls back to the same-named field of the default locale, so an entry carries only the translated text.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `author` | string | — | Author name for this locale. |
-| `copyright` | string | — | Copyright notice for this locale. |
-| `copyright_url` | string | — | Copyright URL for this locale. |
-| `description` | string | — | Full package description for this locale. |
-| `homepage` | string | — | Project homepage URL for this locale. |
-| `installation_notes` | string | — | Post-install notes shown to the user for this locale. |
-| `license` | string | — | License identifier for this locale. |
-| `license_url` | string | — | License URL for this locale. |
-| `locale` | string | — | BCP 47 locale tag stamped into `PackageLocale` and the `.locale.<locale>.yaml` file name (e.g. `pt-BR`). Required; supports templates. Must differ from `default_locale` and from every other entry. |
-| `package_name` | string | — | Display name shown in the WinGet gallery for this locale. |
-| `privacy_url` | string | — | Privacy policy URL for this locale. |
-| `publisher` | string | — | Publisher name for this locale. |
-| `publisher_support_url` | string | — | Publisher support URL for this locale. |
-| `publisher_url` | string | — | Publisher homepage URL for this locale. |
-| `release_notes` | string | — | Release notes for this locale. `Changelog` is available to the template. |
-| `release_notes_url` | string | — | URL to the full release notes for this locale. |
-| `short_description` | string | — | Short description for this locale (max 256 chars). |
-| `tags` | list of string | — | Tags for this locale (lowercased, spaces replaced with hyphens). An empty or unset list takes the default locale's tags. |
-
-## `crates[].publish.winget.dependencies` {#crates-publish-winget-dependencies}
-WinGet package dependency.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `architectures` | list of string | — | Architecture scope: attach this dependency only to installers whose architecture matches one of these WinGet architecture names (`x64`, `arm64`, `x86`). When unset or empty the dependency applies to every installer (the default — preserves the manifest-wide behavior).<br><br>Use this when a runtime dependency is architecture-specific: e.g. an `x64` build needs the x64 VC++ runtime while the native `arm64` build needs the arm64 one, so each must be scoped to its own installer and left off the others.<br><br>Example:<br><br><code>dependencies:</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.x64"</code><br><code>    architectures: ["x64"]</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.arm64"</code><br><code>    architectures: ["arm64"]</code><br><code>  # unscoped — applies to every installer:</code><br><code>  - package_identifier: "Acme.CommonRuntime"</code> |
-| `minimum_version` | string | — | Minimum required version of the dependency. |
-| `package_identifier` | string | — | WinGet package identifier of the dependency (e.g., "Publisher.App"). |
-
-## `crates[].publish.winget.documentations` {#crates-publish-winget-documentations}
-A single documentation link rendered into the winget locale manifest's `Documentations[]` block as `{ DocumentLabel, DocumentUrl }`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `label` | string | — | Display label for the link (e.g. `FAQ`, `User Guide`). |
-| `url` | string | — | Target URL for the documentation entry. |
-
-## `crates[].publish.nix.dependencies` {#crates-publish-nix-dependencies}
-Nix package dependency with optional OS restriction.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | string | — | Nix attribute path for the dependency (e.g., "openssl", "pkgs.libgit2"). |
-| `os` | string | — | OS restriction: "linux", "darwin", or empty for all. |
-
-## `changelog.ai.prompt.from_file` {#changelog-ai-prompt-from-file}
-Load content from a local file.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `path` | string | — | Path to the file (supports templates). |
-
-## `changelog.ai.prompt.from_url` {#changelog-ai-prompt-from-url}
-Load content from a URL with optional headers.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `headers` | map | — | HTTP headers to send with the request. |
-| `url` | string | — | URL to fetch (supports templates). |
-
-## `announce.slack.attachments` {#announce-slack-attachments}
-A Slack legacy attachment. Common fields are typed; additional fields are captured via flatten.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `color` | string | — | Attachment sidebar color (hex string, e.g., "#36a64f" for green). |
-| `fallback` | string | — | Plain-text summary shown in notifications that cannot render attachments. |
-| `footer` | string | — | Small text shown at the bottom of the attachment. |
-| `pretext` | string | — | Text shown above the attachment block. |
-| `text` | string | — | Main body text of the attachment (supports template variables). |
-| `title` | string | — | Bold title text at the top of the attachment. |
-
-## `announce.slack.blocks` {#announce-slack-blocks}
-A Slack Block Kit block element. Common fields are typed; additional block-type-specific fields are captured via flatten.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `block_id` | string | — | Block ID for interactive payloads. |
-| `text` | [object](#announce-slack-blocks-text) | — | Text object for the block (used by header, section, context types). |
-| `type` | string | — | Block type (e.g., "header", "section", "divider", "actions", "context", "image"). |
-
-## `aur_sources[].commit_author.signing` {#aur-sources-commit-author-signing}
-Commit signing configuration (GPG, x509, or SSH).
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | — | Enable commit signing. |
-| `format` | string | — | Signing format: "openpgp" (default), "x509", or "ssh". |
-| `key` | string | — | Signing key identifier. |
-| `program` | string | — | Signing program (e.g. `gpg`, `gpg2`). |
-
-## `changelog.files.root` {#changelog-files-root}
-Configuration for the single aggregate root `CHANGELOG.md`.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `chronology` | "date" \| "tag" | — | Ordering of release sections in the root changelog: `date` (default) or `tag`. |
-| `crates` | list of string | — | Crates that contribute a `### <crate>` subsection to the root changelog. When omitted, every crate contributes a subsection. |
-
-## `crates[].binstall.overrides.<key>` {#crates-binstall-overrides-key}
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `bin_dir` | string | — | Directory within the archive where binaries are located for this target triple. |
-| `pkg_fmt` | string | — | Package format hint for this target triple: tgz, tar.gz, tar.xz, zip, bin, etc. |
-| `pkg_url` | string | — | Custom download URL template for this target triple (supports templates). Lets you point cargo-binstall at a per-target asset name such as `myapp-{{ Version }}-linux-amd64.tar.gz`. |
-
-## `crates[].builds[].ignore` {#crates-builds-ignore}
-Exclude a specific os/arch combination from the build matrix.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `arch` | string | — | Architecture to exclude (e.g., "amd64", "arm64", "386"). |
-| `os` | string | — | Operating system to exclude (e.g., "linux", "darwin", "windows"). |
-
-## `crates[].builds[].overrides` {#crates-builds-overrides}
-Override env, flags, or features for targets matching glob patterns.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `env` | list of string | — | Extra environment variables to set for matching targets. |
-| `features` | list of string | — | Extra features to enable for matching targets. |
-| `flags` | list of string | — | Extra flags to append for matching targets, one per list entry. |
-| `targets` | list of string | `[]` | Glob patterns to match against target triples (e.g., `["x86_64-*", "*-linux-*"]`). |
-
-## `crates[].builds[].prebuilt` {#crates-builds-prebuilt}
-Per-build options for `builder: prebuilt`. Required when `builder: prebuilt` is set on the same `builds[]` entry.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `path` | string | — | Template path to the imported binary on disk. Rendered once per target with these template variables available in addition to the project-wide globals (`Version`, `ProjectName`, ...):<br><br>- `{{ Target }}` — the full Rust target triple (e.g. `x86_64-unknown-linux-gnu`). - `{{ Os }}` — the OS slug (`linux`, `darwin`, `windows`, ...). - `{{ Arch }}` — the architecture slug (`amd64`, `arm64`, `armv7`, ...). - `{{ Amd64 }}` — AMD64 micro-architecture variant (`v1` / `v2` / `v3` / `v4`); set for `x86_64-*` triples. - `{{ Arm64 }}` — ARM64 micro-architecture variant (`v8`); set for `aarch64-*` triples. - `{{ Arm }}` — ARM micro-architecture variant (`6` / `7`); set for `armv6*` / `armv7*` triples. - `{{ I386 }}` — i386 micro-architecture variant (`sse2`); set for `i686-*` / `i386-*` / `i586-*` triples. - `{{ ArtifactExt }}` — `.exe` on Windows targets, empty elsewhere. - `{{ ArtifactID }}` — the build entry's `id:` (empty when unset).<br><br>The rendered path is `stat()`-ed before the import, unless `--dry-run` is active, in which case the stat is skipped and the path is accepted as given. A missing file, a permission error, or any other I/O failure aborts the build with a message that names both the rendered path and the originating target triple, matching the "build will fail" contract.<br><br>Recommendation: place the staged binaries OUTSIDE `dist/`. The release pipeline removes `dist/` on every run; pointing `path:` at `dist/...` will resolve against an empty directory. |
 
 ## `dockerhub[].full_description.from_file` {#dockerhub-full-description-from-file}
 Read Docker Hub full description content from a local file.
@@ -2900,6 +3996,44 @@ A single HTTP header attached to a remote MCP transport — mirrors the registry
 | `name` | string | — | Header name (e.g. `Authorization`). Literal — header names are protocol identifiers and are published exactly as written, with no template rendering. Use templates in `value` instead. |
 | `value` | string | — | Header value. Templated, so it can reference an environment variable — `value: "Bearer {{ Env.MCP_TOKEN }}"`. |
 
+## `notarize.macos[].notarize` {#notarize-macos-notarize}
+App Store Connect API key configuration for `rcodesign notary-submit`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `issuer_id` | string | — | App Store Connect API key issuer UUID. Templates allowed. |
+| `key` | string | — | Path to .p8 key file or base64-encoded contents. Templates allowed. |
+| `key_id` | string | — | API key ID. Templates allowed. |
+| `timeout` | string | — | Timeout for notarization status polling. Humantime-style string (e.g. `"10m"`, `"15s"`). Default when omitted: `"10m"`, maximum `"20m"`. The App Store Connect token lifetime is derived from this value and Apple rejects a token that lives longer, so a larger timeout fails config validation. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `wait` | bool | — | Whether to wait for notarization to complete. Default: `false`; `timeout` applies only while waiting. |
+
+## `notarize.macos[].sign` {#notarize-macos-sign}
+P12-certificate signing configuration for `rcodesign sign`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `certificate` | string | — | Path to .p12 certificate file or base64-encoded contents. Templates allowed. |
+| `entitlements` | string | — | Path to entitlements XML file. Templates allowed. |
+| `password` | string | — | Password for the .p12 certificate. Templates allowed. |
+| `timeout` | string | — | The longest one `rcodesign sign` run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key; a run killed at the limit is not tried again. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timestamp_url` | string | — | RFC-3161 timestamp service URL passed to `rcodesign sign --timestamp-url`. Defaults to Apple's public timestamp service. Override when running behind a corporate proxy or when Apple's service is unreachable. |
+
+## `notarize.macos_native[].notarize` {#notarize-macos-native-notarize}
+Native notarization configuration for `xcrun notarytool`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `profile_name` | string | — | Notarytool stored credentials profile name. Templates allowed. |
+| `timeout` | string | — | Timeout for `xcrun notarytool submit --timeout`. Humantime-style string (e.g. `"10m"`, `"15s"`, `"1h"`). Default: `"10m"`. It is also the longest one `xcrun stapler staple` run may take: a run still going at the limit is killed with its whole process tree and the stage fails naming this key. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `wait` | bool | — | Whether to wait for notarization to complete and staple the ticket. Default: `false`. |
+
+## `notarize.macos_native[].sign` {#notarize-macos-native-sign}
+Keychain-based signing configuration for native `codesign`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `entitlements` | string | — | Path to entitlements XML file. Only used for DMGs. Templates allowed. |
+| `identity` | string | — | Keychain identity (e.g., "Developer ID Application: Name"). Templates allowed. |
+| `keychain` | string | — | Path to Keychain file. Templates allowed. |
+| `options` | list of string | — | Options to pass to codesign (e.g., ["runtime"]). Only used for DMGs. |
+| `timeout` | string | — | The longest one `codesign` (DMG mode) or `productsign` (PKG mode) run may take, as a duration (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree and the stage fails naming this key. Default: `10m`, a signature and a timestamp request take seconds. Zero is refused when the config loads.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
 ## `source.files[].info` {#source-files-info}
 File metadata overrides for source archive entries.
 | Field | Type | Default | Description |
@@ -2915,96 +4049,95 @@ A single per-package smoke-test image selection.
 |-------|------|---------|-------------|
 | `image` | string | — | The container image reference (e.g. `debian:12`, `fedora:40`). |
 
-## `crates[].nfpms[].apk.scripts` {#crates-nfpms-apk-scripts}
-APK-specific upgrade lifecycle scripts.
+## `workspaces[].crates[].binstall` {#workspaces-crates-binstall}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `postupgrade` | string | — | Script to run after upgrading an existing package. |
-| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+| `bin_dir` | string | — | Directory within the archive where binaries are located. |
+| `enabled` | bool | — | When true, write `[package.metadata.binstall]` into the crate's Cargo.toml so `cargo binstall` can install prebuilt release archives.<br><br># Auto-derivation<br><br>With `enabled: true` and **no** `pkg_url` and **no** `overrides`, anodizer fills in correct per-target metadata automatically: for every configured build target it emits an `overrides.<rust-triple>` whose `pkg_url` is the GitHub release download URL for that target's archive, with the asset name rendered through the *same* `archive.name_template` the archive stage uses (so the URL can never drift from the asset the release uploads) and the version positions expressed as cargo-binstall's own `{ version }` token. The matching `pkg_fmt` (`tar.gz`→`tgz`, `zip`→`zip`, …) is set per target.<br><br><code>binstall:</code><br><code>  enabled: true   # nothing else required</code> |
+| `overrides` | map | — | Per-target overrides keyed by Rust target triple (e.g. `x86_64-unknown-linux-gnu`). Each entry overrides `pkg_url`/`pkg_fmt`/`bin_dir` for the matching triple, emitted as a `[package.metadata.binstall.overrides.<triple>]` sub-table.<br><br>You rarely need to set this by hand: with `enabled: true` and no `pkg_url`/`overrides`, anodizer auto-derives a correct per-target override for every build target (see `enabled`). Supplying any override here (like supplying `pkg_url`) **disables auto-derivation** and takes full manual control of the table. |
+| `pkg_fmt` | string | — | Package format hint for cargo-binstall: tgz, tar.gz, tar.xz, zip, bin, etc. |
+| `pkg_url` | string | — | Custom download URL template for cargo-binstall (supports templates).<br><br>Setting this (or any `overrides` entry) **disables auto-derivation** — anodizer writes your value verbatim and computes nothing. Use it only when the auto-derived per-target URLs don't fit (manual values always win). |
 
-## `crates[].nfpms[].archlinux.scripts` {#crates-nfpms-archlinux-scripts}
+## `workspaces[].crates[].blobs` {#workspaces-crates-blobs}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `postupgrade` | string | — | Script to run after upgrading an existing package. |
-| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+| `acl` | string | — | Canned ACL for uploaded objects. **S3**: one of `private` (default), `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control`. The accepted ACL set; AWS's `log-delivery-write` is intentionally omitted because it is only valid on an S3 log-delivery bucket and would silently fail on a normal bucket. **GCS**: pass the camelCase predefined-ACL name (e.g. `publicRead`, `bucketOwnerFullControl`); not validated up-front, so a typo shows up as a 400 from the GCS API at upload time. |
+| `bucket` | string | — | Bucket or container name (supports templates). |
+| `cache_control` | list of string | — | HTTP Cache-Control header values, joined with ", " when uploading. Accepts a string (single value) or array of strings in YAML. |
+| `content_disposition` | string | — | HTTP Content-Disposition header (supports templates). Default: `"attachment;filename={{Filename}}"`. Set to `"-"` to disable. |
+| `directory` | string | — | Directory/folder within the bucket (supports templates). Default: `{{ ProjectName }}/{{ Tag }}`. |
+| `disable_ssl` | bool | — | Disable SSL for the connection (S3 only, default: false). |
+| `endpoint` | string | — | Custom endpoint URL for S3-compatible storage (e.g. MinIO, R2, DO Spaces). |
+| `exclude` | list of string | — | Glob patterns matched against each artifact's file name; anodizer drops any artifact whose name matches at least one glob from THIS blob target only (other destinations are unaffected). Use it to keep heavy sidecars off a mirror — e.g. checksums, signatures, and SBOMs — while archives still upload. Composes with `ids:` (both filters apply). Unset or empty keeps everything.<br><br><code>blobs:</code><br><code>  - provider: s3</code><br><code>    bucket: my-mirror</code><br><code>    exclude: ["*.sha256", "*.sig", "*.cdx.json"]</code> |
+| `extra_files` | list of (object \| string) | — | Pre-existing files to upload (supports glob patterns). |
+| `extra_files_only` | bool | — | Upload only extra files (skip artifacts). |
+| `id` | string | — | Unique identifier for this blob config. |
+| `ids` | list of string | — | Build IDs to include. Empty means all artifacts. |
+| `if` | string | — | Template-conditional gate: when the rendered result is falsy (`"false"` / `"0"` / `"no"` / empty), the blob config is skipped. Render failure hard-errors. The `blobs[].if:` conditional gate. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
+| `include_meta` | bool | — | Also upload `dist/metadata.json`. The sibling `dist/artifacts.json` manifest is never uploaded — it stays local to the dist directory. |
+| `kms_key` | string | — | AWS KMS encryption key for server-side encryption (S3 only). |
+| `parallelism` | integer | — | Maximum number of parallel uploads for this blob config. Overrides the global `--parallelism` setting when set. |
+| `provider` | string | — | Cloud storage provider: s3, gcs (or gs), or azblob (or azure). |
+| `region` | string | — | AWS region (S3 only). |
+| `required` | bool | — | When `true`, a failed blob upload counts as a required-publisher failure: trips the submitter gate (chocolatey/winget/snapcraft/aur don't run if blob failed) and appears in `report.required_failures()` so the CLI exits non-zero.<br><br>Default: `false`. Snapshot release pipelines typically don't require blobs; production pipelines that ship binaries via S3/GCS often do.<br><br>When multiple blob configs exist, the blob stage reports ONE result: it is required if ANY config opted in. Same semantics as "any required blob target failing should fail the release." |
+| `retain_on_rollback` | bool | — | When `true`, a triggered rollback leaves this publisher's work in place and does not try to undo it. Default `false`. |
+| `s3_force_path_style` | bool | — | Enable path-style addressing for S3-compatible backends. Defaults to `true` when `endpoint` is set (MinIO, R2, DO Spaces need this), `false` otherwise (standard AWS virtual-hosted style). |
+| `skip` | 0 \| 1 \| bool \| string | — | Skip this blob config. Accepts bool or template string (e.g. `"{{ if IsSnapshot }}true{{ endif }}"` for conditional skip). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
+| `templated_extra_files` | list of [object](#crates-app-bundles-templated-extra-files) | — | Extra files whose contents are rendered through the template engine before upload. Unlike `extra_files` which copy as-is, template variables like `{{ Tag }}` are expanded. |
 
-## `crates[].nfpms[].deb.scripts` {#crates-nfpms-deb-scripts}
-Deb-specific maintainer scripts for package configuration and rules.
+## `workspaces[].crates[].docker_digest` {#workspaces-crates-docker-digest}
+Controls docker image digest file creation.
+
+After each docker image push, a digest file (containing the sha256 digest) is written to the dist directory. This config controls whether that happens and how the files are named.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `config` | string | — | Path to debian/config script (debconf configuration). |
-| `rules` | string | — | Path to debian/rules file. |
-| `templates` | string | — | Path to debian/templates file (debconf templates). |
+| `name_template` | string | — | Template for the digest artifact filename. Default: tag-based naming (e.g., "ghcr.io_owner_app_v1.0.0.digest"). |
+| `skip` | 0 \| 1 \| bool \| string | — | Disable docker digest artifact creation when the value is, or a template renders, `true` or `1` (any letter case). Accepts the legacy `disable:` spelling via serde alias for back-compat. |
 
-## `crates[].nfpms[].deb.triggers` {#crates-nfpms-deb-triggers}
+## `workspaces[].crates[].docker_manifests` {#workspaces-crates-docker-manifests}
+Deprecated: prefer `dockers_v2`, which produces multi-arch manifests from its `platforms:` field. `docker_manifests` is kept so imported configs still load, and for stitching together manifest lists from images that were not built by `dockers_v2` in the same run.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `activate` | list of string | — | Deb activate triggers: package activates these triggers after install. |
-| `activate_await` | list of string | — | Deb activate-await triggers: activate and wait for synchronous trigger processing. |
-| `activate_noawait` | list of string | — | Deb activate-noawait triggers: activate without waiting. |
-| `interest` | list of string | — | Deb interest triggers: package waits for these triggers to complete. |
-| `interest_await` | list of string | — | Deb interest-await triggers: package waits with synchronous trigger processing. |
-| `interest_noawait` | list of string | — | Deb interest-noawait triggers: package registers interest without waiting. |
+| `create_flags` | list of string | — | Extra flags for `docker manifest create`. |
+| `id` | string | — | Unique identifier for this manifest config. |
+| `image_templates` | list of string | `[]` | Image references to include in the manifest. |
+| `name_template` | string | — | Template for the manifest name, e.g. "ghcr.io/owner/app:{{ Version }}". |
+| `push_flags` | list of string | — | Extra flags for `docker manifest push`. |
+| `retry` | [object](#crates-docker-manifests-retry) | — | Retry configuration for manifest push (handles transient registry errors). |
+| `skip_push` | 0 \| 1 \| bool \| string | — | Skip push: `true`, `false`, `"auto"` (skip for prereleases), or a template rendered at run time. The words `true`, `false`, `1`, `0` and `auto` load in any letter case, quoted or unquoted; any other string is a template.<br><br><code>skip_push: "{{ IsSnapshot }}"</code> |
+| `use` | string | — | Docker backend for manifest commands: `"docker"` (default) or `"podman"`; any other value (including `"buildx"`) fails the docker stage. The `"podman"` backend is **Linux-only**: on a macOS or Windows host the docker stage fails before any `podman` command runs. `check config` does not check the host. |
 
-## `crates[].nfpms[].ipk.alternatives` {#crates-nfpms-ipk-alternatives}
-An alternative file link for IPK's update-alternatives system.
+## `workspaces[].crates[].publish` {#workspaces-crates-publish}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `link_name` | string | — | Symlink name in the alternatives directory. |
-| `priority` | integer | — | Priority for alternative selection (higher wins). |
-| `target` | string | — | Target file path that the alternative points to. |
+| `aur` | [object](#crates-publish-aur) | — | AUR (Arch User Repository) binary package publishing configuration. |
+| `aur_source` | [object](#aur-sources) | — | AUR source package publishing configuration (source-only PKGBUILD; no -bin package). |
+| `cargo` | [object](#crates-publish-cargo) | — | Publish to crates.io. Presence opts in; use `cargo: { skip: true }` to opt out. |
+| `chocolatey` | [object](#crates-publish-chocolatey) | — | Chocolatey package publishing configuration. |
+| `homebrew` | [object](#crates-publish-homebrew) | — | Homebrew formula publishing configuration. |
+| `homebrew_cask` | [object](#homebrew-casks) | — | Homebrew Cask for this crate (macOS `.app` bundles and binaries), with the same fields as a top-level `homebrew_casks:` entry. Beside a `homebrew:` formula block the cask goes into the formula's tap in the same commit, unless its own `repository:` names a different tap; without one it is pushed to its own `repository:`. `homebrew.cask:` is the same setting; set one of the two. |
+| `krew` | [object](#crates-publish-krew) | — | Krew (kubectl plugin manager) manifest publishing configuration. |
+| `nix` | [object](#crates-publish-nix) | — | Nix derivation publishing configuration. |
+| `on_error` | list of ([object](#crates-after-hooks) \| string) | — | Hooks that fire once per FAILED publisher. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`), and its templates can also read `{{ .Publisher }}`, `{{ .Error }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RolledBack }}` — always `false` during a release, which never withdraws anything on its own; withdrawal is `anodizer tag rollback` — and `{{ .RunReport }}`, the path of this run's already-written `dist/run-<id>/report.json` (per-publisher outcomes including rollback results; empty in snapshot/dry-run or when the report could not be persisted). The same values are also exported to the hook process as environment variables: `ANODIZER_PUBLISHER`, `ANODIZER_ERROR`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLED_BACK`, `ANODIZER_RUN_REPORT`. A hook's own failure is logged as a warning and never changes the release outcome.<br><br>Security: the rendered `cmd` string is parsed by the host's shell (`sh -c`, or `cmd.exe` on a Windows host without `sh`), and `{{ .Error }}` carries untrusted remote text (HTTP error bodies, git stderr) — interpolating it into `cmd` lets crafted error content break quoting and execute. Read untrusted values from the env vars instead (`$ANODIZER_ERROR`), and pass `anodizer notify --raw` so the text is sent literally with no Tera rendering. The outbound notification body is secret-redacted by default, so a secret reference smuggled into the error body is masked (sent as `$NAME`) even without `--raw`; `--raw` stays recommended because it avoids re-rendering already-final text and keeps untrusted content out of the shell-parsed `cmd` string:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER failed @ $ANODIZER_VERSION: $ANODIZER_ERROR"'</code><br><br>On a Windows host without `sh` the hook runs through `cmd.exe`, which leaves `$ANODIZER_ERROR` as written and expands `%ANODIZER_ERROR%` before it parses the line, so `%ANODIZER_ERROR%` is as unsafe as `{{ .Error }}`. Read the variable inside PowerShell, escaping its quotes and backslashes so it reaches `anodizer` as one argument after `--`:<br><br><code>publish:</code><br><code>  on_error:</code><br><code>    - cmd: &gt;-</code><br><code>        powershell -NoProfile -Command "anodizer notify --raw -- ('failed: ' + ($env:ANODIZER_ERROR -replace ('(\\*)' + [char]34), ('$1$1\' + [char]34) -replace '(\\+)$', '$1$1'))"</code> |
+| `on_rollback` | list of ([object](#crates-after-hooks) \| string) | — | Hooks that fire once per publisher `anodizer tag rollback` REVERTED — including a publisher that itself `Succeeded` and is being withdrawn because the whole release is (the case `on_error`, which fires solely for a failed publisher, does not cover). A publisher whose rollback was attempted but could not complete fires this too, with `{{ .RollbackFailed }}` set to `true` so the hook can escalate the orphaned-artifact case, and so does one whose work no rollback can remove (a version a registry never deletes, a merged pull request), with `{{ .RollbackStatus }}` set to `left-in-place-by-design`. Each entry is a standard hook (`cmd` / `dir` / `env` / `output`); the template variables add `{{ .Publisher }}`, `{{ .Version }}`, `{{ .Tag }}`, `{{ .Group }}` (Assets/Manager/Submitter), `{{ .Required }}`, `{{ .RollbackFailed }}` (`true` when the revert itself failed or could not be attempted), `{{ .RollbackStatus }}` (`rolled-back`, `rollback-failed` or `left-in-place-by-design`), `{{ .Error }}` (the rollback failure message or the targets left in place by design, empty on a clean revert), and `{{ .Reason }}` (the trigger cause, distinct from `{{ .Error }}` — empty here, because the unwind replays state a prior process persisted). The same values are exported to the hook process as `ANODIZER_PUBLISHER`, `ANODIZER_VERSION`, `ANODIZER_TAG`, `ANODIZER_GROUP`, `ANODIZER_REQUIRED`, `ANODIZER_ROLLBACK_FAILED`, `ANODIZER_ROLLBACK_STATUS`, `ANODIZER_ERROR`, and `ANODIZER_ROLLBACK_REASON`. A hook's own failure is logged as a warning and never changes the release outcome or aborts the remaining rollbacks. It is independent of `on_error`: a publisher that both failed and was rolled back fires both. On a Windows host without `sh` the hook runs through `cmd.exe`, where `$NAME` is not expanded and `%ANODIZER_ERROR%` is parsed as part of the command; read the variables inside PowerShell the way the `on_error` example does.<br><br><code>publish:</code><br><code>  on_rollback:</code><br><code>    - cmd: 'anodizer notify --raw "anodizer: $ANODIZER_PUBLISHER reverted @ $ANODIZER_VERSION (rollback_failed=$ANODIZER_ROLLBACK_FAILED)"'</code> |
+| `scoop` | [object](#crates-publish-scoop) | — | Scoop manifest publishing configuration. |
+| `winget` | [object](#crates-publish-winget) | — | WinGet manifest publishing configuration. |
 
-## `crates[].nfpms[].msix.applications` {#crates-nfpms-msix-applications}
-An application entry in an MSIX package.
+## `workspaces[].crates[].universal_binaries` {#workspaces-crates-universal-binaries}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `entry_point` | string | — | Application entry point (default: `Windows.FullTrustApplication`). |
-| `executable` | string | — | Executable path inside the package (e.g. `myapp.exe`). Required by nfpm. |
-| `id` | string | — | Application identifier (e.g. `"MyApp"`). Required by nfpm. |
-| `visual_elements` | [object](#crates-nfpms-msix-applications-visual-elements) | — | Visual presentation settings for this application. |
+| `hooks` | [object](#crates-builds-hooks) | — | Pre/post hooks around universal binary creation. |
+| `id` | string | — | Unique identifier for this universal binary, propagated into the artifact's metadata as `id`. |
+| `ids` | list of string | — | Build IDs filter: only combine binaries from builds whose `id` is in this list. A build's `id` defaults to its binary name.<br><br>When unset, the filter is this entry's `id` if set; otherwise the project name when a binary of the crate carries that id; otherwise the crate name. |
+| `mod_timestamp` | string | — | Override the modification timestamp for reproducible universal binaries. |
+| `name_template` | string | — | Output filename template for the universal binary (supports templates). |
+| `replace` | bool | — | When true, remove the individual arch binaries after creating the universal binary. |
 
-## `crates[].nfpms[].msix.capabilities` {#crates-nfpms-msix-capabilities}
-Capability declarations for MSIX packages.
+## `workspaces[].crates[].version_sync` {#workspaces-crates-version-sync}
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `capabilities` | list of string | — | General capabilities (e.g. `["internetClient"]`). |
-| `device_capabilities` | list of string | — | Device capabilities (e.g. `["microphone"]`). |
-| `restricted` | list of string | — | Restricted capabilities (e.g. `["runFullTrust"]` — added automatically when an application uses the full-trust entry point). |
-
-## `crates[].nfpms[].msix.dependencies` {#crates-nfpms-msix-dependencies}
-Dependency information for MSIX packages.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `target_device_families` | list of [object](#crates-nfpms-msix-dependencies-target-device-families) | — | Target device families the package supports. |
-
-## `crates[].nfpms[].msix.identity` {#crates-nfpms-msix-identity}
-Identity fields for MSIX packages.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `resource_id` | string | — | Resource identifier for the package identity (e.g. `"en-us"`). |
-
-## `crates[].nfpms[].msix.properties` {#crates-nfpms-msix-properties}
-Display properties for MSIX packages.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `display_name` | string | — | Package display name (defaults to the package name). Templated. |
-| `logo` | string | — | Path to the package logo image (e.g. `assets/logo.png`). Required by nfpm. Templated. |
-| `publisher_display_name` | string | — | Publisher display name (defaults to the package name). Templated. |
-
-## `crates[].nfpms[].msix.signature` {#crates-nfpms-msix-signature}
-Signing configuration for MSIX packages.
-
-The passphrase is NOT a config field: nfpm reads it from the `NFPM_MSIX_PASSPHRASE` environment variable, which anodizer resolves via the same `NFPM_{ID}_MSIX_PASSPHRASE` → `NFPM_{ID}_PASSPHRASE` → `NFPM_PASSPHRASE` fallback the other signature blocks use and forwards to the nfpm subprocess.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `pfx_file` | string | — | Path to the PFX certificate file used to sign the package. Templated. |
-
-## `crates[].nfpms[].rpm.scripts` {#crates-nfpms-rpm-scripts}
-RPM-specific transaction scripts that run outside the normal install/remove lifecycle.
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `posttrans` | string | — | Script to run after the RPM transaction completes. |
-| `pretrans` | string | — | Script to run before the RPM transaction begins. |
+| `enabled` | bool | — | When true, synchronize the crate version with the git tag during release. |
+| `mode` | string | — | Sync mode: "cargo" (updates Cargo.toml) or "tag" (derives version from tag). |
 
 ## `announce.slack.blocks[].text` {#announce-slack-blocks-text}
 A Slack text composition object.
@@ -3015,6 +4148,204 @@ A Slack text composition object.
 | `type` | string | — | Text type: "plain_text" or "mrkdwn". |
 | `verbatim` | bool | — | Whether to render verbatim (mrkdwn only). |
 
+## `changelog.ai.prompt.from_file` {#changelog-ai-prompt-from-file}
+Load content from a local file.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `path` | string | — | Path to the file (supports templates). |
+
+## `changelog.ai.prompt.from_url` {#changelog-ai-prompt-from-url}
+Load content from a URL with optional headers.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `headers` | map | — | HTTP headers to send with the request. |
+| `url` | string | — | URL to fetch (supports templates). |
+
+## `defaults.nfpms.apk.scripts` {#defaults-nfpms-apk-scripts}
+APK-specific upgrade lifecycle scripts.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `postupgrade` | string | — | Script to run after upgrading an existing package. |
+| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+
+## `defaults.nfpms.archlinux.scripts` {#defaults-nfpms-archlinux-scripts}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `postupgrade` | string | — | Script to run after upgrading an existing package. |
+| `preupgrade` | string | — | Script to run before upgrading an existing package. |
+
+## `defaults.nfpms.deb.scripts` {#defaults-nfpms-deb-scripts}
+Deb-specific maintainer scripts for package configuration and rules.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `config` | string | — | Path to debian/config script (debconf configuration). |
+| `rules` | string | — | Path to debian/rules file. |
+| `templates` | string | — | Path to debian/templates file (debconf templates). |
+
+## `defaults.nfpms.deb.triggers` {#defaults-nfpms-deb-triggers}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activate` | list of string | — | Deb activate triggers: package activates these triggers after install. |
+| `activate_await` | list of string | — | Deb activate-await triggers: activate and wait for synchronous trigger processing. |
+| `activate_noawait` | list of string | — | Deb activate-noawait triggers: activate without waiting. |
+| `interest` | list of string | — | Deb interest triggers: package waits for these triggers to complete. |
+| `interest_await` | list of string | — | Deb interest-await triggers: package waits with synchronous trigger processing. |
+| `interest_noawait` | list of string | — | Deb interest-noawait triggers: package registers interest without waiting. |
+
+## `defaults.nfpms.ipk.alternatives` {#defaults-nfpms-ipk-alternatives}
+An alternative file link for IPK's update-alternatives system.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `link_name` | string | — | Symlink name in the alternatives directory. |
+| `priority` | integer | — | Priority for alternative selection (higher wins). |
+| `target` | string | — | Target file path that the alternative points to. |
+
+## `defaults.nfpms.msix.applications` {#defaults-nfpms-msix-applications}
+An application entry in an MSIX package.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `entry_point` | string | — | Application entry point (default: `Windows.FullTrustApplication`). |
+| `executable` | string | — | Executable path inside the package (e.g. `myapp.exe`). Required by nfpm. |
+| `id` | string | — | Application identifier (e.g. `"MyApp"`). Required by nfpm. |
+| `visual_elements` | [object](#crates-nfpms-msix-applications-visual-elements) | — | Visual presentation settings for this application. |
+
+## `defaults.nfpms.msix.capabilities` {#defaults-nfpms-msix-capabilities}
+Capability declarations for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `capabilities` | list of string | — | General capabilities (e.g. `["internetClient"]`). |
+| `device_capabilities` | list of string | — | Device capabilities (e.g. `["microphone"]`). |
+| `restricted` | list of string | — | Restricted capabilities (e.g. `["runFullTrust"]` — added automatically when an application uses the full-trust entry point). |
+
+## `defaults.nfpms.msix.dependencies` {#defaults-nfpms-msix-dependencies}
+Dependency information for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target_device_families` | list of [object](#defaults-nfpms-msix-dependencies-target-device-families) | — | Target device families the package supports. |
+
+## `defaults.nfpms.msix.identity` {#defaults-nfpms-msix-identity}
+Identity fields for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `resource_id` | string | — | Resource identifier for the package identity (e.g. `"en-us"`). |
+
+## `defaults.nfpms.msix.properties` {#defaults-nfpms-msix-properties}
+Display properties for MSIX packages.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `display_name` | string | — | Package display name (defaults to the package name). Templated. |
+| `logo` | string | — | Path to the package logo image (e.g. `assets/logo.png`). Required by nfpm. Templated. |
+| `publisher_display_name` | string | — | Publisher display name (defaults to the package name). Templated. |
+
+## `defaults.nfpms.msix.signature` {#defaults-nfpms-msix-signature}
+Signing configuration for MSIX packages.
+
+The passphrase is NOT a config field: nfpm reads it from the `NFPM_MSIX_PASSPHRASE` environment variable, which anodizer resolves via the same `NFPM_{ID}_MSIX_PASSPHRASE` → `NFPM_{ID}_PASSPHRASE` → `NFPM_PASSPHRASE` fallback the other signature blocks use and forwards to the nfpm subprocess.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `pfx_file` | string | — | Path to the PFX certificate file used to sign the package. Templated. |
+
+## `defaults.nfpms.rpm.scripts` {#defaults-nfpms-rpm-scripts}
+RPM-specific transaction scripts that run outside the normal install/remove lifecycle.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `posttrans` | string | — | Script to run after the RPM transaction completes. |
+| `pretrans` | string | — | Script to run before the RPM transaction begins. |
+
+## `defaults.publish.cargo.wait_for_workspace_deps` {#defaults-publish-cargo-wait-for-workspace-deps}
+Pre-publish polling gate for `cargo publish`. When `enabled`, the cargo publisher reads its crate's manifest, identifies every dep that points at another crate in the same anodizer workspace, and polls `https://index.crates.io/<prefix>/<name>` until each `(name, version)` pair is queryable. Only then does `cargo publish` run.
+
+Default: disabled. Anodizer's own workspaces publish lockstep with one tag; this feature only kicks in for multi-tag-multi-crate workspaces like cfgd where downstream crates can otherwise race the sparse-index propagation of their upstream deps.
+
+Complementary to `cargo.index_timeout`: this gate runs BEFORE publish (waits for *upstream* deps to arrive), while `index_timeout` runs AFTER publish (waits for the *just-published* crate to arrive before the next dependent in the same run starts).
+
+```yaml
+crates:
+  - name: myapp
+    path: .
+    publish:
+      cargo:
+        wait_for_workspace_deps:
+          enabled: true
+          poll_interval: 5s
+          max_wait: 5m
+```
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | — | Master switch. Default `false` preserves today's behavior for single-crate workspaces and lockstep monorepos. |
+| `max_wait` | string | — | Hard ceiling on the total wait. The publisher bails with a clear error once `max_wait` elapses without every dep appearing. Humantime-style string (e.g. `"5m"`, `"30s"`). Default: `"5m"`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `poll_interval` | string | — | Time between successive index probes. Humantime-style string (e.g. `"5s"`, `"500ms"`, `"1m"`). Default: `"5s"`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `defaults.publish.chocolatey.dependencies` {#defaults-publish-chocolatey-dependencies}
+Chocolatey package dependency with optional version constraint.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `id` | string | — | Chocolatey package ID of the dependency. |
+| `version` | string | — | Minimum version constraint for the dependency (e.g., "[1.0.0,)"). |
+
+## `defaults.publish.chocolatey.post_publish_poll` {#defaults-publish-chocolatey-post-publish-poll}
+Per-publisher post-publish polling config block.
+
+A submission is accepted long before the package is approved (the Chocolatey moderation queue) or merged (the winget-pkgs validation pipeline). With polling enabled, the publish stage checks the upstream state every `interval` until it reaches a final state or `timeout` passes, and reports the result in the release summary. Default values: `enabled: false`, `interval: 30s`, `timeout: 30m`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | Whether to poll at all. Default `false` — the upstream moderation queues these publishers feed (Chocolatey, winget-pkgs) routinely take HOURS to DAYS; the publish stage cannot reasonably block on them in a CI workflow. Opt in to in-band verification by setting `true` per-publisher (e.g. when running locally and willing to wait). |
+| `interval` | string | `30s` | How long to wait between successive status checks. Default `30s`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+| `timeout` | string | `30m` | Total wall-clock budget for polling. When exhausted, the poller warns that polling timed out and names the last observed state. Default `30m`.<br><br>A duration: one or more whole numbers, each followed by a unit (ms, s, m, h or d), such as 90s, 1h30m or 2d. Spaces and tabs may separate the parts. The total may be at most one year (31536000s); a longer value is refused when the config loads. |
+
+## `defaults.publish.homebrew.dependencies` {#defaults-publish-homebrew-dependencies}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | — | Homebrew formula name of the dependency. The formula lists its dependencies by type (`build`, `test`, runtime, `recommended`, `optional`) and within a type by name without regard to case, the order `brew style` requires; the names are written as given. |
+| `os` | string | — | Restrict to a specific OS: `"mac"` or `"linux"`. |
+| `type` | string | — | Dependency type, rendered as `depends_on "name" => :type`: `"build"`, `"test"`, `"recommended"` or `"optional"`. Takes precedence over `version`. |
+| `version` | string | — | Version constraint for the dependency (e.g. `">= 1.1"`). |
+
+## `defaults.publish.nix.dependencies` {#defaults-publish-nix-dependencies}
+Nix package dependency with optional OS restriction.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | string | — | Nix attribute path for the dependency (e.g., "openssl", "pkgs.libgit2"). |
+| `os` | string | — | OS restriction: "linux", "darwin", or empty for all. |
+
+## `defaults.publish.winget.additional_locales` {#defaults-publish-winget-additional-locales}
+One additional locale manifest of a WinGet package. Every field but `locale` is optional and falls back to the same-named field of the default locale, so an entry carries only the translated text.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `author` | string | — | Author name for this locale. |
+| `copyright` | string | — | Copyright notice for this locale. |
+| `copyright_url` | string | — | Copyright URL for this locale. |
+| `description` | string | — | Full package description for this locale. |
+| `homepage` | string | — | Project homepage URL for this locale. |
+| `installation_notes` | string | — | Post-install notes shown to the user for this locale. |
+| `license` | string | — | License identifier for this locale. |
+| `license_url` | string | — | License URL for this locale. |
+| `locale` | string | — | BCP 47 locale tag stamped into `PackageLocale` and the `.locale.<locale>.yaml` file name (e.g. `pt-BR`). Required; supports templates. Must differ from `default_locale` and from every other entry. |
+| `package_name` | string | — | Display name shown in the WinGet gallery for this locale. |
+| `privacy_url` | string | — | Privacy policy URL for this locale. |
+| `publisher` | string | — | Publisher name for this locale. |
+| `publisher_support_url` | string | — | Publisher support URL for this locale. |
+| `publisher_url` | string | — | Publisher homepage URL for this locale. |
+| `release_notes` | string | — | Release notes for this locale. `Changelog` is available to the template. |
+| `release_notes_url` | string | — | URL to the full release notes for this locale. |
+| `short_description` | string | — | Short description for this locale (max 256 chars). |
+| `tags` | list of string | — | Tags for this locale (lowercased, spaces replaced with hyphens). An empty or unset list takes the default locale's tags. |
+
+## `defaults.publish.winget.dependencies` {#defaults-publish-winget-dependencies}
+WinGet package dependency.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `architectures` | list of string | — | Architecture scope: attach this dependency only to installers whose architecture matches one of these WinGet architecture names (`x64`, `arm64`, `x86`). When unset or empty the dependency applies to every installer (the default — preserves the manifest-wide behavior).<br><br>Use this when a runtime dependency is architecture-specific: e.g. an `x64` build needs the x64 VC++ runtime while the native `arm64` build needs the arm64 one, so each must be scoped to its own installer and left off the others.<br><br>Example:<br><br><code>dependencies:</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.x64"</code><br><code>    architectures: ["x64"]</code><br><code>  - package_identifier: "Microsoft.VCRedist.2015+.arm64"</code><br><code>    architectures: ["arm64"]</code><br><code>  # unscoped — applies to every installer:</code><br><code>  - package_identifier: "Acme.CommonRuntime"</code> |
+| `minimum_version` | string | — | Minimum required version of the dependency. |
+| `package_identifier` | string | — | WinGet package identifier of the dependency (e.g., "Publisher.App"). |
+
+## `defaults.publish.winget.documentations` {#defaults-publish-winget-documentations}
+A single documentation link rendered into the winget locale manifest's `Documentations[]` block as `{ DocumentLabel, DocumentUrl }`.
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `label` | string | — | Display label for the link (e.g. `FAQ`, `User Guide`). |
+| `url` | string | — | Target URL for the documentation entry. |
+
 ## `homebrew_casks[].repository.pull_request.base` {#homebrew-casks-repository-pull-request-base}
 Target base for pull requests (upstream repo to PR against).
 | Field | Type | Default | Description |
@@ -3023,7 +4354,14 @@ Target base for pull requests (upstream repo to PR against).
 | `name` | string | — | Name of the upstream repository to PR against. |
 | `owner` | string | — | Owner of the upstream repository to PR against. |
 
-## `crates[].nfpms[].msix.applications[].visual_elements` {#crates-nfpms-msix-applications-visual-elements}
+## `workspaces[].crates[].binstall.overrides.<key>` {#workspaces-crates-binstall-overrides-key}
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bin_dir` | string | — | Directory within the archive where binaries are located for this target triple. |
+| `pkg_fmt` | string | — | Package format hint for this target triple: tgz, tar.gz, tar.xz, zip, bin, etc. |
+| `pkg_url` | string | — | Custom download URL template for this target triple (supports templates). Lets you point cargo-binstall at a per-target asset name such as `myapp-{{ Version }}-linux-amd64.tar.gz`. |
+
+## `defaults.nfpms.msix.applications[].visual_elements` {#defaults-nfpms-msix-applications-visual-elements}
 Visual presentation settings for an MSIX application.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -3033,7 +4371,7 @@ Visual presentation settings for an MSIX application.
 | `square150x150_logo` | string | — | Path to the 150x150 tile logo (defaults to `properties.logo`). |
 | `square44x44_logo` | string | — | Path to the 44x44 tile logo (defaults to `properties.logo`). |
 
-## `crates[].nfpms[].msix.dependencies.target_device_families` {#crates-nfpms-msix-dependencies-target-device-families}
+## `defaults.nfpms.msix.dependencies.target_device_families` {#defaults-nfpms-msix-dependencies-target-device-families}
 A target device family for an MSIX package.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

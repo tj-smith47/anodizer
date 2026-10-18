@@ -3,11 +3,10 @@
 
 use anodizer_core::http::RenderedUrl;
 use anodizer_core::log::StageLogger;
-use anodizer_core::run::RecordedCommand as _;
 use anyhow::{Context as _, Result, bail};
 use std::path::Path;
 
-use super::publish::{npm_command, redacting_registry};
+use super::publish::{NPM_REGISTRY_TIMEOUT, npm_command, redacting_registry};
 
 /// What `npm unpublish` did with one version.
 #[derive(Debug, PartialEq, Eq)]
@@ -56,9 +55,13 @@ pub(crate) fn run_npm_unpublish(
         version,
         registry.display()
     ));
-    let out = cmd
-        .recorded_output()
-        .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
+    let out = anodizer_core::run::run_capture_timeout(
+        &mut cmd,
+        &redacting_registry(log, registry),
+        "npm unpublish",
+        NPM_REGISTRY_TIMEOUT,
+    )
+    .with_context(|| format!("npm: invoke `npm unpublish` for {}@{}", package, version))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let shown = shown_npm_stderr(log, registry, &stderr);
@@ -105,9 +108,13 @@ fn confirm_absent(
 ) -> Result<Unpublish> {
     let mut cmd = npm_command(cfg_dir, registry.as_str());
     cmd.arg("view").arg(package).arg("versions").arg("--json");
-    let out = cmd
-        .recorded_output()
-        .with_context(|| format!("npm: invoke `npm view {package} versions`"))?;
+    let out = anodizer_core::run::run_capture_timeout(
+        &mut cmd,
+        &redacting_registry(log, registry),
+        "npm view",
+        NPM_REGISTRY_TIMEOUT,
+    )
+    .with_context(|| format!("npm: invoke `npm view {package} versions`"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let said =
@@ -254,9 +261,13 @@ fn npm_read(
     let mut cmd = npm_command(cfg_dir, registry.as_str());
     cmd.args(args);
     let shown = format!("`npm {}`", args.join(" "));
-    let out = cmd
-        .recorded_output()
-        .map_err(|e| format!("{shown} could not be run: {e:#}"))?;
+    let out = anodizer_core::run::run_capture_timeout(
+        &mut cmd,
+        &redacting_registry(log, registry),
+        &shown,
+        NPM_REGISTRY_TIMEOUT,
+    )
+    .map_err(|e| format!("{shown} could not be run: {e:#}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }

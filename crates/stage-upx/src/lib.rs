@@ -308,7 +308,7 @@ impl Stage for UpxStage {
                     &format!("compressing {artifact_str}"),
                 );
                 if !output.as_ref().is_ok_and(|o| o.status.success()) {
-                    for temp in free_temp_names.iter().filter(|t| t.exists()) {
+                    for temp in free_temp_names.iter().filter(|t| is_taken(t)) {
                         let _ = std::fs::remove_file(temp);
                     }
                 }
@@ -425,29 +425,39 @@ pub fn env_requirements(
         .collect()
 }
 
-// Tests
-
 /// The names upx may write the compressed binary to before it replaces the
-/// artifact, read before the run: the artifact's name with its extension
-/// replaced by `upx` (`app` and `app.exe` both write `app.upx`), or, when a
-/// file of that name is already there, the first free `app.000` to
-/// `app.999`. upx never writes over a file that exists, so only the names
-/// free before the run are listed, and a file the run did not write is
-/// never among them. A run killed at its limit or failing leaves its temp
-/// file behind under one of these names.
+/// artifact, read before the run, as upx's `maketempname` picks them: the
+/// artifact's name from its last `.` on replaced by `.upx` (`app` and
+/// `app.exe` both write `app.upx`, `.app` writes `.upx`), or, when a file of
+/// that name is already there, the first free `app.000` to `app.998`. A name
+/// is taken when anything is there, a dangling symlink included, as upx
+/// reads it with `lstat`. upx never writes over a file that exists, so only
+/// the names free before the run are listed, and a file the run did not
+/// write is never among them. A run killed at its limit or failing leaves its
+/// temp file behind under one of these names.
 fn upx_free_temp_names(artifact: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let upx = artifact.with_extension("upx");
-    let names = if upx.exists() {
-        (0..=999)
-            .map(|n| artifact.with_extension(format!("{n:03}")))
-            .collect()
+    let with_ext = |ext: &str| match artifact.file_name().and_then(|n| n.to_str()) {
+        Some(name) => {
+            let stem = name.rfind('.').map_or(name, |dot| &name[..dot]);
+            artifact.with_file_name(format!("{stem}.{ext}"))
+        }
+        None => artifact.with_extension(ext),
+    };
+    let upx = with_ext("upx");
+    let names = if is_taken(&upx) {
+        (0..=998).map(|n| with_ext(&format!("{n:03}"))).collect()
     } else {
         vec![upx]
     };
     names
         .into_iter()
-        .filter(|name| name != artifact && !name.exists())
+        .filter(|name| name != artifact && !is_taken(name))
         .collect()
+}
+
+/// Whether anything is at `path`, a dangling symlink included.
+fn is_taken(path: &std::path::Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 #[cfg(test)]
@@ -1449,6 +1459,48 @@ crates: []
                 elapsed < Duration::from_secs(20),
                 "the stub's 30 s wait was not ended at the limit: {elapsed:?}"
             );
+        }
+
+        #[test]
+        fn the_temp_names_follow_upxs_last_dot_rule_and_its_range() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            assert_eq!(
+                upx_free_temp_names(&dir.join("app")),
+                vec![dir.join("app.upx")]
+            );
+            assert_eq!(
+                upx_free_temp_names(&dir.join("app.exe")),
+                vec![dir.join("app.upx")]
+            );
+            assert_eq!(
+                upx_free_temp_names(&dir.join(".app")),
+                vec![dir.join(".upx")]
+            );
+            assert_eq!(
+                upx_free_temp_names(&dir.join("app.tar.gz")),
+                vec![dir.join("app.tar.upx")]
+            );
+
+            std::fs::write(dir.join("app.upx"), b"x").unwrap();
+            let numbered = upx_free_temp_names(&dir.join("app"));
+            assert_eq!(numbered.len(), 999, "app.000 to app.998");
+            assert_eq!(numbered.first(), Some(&dir.join("app.000")));
+            assert_eq!(numbered.last(), Some(&dir.join("app.998")));
+            assert!(!numbered.contains(&dir.join("app.999")));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_dangling_symlink_takes_its_name() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("app.upx")).unwrap();
+            std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("app.000")).unwrap();
+            let names = upx_free_temp_names(&dir.join("app"));
+            assert_eq!(names.first(), Some(&dir.join("app.001")));
+            assert!(!names.contains(&dir.join("app.upx")));
+            assert!(!names.contains(&dir.join("app.000")));
         }
 
         #[test]

@@ -83,8 +83,17 @@ impl<'a> HookRunContext<'a> {
 /// Pipeline env vars (VERSION, TAG, etc.) should be set in the process
 /// environment before calling `run_hooks`, which `setup_env()` handles. See
 /// [`HookRunContext`] for how `template_vars` and `build_env` are applied.
-pub fn run_hooks(hooks: &[HookEntry], label: &str, ctx: HookRunContext<'_>) -> Result<()> {
-    run_hooks_inner(hooks, label, ctx, HookResultLine::Status).map(|_| ())
+///
+/// `key` is the config path of the list (`before.hooks`,
+/// `crates[0].builds[0].hooks.pre`), so a hook killed at its time limit
+/// names the key that raises it, the same key the config check names.
+pub fn run_hooks(
+    hooks: &[HookEntry],
+    label: &str,
+    key: &config::HookListKey,
+    ctx: HookRunContext<'_>,
+) -> Result<()> {
+    run_hooks_inner(hooks, label, key, 0, ctx, HookResultLine::Status).map(|_| ())
 }
 
 /// First line of a (rendered) hook command, truncated for a single-line status
@@ -127,9 +136,14 @@ enum HookResultLine<'a> {
 /// Returns `true` when at least one entry executed (reached the run past the
 /// `if:` gate) and `false` when every entry was `if:`-skipped. Dry-run counts
 /// as executed.
+///
+/// `first_index` is the index of `hooks[0]` in the list `key` names, so a
+/// caller running one entry at a time names the entry's own index.
 fn run_hooks_inner(
     hooks: &[HookEntry],
     label: &str,
+    key: &config::HookListKey,
+    first_index: usize,
     ctx: HookRunContext<'_>,
     result_line: HookResultLine<'_>,
 ) -> Result<bool> {
@@ -288,7 +302,7 @@ fn run_hooks_inner(
             // a superset of the process env alone.
             let hook_label = format!("{label} hook (through {shell}): {safe_cmd}");
             let output = if crate::run::ToolLimit::bounds_a_terminal_prompt() {
-                let timeout_key = format!("{label} hooks[{index}].timeout");
+                let timeout_key = key.timeout_key(first_index + index);
                 let limit = crate::run::ToolLimit::new(
                     hook_label,
                     timeout_key,
@@ -403,13 +417,12 @@ fn before_publish_stage_inner(
     //    per-artifact entry renders, and reads its `if:`, in the scope of
     //    the artifact's crate; a `run_once` entry in the release owner's,
     //    as the root hook lanes do.
-    if let Some(hooks) = ctx
-        .config
-        .before_publish
-        .as_ref()
-        .and_then(|c| c.hooks.as_ref())
-        .filter(|h| !h.is_empty())
-    {
+    if let Some((hooks, key)) = ctx.config.before_publish.as_ref().and_then(|c| {
+        c.hooks
+            .as_ref()
+            .filter(|h| !h.is_empty())
+            .map(|h| (h, ctx.config.block_hook_key("before_publish", c)))
+    }) {
         let once_vars = crate::crate_scope::release_owner_vars(ctx)?;
         let artifacts: Vec<Artifact> = ctx.artifacts.all().to_vec();
         let mut crate_vars: HashMap<String, TemplateVars> = HashMap::new();
@@ -434,8 +447,9 @@ fn before_publish_stage_inner(
             untagged: &untagged,
             warn_untagged: &warn_untagged,
         };
-        for entry in hooks {
-            run_before_publish_entry_scoped(entry, &artifacts, dry_run, log, &scopes)?;
+        for (index, entry) in hooks.iter().enumerate() {
+            let entry_key = EntryKey { list: &key, index };
+            run_before_publish_entry_scoped(entry, entry_key, &artifacts, dry_run, log, &scopes)?;
         }
     }
 
@@ -582,28 +596,51 @@ fn run_per_crate_lifecycle_with_resolver(
     // Collect the (crate, hooks) pairs up-front so the per-crate scope can
     // take a `&mut Context` without holding a borrow on `ctx.config`.
     let selected = &ctx.options.selected_crates;
-    let pending: Vec<(crate::config::CrateConfig, Vec<HookEntry>)> = ctx
+    let pending: Vec<(
+        crate::config::CrateConfig,
+        Vec<HookEntry>,
+        config::HookListKey,
+    )> = ctx
         .config
         .selected_crates(selected)
         .into_iter()
         .filter_map(|c| {
-            kind.block(c)
-                .and_then(|b| b.hooks.as_ref())
-                .filter(|h| !h.is_empty())
-                .map(|h| (c.clone(), h.clone()))
+            kind.block(c).and_then(|b| {
+                b.hooks.as_ref().filter(|h| !h.is_empty()).map(|h| {
+                    let key = ctx.config.crate_block_hook_key(&c.name, label, b);
+                    (c.clone(), h.clone(), key)
+                })
+            })
         })
         .collect();
 
-    for (crate_cfg, hooks) in pending {
-        crate::crate_scope::with_crate_scope(ctx, &crate_cfg, resolve_tag, |ctx| {
+    for (crate_cfg, hooks, key) in pending {
+        with_hook_crate_scope(ctx, &crate_cfg, resolve_tag, |ctx| {
             run_hooks(
                 &hooks,
                 label,
+                &key,
                 HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
             )
         })?;
     }
     Ok(())
+}
+
+/// Run a crate's hooks in its own tag scope. A snapshot or a nightly needs
+/// no tag: its hooks take the run's own version, with `CrateName` set to the
+/// crate, as [`crate::crate_scope::own_crate_scope_if_tagged`] does.
+fn with_hook_crate_scope<T>(
+    ctx: &mut crate::context::Context,
+    crate_cfg: &crate::config::CrateConfig,
+    resolve_tag: &dyn Fn(&crate::context::Context, &crate::config::CrateConfig) -> Option<String>,
+    body: impl FnOnce(&mut crate::context::Context) -> Result<T>,
+) -> Result<T> {
+    if !ctx.is_snapshot() && !ctx.is_nightly() {
+        return crate::crate_scope::with_crate_scope(ctx, crate_cfg, resolve_tag, body);
+    }
+    let mut scope = crate::crate_scope::CrateScope::named(ctx, &crate_cfg.name);
+    body(&mut scope)
 }
 
 /// Run the per-crate `before_publish:` hooks for every selected crate that
@@ -631,22 +668,29 @@ fn run_per_crate_before_publish_with_resolver(
     // Collect the (crate, hooks) pairs up-front so the per-crate scope can take
     // a `&mut Context` without holding a borrow on `ctx.config`.
     let selected = &ctx.options.selected_crates;
-    let pending: Vec<(crate::config::CrateConfig, Vec<HookEntry>)> = ctx
+    let pending: Vec<(
+        crate::config::CrateConfig,
+        Vec<HookEntry>,
+        config::HookListKey,
+    )> = ctx
         .config
         .selected_crates(selected)
         .into_iter()
         .filter_map(|c| {
-            c.before_publish
-                .as_ref()
-                .and_then(|b| b.hooks.as_ref())
-                .filter(|h| !h.is_empty())
-                .map(|h| (c.clone(), h.clone()))
+            c.before_publish.as_ref().and_then(|b| {
+                b.hooks.as_ref().filter(|h| !h.is_empty()).map(|h| {
+                    let key = ctx
+                        .config
+                        .crate_block_hook_key(&c.name, "before_publish", b);
+                    (c.clone(), h.clone(), key)
+                })
+            })
         })
         .collect();
 
-    for (crate_cfg, hooks) in pending {
+    for (crate_cfg, hooks, key) in pending {
         let crate_name = crate_cfg.name.clone();
-        crate::crate_scope::with_crate_scope(ctx, &crate_cfg, resolve_tag, |ctx| {
+        with_hook_crate_scope(ctx, &crate_cfg, resolve_tag, |ctx| {
             let base_vars = ctx.template_vars().clone();
             // Only this crate's artifacts — a per-crate hook must not see a
             // sibling crate's packages (the `ids:` / `artifacts:` filters
@@ -658,8 +702,9 @@ fn run_per_crate_before_publish_with_resolver(
                 .filter(|a| a.crate_name == crate_name)
                 .cloned()
                 .collect();
-            for entry in &hooks {
-                run_before_publish_entry(entry, &artifacts, dry_run, log, &base_vars)?;
+            for (index, entry) in hooks.iter().enumerate() {
+                let entry_key = EntryKey { list: &key, index };
+                run_before_publish_entry(entry, entry_key, &artifacts, dry_run, log, &base_vars)?;
             }
             Ok(())
         })?;
@@ -671,6 +716,14 @@ fn run_per_crate_before_publish_with_resolver(
 /// the hook command once per match with per-artifact template variables
 /// bound. Returns `Err` on first hook failure so the pipeline aborts
 /// before any publisher dispatches.
+/// One `before_publish:` entry's place in its list, which names the key
+/// that raises its time limit.
+#[derive(Clone, Copy)]
+struct EntryKey<'a> {
+    list: &'a config::HookListKey,
+    index: usize,
+}
+
 /// The variables a top-level `before_publish:` entry renders with.
 struct BeforePublishScopes<'a> {
     /// A `run_once` entry's: the release owner's scope.
@@ -691,6 +744,7 @@ struct BeforePublishScopes<'a> {
 /// whole entry: a crate's own `before_publish:` block, already in its scope.
 fn run_before_publish_entry(
     entry: &HookEntry,
+    entry_key: EntryKey<'_>,
     artifacts: &[Artifact],
     dry_run: bool,
     log: &StageLogger,
@@ -705,11 +759,12 @@ fn run_before_publish_entry(
         untagged: &untagged,
         warn_untagged: &|_| {},
     };
-    run_before_publish_entry_scoped(entry, artifacts, dry_run, log, &scopes)
+    run_before_publish_entry_scoped(entry, entry_key, artifacts, dry_run, log, &scopes)
 }
 
 fn run_before_publish_entry_scoped(
     entry: &HookEntry,
+    entry_key: EntryKey<'_>,
     artifacts: &[Artifact],
     dry_run: bool,
     log: &StageLogger,
@@ -739,6 +794,8 @@ fn run_before_publish_entry_scoped(
         run_hooks_inner(
             single,
             "before-publish",
+            entry_key.list,
+            entry_key.index,
             HookRunContext::new(dry_run, log, Some(scopes.once)),
             HookResultLine::Suppressed,
         )?;
@@ -796,6 +853,8 @@ fn run_before_publish_entry_scoped(
         let executed = run_hooks_inner(
             single,
             "before-publish",
+            entry_key.list,
+            entry_key.index,
             HookRunContext::new(dry_run, log, Some(&vars)).with_extra_env(&artifact_env),
             HookResultLine::PerArtifact(artifact.name()),
         )?;
@@ -913,6 +972,19 @@ mod tests {
     use crate::test_helpers::shell_script::HookShell;
     use std::collections::HashMap;
 
+    /// The key a test's list is named by; the timeout tests name their own.
+    fn test_key() -> crate::config::HookListKey {
+        crate::config::HookListKey::new("before.hooks")
+    }
+
+    fn test_entry_key() -> EntryKey<'static> {
+        static KEY: std::sync::OnceLock<crate::config::HookListKey> = std::sync::OnceLock::new();
+        EntryKey {
+            list: KEY.get_or_init(|| crate::config::HookListKey::new("before_publish.hooks")),
+            index: 0,
+        }
+    }
+
     fn test_logger() -> StageLogger {
         StageLogger::new("test", Verbosity::Normal)
     }
@@ -940,8 +1012,13 @@ mod tests {
             Some("{{ IsSnapshot }}"),
         )];
         // dry_run=true → no actual exec; the function still evaluates the gate.
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
-            .expect("snapshot=true must let the hook proceed");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, Some(&vars)),
+        )
+        .expect("snapshot=true must let the hook proceed");
     }
 
     #[test]
@@ -955,6 +1032,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("falsy `if:` must skip without spawning the cmd");
@@ -968,8 +1046,13 @@ mod tests {
             &HookShell::on_this_host().succeed(""),
             Some("true"),
         )];
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
-            .expect("`if: true` must proceed");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, Some(&vars)),
+        )
+        .expect("`if: true` must proceed");
     }
 
     #[test]
@@ -977,8 +1060,13 @@ mod tests {
         let log = test_logger();
         let vars = vars_with_snapshot(false);
         let hooks = vec![structured(&HookShell::on_this_host().succeed(""), Some(""))];
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
-            .expect("empty `if:` literal must be a no-op (always proceed)");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, Some(&vars)),
+        )
+        .expect("empty `if:` literal must be a no-op (always proceed)");
     }
 
     #[test]
@@ -990,8 +1078,13 @@ mod tests {
         // command is logged, never spawned, under dry-run).
         let log = test_logger();
         let hooks = vec![structured(&HookShell::on_this_host().succeed(""), Some(""))];
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, None))
-            .expect("empty `if:` with no vars must proceed (no-op gate)");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, None),
+        )
+        .expect("empty `if:` with no vars must proceed (no-op gate)");
     }
 
     #[test]
@@ -1004,8 +1097,13 @@ mod tests {
             &HookShell::on_this_host().succeed(""),
             Some("  "),
         )];
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, None))
-            .expect("blank `if:` with no vars must proceed (no-op gate)");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, None),
+        )
+        .expect("blank `if:` with no vars must proceed (no-op gate)");
     }
 
     #[test]
@@ -1024,8 +1122,13 @@ mod tests {
                 "false-cmd-must-be-skipped",
                 Some(falsy.as_str()),
             )];
-            run_hooks(&hooks, "test", HookRunContext::new(false, &log, None))
-                .expect("falsy literal `if:` with no vars must skip without spawning");
+            run_hooks(
+                &hooks,
+                "test",
+                &test_key(),
+                HookRunContext::new(false, &log, None),
+            )
+            .expect("falsy literal `if:` with no vars must skip without spawning");
         }
         // A gate the row says reads as true runs the hook, whose missing
         // command then fails the run.
@@ -1033,7 +1136,13 @@ mod tests {
             assert_eq!(outcome, DocumentedOutcome::True, "{value:?}");
             let hooks = vec![structured("false-cmd-must-be-skipped", Some(value))];
             assert!(
-                run_hooks(&hooks, "test", HookRunContext::new(false, &log, None)).is_err(),
+                run_hooks(
+                    &hooks,
+                    "test",
+                    &test_key(),
+                    HookRunContext::new(false, &log, None)
+                )
+                .is_err(),
                 "`if: {value}` must run the hook"
             );
         }
@@ -1064,6 +1173,7 @@ mod tests {
         run_hooks(
             &hooks,
             "build",
+            &test_key(),
             HookRunContext {
                 dry_run: false,
                 log: &log,
@@ -1098,6 +1208,7 @@ mod tests {
         run_hooks(
             &hooks,
             "build",
+            &test_key(),
             HookRunContext {
                 dry_run: false,
                 log: &log,
@@ -1133,6 +1244,7 @@ mod tests {
             run_hooks(
                 &hooks,
                 "build",
+                &test_key(),
                 HookRunContext {
                     dry_run: false,
                     log: &log,
@@ -1226,6 +1338,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)).with_extra_env(extra_env),
         )
     }
@@ -1317,8 +1430,13 @@ mod tests {
             &HookShell::on_this_host().succeed(""),
             Some("{{ UndefinedSymbol }}"),
         )];
-        let err = run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
-            .expect_err("unrenderable template must return Err");
+        let err = run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, Some(&vars)),
+        )
+        .expect_err("unrenderable template must return Err");
         let chain = format!("{err:#}");
         assert!(
             chain.contains("template render failed") || chain.contains("UndefinedSymbol"),
@@ -1354,7 +1472,13 @@ mod tests {
             output: Some(true),
             ..Default::default()
         })];
-        run_hooks(&hooks, "test", HookRunContext::new(false, &log, None)).expect("hook must run");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(false, &log, None),
+        )
+        .expect("hook must run");
         let summary = cap
             .all_messages()
             .into_iter()
@@ -1380,8 +1504,13 @@ mod tests {
         )];
         let mut vars = TemplateVars::new();
         vars.set_env("DEPLOY_TOKEN", HOOK_SECRET);
-        run_hooks(&hooks, "test", HookRunContext::new(true, &log, Some(&vars)))
-            .expect("dry-run must not execute the hook");
+        run_hooks(
+            &hooks,
+            "test",
+            &test_key(),
+            HookRunContext::new(true, &log, Some(&vars)),
+        )
+        .expect("dry-run must not execute the hook");
         let lines = cap
             .all_messages()
             .into_iter()
@@ -1409,6 +1538,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("hook must run");
@@ -1440,6 +1570,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("hook must run");
@@ -1464,6 +1595,7 @@ mod tests {
         let err = run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect_err("a non-zero hook must fail the run");
@@ -1505,6 +1637,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext {
                 dry_run: true,
                 log: &log,
@@ -1549,6 +1682,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("hook must run");
@@ -1578,6 +1712,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("hook must run");
@@ -1608,6 +1743,7 @@ mod tests {
         run_hooks(
             &hooks,
             "test",
+            &test_key(),
             HookRunContext::new(false, &log, Some(&vars)),
         )
         .expect("hook must run");
@@ -1640,17 +1776,48 @@ mod tests {
         })];
         let log = test_logger();
         let started = std::time::Instant::now();
-        let err = run_hooks(&hooks, "before", HookRunContext::new(false, &log, None))
-            .expect_err("the hook outlives its limit");
+        let err = run_hooks(
+            &hooks,
+            "before",
+            &test_key(),
+            HookRunContext::new(false, &log, None),
+        )
+        .expect_err("the hook outlives its limit");
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         let text = format!("{err:#}");
         assert!(
             text.contains(
-                "running the hook did not finish within 300ms and was killed; raise before hooks[0].timeout if it needs longer"
+                "running the hook did not finish within 300ms and was killed; raise before.hooks[0].timeout if it needs longer"
             ),
             "{text}"
         );
         assert!(crate::run::is_tool_timeout(&err), "{text}");
+    }
+
+    /// A hook that fails prints one line naming the hook, its shell, its exit
+    /// and its stderr, with nothing the time limit added in front.
+    #[test]
+    fn a_failing_hook_fails_with_one_line_naming_the_hook_and_its_exit() {
+        let cmd = HookShell::on_this_host().fail("");
+        let hooks = vec![HookEntry::Simple(cmd.clone())];
+        let log = test_logger();
+        let err = run_hooks(
+            &hooks,
+            "before",
+            &test_key(),
+            HookRunContext::new(false, &log, None),
+        )
+        .expect_err("the hook fails");
+        let shell = crate::tool_detect::shell_command(&cmd, None)
+            .expect("the shell command is built")
+            .shell();
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "before hook (through {shell}): {cmd} failed with exit code: 1; stderr: <no stderr>"
+            )
+        );
+        assert!(!crate::run::is_tool_timeout(&err));
     }
 
     #[test]
@@ -1686,6 +1853,7 @@ mod tests {
             path: ".".to_string(),
             tag_template: Some("v{{ .Version }}".to_string()),
             before_publish: Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Simple(probe)]),
                 post: None,
             }),
@@ -1887,6 +2055,7 @@ mod tests {
         let base = TemplateVars::new();
         run_before_publish_entry(
             &HookEntry::Simple(HookShell::on_this_host().succeed("")),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -1946,6 +2115,7 @@ mod tests {
                 if_condition: Some("{{ ArtifactName == \"b.deb\" }}".to_string()),
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2011,6 +2181,7 @@ mod tests {
                 run_once: true,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2056,6 +2227,7 @@ mod tests {
                 run_once: true,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2108,6 +2280,7 @@ mod tests {
                 run_once: true,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2138,6 +2311,7 @@ mod tests {
                 ids: Some(vec!["nonexistent".to_string()]),
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2175,6 +2349,7 @@ mod tests {
                 run_once: false,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2223,6 +2398,7 @@ mod tests {
                 run_once: false,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2261,6 +2437,7 @@ mod tests {
                 run_once: true,
                 ..Default::default()
             }),
+            test_entry_key(),
             &artifacts,
             false,
             &log,
@@ -2295,6 +2472,7 @@ mod tests {
         let phase = if set_before { "before" } else { "after" };
         let probe = format!("echo {phase}:{name}:{{{{ .Version }}}} >> {out_file}");
         let hooks = Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Simple(probe)]),
             post: None,
         });
@@ -2787,6 +2965,7 @@ mod tests {
                 }
             });
             config.before_publish = Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![
                     structured(
                         &shell.append_literal("{{ .ArtifactName }}", &gated),
@@ -2863,6 +3042,7 @@ mod tests {
             // Off under core's 1.0.0 and app's 2.0.0 alike, so only reading
             // the gate as active runs it.
             config.before_publish = Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![structured(
                     &shell.append_literal("{{ .ArtifactName }}", &gated),
                     Some("{{ eq .Version \"9.9.9\" }}"),

@@ -64,6 +64,11 @@ pub fn collect_build_targets(config: &Config, selected_crates: &[String]) -> Vec
 /// - `env` is merged additively (workspace values override same-key top-level values).
 pub fn apply_workspace_overlay(config: &mut Config, ws: &WorkspaceConfig) {
     config.record_repository_crates();
+    let workspaces = config.workspaces.as_deref().unwrap_or_default();
+    let ws_path = workspaces
+        .iter()
+        .position(|w| w.name == ws.name)
+        .map(|i| format!("workspaces[{i}]"));
     config.crates = ws.crates.clone();
     // The overlaid run IS this workspace: its crates are now the top-level
     // list, so the sibling workspaces must not stay visible. Leaving them in
@@ -87,9 +92,17 @@ pub fn apply_workspace_overlay(config: &mut Config, ws: &WorkspaceConfig) {
     }
     if ws.before.is_some() {
         config.before = ws.before.clone();
+        if let Some(path) = &ws_path {
+            let key = format!("{path}.before");
+            config.hook_keys.record_top_level("before", key);
+        }
     }
     if ws.after.is_some() {
         config.after = ws.after.clone();
+        if let Some(path) = &ws_path {
+            let key = format!("{path}.after");
+            config.hook_keys.record_top_level("after", key);
+        }
     }
     if let Some(ref env_list) = ws.env {
         let merged = config.env.get_or_insert_with(Vec::new);

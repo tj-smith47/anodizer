@@ -2158,17 +2158,24 @@ fn populate_runtime_vars_sets_rustc_version() {
 #[test]
 fn the_skip_error_quoted_in_the_hooks_docs_is_what_the_validator_produces() {
     let page = crate::test_helpers::docs_pages::read_docs_page("general/hooks.md");
-    let quoted: Vec<String> = page
+    let all: Vec<String> = page
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("Error "))
         .map(str::to_string)
+        .collect();
+    // The page's other Error line, the hook killed at its time limit, is
+    // held by `the_kill_line_quoted_in_the_hooks_docs_is_what_a_release_prints`
+    // (`crates/cli/tests/hooks_docs.rs`).
+    assert_eq!(all.len(), 2, "the errors the page quotes");
+    let quoted: Vec<String> = all
+        .into_iter()
+        .filter(|line| !line.contains("did not finish within"))
         .collect();
 
     let produced = validate_skip_values(&["post-hooks".to_string()], &VALID_BUILD_SKIPS)
         .expect_err("an unrecognized token is a usage error");
 
     assert_eq!(quoted, vec![produced], "the page's Error lines");
-    assert_eq!(quoted.len(), 1, "the errors the page quotes");
 }
 
 /// The first claim of a render key gets the caller's logger and every later

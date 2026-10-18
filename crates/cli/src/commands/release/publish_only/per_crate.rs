@@ -55,15 +55,16 @@ pub(super) fn run_per_crate_lifecycle_hooks(
         HookKind::Before => crate_cfg.before.as_ref(),
         HookKind::After => crate_cfg.after.as_ref(),
     };
-    let Some(hooks) = block
-        .and_then(|b| b.hooks.as_ref())
-        .filter(|h| !h.is_empty())
-    else {
+    let Some(block) = block else {
+        return Ok(());
+    };
+    let Some(hooks) = block.hooks.as_ref().filter(|h| !h.is_empty()) else {
         return Ok(());
     };
     pipeline::run_hooks(
         hooks,
         label,
+        &ctx.config.crate_block_hook_key(crate_name, label, block),
         anodizer_core::hooks::HookRunContext::new(dry_run, log, Some(ctx.template_vars())),
     )
 }
@@ -116,6 +117,7 @@ pub(super) struct OverlayFields {
     env: Option<Vec<String>>,
     filled_from_defaults: std::collections::BTreeSet<&'static str>,
     repository_crates: Option<Vec<anodizer_core::config::CrateConfig>>,
+    hook_keys: anodizer_core::config::HookKeyRecord,
 }
 
 impl OverlayFields {
@@ -131,6 +133,7 @@ impl OverlayFields {
             env: config.env.clone(),
             filled_from_defaults: config.filled_from_defaults.clone(),
             repository_crates: config.repository_crates.clone(),
+            hook_keys: config.hook_keys.clone(),
         }
     }
 
@@ -145,6 +148,7 @@ impl OverlayFields {
         config.env = self.env.clone();
         config.filled_from_defaults = self.filled_from_defaults.clone();
         config.repository_crates = self.repository_crates.clone();
+        config.hook_keys = self.hook_keys.clone();
     }
 }
 

@@ -2305,6 +2305,7 @@ crates:
         run_msi_post_hook(
             &ctx,
             None,
+            &anodizer_core::config::HookListKey::new("crates[0].msis[0].hooks.post"),
             &msi_path,
             "default",
             "myapp",

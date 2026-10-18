@@ -250,7 +250,13 @@ fn plan_build_jobs(
             Some("cdylib" | "staticlib" | "dylib")
         );
 
-        for build in &builds {
+        for (build_index, build) in builds.iter().enumerate() {
+            let [pre_hooks_key, post_hooks_key] = ["pre", "post"].map(|list| {
+                ctx.config.crate_hook_list_key(
+                    &crate_cfg.name,
+                    &format!("builds[{build_index}].hooks.{list}"),
+                )
+            });
             // `builder: prebuilt` imports a binary the operator staged on
             // disk instead of running `cargo build`. The cargo-targeted
             // checks below (binary-target detection, workspace `--package`
@@ -604,6 +610,8 @@ fn plan_build_jobs(
                         reproducible: false,
                         pre_hooks: Vec::new(),
                         post_hooks: Vec::new(),
+                        pre_hooks_key: pre_hooks_key.clone(),
+                        post_hooks_key: post_hooks_key.clone(),
                         no_unique_dist_dir: no_unique_dist_dir_val,
                         crate_path: crate_cfg.path.clone(),
                         mod_timestamp: build.mod_timestamp.clone(),
@@ -820,6 +828,8 @@ fn plan_build_jobs(
                         .as_ref()
                         .and_then(|h| h.post.clone())
                         .unwrap_or_default(),
+                    pre_hooks_key: pre_hooks_key.clone(),
+                    post_hooks_key: post_hooks_key.clone(),
                     no_unique_dist_dir: no_unique_dist_dir_val,
                     crate_path: crate_cfg.path.clone(),
                     mod_timestamp: build.mod_timestamp.clone(),

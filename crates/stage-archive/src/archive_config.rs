@@ -363,6 +363,10 @@ pub(crate) fn write_crate_archives(
                     run_hooks(
                         pre,
                         &pre_label,
+                        &ctx.config.crate_hook_list_key(
+                            crate_name,
+                            &format!("archives[{}].hooks.before", cfg_plan.index),
+                        ),
                         HookRunContext::new(dry_run, log, Some(&hook_vars)),
                     )?;
                 }
@@ -560,6 +564,10 @@ pub(crate) fn write_crate_archives(
                     run_hooks(
                         post,
                         &post_label,
+                        &ctx.config.crate_hook_list_key(
+                            crate_name,
+                            &format!("archives[{}].hooks.after", cfg_plan.index),
+                        ),
                         HookRunContext::new(dry_run, log, Some(&hook_vars)),
                     )?;
                 }

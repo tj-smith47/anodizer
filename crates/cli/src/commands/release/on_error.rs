@@ -36,12 +36,10 @@ pub(super) fn fire_release_on_error(ctx: &Context, err: &anyhow::Error, log: &St
     if ctx.should_skip("on-error") {
         return;
     }
-    let Some(hooks) = ctx
-        .config
-        .on_error
-        .as_ref()
-        .and_then(|h| h.hooks.as_deref())
-    else {
+    let Some(block) = ctx.config.on_error.as_ref() else {
+        return;
+    };
+    let Some(hooks) = block.hooks.as_deref() else {
         return;
     };
     if hooks.is_empty() {
@@ -59,7 +57,8 @@ pub(super) fn fire_release_on_error(ctx: &Context, err: &anyhow::Error, log: &St
         .collect();
     let hook_ctx = anodizer_core::hooks::HookRunContext::new(ctx.is_dry_run(), log, Some(&vars))
         .with_extra_env(&env);
-    if let Err(hook_err) = anodizer_core::hooks::run_hooks(hooks, "on-error", hook_ctx) {
+    let key = ctx.config.block_hook_key("on_error", block);
+    if let Err(hook_err) = anodizer_core::hooks::run_hooks(hooks, "on-error", &key, hook_ctx) {
         log.warn(&format!(
             "on-error hook failed (ignored — notification/cleanup hooks never mask the \
              pipeline error): {hook_err:#}"
@@ -117,6 +116,7 @@ mod tests {
         let out_str = out.display().to_string();
         let config = Config {
             on_error: Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Structured(StructuredHook {
                     cmd: format!(
                         "printf '%s\\n' \"err=$ANODIZER_ERROR rolled=$ANODIZER_ROLLED_BACK\" \
@@ -154,6 +154,7 @@ mod tests {
         let out = dir.path().join("fired.txt");
         let config = Config {
             on_error: Some(HooksConfig {
+                from_post: false,
                 hooks: Some(vec![HookEntry::Structured(StructuredHook {
                     cmd: format!("printf 'fired\\n' >> {}", out.display()),
                     ..Default::default()

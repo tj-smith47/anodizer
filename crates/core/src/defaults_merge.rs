@@ -37,8 +37,8 @@ use serde_json::Value as Json;
 
 use crate::config::{
     AppBundleConfig, ArchiveConfig, ArchivesConfig, Config, CrateConfig, Defaults, DmgConfig,
-    DockerV2Config, FlatpakConfig, MsiConfig, NfpmConfig, NsisConfig, PkgConfig, PublishConfig,
-    PublishDefaults, SnapcraftConfig,
+    DockerV2Config, FlatpakConfig, HookKeyRecord, MsiConfig, NfpmConfig, NsisConfig, PkgConfig,
+    PublishConfig, PublishDefaults, SnapcraftConfig,
 };
 
 // Skip-block suppression
@@ -103,20 +103,42 @@ fn json_skip_truthy(value: &Json) -> bool {
 /// their one entry when the list is empty, and keep their own entries
 /// untouched otherwise.
 pub fn apply_defaults(config: &mut Config) {
+    for (i, crate_cfg) in config.crates.iter().enumerate() {
+        config
+            .hook_keys
+            .record_crate(&crate_cfg.name, format!("crates[{i}]"));
+    }
+    for (w, ws) in config.workspaces.iter().flatten().enumerate() {
+        for (i, crate_cfg) in ws.crates.iter().enumerate() {
+            config
+                .hook_keys
+                .record_crate(&crate_cfg.name, format!("workspaces[{w}].crates[{i}]"));
+        }
+    }
     let defaults = match config.defaults.clone() {
         Some(d) => d,
         None => return,
     };
 
     // Per-crate merge.
-    for crate_cfg in &mut config.crates {
-        apply_to_crate(&defaults, crate_cfg);
+    for (i, crate_cfg) in config.crates.iter_mut().enumerate() {
+        apply_to_crate_recorded(
+            &defaults,
+            crate_cfg,
+            &format!("crates[{i}]"),
+            &mut config.hook_keys,
+        );
     }
     // Workspace overlay crates also benefit from defaults.
     if let Some(ref mut workspaces) = config.workspaces {
-        for ws in workspaces {
-            for crate_cfg in &mut ws.crates {
-                apply_to_crate(&defaults, crate_cfg);
+        for (w, ws) in workspaces.iter_mut().enumerate() {
+            for (i, crate_cfg) in ws.crates.iter_mut().enumerate() {
+                apply_to_crate_recorded(
+                    &defaults,
+                    crate_cfg,
+                    &format!("workspaces[{w}].crates[{i}]"),
+                    &mut config.hook_keys,
+                );
             }
         }
     }
@@ -180,6 +202,31 @@ fn apply_top_level_defaults(config: &mut Config, defaults: &Defaults) {
     {
         config.docker_signs = Some(vec![d.clone()]);
         config.filled_from_defaults.insert("docker_signs");
+    }
+}
+
+/// [`apply_to_crate`], recording in `record` each hook list entry the
+/// defaults filled, so a hook killed at its limit names the `defaults:` key
+/// it was written under.
+fn apply_to_crate_recorded(
+    defaults: &Defaults,
+    crate_cfg: &mut CrateConfig,
+    crate_path: &str,
+    record: &mut HookKeyRecord,
+) {
+    let before: std::collections::BTreeMap<String, usize> = crate_cfg
+        .hook_lists()
+        .into_iter()
+        .map(|l| (l.path, l.hooks.len()))
+        .collect();
+    apply_to_crate(defaults, crate_cfg);
+    for list in crate_cfg.hook_lists() {
+        let start = before.get(&list.path).copied().unwrap_or_default();
+        if let Some(defaults_path) = list.defaults_path
+            && list.hooks.len() > start
+        {
+            record.record_defaults(format!("{crate_path}.{}", list.path), start, defaults_path);
+        }
     }
 }
 

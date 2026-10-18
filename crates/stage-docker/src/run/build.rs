@@ -214,6 +214,8 @@ pub(crate) fn prepare_v2_config(
         if let Err(e) = run_hooks(
             &pre_hooks,
             &pre_label,
+            &ctx.config
+                .crate_hook_list_key(&krate.name, &format!("dockers_v2[{idx}].hooks.pre")),
             HookRunContext::new(dry_run, log, Some(&hook_vars)),
         ) {
             log.warn(&format!(
@@ -265,6 +267,8 @@ pub(crate) fn prepare_v2_config(
         run_hooks(
             &post_hooks,
             &post_label,
+            &ctx.config
+                .crate_hook_list_key(&krate.name, &format!("dockers_v2[{idx}].hooks.post")),
             HookRunContext::new(dry_run, log, Some(&hook_vars)),
         )?;
     } else if !dry_run && !post_hooks.is_empty() {

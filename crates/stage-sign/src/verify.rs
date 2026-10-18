@@ -18,7 +18,6 @@
 //! verbose line naming exactly what was missing), with no silent pass and
 //! no spurious failure.
 
-use anodizer_core::run::RecordedCommand as _;
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result};
@@ -466,9 +465,14 @@ pub(crate) fn derive_cosign_public_key(
         }
     }
     command.env(crate::process::COSIGN_CONSENT_ENV, "true");
-    let output = command
-        .recorded_output()
-        .with_context(|| format!("sign verify: failed to spawn '{cmd} public-key'"))?;
+    let quiet = anodizer_core::log::StageLogger::new("sign", anodizer_core::log::Verbosity::Quiet);
+    let output = anodizer_core::run::run_capture_timeout(
+        &mut command,
+        &quiet,
+        &format!("{cmd} public-key"),
+        crate::keyload::COSIGN_PUBLIC_KEY_TIMEOUT,
+    )
+    .with_context(|| format!("sign verify: could not run '{cmd} public-key' to an answer"))?;
     if !output.status.success() {
         // The child ran under the job env, which may hold a literal secret
         // from the sign config's `env:` block that the process-env redaction
@@ -637,7 +641,10 @@ pub(crate) fn execute_verify_job_classified_with_timeout(
     let detail = {
         let d = stderr.trim();
         if d.is_empty() {
-            format!("verifier exited {}", output.status)
+            format!(
+                "verifier failed ({})",
+                anodizer_core::text::exit_text(output.status.code())
+            )
         } else {
             d.to_string()
         }

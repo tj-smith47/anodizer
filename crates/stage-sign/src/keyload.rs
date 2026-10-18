@@ -14,7 +14,6 @@
 //! rule (which would false-fail an unencrypted production key).
 
 use anodizer_core::log::StageLogger;
-use anodizer_core::run::RecordedCommand as _;
 use anodizer_core::{EnvSource, ProcessEnvSource};
 use std::process::Command;
 
@@ -84,6 +83,12 @@ pub fn verify_cosign_key_loads(key_ref: &str, log: &StageLogger) -> CosignKeyLoa
 /// the key fails to load. That stderr is redacted against `log`'s table plus
 /// the env the child was given, so a key or password resolved from `env`
 /// rather than the process environment is masked too.
+/// The time limit on `cosign public-key`. A `kms://`, `hashivault://`,
+/// `awskms://`, `gcpkms://` or `azurekms://` key is read from its service over
+/// the network, and the preflight that runs this takes no `--timeout`, so five
+/// minutes ends a read no key service takes that long to answer.
+pub const COSIGN_PUBLIC_KEY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub fn verify_cosign_key_loads_with_env(
     key_ref: &str,
     env: &dyn EnvSource,
@@ -129,23 +134,30 @@ pub fn verify_cosign_key_loads_with_env(
         command.env(COSIGN_PASSWORD_ENV, password);
     }
 
-    let output = match command.recorded_output() {
+    let child_log = log.with_child_env(&command);
+    let output = match anodizer_core::run::run_capture_timeout(
+        &mut command,
+        &child_log,
+        "cosign public-key",
+        COSIGN_PUBLIC_KEY_TIMEOUT,
+    ) {
         Ok(o) => o,
         Err(e) => {
-            return CosignKeyLoad::Failed(format!(
-                "spawning `cosign public-key --key={key_ref}` failed: {e}"
-            ));
+            return CosignKeyLoad::Failed(child_log.redact(&format!(
+                "running `cosign public-key --key={key_ref}` failed: {e:#}"
+            )));
         }
     };
     if output.status.success() {
         return CosignKeyLoad::Loaded;
     }
-    let stderr = log
-        .with_child_env(&command)
-        .redact(&String::from_utf8_lossy(&output.stderr));
+    let stderr = child_log.redact(&String::from_utf8_lossy(&output.stderr));
     let detail = stderr.trim();
     let detail = if detail.is_empty() {
-        format!("cosign exited {}", output.status)
+        format!(
+            "cosign failed ({})",
+            anodizer_core::text::exit_text(output.status.code())
+        )
     } else {
         detail.to_string()
     };

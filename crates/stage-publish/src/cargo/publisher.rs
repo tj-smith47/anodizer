@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::publisher_helpers::count_noun;
-use anodizer_core::run::RecordedCommand as _;
 
 // Publisher trait adapter around `publish_to_cargo`. Classified as
 // `Submitter` + `required=true`: crates.io publish is effectively one-way
@@ -447,7 +446,13 @@ impl anodizer_core::Publisher for CargoPublisher {
             if let Some((k, v)) = &env_pair {
                 command.env(k, v);
             }
-            let output = match command.recorded_output() {
+            let child_log = log.with_child_env(&command);
+            let output = match anodizer_core::run::run_capture_timeout(
+                &mut command,
+                &child_log,
+                "cargo yank",
+                CARGO_YANK_TIMEOUT,
+            ) {
                 Ok(output) => output,
                 Err(e) => {
                     log.warn(&format!(
@@ -462,9 +467,7 @@ impl anodizer_core::Publisher for CargoPublisher {
                 yanked += 1;
             } else {
                 outcome.left_in_place(format!("{} {}", t.name, t.version));
-                let stderr = log
-                    .with_child_env(&command)
-                    .redact(&String::from_utf8_lossy(&output.stderr));
+                let stderr = child_log.redact(&String::from_utf8_lossy(&output.stderr));
                 log.warn(&format!(
                     "cargo yank failed for {} {} on {}: {}",
                     t.name, t.version, target, stderr,

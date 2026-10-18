@@ -147,6 +147,7 @@ fn before_hook_fired(opts: &ReleaseOpts, skip: &[&str]) -> bool {
 
     let config = Config {
         before: Some(HooksConfig {
+            from_post: false,
             hooks: Some(vec![HookEntry::Structured(StructuredHook {
                 cmd: anodizer_core::test_helpers::shell_script::HookShell::on_this_host()
                     .write_literal("fired", &marker),
@@ -1049,7 +1050,10 @@ fn should_run_preflight_skip_preflight_skips() {
 fn strict_or_config_strict_promotes_preflight_to_strict() {
     let combine = |strict: bool, cfg_strict: bool| {
         let config = Config {
-            preflight: anodizer_core::config::PreflightConfig { strict: cfg_strict },
+            preflight: anodizer_core::config::PreflightConfig {
+                strict: cfg_strict,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let ctx = Context::new(
@@ -3153,6 +3157,7 @@ fn every_root_hook_lane_renders_a_released_crates_scope_in_every_config_mode() {
             let out = out_dir.path().join("lanes.txt");
             let lane = |name: &str| {
                 Some(HooksConfig {
+                    from_post: false,
                     hooks: Some(vec![HookEntry::Simple(shell.append_literal(
                         &format!(
                             "{name} {{{{ .ProjectName }}}} {{{{ .Tag }}}} {{{{ .Version }}}} \

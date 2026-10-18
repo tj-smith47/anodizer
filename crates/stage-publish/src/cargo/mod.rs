@@ -12,6 +12,12 @@ use std::process::Command;
 /// matters when the crate has dependents that need it published first.
 const DEFAULT_INDEX_TIMEOUT_SECS: u64 = 300;
 
+/// The time limit on one `cargo yank` in a rollback. cargo's `http.timeout`
+/// (30 s by default) bounds each read but not a registry that keeps the
+/// connection alive without answering, and `tag rollback` takes no
+/// `--timeout`, so five minutes ends a yank no registry takes that long for.
+pub const CARGO_YANK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// How many times to retry `cargo publish` when it fails with a signature
 /// that smells like sparse-index propagation lag (see
 /// [`is_index_propagation_failure`]). Three total attempts (the initial

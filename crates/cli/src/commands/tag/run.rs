@@ -466,6 +466,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 run_hooks(
                     &pre_hooks,
                     "tag-pre",
+                    &anodizer_core::config::HookListKey::new("tag.tag_pre_hooks"),
                     HookRunContext::new(dry_run, &log, Some(&tv)),
                 )?;
             }
@@ -590,6 +591,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 run_hooks(
                     &post_hooks,
                     "tag-post",
+                    &anodizer_core::config::HookListKey::new("tag.tag_post_hooks"),
                     HookRunContext::new(dry_run, &log, Some(&tv)),
                 )?;
             }

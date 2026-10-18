@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 
 use anodizer_core::artifact::{Artifact, ArtifactKind};
-use anodizer_core::config::{CrateConfig, HookEntry};
+use anodizer_core::config::{CrateConfig, HookEntry, HookListKey};
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::{CrateScope, resolve_crate_tag};
 use anodizer_core::hooks::{HookRunContext, run_hooks};
@@ -33,6 +33,10 @@ pub(crate) struct BuildJob {
     pub reproducible: bool,
     pub pre_hooks: Vec<HookEntry>,
     pub post_hooks: Vec<HookEntry>,
+    /// The config path of `pre_hooks`, which names a hook's keys.
+    pub pre_hooks_key: HookListKey,
+    /// The config path of `post_hooks`.
+    pub post_hooks_key: HookListKey,
     pub no_unique_dist_dir: bool,
     pub crate_path: String,
     pub mod_timestamp: Option<String>,
@@ -330,6 +334,7 @@ pub(crate) fn run_dry_run(
             run_hooks(
                 &job.pre_hooks,
                 "pre-build",
+                &job.pre_hooks_key,
                 HookRunContext {
                     dry_run: true,
                     log: exec.log,
@@ -357,6 +362,7 @@ pub(crate) fn run_dry_run(
             run_hooks(
                 &job.post_hooks,
                 "post-build",
+                &job.post_hooks_key,
                 HookRunContext {
                     dry_run: true,
                     log: exec.log,
@@ -501,6 +507,7 @@ pub(crate) fn run_sequential(
             run_hooks(
                 &job.pre_hooks,
                 "pre-build",
+                &job.pre_hooks_key,
                 HookRunContext {
                     dry_run: false,
                     log: exec.log,
@@ -572,6 +579,7 @@ pub(crate) fn run_sequential(
             run_hooks(
                 &job.post_hooks,
                 "post-build",
+                &job.post_hooks_key,
                 HookRunContext {
                     dry_run: false,
                     log: exec.log,
@@ -655,6 +663,8 @@ pub(crate) fn run_parallel(
                     let job_crate_path = job.crate_path.clone();
                     let pre_hooks = job.pre_hooks.clone();
                     let post_hooks = job.post_hooks.clone();
+                    let pre_hooks_key = job.pre_hooks_key.clone();
+                    let post_hooks_key = job.post_hooks_key.clone();
                     let build_env = job.build_env.clone();
                     let job_mod_timestamp = job.mod_timestamp.clone();
                     let job_amd64_variant = job.amd64_variant.clone();
@@ -685,6 +695,7 @@ pub(crate) fn run_parallel(
                             run_hooks(
                                 &pre_hooks,
                                 "pre-build",
+                                &pre_hooks_key,
                                 HookRunContext {
                                     dry_run: false,
                                     log: &thread_log,
@@ -749,6 +760,7 @@ pub(crate) fn run_parallel(
                             run_hooks(
                                 &post_hooks,
                                 "post-build",
+                                &post_hooks_key,
                                 HookRunContext {
                                     dry_run: false,
                                     log: &thread_log,
@@ -853,7 +865,7 @@ pub(crate) fn process_universal_binaries(
             let mut scope =
                 anodizer_core::crate_scope::own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
             let ctx: &mut Context = &mut scope;
-            for ub in ub_configs {
+            for (ub_index, ub) in ub_configs.iter().enumerate() {
                 let projected = project_universal_out_path(crate_cfg.name.as_str(), ub, ctx)?;
                 if let Some(existing) = projected.as_ref()
                     && !seen_universal_outputs.insert(existing.clone())
@@ -863,7 +875,7 @@ pub(crate) fn process_universal_binaries(
                         existing
                     );
                 }
-                build_universal_binary(crate_cfg.name.as_str(), ub, ctx, dry_run)?;
+                build_universal_binary(crate_cfg.name.as_str(), ub_index, ub, ctx, dry_run)?;
             }
         }
     }
@@ -1945,6 +1957,8 @@ mod run_helpers_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: ".".to_string(),
             mod_timestamp: None,
@@ -2001,6 +2015,8 @@ mod run_helpers_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: ".".to_string(),
             mod_timestamp: None,
@@ -2040,6 +2056,8 @@ mod run_helpers_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: ".".to_string(),
             mod_timestamp: None,
@@ -2084,6 +2102,8 @@ mod run_helpers_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: true,
             crate_path: ".".to_string(),
             mod_timestamp: None,
@@ -2205,6 +2225,8 @@ mod run_helpers_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: ".".to_string(),
             mod_timestamp: None,
@@ -2438,6 +2460,8 @@ mod run_exec_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: cwd.to_string_lossy().into_owned(),
             mod_timestamp: None,
@@ -3078,6 +3102,8 @@ mod run_exec_tests {
             reproducible: false,
             pre_hooks: vec![],
             post_hooks: vec![],
+            pre_hooks_key: HookListKey::new("crates[0].builds[0].hooks.pre"),
+            post_hooks_key: HookListKey::new("crates[0].builds[0].hooks.post"),
             no_unique_dist_dir: false,
             crate_path: ".".to_string(),
             mod_timestamp: None,

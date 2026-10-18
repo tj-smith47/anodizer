@@ -22,7 +22,7 @@
 //! continues, so a broken notifier cannot change the release exit status or
 //! abort the remaining rollbacks.
 
-use anodizer_core::config::HookEntry;
+use anodizer_core::config::{HookEntry, HookListKey};
 use anodizer_core::context::Context;
 use anodizer_core::hooks::{HookRunContext, run_hooks};
 use anodizer_core::log::StageLogger;
@@ -31,7 +31,8 @@ use anodizer_core::{PublisherGroup, PublisherResult};
 
 /// Scan the in-scope crates' `publish:` blocks and return the failure hooks
 /// (`select` picks the `on_error` / `on_rollback` list) for the first crate
-/// that declares them.
+/// that declares them, with the key of that list (`list` is its name below
+/// `publish`).
 ///
 /// Scope follows the active per-crate run: when `selected_crates` is set
 /// (workspace per-crate mode), only those crates are consulted; otherwise
@@ -40,18 +41,22 @@ use anodizer_core::{PublisherGroup, PublisherResult};
 /// call.
 fn resolve_hooks(
     ctx: &Context,
+    list: &str,
     select: impl Fn(&anodizer_core::config::PublishConfig) -> Option<&[HookEntry]>,
-) -> Vec<HookEntry> {
+) -> Option<(Vec<HookEntry>, HookListKey)> {
     let selected = &ctx.options.selected_crates;
     for c in ctx.config.selected_crates(selected) {
         let Some(publish) = c.publish.as_ref() else {
             continue;
         };
         if let Some(hooks) = select(publish) {
-            return hooks.to_vec();
+            let key = ctx
+                .config
+                .crate_hook_list_key(&c.name, &format!("publish.{list}"));
+            return Some((hooks.to_vec(), key));
         }
     }
-    Vec::new()
+    None
 }
 
 /// Map a [`PublisherGroup`] to the `{{ .Group }}` template value.
@@ -147,6 +152,7 @@ fn project_env(vars: &TemplateVars, env_table: &[(&str, &str)]) -> Vec<(String, 
 fn run_warn_only(
     hooks: &[HookEntry],
     label: &str,
+    key: &HookListKey,
     dry_run: bool,
     log: &StageLogger,
     vars: &TemplateVars,
@@ -154,7 +160,7 @@ fn run_warn_only(
 ) {
     let env = project_env(vars, env_table);
     let ctx = HookRunContext::new(dry_run, log, Some(vars)).with_extra_env(&env);
-    if let Err(err) = run_hooks(hooks, label, ctx) {
+    if let Err(err) = run_hooks(hooks, label, key, ctx) {
         log.warn(&format!(
             "{label} hook failed (ignored — notification/cleanup hooks never fail the release): {err:#}"
         ));
@@ -193,10 +199,11 @@ pub(crate) fn fire_on_error(
     if ctx.should_skip("on-error") {
         return;
     }
-    let hooks = resolve_hooks(ctx, |p| p.on_error.as_deref());
-    if hooks.is_empty() {
+    let Some((hooks, key)) = resolve_hooks(ctx, "on_error", |p| p.on_error.as_deref())
+        .filter(|(hooks, _)| !hooks.is_empty())
+    else {
         return;
-    }
+    };
     let vars = bind_failure_vars(
         ctx.template_vars(),
         result,
@@ -207,6 +214,7 @@ pub(crate) fn fire_on_error(
     run_warn_only(
         &hooks,
         "on-error",
+        &key,
         ctx.is_dry_run(),
         log,
         &vars,
@@ -332,10 +340,11 @@ pub(crate) fn fire_on_rollback(
     reason: &str,
     log: &StageLogger,
 ) {
-    let hooks = resolve_hooks(ctx, |p| p.on_rollback.as_deref());
-    if hooks.is_empty() {
+    let Some((hooks, key)) = resolve_hooks(ctx, "on_rollback", |p| p.on_rollback.as_deref())
+        .filter(|(hooks, _)| !hooks.is_empty())
+    else {
         return;
-    }
+    };
     let vars = bind_rollback_vars(
         ctx.template_vars(),
         name,
@@ -348,6 +357,7 @@ pub(crate) fn fire_on_rollback(
     run_warn_only(
         &hooks,
         "on-rollback",
+        &key,
         ctx.is_dry_run(),
         log,
         &vars,
@@ -1188,5 +1198,72 @@ mod tests {
             "cargo@2.0.0",
             "only the in-scope crate's on_rollback hooks fire; .Version resolves per crate"
         );
+    }
+
+    /// A publisher's `on_error` or `on_rollback` hook killed at its limit
+    /// names the key of its own entry, with the crate's index, as the
+    /// config check does.
+    #[cfg(unix)]
+    #[test]
+    fn a_publish_failure_hook_past_its_timeout_names_its_full_key() {
+        if !anodizer_core::run::ToolLimit::bounds_a_terminal_prompt() {
+            eprintln!(
+                "skipped: anodizer holds the terminal foreground, where a hook runs unlimited"
+            );
+            return;
+        }
+        let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+        tools.tool("slow-hook").sleeps(30).install();
+        let hooks = vec![
+            cmd_hook(&HookShell::on_this_host().succeed("")),
+            HookEntry::Structured(StructuredHook {
+                cmd: tools.tool_path("slow-hook").display().to_string(),
+                timeout: Some(anodizer_core::config::HumanDuration(
+                    std::time::Duration::from_millis(300),
+                )),
+                ..Default::default()
+            }),
+        ];
+        let publish = PublishConfig {
+            on_error: Some(hooks.clone()),
+            on_rollback: Some(hooks),
+            ..Default::default()
+        };
+        let mut other = crate_with_publish("other", PublishConfig::default());
+        other.publish = None;
+        let ctx = TestContextBuilder::new()
+            .tag("v1.0.0")
+            .crates(vec![other, crate_with_publish("app", publish)])
+            .build();
+        let (log, capture) = StageLogger::with_capture("publish", Verbosity::Normal);
+        fire_on_error(
+            &ctx,
+            &result("cargo", PublisherGroup::Submitter, true),
+            "boom",
+            false,
+            "",
+            &log,
+        );
+        fire_on_rollback(
+            &ctx,
+            "cargo",
+            PublisherGroup::Submitter,
+            true,
+            RollbackStatus::RolledBack,
+            "",
+            "",
+            &log,
+        );
+        let warnings = capture
+            .printed_messages(anodizer_core::log::LogLevel::Warn)
+            .join("\n");
+        for list in ["on_error", "on_rollback"] {
+            assert!(
+                warnings.contains(&format!(
+                    "raise crates[1].publish.{list}[1].timeout if it needs longer"
+                )),
+                "{warnings}"
+            );
+        }
     }
 }
