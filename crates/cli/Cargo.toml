@@ -80,9 +80,9 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 strum.workspace = true
+dunce.workspace = true
 
 [dev-dependencies]
-dunce.workspace = true
 anodizer-core = { workspace = true, features = ["test-helpers"] }
 serial_test.workspace = true
 serde_yaml_ng.workspace = true

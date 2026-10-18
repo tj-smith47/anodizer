@@ -40,15 +40,8 @@ pub(crate) fn process_sign_configs(
     let mut claimed_names = BinarySignAssetNames::default();
 
     'configs: for (sign_idx, sign_cfg) in sign_configs.iter().enumerate() {
-        let sub_label = crate::helpers::entry_label(label, sign_idx, sign_cfg.id.as_deref());
-        let timeout_key = format!(
-            "{}[{sign_idx}].timeout",
-            if label == "binary-sign" {
-                "binary_signs"
-            } else {
-                "signs"
-            }
-        );
+        let sub_label = crate::helpers::entry_label(label, sign_idx);
+        let timeout_key = format!("{sub_label}.timeout");
 
         // Evaluate the `if` conditional template — skip when rendered
         // result is falsy. Render failure hard-errors.
@@ -117,7 +110,7 @@ pub(crate) fn process_sign_configs(
             .cmd
             .as_deref()
             .map(|s| s.to_string())
-            .unwrap_or_else(default_sign_cmd);
+            .unwrap_or_else(|| default_sign_cmd(&ctx.project_dir()));
 
         // The config's template argv. Everything that classifies the signer
         // — the harness skip, the verification mode, the host TUF lock — is

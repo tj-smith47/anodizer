@@ -268,3 +268,37 @@ pub(crate) fn apply_workspace_bump(
     ));
     Ok(true)
 }
+
+/// Refuse a config whose crates take `[workspace.package].version` from a
+/// Cargo workspace above the directory the command rewrites.
+///
+/// The shared field lives in a manifest the version writeback never opens,
+/// so a tag cut from here names a version cargo does not build. The release
+/// refuses such a tag with the same message (`version_sync`), so the tag is
+/// refused before anything is written.
+pub(crate) fn refuse_a_workspace_version_above_the_root(
+    root: &Path,
+    config: Option<&Config>,
+    workspace: Option<&WorkspaceInfo>,
+    verb: &str,
+) -> Result<()> {
+    if workspace.is_some_and(|ws| ws.workspace_package_version.is_some()) {
+        return Ok(());
+    }
+    let Some(config) = config else {
+        return Ok(());
+    };
+    for crate_cfg in config.crate_universe() {
+        let crate_dir = root.join(&crate_cfg.path);
+        if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) {
+            let shown =
+                anodizer_core::path_util::display_under_root(root, &crate_dir.join("Cargo.toml"));
+            bail!(
+                "cannot {verb} crate '{}': {}",
+                crate_cfg.name,
+                anodizer_core::config::inherited_version_conflict(&shown, &inherited)
+            );
+        }
+    }
+    Ok(())
+}

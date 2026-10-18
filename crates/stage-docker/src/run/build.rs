@@ -22,10 +22,13 @@ pub(crate) fn prepare_v2_config(
 ) -> Result<()> {
     // Check disable — skip when template evaluates to true.
     if is_docker_v2_skipped(&v2_cfg.skip, ctx)? {
-        log.status(&format!(
-            "skipped dockers_v2[{}] for crate {} — skip=true",
-            idx, krate.name
-        ));
+        anodizer_core::entry_gate::report_crate_skip(
+            ctx,
+            log,
+            "docker",
+            &anodizer_core::entry_gate::entry_key("dockers_v2", idx),
+            &krate.name,
+        );
         return Ok(());
     }
 
@@ -62,7 +65,7 @@ pub(crate) fn prepare_v2_config(
     })?;
     if rendered_dockerfile.trim().is_empty() {
         log.status(&format!(
-            "skipped dockers_v2[{}] for crate {} — dockerfile template rendered empty",
+            "skipped dockers_v2[{}] for crate '{}' — dockerfile template rendered empty",
             idx, krate.name
         ));
         return Ok(());
@@ -332,7 +335,7 @@ fn queue_v2_build_for_platforms(
 
     if image_tags.is_empty() {
         log.warn(&format!(
-            "skipped dockers_v2[{}] for crate {} — no image tags produced (images or tags resolved to empty)",
+            "skipped dockers_v2[{}] for crate '{}' — no image tags produced (images or tags resolved to empty)",
             idx, krate.name
         ));
         return Ok(());

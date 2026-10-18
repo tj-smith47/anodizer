@@ -200,19 +200,24 @@ impl Stage for PkgStage {
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, pkg_cfg) in pkg_configs.iter().enumerate() {
                     let pkg_id_for_log = pkg_cfg.id.as_deref().unwrap_or("default").to_string();
+                    let key = anodizer_core::entry_gate::entry_key("pkgs", entry);
 
                     // `pkg.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail (W1 avoidance).
+                    // Render error => hard bail.
                     let proceed = anodizer_core::config::evaluate_if_condition(
                         pkg_cfg.if_condition.as_deref(),
                         &format!("pkg config '{}' for crate '{}'", pkg_id_for_log, krate.name),
                         |t| ctx.render_template(t),
                     )?;
                     if !proceed {
-                        log.status(&format!(
-                            "skipped pkg config '{}' for crate {} — `if` condition evaluated falsy",
-                            pkg_id_for_log, krate.name
-                        ));
+                        anodizer_core::entry_gate::report_crate_gate(
+                            ctx,
+                            &log,
+                            "pkg",
+                            &key,
+                            &krate.name,
+                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+                        );
                         continue;
                     }
 
@@ -224,7 +229,13 @@ impl Stage for PkgStage {
                                 format!("pkg: render skip template for crate {}", krate.name)
                             })?;
                         if off {
-                            log.status(&format!("pkg config skipped for crate {}", krate.name));
+                            anodizer_core::entry_gate::report_crate_skip(
+                                ctx,
+                                &log,
+                                "pkg",
+                                &key,
+                                &krate.name,
+                            );
                             continue;
                         }
                     }

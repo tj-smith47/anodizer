@@ -4625,7 +4625,7 @@ fn a_crate_name_gate_on_a_top_level_entry_is_named_outside_a_per_crate_config() 
             ..Default::default()
         }]);
         let mut warnings = Vec::new();
-        check_crate_name_gates(&config, &mut warnings);
+        check_crate_name_gates(&config, Path::new("."), &mut warnings);
         let want: Vec<String> = if mode == "per-crate" {
             Vec::new()
         } else {

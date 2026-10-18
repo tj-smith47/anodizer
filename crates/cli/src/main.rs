@@ -358,7 +358,11 @@ fn run() {
         }
     }
 
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| exit_clap_error(e));
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| exit_clap_error(e));
+    cli.config = commands::helpers::enter_config_root(cli.config.take()).unwrap_or_else(|e| {
+        eprintln!("{}", anodizer_core::log::render_error(&format!("{e:#}")));
+        anodizer_core::run::exit_ending_children(1);
+    });
 
     // No subcommand given: print help and exit 0. Required for package-manager
     // validators (winget, chocolatey) that smoke-test the installed binary

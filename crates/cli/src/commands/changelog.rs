@@ -8,7 +8,7 @@ use crate::commands::tag::{RepoShape, detect_repo_shape};
 use crate::pipeline;
 use anodizer_cli::ChangelogFormat;
 use anodizer_core::config::Config;
-use anodizer_core::context::{Context, ContextOptions};
+use anodizer_core::context::ContextOptions;
 use anodizer_core::git;
 use anodizer_core::log::{StageLogger, Verbosity};
 use anodizer_core::stage::Stage;
@@ -624,7 +624,8 @@ fn run_release_notes(
         changelog_preview: true,
         ..Default::default()
     };
-    let mut ctx = Context::new(config.clone(), ctx_opts);
+    let mut ctx =
+        crate::commands::helpers::command_context(config.clone(), ctx_opts, workspace_root);
     helpers::resolve_scm_token_type(&mut ctx, &config)?;
     ctx.populate_time_vars()?;
     ctx.populate_runtime_vars();

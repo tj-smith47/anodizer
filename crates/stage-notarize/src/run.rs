@@ -33,7 +33,7 @@ pub(super) fn run_cross_platform(
             .with_context(|| format!("notarize: macos[{idx}] evaluate skip expression"))?
     {
         log.status(&format!(
-            "skipped macos[{idx}] — `skip` condition evaluated truthy"
+            "skipped notarize.macos[{idx}] — `skip` condition evaluated truthy"
         ));
         return Ok(());
     }
@@ -184,8 +184,13 @@ pub(super) fn run_cross_platform(
         cfg.skip.as_ref(),
         &entry_gate,
     );
-    let (darwin_artifacts, gated) =
-        retain_unskipped(ctx, darwin_artifacts, &gates, &format!("macos[{idx}]"), log)?;
+    let (darwin_artifacts, gated) = retain_unskipped(
+        ctx,
+        darwin_artifacts,
+        &gates,
+        &anodizer_core::entry_gate::entry_key("notarize.macos", idx),
+        log,
+    )?;
     if darwin_artifacts.is_empty() && gated {
         return Ok(());
     }
@@ -432,7 +437,7 @@ pub(super) fn run_native(
             .with_context(|| format!("notarize: macos_native[{idx}] evaluate skip expression"))?
     {
         log.status(&format!(
-            "skipped macos_native[{idx}] — `skip` condition evaluated truthy"
+            "skipped notarize.macos_native[{idx}] — `skip` condition evaluated truthy"
         ));
         return Ok(());
     }
@@ -568,7 +573,7 @@ fn run_native_dmg(
                 && matches_ids(a, params.ids)
         })
         .collect();
-    let label = format!("macos_native[{idx}]");
+    let label = anodizer_core::entry_gate::entry_key("notarize.macos_native", idx);
     let (app_bundles, bundles_gated) =
         retain_unskipped(ctx, app_bundles, params.skip_gates, &label, log)?;
 
@@ -755,7 +760,7 @@ fn run_native_pkg(
         ctx,
         pkg_artifacts,
         params.skip_gates,
-        &format!("macos_native[{idx}]"),
+        &anodizer_core::entry_gate::entry_key("notarize.macos_native", idx),
         log,
     )?;
     if pkg_artifacts.is_empty() && gated {

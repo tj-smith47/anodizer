@@ -1261,7 +1261,16 @@ fn test_stage_skips_when_disabled() {
     ctx.template_vars_mut().set("Version", "1.0.0");
 
     let stage = SnapcraftStage;
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     stage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "snapcraft",
+        "skipped snapcrafts[0] for crate 'myapp' — `skip` condition evaluated truthy",
+        "snapcrafts[0] for crate 'myapp'",
+    );
 
     // No artifacts — config was disabled
     assert!(ctx.artifacts.by_kind(ArtifactKind::Snap).is_empty());

@@ -782,10 +782,11 @@ pub fn secret_requirement(
 /// A build the planner compiles nothing for — a library crate's materialized
 /// `binary: None` build with no matching `--bin` — contributes nothing; a
 /// skipped build (`skip:` truthy) contributes nothing; an unrenderable `skip:`
-/// counts as active (over-collect). `--single-target` narrows the union to the
-/// requested triple (exact match first, then the same OS/arch alias fallback the
-/// build stage applies), so a host-only release never demands cross-platform
-/// bundler tools.
+/// counts as active (over-collect). The run's target selection narrows the
+/// union the way the build stage narrows each build
+/// ([`crate::context::Context::run_kept_targets`]: `--single-target`, then
+/// `--targets` / `--split`), so a host-only release or a shard never demands
+/// another platform's bundler tools.
 pub fn configured_build_targets(ctx: &crate::context::Context) -> Vec<String> {
     let default_targets: Vec<String> = ctx.config.effective_default_targets();
     let mut out: Vec<String> = Vec::new();
@@ -807,16 +808,7 @@ pub fn configured_build_targets(ctx: &crate::context::Context) -> Vec<String> {
             push(&t);
         }
     }
-    if let Some(single) = ctx.options.single_target.as_deref() {
-        if out.iter().any(|t| t == single) {
-            out.retain(|t| t == single);
-        } else {
-            out = crate::partial::find_runtime_target(single, &out)
-                .into_iter()
-                .collect();
-        }
-    }
-    out
+    ctx.run_kept_targets(&out)
 }
 
 #[cfg(test)]
@@ -1589,7 +1581,7 @@ mod tests {
 
         // --single-target narrows the union to the requested triple.
         let ctx = Context::new(
-            config,
+            config.clone(),
             ContextOptions {
                 single_target: Some("aarch64-apple-darwin".to_string()),
                 ..Default::default()
@@ -1598,6 +1590,22 @@ mod tests {
         assert_eq!(
             configured_build_targets(&ctx),
             vec!["aarch64-apple-darwin".to_string()]
+        );
+
+        // A --targets shard narrows it to the shard's triples, as the build
+        // stage narrows each build.
+        let ctx = Context::new(
+            config,
+            ContextOptions {
+                partial_target: Some(crate::partial::PartialTarget::Targets(vec![
+                    "x86_64-unknown-linux-gnu".to_string(),
+                ])),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            configured_build_targets(&ctx),
+            vec!["x86_64-unknown-linux-gnu".to_string()]
         );
     }
 

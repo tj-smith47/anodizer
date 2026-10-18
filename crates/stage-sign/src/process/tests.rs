@@ -300,7 +300,7 @@ mod missing_output_warning {
             env: None,
             redact_extra: Vec::new(),
             env_remove: Vec::new(),
-            entry_label: "sign[0]".to_string(),
+            entry_label: "signs[0]".to_string(),
             artifact_display: "app.tar.gz".to_string(),
             signature_display: "app.tar.gz.sig".to_string(),
             certificate_display: None,

@@ -167,12 +167,7 @@ fn collect_archivable_crates(
     ctx: &Context,
     selected: &[String],
 ) -> Result<Vec<(String, PathBuf, Vec<ArchiveConfig>)>> {
-    let project_root = ctx
-        .options
-        .project_root
-        .clone()
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let project_root = ctx.project_dir();
 
     // Selection AND per-crate config shaping are delegated to the shared
     // SSOT so the name-deriving consumers (binstall `pkg_url`, remote

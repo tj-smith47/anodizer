@@ -1,4 +1,3 @@
-use anodizer_core::run::RecordedCommand as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -239,16 +238,4 @@ pub fn find_cargo_lock(start_dir: &Path) -> Result<PathBuf> {
         "sbom: Cargo.lock not found starting from '{}' or any parent directory",
         start_dir.display()
     )
-}
-
-/// Get the repository root via `git rev-parse --show-toplevel`.
-pub(crate) fn get_repo_root(log: &anodizer_core::log::StageLogger) -> Result<PathBuf> {
-    log.debug("running git rev-parse --show-toplevel");
-    let output = anodizer_core::git::git_command()
-        .args(["rev-parse", "--show-toplevel"])
-        .recorded_output()
-        .context("sbom: failed to run git rev-parse")?;
-    let output = log.check_output(output, "git rev-parse --show-toplevel")?;
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(PathBuf::from(path))
 }

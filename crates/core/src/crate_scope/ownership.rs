@@ -49,7 +49,7 @@ impl EntryPacks {
 pub const PACKING_OWNER_ORDER: [&str; 6] = [
     "The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.",
     "Of those, the first that built an artifact the entry packs in this run.",
-    "Else, the first this run releases whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.",
+    "Else, the first this run releases whose config builds such an artifact: a build that is not skipped and builds a target this run's target selection keeps (`--targets`, `--host-targets`, `--single-target`, a `--split` shard), an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.",
     "Else, the first whose config builds such an artifact, whether this run releases it or not.",
     "Else, the first crate the entry's `ids` names, when it names one.",
     "Else, the release owner.",
@@ -74,7 +74,8 @@ pub fn packing_entry_owner(ctx: &Context, ids: Option<&[String]>, packs: &EntryP
 ///   ([`crate::artifact::matches_id_filter`]; inside a publish pass the
 ///   run's artifacts are the ones the pass set aside as well as its own);
 /// - else the ones this run releases ([`run_selection`]) whose config packs
-///   such an artifact, under the run's build `skip:` values: the artifacts
+///   such an artifact, under the run's build `skip:` values and its target
+///   selection ([`Context::run_kept_targets`]): the artifacts
 ///   the run plans, so a reader before the builds ran (preflight's plan, a
 ///   reconcile) picks the owner the publish pass picks once they exist;
 /// - else the ones whose config packs such an artifact, released or not
@@ -116,13 +117,24 @@ pub fn packing_entry_owners(
         crate::build_plan::skipped_in(ctx, krate)(build)
     };
     let released = ctx.config.selected_crates(run_selection(ctx));
+    let defaults = ctx.config.effective_default_targets();
+    let kept = |targets: &[String]| ctx.run_kept_targets(targets);
+    // A build whose targets the run's selection drops produces nothing in
+    // this run, so the plan must pass it over as the publish does; without a
+    // selection an explicit `targets: []` keeps counting as it always has.
+    let planned_skip = |krate: &crate::config::CrateConfig, build: &crate::config::BuildConfig| {
+        skipped(krate, build)
+            || (ctx.is_target_restricted_build()
+                && kept(build.targets.as_deref().unwrap_or(&defaults)).is_empty())
+    };
     let planned = candidates
         .narrowed_to(|c| released.iter().any(|r| r.name == c.name))
-        .config_owners(&ctx.config, packs.output, skipped);
+        .config_owners(&ctx.config, packs.output, planned_skip, kept);
     if !planned.is_empty() {
         return planned;
     }
-    candidates.or_named(candidates.config_owners(&ctx.config, packs.output, skipped))
+    candidates
+        .or_named(candidates.config_owners(&ctx.config, packs.output, skipped, |t| t.to_vec()))
 }
 
 /// [`packing_entry_owners`] from the config alone, for a reader with no run
@@ -154,9 +166,12 @@ fn config_packers(
     if packs.output == PackedOutput::Anything && candidates.named {
         return candidates.names();
     }
-    candidates.config_owners(config, packs.output, |_, build| {
-        crate::build_plan::build_is_skipped(build, |t| Ok(t.to_string()))
-    })
+    candidates.config_owners(
+        config,
+        packs.output,
+        |_, build| crate::build_plan::build_is_skipped(build, |t| Ok(t.to_string())),
+        |t| t.to_vec(),
+    )
 }
 
 /// [`config_packing_owners`], else the release owner (the owner a run
@@ -265,35 +280,42 @@ impl<'a, 'i> OwnerCandidates<'a, 'i> {
     }
 
     /// The candidates whose config packs `output`, narrowed to the ones
-    /// whose build id the entry's `ids` names when any does.
+    /// whose build id the entry's `ids` names when any does. `kept` is the
+    /// run's target selection over a crate's targets.
     fn config_owners(
         &self,
         config: &crate::config::Config,
         output: PackedOutput,
         skipped: impl Fn(&crate::config::CrateConfig, &crate::config::BuildConfig) -> bool,
+        kept: impl Fn(&[String]) -> Vec<String>,
     ) -> Vec<String> {
         let defaults = config.effective_default_targets();
         let packing: Vec<&crate::config::CrateConfig> = self
             .crates
             .iter()
             .copied()
-            .filter(|c| crate_config_packs(c, &defaults, output, |b| skipped(c, b)))
+            .filter(|c| crate_config_packs(c, &defaults, output, |b| skipped(c, b), &kept))
             .collect();
         producing_crates(&packing, self.build_ids, skipped)
     }
 }
 
 /// Whether a crate's config produces what an entry packs: a build this run
-/// produces, for an `apple-darwin` target when the entry takes macOS
-/// downloads, and an archive in a format other than `binary` or `none`
+/// produces, for an `apple-darwin` target the run's selection (`kept`)
+/// keeps when the entry takes macOS downloads, and an archive in a format other than `binary` or `none`
 /// when it takes archives.
 fn crate_config_packs(
     krate: &crate::config::CrateConfig,
     default_targets: &[String],
     output: PackedOutput,
     skipped: impl Fn(&crate::config::BuildConfig) -> bool,
+    kept: impl Fn(&[String]) -> Vec<String>,
 ) -> bool {
-    let targets = crate::build_plan::crate_target_list(krate, default_targets, &skipped);
+    let targets = kept(&crate::build_plan::crate_target_list(
+        krate,
+        default_targets,
+        &skipped,
+    ));
     let builds = !crate::build_plan::crate_build_target_entries(krate, &[], &skipped).is_empty();
     match output {
         PackedOutput::Anything | PackedOutput::Binaries => builds,

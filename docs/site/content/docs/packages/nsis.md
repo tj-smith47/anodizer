@@ -157,6 +157,7 @@ The certificate, timestamp server, signing tool and embedded name can each be se
 - Output is placed in `dist/windows/`
 - `mod_timestamp` is applied to the staging directory and final output
 - Skippable with `--skip nsis`
+- `skip:` skips the config, and a crate whose entry it skips prints `` skipped nsis[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``
 
 ## Full example
 

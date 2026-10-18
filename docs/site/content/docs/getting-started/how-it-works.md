@@ -84,3 +84,9 @@ Anodizer searches for config files in this order:
 5. `anodizer.yaml` in the current directory
 6. `anodizer.yml` in the current directory
 7. `anodizer.toml` in the current directory
+
+The directory holding the config file is the project root. A run started with
+`-f <path>` behaves as if it were started in that file's directory: git reads
+(tags, the remote, the commit at HEAD), the cargo build, `dist`, extra-file
+globs and changelog files all come from the repository the config belongs to,
+whichever directory the command was started from.

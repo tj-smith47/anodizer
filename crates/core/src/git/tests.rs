@@ -3669,7 +3669,7 @@ mod git_command_one_home {
     #[test]
     fn every_production_git_spawn_is_built_by_git_command() {
         use crate::test_helpers::test_sources::production_corpus;
-        const CALL_SITES: usize = 44;
+        const CALL_SITES: usize = 43;
         const RUNNER_CALL_SITES: usize = 17;
         const RUNNERS: [&str; 4] = [
             "run_git_in(",
@@ -8668,5 +8668,216 @@ mod git_reads_take_the_root {
                 "reported in: {body}"
             );
         }
+    }
+
+    /// Whether `body` builds a git command with [`crate::git::git_command`]
+    /// (the constructor that names no repository) without naming one: no
+    /// `-C` argument and no `.current_dir(`.
+    fn bare_git_command_without_a_root(body: &str) -> bool {
+        let text = without_comments(body);
+        let calls_bare = text.match_indices("git_command()").any(|(at, _)| {
+            !text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        calls_bare
+            && !text.contains("\"-C\"")
+            && !text.contains(".current_dir(")
+            && !text.trim_start().starts_with("pub fn git_command()")
+    }
+
+    /// The bodies that run a `git_command()` whose `-C` comes from an
+    /// argument list built elsewhere, each with where the root comes from.
+    const ROOTED_ELSEWHERE: &[(&str, &str)] = &[(
+        "crates/stage-changelog/src/fetch/mod.rs",
+        "run_git_log runs the argument list git_log_args builds, which opens with -C <workspace root>",
+    )];
+
+    /// Every production git spawn reads the repository the run is about: a
+    /// body that builds its command with `git_command()` passes `-C <root>`
+    /// or sets the command's directory, since a bare spawn reads whatever
+    /// directory the process started in.
+    #[test]
+    fn every_bare_git_command_names_its_repository() {
+        let mut bare = Vec::new();
+        let mut used = BTreeSet::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            for body in &source.bodies {
+                if !bare_git_command_without_a_root(body) {
+                    continue;
+                }
+                if let Some((listed, _)) = ROOTED_ELSEWHERE.iter().find(|(f, _)| path.ends_with(f))
+                {
+                    used.insert(*listed);
+                    continue;
+                }
+                let head = body.lines().next().unwrap_or("").trim();
+                bare.push(format!("{path}: {head}"));
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "these bodies spawn git with no repository; use git_command_in(root) or pass -C:\n{}",
+            bare.join("\n")
+        );
+        let stale: Vec<&str> = ROOTED_ELSEWHERE
+            .iter()
+            .map(|(f, _)| *f)
+            .filter(|f| !used.contains(f))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "stale ROOTED_ELSEWHERE entries: {stale:?}"
+        );
+    }
+
+    #[test]
+    fn a_bare_git_command_is_told_from_a_rooted_one() {
+        for body in [
+            "fn f() { let o = git_command().args([\"log\"]).output(); }",
+            "fn f() { let mut c = crate::git::git_command(); c.arg(\"status\"); }",
+        ] {
+            assert!(
+                bare_git_command_without_a_root(body),
+                "not found in: {body}"
+            );
+        }
+        for body in [
+            "fn f(r: &Path) { git_command().arg(\"-C\").arg(r).arg(\"log\"); }",
+            "fn f(r: &Path) { git_command().args([\"status\"]).current_dir(r); }",
+            "fn f(r: &Path) { git_command_in(r).arg(\"log\"); }",
+            "fn f() { // git_command()\n }",
+            "fn f() { my_git_command(); }",
+        ] {
+            assert!(
+                !bare_git_command_without_a_root(body),
+                "reported in: {body}"
+            );
+        }
+    }
+
+    /// The production reads of the process working directory, each by file
+    /// with its count and why it is the right directory. A run started with
+    /// `-f` enters the config's directory before any of them runs, so each
+    /// reads the project root.
+    const CWD_READS: &[(&str, usize, &str)] = &[
+        (
+            "crates/cli/src/pipeline/config_loader.rs",
+            1,
+            "anchors a config the search found in the current directory",
+        ),
+        (
+            "crates/cli/src/commands/check/determinism/mod.rs",
+            1,
+            "where the search for the config starts",
+        ),
+        (
+            "crates/cli/src/commands/check/version_files.rs",
+            1,
+            "a layout with no Cargo workspace is its own root, the directory the config was found in",
+        ),
+        (
+            "crates/cli/src/commands/tag/rollback/run.rs",
+            1,
+            "where the search for the config starts",
+        ),
+        (
+            "crates/core/src/tool_detect.rs",
+            1,
+            "a relative PATH entry is read against the current directory, as the system reads it",
+        ),
+        (
+            "crates/core/src/artifact/registry.rs",
+            1,
+            "a registered path is kept relative to the directory the run writes from",
+        ),
+        (
+            "crates/core/src/template/base_tera/path.rs",
+            2,
+            "the abs template function names a path against the directory the run writes from",
+        ),
+        (
+            "crates/stage-msi/src/template.rs",
+            1,
+            "an output path the run wrote relative to its own directory",
+        ),
+        (
+            "crates/stage-pkg/src/build.rs",
+            1,
+            "an output path the run wrote relative to its own directory",
+        ),
+        (
+            "crates/stage-nsis/src/lib.rs",
+            1,
+            "an output path the run wrote relative to its own directory",
+        ),
+    ];
+
+    /// The number of reads of the process working directory in `text`:
+    /// `current_dir()` with no argument, not a `Command`'s `get_current_dir()`.
+    fn cwd_reads(text: &str) -> usize {
+        let text = without_comments(text);
+        text.match_indices("current_dir()")
+            .filter(|(at, _)| {
+                !text[..*at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .count()
+    }
+
+    /// A production body reads the source tree from `Context::project_dir`
+    /// or a root its caller hands it. A read of the process working
+    /// directory is listed in `CWD_READS` with its count and its reason, so
+    /// a new one fails until it is either rooted or listed.
+    #[test]
+    fn every_read_of_the_process_directory_is_listed_with_its_reason() {
+        let mut found = std::collections::BTreeMap::new();
+        for source in production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            // The test helpers ship only under the test-helpers feature, never in the binary.
+            if path.contains("/test_helpers/") {
+                continue;
+            }
+            let n: usize = source
+                .bodies
+                .iter()
+                .chain(&source.items)
+                .map(|b| cwd_reads(b))
+                .sum();
+            if n > 0 {
+                let key = path
+                    .find("crates/")
+                    .map_or(path.clone(), |at| path[at..].to_string());
+                found.insert(key, n);
+            }
+        }
+        let listed: std::collections::BTreeMap<String, usize> = CWD_READS
+            .iter()
+            .map(|(f, n, _)| (f.to_string(), *n))
+            .collect();
+        assert_eq!(
+            found, listed,
+            "the production reads of the process directory differ from CWD_READS; \
+             root a new read at ctx.project_dir() or the root its caller names, \
+             or list it with its reason"
+        );
+    }
+
+    #[test]
+    fn a_read_of_the_process_directory_is_told_from_a_command_setting() {
+        assert_eq!(cwd_reads("fn f() { std::env::current_dir().unwrap(); }"), 1);
+        assert_eq!(
+            cwd_reads("fn f() { env::current_dir()?; current_dir(); }"),
+            2
+        );
+        assert_eq!(
+            cwd_reads("fn f(c: &Command) { c.get_current_dir(); c.current_dir(d); }"),
+            0
+        );
+        assert_eq!(cwd_reads("fn f() { // std::env::current_dir()\n }"), 0);
     }
 }

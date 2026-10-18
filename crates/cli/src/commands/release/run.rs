@@ -146,10 +146,8 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
     // context, `before:` hooks, snapshot/nightly notes, deprecation
     // warnings, milestone preflight) into one section so it renders as a
     // collapsible stage in CI rather than ungrouped flush-left output ahead
-    // of the first `::group::`. Opened BEFORE `resolve_project_root` so its
-    // bare-filename fallback warnings end up inside the section too. The scope
-    // block drops the guard before the mode dispatch below, so each mode
-    // opens its own sections cleanly.
+    // of the first `::group::`. The scope block drops the guard before the
+    // mode dispatch below, so each mode opens its own sections cleanly.
     let project_root;
     let mut ctx;
     let setup_result;
@@ -159,7 +157,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         // render `[setup]` rather than the pipeline-level `[release]` tag.
         let log = log.with_stage("setup");
 
-        project_root = resolve_project_root(&config_path, Some(&log));
+        project_root = resolve_project_root(&config_path);
 
         // Resolve the single-track aggregate changelog render set ONCE, via the
         // same shape predicate the standalone release-notes / json / kac formats
@@ -187,7 +185,11 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
             changelog_aggregate_set,
         );
         ctx_opts.workspace_run_skip = workspace_run_skip;
-        ctx = Context::new(config.clone(), ctx_opts);
+        let root = ctx_opts
+            .project_root
+            .clone()
+            .unwrap_or_else(|| crate::commands::helpers::config_root(&config_path));
+        ctx = crate::commands::helpers::command_context(config.clone(), ctx_opts, &root);
         // Install the pre-submitter verify-release gate once, at the single
         // production `Context::new` call site for the whole release
         // pipeline. `publish_only::run` / `run_per_crate` and the full

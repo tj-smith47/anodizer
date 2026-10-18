@@ -1443,9 +1443,7 @@ fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
         let want_lines: Vec<String> = skipped
             .iter()
             .map(|c| {
-                format!(
-                    "skipped appimage[default] for crate '{c}' — `skip` condition evaluated truthy"
-                )
+                format!("skipped appimages[0] for crate '{c}' — `skip` condition evaluated truthy")
             })
             .collect();
         assert_eq!(skip_lines, want_lines, "{mode}");
@@ -1458,9 +1456,7 @@ fn a_templated_skip_reads_the_binarys_crate_version_in_every_config_mode() {
             .collect();
         let want_summary: Vec<String> = skipped
             .iter()
-            .map(|c| {
-                format!("appimage[default] for crate '{c}' — `skip` condition evaluated truthy")
-            })
+            .map(|c| format!("appimages[0] for crate '{c}' — `skip` condition evaluated truthy"))
             .collect();
         assert_eq!(summary, want_summary, "{mode}");
         let created = cap

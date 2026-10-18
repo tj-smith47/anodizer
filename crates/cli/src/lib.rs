@@ -69,7 +69,7 @@ pub struct Cli {
         long,
         short = 'f',
         global = true,
-        help = "Path to config file (overrides auto-detection)"
+        help = "Path to config file (overrides auto-detection); the run reads and writes as if started in that file's directory"
     )]
     pub config: Option<PathBuf>,
     #[arg(long, global = true, help = "Enable verbose output")]

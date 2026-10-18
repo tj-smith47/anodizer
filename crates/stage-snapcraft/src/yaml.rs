@@ -202,8 +202,8 @@ pub fn snapcraft_snap_yamls_for_crate(ctx: &Context, crate_name: &str) -> Result
     let linux_binaries = linux_binaries_for_crate(ctx, crate_name);
 
     let mut yamls = Vec::new();
-    for snap_cfg in snap_configs {
-        if snap_cfg_skipped(ctx, &log, snap_cfg, crate_name)? {
+    for (entry, snap_cfg) in snap_configs.iter().enumerate() {
+        if snap_cfg_skipped(ctx, &log, snap_cfg, entry, crate_name)? {
             continue;
         }
 

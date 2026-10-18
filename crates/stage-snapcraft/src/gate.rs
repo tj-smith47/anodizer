@@ -18,17 +18,16 @@ pub(crate) fn snap_cfg_skipped(
     ctx: &Context,
     log: &StageLogger,
     snap_cfg: &SnapcraftConfig,
+    entry: usize,
     krate_name: &str,
 ) -> Result<bool> {
+    let key = anodizer_core::entry_gate::entry_key("snapcrafts", entry);
     if let Some(ref d) = snap_cfg.skip {
         let off = d
             .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
             .with_context(|| format!("snapcraft: render skip template for crate {}", krate_name))?;
         if off {
-            log.status(&format!(
-                "skipped snapcraft config for crate {} — skip=true",
-                krate_name
-            ));
+            anodizer_core::entry_gate::report_crate_skip(ctx, log, "snapcraft", &key, krate_name);
             return Ok(true);
         }
     }
@@ -38,9 +37,14 @@ pub(crate) fn snap_cfg_skipped(
         |t| ctx.render_template(t),
     )?;
     if !proceed {
-        log.status(&format!(
-            "skipped snapcraft config for crate {krate_name} — `if` condition evaluated falsy"
-        ));
+        anodizer_core::entry_gate::report_crate_gate(
+            ctx,
+            log,
+            "snapcraft",
+            &key,
+            krate_name,
+            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+        );
         return Ok(true);
     }
     Ok(false)
@@ -53,9 +57,10 @@ pub(crate) fn validate_and_check_skip(
     ctx: &mut Context,
     log: &StageLogger,
     snap_cfg: &SnapcraftConfig,
+    entry: usize,
     krate_name: &str,
 ) -> Result<bool> {
-    if snap_cfg_skipped(ctx, log, snap_cfg, krate_name)? {
+    if snap_cfg_skipped(ctx, log, snap_cfg, entry, krate_name)? {
         return Ok(true);
     }
 

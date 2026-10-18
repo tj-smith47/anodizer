@@ -232,7 +232,7 @@ fn load_context(opts: &PromoteOpts, log: &StageLogger) -> Result<Context> {
         debug: opts.debug,
         ..Default::default()
     };
-    let mut ctx = Context::new(config.clone(), ctx_opts);
+    let mut ctx = crate::commands::helpers::command_context(config.clone(), ctx_opts, &root);
     crate::commands::helpers::resolve_scm_token_type(&mut ctx, &config)?;
     ctx.populate_time_vars()?;
     Ok(ctx)

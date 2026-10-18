@@ -2203,14 +2203,17 @@ crates:
         stderr
     );
 
-    // Only `myapp` changed; it must be selected.
+    // Only `myapp` changed; it must be selected and built. The run reads the
+    // crate from the config's directory, so its binary is found and built
+    // rather than reported as missing from the subdirectory.
     assert!(
-        stderr.contains("crate 'myapp'"),
-        "myapp (changed manifest) must be selected, got:\n{stderr}",
+        stderr.contains("--bin myapp --target"),
+        "myapp (changed manifest) must be selected and built, got:\n{stderr}",
     );
-    // The unchanged, independent crates must be excluded. Under the CWD bug the
-    // subdir's own Cargo.toml false-promoted the whole workspace, pulling these
-    // in.
+    // The unchanged, independent crates must be excluded: a selected library
+    // prints its per-crate build skip under `--show-skipped`. Under the CWD bug
+    // the subdir's own Cargo.toml false-promoted the whole workspace, pulling
+    // these in.
     for unchanged in ["crate 'solo-lib'", "crate 'core-lib'", "crate 'helper-lib'"] {
         assert!(
             !stderr.contains(unchanged),

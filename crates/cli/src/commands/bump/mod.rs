@@ -89,6 +89,12 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     // but disagreeing on `[package].version`) before any work, identically to
     // `tag` and `changelog`.
     let bump_workspace = cargo_edit::load_workspace(&workspace_root)?;
+    crate::commands::tag::refuse_a_workspace_version_above_the_root(
+        &workspace_root,
+        bump_config.as_ref(),
+        bump_workspace.as_ref(),
+        "bump",
+    )?;
     crate::commands::tag::guard_flat_aggregate_coherence(
         bump_config.as_ref(),
         bump_workspace.as_ref(),

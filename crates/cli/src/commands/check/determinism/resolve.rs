@@ -205,6 +205,7 @@ pub(super) fn crate_declares_docker(
 /// `.Commit`, etc. resolves IDENTICALLY to the release build rather than
 /// silently rendering empty under an under-seeded context.
 pub(super) fn resolve_docker_configs(
+    repo_root: &std::path::Path,
     repo_config: Option<&anodizer_core::config::Config>,
     crate_name: Option<&str>,
     child_snapshot: bool,
@@ -230,7 +231,7 @@ pub(super) fn resolve_docker_configs(
             .collect(),
         ..Default::default()
     };
-    let mut ctx = anodizer_core::context::Context::new(cfg.clone(), opts);
+    let mut ctx = crate::commands::helpers::command_context(cfg.clone(), opts, repo_root);
     ctx.populate_time_vars()?;
     ctx.populate_runtime_vars();
     ctx.populate_metadata_var()?;
@@ -355,14 +356,16 @@ pub(super) fn classify_docker_stage_state(
 /// silent warn-skip to under-cover, so `msi` needs no conservative
 /// over-require (contrast [`resolve_upx_tools`], whose stage warn-skips).
 pub(super) fn resolve_msi_tools(
+    repo_root: &std::path::Path,
     repo_config: Option<&anodizer_core::config::Config>,
 ) -> Vec<String> {
     let Some(cfg) = repo_config else {
         return Vec::new();
     };
-    let ctx = anodizer_core::context::Context::new(
+    let ctx = crate::commands::helpers::command_context(
         cfg.clone(),
         anodizer_core::context::ContextOptions::default(),
+        repo_root,
     );
     anodizer_stage_msi::required_msi_tools(&ctx)
 }
@@ -391,14 +394,16 @@ pub(super) fn resolve_msi_tools(
 /// the gate must never UNDER-require. A literal `enabled: true` / `false` is
 /// context-free and stays precisely resolved by the SSOT.
 pub(super) fn resolve_upx_tools(
+    repo_root: &std::path::Path,
     repo_config: Option<&anodizer_core::config::Config>,
 ) -> Vec<String> {
     let Some(cfg) = repo_config else {
         return Vec::new();
     };
-    let ctx = anodizer_core::context::Context::new(
+    let ctx = crate::commands::helpers::command_context(
         cfg.clone(),
         anodizer_core::context::ContextOptions::default(),
+        repo_root,
     );
     let mut tools = anodizer_stage_upx::required_upx_tools(&ctx);
     for entry in &cfg.upx {

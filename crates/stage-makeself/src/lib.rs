@@ -621,7 +621,7 @@ fn collect_makeself_config_jobs(
                 ctx,
                 log,
                 "makeself",
-                &format!("makeself[{id}]"),
+                &anodizer_core::entry_gate::entry_key("makeselfs", entry),
                 crate_name,
             );
         }
@@ -2578,9 +2578,13 @@ crates:
                 .filter(|m| m.contains(" for crate '") && m.ends_with("evaluated truthy"))
                 .collect();
             let want_lines: Vec<String> = skipped
-            .iter()
-            .map(|c| format!("skipped makeself[gated] for crate '{c}' — `skip` condition evaluated truthy"))
-            .collect();
+                .iter()
+                .map(|c| {
+                    format!(
+                        "skipped makeselfs[0] for crate '{c}' — `skip` condition evaluated truthy"
+                    )
+                })
+                .collect();
             assert_eq!(skip_lines, want_lines, "{mode}");
             let summary: Vec<String> = ctx
                 .skip_memento
@@ -2592,7 +2596,7 @@ crates:
             let want_summary: Vec<String> = skipped
                 .iter()
                 .map(|c| {
-                    format!("makeself[gated] for crate '{c}' — `skip` condition evaluated truthy")
+                    format!("makeselfs[0] for crate '{c}' — `skip` condition evaluated truthy")
                 })
                 .collect();
             assert_eq!(summary, want_summary, "{mode}");

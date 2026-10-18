@@ -248,16 +248,23 @@ impl Context {
         &self.tree_mutations
     }
 
-    /// The directory a run reads its repository from: `--project-root` or the
-    /// config file's directory ([`ContextOptions::project_root`]), else the
-    /// process's working directory. Every git read of the run (tags, HEAD,
-    /// history, status) takes it, so a run started from another directory
-    /// with `-f <repo>/.anodizer.yaml` reads that repository.
+    /// The directory a run reads its repository from and writes its output
+    /// under: `--project-root` or the config file's directory
+    /// ([`ContextOptions::project_root`]). Every git read of the run (tags,
+    /// HEAD, history, status), cargo's working directory and every source
+    /// file glob take it, so a run started from another directory with
+    /// `-f <repo>/.anodizer.yaml` reads and builds that repository.
+    ///
+    /// # Panics
+    ///
+    /// When the context was built without a project root. Every command
+    /// builds its context with one; a test context without one reads the
+    /// test's working directory.
     pub fn project_dir(&self) -> std::path::PathBuf {
-        self.options
-            .project_root
-            .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
+        match &self.options.project_root {
+            Some(root) => root.clone(),
+            None => unrooted_project_dir(),
+        }
     }
 
     /// Record an intentional skip from a per-sub-config loop
@@ -289,4 +296,19 @@ impl Context {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(publisher)
     }
+}
+
+/// A test context built without a project root reads the test's working
+/// directory, which a test points at its own temporary directory.
+#[cfg(any(test, feature = "test-helpers"))]
+fn unrooted_project_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(".")
+}
+
+#[cfg(not(any(test, feature = "test-helpers")))]
+fn unrooted_project_dir() -> std::path::PathBuf {
+    panic!(
+        "a run context was built without ContextOptions::project_root; \
+         build it with the directory of the run's config"
+    )
 }

@@ -188,7 +188,7 @@ impl Stage for SnapcraftStage {
             let mut name_guard = anodizer_core::arch_path_guard::ArchPathGuard::new();
 
             for (entry, snap_cfg) in snap_configs.iter().enumerate() {
-                if validate_and_check_skip(ctx, &log, snap_cfg, &krate.name)? {
+                if validate_and_check_skip(ctx, &log, snap_cfg, entry, &krate.name)? {
                     continue;
                 }
 

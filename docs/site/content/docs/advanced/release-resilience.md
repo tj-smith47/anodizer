@@ -1081,7 +1081,7 @@ first crate. An entry that packs the run's artifacts (`npms`, `pypis`,
 <!-- packing-owner-order -->
 1. The candidates are the crates the entry's `ids` names, in the order of `ids`, else every crate of the repository, with `ids` matched against build ids.
 2. Of those, the first that built an artifact the entry packs in this run.
-3. Else, the first this run releases whose config builds such an artifact: a build that is not skipped, an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.
+3. Else, the first this run releases whose config builds such an artifact: a build that is not skipped and builds a target this run's target selection keeps (`--targets`, `--host-targets`, `--single-target`, a `--split` shard), an `apple-darwin` target for a cask or an Iru item, and for npm an archive in a format other than `binary`. A plan made before the builds run (preflight, a reconcile) reads this step, so it names the owner the publish names.
 4. Else, the first whose config builds such an artifact, whether this run releases it or not.
 5. Else, the first crate the entry's `ids` names, when it names one.
 6. Else, the release owner.

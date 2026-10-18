@@ -37,8 +37,47 @@ pub fn infer_project_name(config: &mut Config, log: &StageLogger, root: &Path) {
 /// reads this directory, so a run started from another directory, or from
 /// inside another repository, reads the repository it releases.
 pub(crate) fn config_root(config_path: &Path) -> std::path::PathBuf {
-    crate::commands::release::resolve_project_root(config_path, None)
+    crate::commands::release::resolve_project_root(config_path)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// Make a `-f` run behave as if it were started in its config's directory.
+///
+/// When `config` names a file that exists, the process moves into the
+/// file's directory and the path comes back absolute, so every relative
+/// path the run reads or writes (the config's `dist:`, crate paths, globs,
+/// the paths given on the command line) is read against the repository the
+/// config belongs to. A path that does not exist is returned unchanged, so
+/// the command that needs it fails on it with its own message.
+pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<std::path::PathBuf>> {
+    let Some(path) = config else {
+        return Ok(None);
+    };
+    if !path.is_file() {
+        return Ok(Some(path));
+    }
+    let absolute = std::path::absolute(&path)
+        .with_context(|| format!("resolve the config path {}", path.display()))?;
+    if let Some(dir) = absolute.parent() {
+        std::env::set_current_dir(dir)
+            .with_context(|| format!("enter the config's directory {}", dir.display()))?;
+    }
+    Ok(Some(absolute))
+}
+
+/// Build a command's context rooted at the repository its config belongs to.
+///
+/// Every command's context is built here, so `Context::project_dir` names
+/// the config's directory for every command, not only `release`.
+pub(crate) fn command_context(
+    config: Config,
+    mut opts: anodizer_core::context::ContextOptions,
+    root: &Path,
+) -> Context {
+    if opts.project_root.is_none() {
+        opts.project_root = Some(root.to_path_buf());
+    }
+    Context::new(config, opts)
 }
 
 /// [`config_root`] of the config `config_override` names, or of the one the
@@ -477,7 +516,7 @@ pub fn init_publish_stage_ctx(
     }
     auto_detect_github(&mut config, log, false, &root)?;
 
-    let mut ctx = Context::new(config.clone(), ctx_opts);
+    let mut ctx = command_context(config.clone(), ctx_opts, &root);
     crate::pipeline::emit_config_advisories_filtered(&config, log, |name| {
         ctx.publisher_deselected(name)
     });
@@ -517,7 +556,7 @@ pub fn init_merge_stage_ctx(
     let root = config_root(&config_path);
     infer_project_name(&mut config, log, &root);
     auto_detect_github(&mut config, log, false, &root)?;
-    let mut ctx = Context::new(config.clone(), ctx_opts);
+    let mut ctx = command_context(config.clone(), ctx_opts, &root);
     crate::pipeline::emit_config_advisories_filtered(&config, log, |name| {
         ctx.publisher_deselected(name)
     });
@@ -603,48 +642,18 @@ pub fn load_artifacts_from_manifest(
 }
 
 /// Locate the Cargo workspace root for version-aware commands (`bump`, `tag`,
-/// `changelog`).
+/// `changelog`, `check version-files`).
 ///
-/// When a `--config` override is supplied, search UP from the config file's
-/// directory to the first ancestor containing a `Cargo.toml`; this lets a
-/// config living beside (or below) the manifest resolve the same root. With no
-/// override, search up from the current directory. Bails when no
-/// `Cargo.toml` is found in either chain.
-///
-/// Unifying all three commands on this discovery means they behave identically
-/// whether invoked from the workspace root or a subdirectory — the standalone
-/// fallback of "cwd is the root" silently loaded the wrong manifests from a
-/// subdir.
+/// The search starts at the config's directory ([`config_root_for`]: the
+/// `--config` file's directory, else the directory the search finds the
+/// config in) and returns the first directory at or above it holding a
+/// `Cargo.toml`, absolute. Bails when there is none.
 pub(crate) fn discover_workspace_root(config_override: Option<&Path>) -> Result<PathBuf> {
-    let cwd = std::env::current_dir().context("failed to read current directory")?;
-    // Always return an ABSOLUTE root: callers thread it into `git -C <root>`,
-    // which fails on an empty/relative path. A config resolved cwd-relative
-    // (e.g. the bare `.anodizer.yaml` auto-discovery returns) has an empty
-    // parent whose ancestor chain yields `""`, so absolutize every candidate
-    // against the cwd before returning.
-    let absolutize = |p: &Path| -> PathBuf {
-        if p.as_os_str().is_empty() {
-            cwd.clone()
-        } else if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        }
-    };
-    if let Some(p) = config_override {
-        // Config override points at .anodizer.yaml; search up to the first Cargo.toml.
-        if let Some(dir) = p.parent() {
-            for ancestor in dir.ancestors() {
-                if absolutize(ancestor).join("Cargo.toml").is_file() {
-                    return Ok(absolutize(ancestor));
-                }
-            }
-        }
-    }
-    for ancestor in cwd.ancestors() {
-        if ancestor.join("Cargo.toml").is_file() {
-            return Ok(absolutize(ancestor));
-        }
-    }
-    anyhow::bail!("no Cargo.toml found from {}", cwd.display());
+    let start = std::path::absolute(config_root_for(config_override))
+        .context("failed to resolve the config's directory")?;
+    start
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow::anyhow!("no Cargo.toml found from {}", start.display()))
 }

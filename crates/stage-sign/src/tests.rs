@@ -1196,7 +1196,7 @@ fn test_sign_none_filter_skips_entirely() {
     let events = ctx.skip_memento.snapshot();
     assert_eq!(events.len(), 1, "expected one recorded skip");
     assert_eq!(events[0].stage, "sign");
-    assert_eq!(events[0].label, "sign[skip]");
+    assert_eq!(events[0].label, "signs[0]");
     assert_eq!(events[0].reason, "artifacts: none");
 }
 
@@ -1231,7 +1231,7 @@ fn test_sign_if_false_records_skip_memento() {
     let events = ctx.skip_memento.snapshot();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].stage, "sign");
-    assert_eq!(events[0].label, "sign[gated]");
+    assert_eq!(events[0].label, "signs[0]");
     assert!(
         events[0].reason.contains("`if` condition evaluated falsy"),
         "unexpected reason: {}",
@@ -1241,9 +1241,8 @@ fn test_sign_if_false_records_skip_memento() {
 
 #[test]
 fn test_sign_positional_label_when_id_missing() {
-    // A sign config without an id should get a positional label of the
-    // form `<stage-label>[N]` in the skip summary so users can still
-    // find it in their config.
+    // A sign config is named in the skip summary by its config key and
+    // position (`signs[N]`), the key a user edits.
     let signs = vec![SignConfig {
         timeout: None,
         asset_name_template: None,
@@ -1269,7 +1268,7 @@ fn test_sign_positional_label_when_id_missing() {
 
     let events = ctx.skip_memento.snapshot();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].label, "sign[0]");
+    assert_eq!(events[0].label, "signs[0]");
 }
 
 #[test]
@@ -2595,7 +2594,7 @@ fn test_if_condition_template_renders_to_empty_skips_sign() {
     assert!(
         events
             .iter()
-            .any(|e| e.stage == "sign" && e.label == "sign[skipped]"),
+            .any(|e| e.stage == "sign" && e.label == "signs[0]"),
         "expected a sign skip memento for the gated config: {events:?}",
     );
 }
@@ -2688,7 +2687,7 @@ fn keyless_cosign_is_skipped_under_harness() {
     assert!(
         skips
             .iter()
-            .any(|(stage, label)| stage == "sign" && label == "sign[cosign-keyless]"),
+            .any(|(stage, label)| stage == "sign" && label == "signs[0]"),
         "keyless cosign must be recorded as skipped under the harness: {skips:?}"
     );
 }
@@ -2752,9 +2751,7 @@ fn keyless_config_matching_no_artifact_still_records_the_harness_skip() {
     let skips = run_signs_without_artifacts_under_harness(sign);
     assert!(
         skips.iter().any(|(stage, label, reason)| {
-            stage == "sign"
-                && label == "sign[cosign-keyless]"
-                && reason == KEYLESS_COSIGN_HARNESS_SKIP
+            stage == "sign" && label == "signs[0]" && reason == KEYLESS_COSIGN_HARNESS_SKIP
         }),
         "the harness skip must be recorded for a keyless config with no artifact: {skips:?}"
     );
@@ -2822,7 +2819,7 @@ fn keyless_docker_config_matching_no_image_still_records_the_harness_skip() {
     assert!(
         skips.iter().any(|(stage, label, reason)| {
             stage == "docker-sign"
-                && label == "docker-sign[image-cosign]"
+                && label == "docker_signs[0]"
                 && reason == KEYLESS_COSIGN_HARNESS_SKIP
         }),
         "the harness skip must be recorded for a keyless docker config with no image: {skips:?}"
@@ -2863,7 +2860,7 @@ fn empty_match_sign_config_is_classified_from_the_rendered_arguments() {
     assert!(
         logged
             .iter()
-            .any(|m| m.contains("[bare-keyless]': skipping signature verification")),
+            .any(|m| m.contains("'signs[1]': skipping signature verification")),
         "a bare keyless empty-match config has nothing to verify against: {logged:?}"
     );
     assert!(
@@ -2917,7 +2914,7 @@ fn empty_match_docker_config_is_classified_from_the_rendered_arguments() {
     assert!(
         logged
             .iter()
-            .any(|m| m.contains("[bare-keyless]': skipping signature verification")),
+            .any(|m| m.contains("'docker_signs[1]': skipping signature verification")),
         "a bare keyless empty-match docker config has nothing to verify against: {logged:?}"
     );
     assert!(
@@ -3044,7 +3041,7 @@ fn keyless_cosign_is_not_skipped_outside_harness() {
     assert!(
         !skips
             .iter()
-            .any(|(stage, label)| stage == "sign" && label == "sign[cosign-keyless]"),
+            .any(|(stage, label)| stage == "sign" && label == "signs[0]"),
         "keyless cosign outside the harness must NOT be skipped: {skips:?}"
     );
 }

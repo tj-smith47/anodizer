@@ -62,9 +62,10 @@ pub(crate) fn run(
             .as_ref()
             .map(|(_, resolved)| resolved.clone())
             .unwrap_or_else(|| config.clone());
-        let ctx = anodizer_core::context::Context::new(
+        let ctx = helpers::command_context(
             publisher_config,
             anodizer_core::context::ContextOptions::default(),
+            &root,
         );
         // Return the raw validator message: the top-level error handler wraps
         // returned errors in `render_error`, so prefixing it here would double
@@ -140,7 +141,7 @@ pub fn run_checks_in(
     check_shared_repository_latest(config, &mut warnings);
     check_inherited_versions(config, base_dir, &mut warnings);
     check_entry_owners(config, &mut errors);
-    check_crate_name_gates(config, &mut warnings);
+    check_crate_name_gates(config, base_dir, &mut warnings);
     check_untagged_crate_gates(config, base_dir, &mut warnings);
     check_source_format(config, &mut errors);
     check_sbom_configs(config, &mut errors);

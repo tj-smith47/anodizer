@@ -298,66 +298,90 @@ fn a_crate_name_gate_on_a_top_level_entry_is_named_by_check_config_outside_a_per
     }
 }
 
-/// Every top-level config key whose entry carries a template gate (`if`,
-/// `skip`, `skip_upload` or `enabled` accepting a string, read from the
-/// config schema) is placed in exactly one of the scope lists, so a new key,
-/// from any stage crate, fails here until `check config` knows how its gate
-/// reads `.CrateName`. The announce block, which no publisher in
-/// [`population`] covers, is one of them.
-#[test]
-fn every_top_level_key_with_a_template_gate_is_placed_in_one_scope_list() {
-    use crate::crate_name_gates::{
-        CRATE_SCOPE_ENTRY_KEYS, GATE_KEYS, OWNER_SCOPE_ENTRY_KEYS, RUN_SCOPE_ENTRY_KEYS,
-    };
-    let schema = anodizer_core::config::config_schema();
-    let definitions = schema["definitions"].as_object().unwrap();
-    let accepts_a_string = |field: &serde_json::Value| {
-        let one = |s: &serde_json::Value| {
-            s["type"] == "string"
-                || s["type"]
-                    .as_array()
-                    .is_some_and(|t| t.iter().any(|t| t == "string"))
-                || s["$ref"] == "#/definitions/StringOrBool"
-        };
-        one(field)
-            || field["anyOf"]
+/// The top-level keys that hold other config blocks rather than an entry of
+/// their own: each crate's config, the defaults, and the workspaces. Their
+/// gates are placed by the crate and defaults readers, so the walk stops at
+/// them.
+const CONTAINER_KEYS: &[&str] = &["crates", "defaults", "workspaces"];
+
+/// Whether a schema node accepts a string: a `string` type, a type list
+/// holding one, the `StringOrBool` definition, or an `anyOf` alternative
+/// that does.
+fn accepts_a_string(field: &serde_json::Value) -> bool {
+    let one = |s: &serde_json::Value| {
+        s["type"] == "string"
+            || s["type"]
                 .as_array()
-                .is_some_and(|alts| alts.iter().any(one))
+                .is_some_and(|t| t.iter().any(|t| t == "string"))
+            || s["$ref"] == "#/definitions/StringOrBool"
     };
-    let referenced = |field: &serde_json::Value| -> Vec<String> {
-        let mut names = Vec::new();
-        let mut stack = vec![field];
-        while let Some(node) = stack.pop() {
-            if let Some(r) = node["$ref"].as_str() {
-                names.push(r.trim_start_matches("#/definitions/").to_string());
-            }
-            if let Some(items) = node.get("items") {
-                stack.push(items);
-            }
-            for key in ["anyOf", "oneOf", "allOf"] {
-                stack.extend(node[key].as_array().into_iter().flatten());
+    one(field)
+        || field["anyOf"]
+            .as_array()
+            .is_some_and(|alts| alts.iter().any(one))
+}
+
+/// Whether `field`, or any block it holds at any depth, carries a template
+/// gate: the walk follows each `$ref` into its definition (once), and every
+/// `properties`, `items`, `anyOf`, `oneOf`, `allOf` and
+/// `additionalProperties` below it.
+fn holds_a_template_gate(schema: &serde_json::Value, field: &serde_json::Value) -> bool {
+    use crate::crate_name_gates::GATE_KEYS;
+    let definitions = &schema["definitions"];
+    let mut seen: Vec<String> = Vec::new();
+    let mut stack = vec![field];
+    while let Some(node) = stack.pop() {
+        if let Some(r) = node["$ref"].as_str() {
+            let name = r.trim_start_matches("#/definitions/").to_string();
+            if !seen.contains(&name) {
+                stack.push(&definitions[name.as_str()]);
+                seen.push(name);
             }
         }
-        names
-    };
-    let mut gated: Vec<String> = schema["properties"]
+        if let Some(props) = node["properties"].as_object() {
+            if GATE_KEYS
+                .iter()
+                .any(|gate| props.get(*gate).is_some_and(accepts_a_string))
+            {
+                return true;
+            }
+            stack.extend(props.values());
+        }
+        for key in ["items", "additionalProperties"] {
+            if let Some(child) = node.get(key).filter(|c| c.is_object() || c.is_array()) {
+                match child {
+                    serde_json::Value::Array(children) => stack.extend(children),
+                    child => stack.push(child),
+                }
+            }
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            stack.extend(node[key].as_array().into_iter().flatten());
+        }
+    }
+    false
+}
+
+/// The top-level keys of `schema` whose block holds a template gate at any
+/// depth, and the containers among them, each sorted.
+fn gated_top_level_keys(schema: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let (mut containers, mut gated): (Vec<String>, Vec<String>) = schema["properties"]
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(_, field)| {
-            referenced(field).iter().any(|name| {
-                definitions[name]["properties"]
-                    .as_object()
-                    .is_some_and(|props| {
-                        GATE_KEYS
-                            .iter()
-                            .any(|gate| props.get(*gate).is_some_and(accepts_a_string))
-                    })
-            })
-        })
+        .filter(|(_, field)| holds_a_template_gate(schema, field))
         .map(|(key, _)| key.clone())
-        .collect();
+        .partition(|key| CONTAINER_KEYS.contains(&key.as_str()));
+    containers.sort();
     gated.sort();
+    (gated, containers)
+}
+
+/// The keys the scope lists place, sorted, or the key placed twice.
+fn placed_keys() -> Result<Vec<String>, String> {
+    use crate::crate_name_gates::{
+        CRATE_SCOPE_ENTRY_KEYS, OWNER_SCOPE_ENTRY_KEYS, RUN_SCOPE_ENTRY_KEYS,
+    };
     let mut placed: Vec<String> = RUN_SCOPE_ENTRY_KEYS
         .iter()
         .chain(OWNER_SCOPE_ENTRY_KEYS)
@@ -365,13 +389,152 @@ fn every_top_level_key_with_a_template_gate_is_placed_in_one_scope_list() {
         .map(|k| k.to_string())
         .collect();
     placed.sort();
-    let mut unique = placed.clone();
-    unique.dedup();
-    assert_eq!(placed, unique, "a key is in more than one scope list");
-    assert_eq!(
-        gated, placed,
-        "the top-level keys with a template gate and the keys the scope lists place differ"
-    );
+    if let Some(pair) = placed.windows(2).find(|p| p[0] == p[1]) {
+        return Err(format!("'{}' is in more than one scope list", pair[0]));
+    }
+    Ok(placed)
+}
+
+/// Whether every top-level key of `schema` holding a template gate is
+/// placed in one scope list or named a container, and every container
+/// holds one.
+fn check_scope_placement(schema: &serde_json::Value) -> Result<(), String> {
+    let placed = placed_keys()?;
+    let (gated, containers) = gated_top_level_keys(schema);
+    if containers != CONTAINER_KEYS {
+        return Err(format!(
+            "the containers holding a template gate are {containers:?}, not {CONTAINER_KEYS:?}"
+        ));
+    }
+    if gated != placed {
+        let unplaced: Vec<&String> = gated.iter().filter(|k| !placed.contains(k)).collect();
+        let stale: Vec<&String> = placed.iter().filter(|k| !gated.contains(k)).collect();
+        return Err(format!(
+            "the top-level keys with a template gate and the keys the scope lists place differ: \
+             unplaced {unplaced:?}, placed without a gate {stale:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Every top-level config key whose block carries a template gate (`if`,
+/// `skip`, `skip_upload` or `enabled` accepting a string, read from the
+/// config schema at any depth: a hook block's `hooks[].if` included) is
+/// placed in exactly one of the scope lists, so a new key, from any stage
+/// crate, fails here until `check config` knows how its gate reads
+/// `.CrateName`. The announce block, which no publisher in [`population`]
+/// covers, is one of them. `crates`, `defaults` and `workspaces` are named
+/// as containers.
+#[test]
+fn every_top_level_key_with_a_template_gate_is_placed_in_one_scope_list() {
+    check_scope_placement(&anodizer_core::config::config_schema())
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The walk sees a gate one level below a top-level key's own block, under a
+/// property, an `items`, a `oneOf` or an `additionalProperties`, so an
+/// unplaced key holding one fails the placement check.
+#[test]
+fn a_template_gate_one_level_below_an_unplaced_key_fails_the_placement_check() {
+    let gated = serde_json::json!({
+        "type": "object",
+        "properties": { "if": { "type": ["string", "null"] } }
+    });
+    let one_level_down = [
+        serde_json::json!({ "properties": { "inner": { "$ref": "#/definitions/ProbeGated" } } }),
+        serde_json::json!({ "properties": { "list": { "type": "array", "items": { "$ref": "#/definitions/ProbeGated" } } } }),
+        serde_json::json!({ "properties": { "one": { "oneOf": [ { "type": "null" }, { "$ref": "#/definitions/ProbeGated" } ] } } }),
+        serde_json::json!({ "properties": { "map": { "type": "object", "additionalProperties": { "$ref": "#/definitions/ProbeGated" } } } }),
+    ];
+    for block in one_level_down {
+        let mut schema = anodizer_core::config::config_schema();
+        schema["definitions"]["ProbeGated"] = gated.clone();
+        schema["definitions"]["ProbeBlock"] = block.clone();
+        schema["properties"]["probe_block"] = serde_json::json!({ "anyOf": [ { "$ref": "#/definitions/ProbeBlock" }, { "type": "null" } ] });
+        let err = check_scope_placement(&schema)
+            .expect_err(&format!("a gate under {block} must fail the check"));
+        assert!(err.contains("unplaced [\"probe_block\"]"), "{err}");
+    }
+    // The same block with no gate below it passes.
+    let mut schema = anodizer_core::config::config_schema();
+    schema["definitions"]["ProbeBlock"] = serde_json::json!({
+        "properties": { "inner": { "type": "object", "properties": { "cmd": { "type": "string" } } } }
+    });
+    schema["properties"]["probe_block"] = serde_json::json!({ "$ref": "#/definitions/ProbeBlock" });
+    check_scope_placement(&schema).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A `.CrateName` gate on a root hook lane's hook, or on a `run_once`
+/// `before_publish` hook, renders in the run's scope outside a per-crate
+/// config, so `check config` names it by its key; a per-artifact
+/// `before_publish` hook reads its artifact's crate and is not named, and a
+/// per-crate config is not warned. A `tag.tag_pre_hooks` /
+/// `tag.tag_post_hooks` gate is named in every mode, since `anodizer tag`
+/// sets no crate name.
+#[test]
+fn a_crate_name_gate_on_a_root_hook_is_named_by_its_key_outside_a_per_crate_config() {
+    use crate::crate_name_gates::crate_name_gate_warnings;
+    use anodizer_core::config::{HookEntry, HooksConfig, StructuredHook};
+    let gate = r#"{{ eq .CrateName "app" }}"#;
+    let block = |run_once: bool| HooksConfig {
+        hooks: Some(vec![
+            HookEntry::Simple("echo plain".to_string()),
+            HookEntry::Structured(StructuredHook {
+                cmd: "echo gated".to_string(),
+                if_condition: Some(gate.to_string()),
+                run_once,
+                ..Default::default()
+            }),
+        ]),
+        ..Default::default()
+    };
+    for mode in SCOPE_MODES {
+        let mut config = owner_app_config(mode);
+        config.before = Some(block(false));
+        config.after = Some(block(false));
+        config.on_error = Some(block(false));
+        config.always = Some(block(false));
+        let mut per_artifact = block(false);
+        let mut once = block(true);
+        per_artifact
+            .hooks
+            .as_mut()
+            .unwrap()
+            .extend(once.hooks.take().unwrap());
+        config.before_publish = Some(per_artifact);
+        config.tag = Some(anodizer_core::config::TagConfig {
+            tag_pre_hooks: block(false).hooks,
+            tag_post_hooks: block(false).hooks,
+            ..Default::default()
+        });
+        let warnings = crate_name_gate_warnings(&config);
+        let tag_line = |list: &str| {
+            format!(
+                "top-level tag.{list}[1]: its if gate reads .CrateName, which `anodizer tag` \
+                 does not set, so the gate never matches"
+            )
+        };
+        let tag_lines = vec![tag_line("tag_pre_hooks"), tag_line("tag_post_hooks")];
+        if mode == "per-crate" {
+            assert_eq!(warnings, tag_lines, "{mode}");
+            continue;
+        }
+        let line = |path: &str| {
+            format!(
+                "top-level {path}: its if gate reads .CrateName, which is empty outside a \
+                 per-crate config, so the gate never matches"
+            )
+        };
+        let mut want = tag_lines;
+        want.extend([
+            line("after.hooks[1]"),
+            line("always.hooks[1]"),
+            line("before.hooks[1]"),
+            line("on_error.hooks[1]"),
+            line("before_publish.hooks[3]"),
+        ]);
+        assert_eq!(warnings, want, "{mode}");
+    }
 }
 
 /// Every publisher whose top-level entry can select several crates, beside a

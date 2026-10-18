@@ -419,11 +419,16 @@ impl Stage for DmgStage {
                         &format!("dmg config '{}' for crate '{}'", dmg_id_for_log, krate.name),
                         |t| ctx.render_template(t),
                     )?;
+                    let key = anodizer_core::entry_gate::entry_key("dmgs", entry);
                     if !proceed {
-                        log.status(&format!(
-                            "skipped dmg config '{}' for crate {} — `if` condition evaluated falsy",
-                            dmg_id_for_log, krate.name
-                        ));
+                        anodizer_core::entry_gate::report_crate_gate(
+                            ctx,
+                            &log,
+                            "dmg",
+                            &key,
+                            &krate.name,
+                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+                        );
                         continue;
                     }
 
@@ -435,7 +440,13 @@ impl Stage for DmgStage {
                                 format!("dmg: render skip template for crate {}", krate.name)
                             })?;
                         if off {
-                            log.status(&format!("dmg config skipped for crate {}", krate.name));
+                            anodizer_core::entry_gate::report_crate_skip(
+                                ctx,
+                                &log,
+                                "dmg",
+                                &key,
+                                &krate.name,
+                            );
                             continue;
                         }
                     }
@@ -1113,7 +1124,16 @@ mod tests {
         });
 
         let stage = DmgStage;
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         stage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "dmg",
+            "skipped dmgs[0] for crate 'myapp' — `skip` condition evaluated truthy",
+            "dmgs[0] for crate 'myapp'",
+        );
 
         // No DMG artifacts should be produced because config is disabled
         let dmgs = ctx.artifacts.by_kind(ArtifactKind::DiskImage);
@@ -2327,7 +2347,16 @@ crates:
     #[test]
     fn test_dmg_if_false_skips_config() {
         let mut ctx = dmg_if_test_ctx(Some("false"));
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         DmgStage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "dmg",
+            "skipped dmgs[0] for crate 'myapp' — `if` condition evaluated falsy",
+            "dmgs[0] for crate 'myapp'",
+        );
         assert_eq!(
             ctx.artifacts.by_kind(ArtifactKind::DiskImage).len(),
             0,

@@ -444,7 +444,16 @@ fn test_stage_skips_when_disabled() {
     });
 
     let stage = PkgStage;
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     stage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "pkg",
+        "skipped pkgs[0] for crate 'myapp' — `skip` condition evaluated truthy",
+        "pkgs[0] for crate 'myapp'",
+    );
 
     // No packages should be generated because the config is disabled
     assert!(ctx.artifacts.by_kind(ArtifactKind::MacOsPackage).is_empty());
@@ -1765,7 +1774,16 @@ fn pkg_if_test_ctx(if_expr: Option<&str>) -> anodizer_core::context::Context {
 fn test_pkg_if_false_skips_config() {
     use anodizer_core::artifact::ArtifactKind;
     let mut ctx = pkg_if_test_ctx(Some("false"));
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     PkgStage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "pkg",
+        "skipped pkgs[0] for crate 'myapp' — `if` condition evaluated falsy",
+        "pkgs[0] for crate 'myapp'",
+    );
     assert_eq!(
         ctx.artifacts.by_kind(ArtifactKind::MacOsPackage).len(),
         0,

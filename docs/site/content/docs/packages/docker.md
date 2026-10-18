@@ -139,7 +139,7 @@ before the release step. In `anodizer-action`, set `docker-registry` /
   `dockers_v2:` (this page).
 - **`skip: true`** (or `disable: true` via deprecation-warned back-compat
   alias) skips the entry entirely: nothing is staged, built or pushed, and
-  the stage prints `skipped dockers_v2[<index>] for crate <name> — skip=true`.
+  the stage prints `` skipped dockers_v2[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``.
   `skip` is a bool or a template; a render of `true` or `1`, trimmed and in
   any letter case, skips, and any other render builds (see
   [bool-or-template values](@/docs/general/templates.md#bool-or-template-values)).
@@ -178,7 +178,7 @@ image. There is no `replace_existing_*` flag — registry semantics handle it.
 | `build_args` | map | none | `--build-arg KEY=VALUE` pairs, passed in the order of their template keys; see [Flag order](#flag-order). A key matching a global `ARG` also picks the base image `{{ BaseImage }}` names; see [Base image annotations](#base-image-annotations) |
 | `retry` | object | top-level `retry:` | Per-pipe retry config (deprecated; prefer top-level) |
 | `flags` | list | none | Arbitrary extra `docker buildx build` flags |
-| `skip` | bool/template | `false` | Skip the entry: nothing is staged, built or pushed. `true` or `1` (an unquoted `1` too, or a template rendering either) skips. Accepts deprecation-warned `disable:` alias |
+| `skip` | bool/template | `false` | Skip the entry: nothing is staged, built or pushed. `true` or `1` (an unquoted `1` too, or a template rendering either) skips. Accepts deprecation-warned `disable:` alias. A crate whose entry it skips prints `` skipped dockers_v2[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `sbom` | bool/template | `false` | Add `--sbom=true` to buildx |
 | `hooks` | object | none | `pre:` / `post:` hooks; see Hooks below |
 | `use` | string | `buildx` | Backend: `buildx` or `podman` (Linux-only) |

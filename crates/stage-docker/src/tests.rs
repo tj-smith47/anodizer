@@ -2283,7 +2283,16 @@ fn test_docker_v2_disable_skips_build() {
     ctx.template_vars_mut().set("Tag", "v1.0.0");
 
     let stage = DockerStage::new();
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     stage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "docker",
+        "skipped dockers_v2[0] for crate 'myapp' — `skip` condition evaluated truthy",
+        "dockers_v2[0] for crate 'myapp'",
+    );
 
     // Disabled config should produce no artifacts
     let images = ctx.artifacts.by_kind(ArtifactKind::DockerImage);

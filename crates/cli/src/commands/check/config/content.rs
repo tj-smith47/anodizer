@@ -659,13 +659,13 @@ pub(super) fn check_untagged_crate_gates(
     if !config.crates_tag_separately() {
         return;
     }
-    let ctx = anodizer_core::context::Context::new(
+    let ctx = crate::commands::helpers::command_context(
         config.clone(),
         anodizer_core::context::ContextOptions {
             quiet: true,
-            project_root: Some(base_dir.to_path_buf()),
             ..Default::default()
         },
+        base_dir,
     );
     for publisher in anodizer_stage_publish::registry::selected_publishers(&ctx) {
         let _ = publisher.config_fully_inactive(&ctx);
@@ -711,14 +711,15 @@ pub(super) fn check_untagged_crate_gates(
 /// and name the owner a packed entry's `.CrateName` gate reads
 /// ([`anodizer_stage_publish::crate_name_gates::packed_owner_gate_notes`],
 /// through the owner function the plan and the publish read).
-pub(super) fn check_crate_name_gates(config: &Config, warnings: &mut Vec<String>) {
+pub(super) fn check_crate_name_gates(config: &Config, base_dir: &Path, warnings: &mut Vec<String>) {
     warnings.extend(anodizer_stage_publish::crate_name_gates::crate_name_gate_warnings(config));
-    let ctx = anodizer_core::context::Context::new(
+    let ctx = crate::commands::helpers::command_context(
         config.clone(),
         anodizer_core::context::ContextOptions {
             quiet: true,
             ..Default::default()
         },
+        base_dir,
     );
     warnings.extend(anodizer_stage_publish::crate_name_gates::packed_owner_gate_notes(&ctx));
 }

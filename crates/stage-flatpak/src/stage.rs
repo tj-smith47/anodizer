@@ -228,7 +228,13 @@ pub(crate) fn process_flatpak_cfg(
             .try_evaluates_to_true(|s| ctx.render_template(s))
             .with_context(|| format!("flatpak: render skip template for crate {}", krate.name))?;
         if off {
-            log.status(&format!("flatpak config skipped for crate {}", krate.name));
+            anodizer_core::entry_gate::report_crate_skip(
+                ctx,
+                log,
+                "flatpak",
+                &anodizer_core::entry_gate::entry_key("flatpaks", entry),
+                &krate.name,
+            );
             return Ok(());
         }
     }

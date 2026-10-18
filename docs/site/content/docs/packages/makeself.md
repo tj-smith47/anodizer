@@ -97,6 +97,7 @@ The `makeself` command must be installed and available on PATH.
 - The `.run` extension is auto-appended if not present in the output name
 - IDs must be unique across all makeself configs
 - Skippable with `--skip makeself`
+- `skip:` skips the config; when the crates tag separately a template is read under each crate's own version, and a crate it skips prints `` skipped makeselfs[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``.
 
 ## Default filenames
 

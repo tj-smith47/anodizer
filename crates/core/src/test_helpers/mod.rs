@@ -34,6 +34,7 @@
 
 pub mod artifact_set;
 pub mod bool_spellings;
+pub mod crate_gate;
 pub mod docs_pages;
 pub mod env;
 pub mod fake_tool;

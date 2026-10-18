@@ -1760,7 +1760,16 @@ fn test_process_flatpak_cfg_skip_per_cfg() {
     });
 
     let stage = FlatpakStage;
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     stage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "flatpak",
+        "skipped flatpaks[0] for crate 'myapp' — `skip` condition evaluated truthy",
+        "flatpaks[0] for crate 'myapp'",
+    );
 
     // Only the active cfg should emit an artifact
     let flatpaks = ctx.artifacts.by_kind(ArtifactKind::Flatpak);

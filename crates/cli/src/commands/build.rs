@@ -70,7 +70,7 @@ pub fn run(opts: BuildOpts) -> Result<()> {
         skip_stages,
         ..Default::default()
     };
-    let mut ctx = Context::new(config.clone(), ctx_opts);
+    let mut ctx = helpers::command_context(config.clone(), ctx_opts, &root);
     helpers::setup_context(&mut ctx, &config, &log)?;
     if output_path.is_some() {
         refuse_ambiguous_output(&ctx, has_single_target)?;

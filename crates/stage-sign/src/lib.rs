@@ -160,7 +160,7 @@ pub fn resign_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()>
     }
 
     let log = ctx.logger("sign");
-    validate_sign_config_ids(&ctx.config.signs, "sign", "signs")?;
+    validate_sign_config_ids(&ctx.config.signs, "signs")?;
     let sign_configs = ctx.config.signs.clone();
     process_sign_configs(
         &sign_configs,
@@ -197,7 +197,7 @@ impl Stage for BinarySignStage {
     fn run(&self, ctx: &mut Context) -> Result<()> {
         let log = ctx.logger("binary-sign");
         // Validate binary_signs IDs — same check SignStage does.
-        validate_sign_config_ids(&ctx.config.binary_signs, "binary-sign", "binary_signs")?;
+        validate_sign_config_ids(&ctx.config.binary_signs, "binary_signs")?;
         let binary_sign_configs = ctx.config.binary_signs.clone();
         // Attribute cosign's transient-failure backoff to the binary-sign
         // scope. Without an active scope a flaky Fulcio/Rekor endpoint's wait
@@ -225,8 +225,8 @@ impl Stage for SignStage {
         let log = ctx.logger("sign");
 
         // Validate sign config IDs (uniqueness + reserved-label collision).
-        validate_sign_config_ids(&ctx.config.signs, "sign", "signs")?;
-        validate_sign_config_ids(&ctx.config.binary_signs, "binary-sign", "binary_signs")?;
+        validate_sign_config_ids(&ctx.config.signs, "signs")?;
+        validate_sign_config_ids(&ctx.config.binary_signs, "binary_signs")?;
 
         // Attribute cosign's transient-failure backoff to the sign scope.
         // Without an active scope a flaky Fulcio/Rekor endpoint's wait ends up in
@@ -322,20 +322,11 @@ impl Stage for DockerSignStage {
                     if !seen_docker.insert(id.to_string()) {
                         anyhow::bail!("found 2 docker_signs with the ID '{}'", id);
                     }
-                    crate::helpers::refuse_positional_id(
-                        cfg.id.as_deref(),
-                        "docker-sign",
-                        "docker_signs",
-                    )?;
                 }
             }
 
             for (sign_index, docker_sign_cfg) in docker_signs.iter().enumerate() {
-                let sign_id = &crate::helpers::entry_label(
-                    "docker-sign",
-                    sign_index,
-                    docker_sign_cfg.id.as_deref(),
-                );
+                let sign_id = &crate::helpers::entry_label("docker-sign", sign_index);
 
                 // Evaluate the `if` conditional template for docker signs.
                 // Hard-fail on render error: silent skip would ship unsigned
@@ -826,6 +817,7 @@ fn entry_env_requirements(
 /// `binary_signs`) — entries whose resolved filter is `"none"` are inert
 /// and declare nothing.
 fn sign_slice_requirements(
+    root: &std::path::Path,
     configs: &[anodizer_core::config::SignConfig],
     fallback_artifacts: &str,
 ) -> Vec<anodizer_core::EnvRequirement> {
@@ -862,7 +854,7 @@ fn sign_slice_requirements(
         if cfg.resolved_artifacts(fallback_artifacts) == "none" {
             continue;
         }
-        let cmd = cfg.cmd.clone().unwrap_or_else(default_sign_cmd);
+        let cmd = cfg.cmd.clone().unwrap_or_else(|| default_sign_cmd(root));
         let strings = cfg
             .args
             .iter()
@@ -881,6 +873,7 @@ pub fn sign_env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
     sign_slice_requirements(
+        &ctx.project_dir(),
         &ctx.config.signs,
         anodizer_core::config::SignConfig::DEFAULT_ARTIFACTS,
     )
@@ -891,6 +884,7 @@ pub fn binary_sign_env_requirements(
     ctx: &anodizer_core::context::Context,
 ) -> Vec<anodizer_core::EnvRequirement> {
     sign_slice_requirements(
+        &ctx.project_dir(),
         &ctx.config.binary_signs,
         anodizer_core::config::SignConfig::DEFAULT_ARTIFACTS_BINARY,
     )

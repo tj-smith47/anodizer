@@ -483,7 +483,7 @@ fn collect_config_jobs(
                 ctx,
                 log,
                 "appimage",
-                &format!("appimage[{id}]"),
+                &anodizer_core::entry_gate::entry_key("appimages", entry),
                 crate_name,
             );
         }

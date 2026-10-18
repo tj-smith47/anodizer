@@ -707,12 +707,19 @@ fn a_per_crate_skip_prints_its_line_once_and_is_recorded_for_the_summary() {
     let (log, cap) = StageLogger::with_capture("checksum", Verbosity::Normal);
     report_crate_skip(&ctx, &log, "checksum", "checksum", "core");
     report_crate_skip(&ctx, &log, "checksum", "checksum", "core");
-    report_crate_skip(&ctx, &log, "notarize", "macos[0]", "app");
+    report_crate_skip(
+        &ctx,
+        &log,
+        "notarize",
+        &entry_key("notarize.macos", 0),
+        "app",
+    );
     assert_eq!(
         cap.printed_messages(LogLevel::Status),
         vec![
             "skipped checksum for crate 'core' — `skip` condition evaluated truthy".to_string(),
-            "skipped macos[0] for crate 'app' — `skip` condition evaluated truthy".to_string(),
+            "skipped notarize.macos[0] for crate 'app' — `skip` condition evaluated truthy"
+                .to_string(),
         ]
     );
     let events: Vec<(String, String, String)> = ctx
@@ -732,9 +739,224 @@ fn a_per_crate_skip_prints_its_line_once_and_is_recorded_for_the_summary() {
             ),
             (
                 "notarize".to_string(),
-                "macos[0] for crate 'app'".to_string(),
+                "notarize.macos[0] for crate 'app'".to_string(),
                 truthy
             ),
         ]
     );
+}
+
+#[test]
+fn an_if_that_turns_a_crate_off_is_reported_like_a_skip() {
+    use crate::config::Config;
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let ctx = Context::new(Config::default(), ContextOptions::default());
+    let (log, cap) = StageLogger::with_capture("dmg", Verbosity::Normal);
+    for _ in 0..2 {
+        report_crate_gate(
+            &ctx,
+            &log,
+            "dmg",
+            &entry_key("dmgs", 1),
+            "core",
+            GateVerdict::IfFalsy,
+        );
+    }
+    assert_eq!(
+        cap.printed_messages(LogLevel::Status),
+        vec!["skipped dmgs[1] for crate 'core' — `if` condition evaluated falsy".to_string()]
+    );
+    let events: Vec<(String, String, String)> = ctx
+        .skip_memento
+        .snapshot()
+        .into_iter()
+        .map(|e| (e.stage, e.label, e.reason))
+        .collect();
+    assert_eq!(
+        events,
+        vec![(
+            "dmg".to_string(),
+            "dmgs[1] for crate 'core'".to_string(),
+            "`if` condition evaluated falsy".to_string()
+        )]
+    );
+}
+
+/// Each page that says a crate's `skip` (or `if`) is read per crate, with the
+/// config key its line names.
+const PER_CRATE_SKIP_PAGES: &[(&str, &str, &[GateVerdict])] = &[
+    ("more/changelog.md", "changelog", &[GateVerdict::Skip]),
+    ("packages/checksums.md", "checksum", &[GateVerdict::Skip]),
+    ("sign/attestations.md", "attest", &[GateVerdict::Skip]),
+    (
+        "sign/notarize.md",
+        "notarize.macos[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/source-sbom.md",
+        "sboms[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/makeself.md",
+        "makeselfs[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/appimage.md",
+        "appimages[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/app-bundles.md",
+        "app_bundles[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "publish/blob-storage.md",
+        "blobs[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/dmg.md",
+        "dmgs[<i>]",
+        &[GateVerdict::Skip, GateVerdict::IfFalsy],
+    ),
+    (
+        "packages/pkg.md",
+        "pkgs[<i>]",
+        &[GateVerdict::Skip, GateVerdict::IfFalsy],
+    ),
+    (
+        "packages/msi.md",
+        "msis[<i>]",
+        &[GateVerdict::Skip, GateVerdict::IfFalsy],
+    ),
+    ("packages/nsis.md", "nsis[<i>]", &[GateVerdict::Skip]),
+    ("packages/flatpak.md", "flatpaks[<i>]", &[GateVerdict::Skip]),
+    (
+        "packages/snapcraft.md",
+        "snapcrafts[<i>]",
+        &[GateVerdict::Skip],
+    ),
+    (
+        "packages/docker.md",
+        "dockers_v2[<i>]",
+        &[GateVerdict::Skip],
+    ),
+];
+
+#[test]
+fn every_stage_page_quotes_the_per_crate_skip_line_the_stage_prints() {
+    let mut missing = Vec::new();
+    for (page, label, verdicts) in PER_CRATE_SKIP_PAGES {
+        let text = crate::test_helpers::docs_pages::read_docs_page(page);
+        for verdict in *verdicts {
+            let quoted = format!("`` {} ``", verdict.skip_line(label, Some("<crate>")));
+            if !text.contains(&quoted) {
+                missing.push(format!("{page}: {quoted}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "pages missing the per-crate skip line: {missing:#?}"
+    );
+}
+
+/// Bodies that spell a per-crate gate line by hand, each with its reason.
+const HAND_SPELLED_CRATE_GATE_LINES: &[(&str, &str, &str)] = &[
+    (
+        "stage-sign/src/process/sign_configs.rs",
+        "process_sign_configs",
+        "the sign stage records an `if` for the whole config, whose label the \
+         verify-release waiver matches; the line per crate is detail at verbose",
+    ),
+    (
+        "stage-sign/src/lib.rs",
+        "run",
+        "the docker-sign `if` is recorded for the whole config like the sign \
+         stage's; the line per crate is detail at verbose",
+    ),
+];
+
+/// Whether `body` spells a gate line naming a crate by hand: a string
+/// literal holding `for crate` beside a gate's reason (`skip=true`,
+/// `condition evaluated`) or a `config skipped` / `for crate {} skipped`
+/// wording, or a `skip_with_log(` call whose label names a crate.
+fn spells_a_crate_gate_line(body: &str) -> bool {
+    use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
+    let body = without_comments(body);
+    let gate = cached_regex(
+        r"config skipped for crate|for crate \S+ skipped|for crate.*(skip=true|condition evaluated)",
+    );
+    if literal_spans(&body)
+        .into_iter()
+        .any(|span| gate.is_match(&body[span]))
+    {
+        return true;
+    }
+    body.match_indices("skip_with_log(").any(|(i, _)| {
+        let rest = &body[i..];
+        let end = rest.find(")?").unwrap_or(rest.len());
+        rest[..end].contains("for crate")
+    })
+}
+
+#[test]
+fn every_per_crate_gate_line_is_printed_through_report_crate_gate() {
+    let mut found = Vec::new();
+    for source in crate::test_helpers::test_sources::production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        let Some(rel) = path.split("crates/").nth(1) else {
+            continue;
+        };
+        if rel == "core/src/entry_gate.rs" {
+            continue;
+        }
+        for body in &source.bodies {
+            if spells_a_crate_gate_line(body) {
+                found.push((rel.to_string(), body_fn_name(body)));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    let listed: Vec<(String, String)> = HAND_SPELLED_CRATE_GATE_LINES
+        .iter()
+        .map(|(p, f, _)| (p.to_string(), f.to_string()))
+        .collect();
+    let unlisted: Vec<_> = found.iter().filter(|s| !listed.contains(s)).collect();
+    let stale: Vec<_> = listed.iter().filter(|s| !found.contains(s)).collect();
+    assert!(
+        unlisted.is_empty() && stale.is_empty(),
+        "these bodies spell a per-crate skip line by hand; print it through \
+         entry_gate::report_crate_skip / report_crate_gate (once per run, recorded for \
+         the Summary) or list the body with its reason: {unlisted:#?}\n\
+         these HAND_SPELLED_CRATE_GATE_LINES entries match no body: {stale:#?}"
+    );
+}
+
+#[test]
+fn the_crate_gate_line_scan_tells_a_hand_spelled_line_from_the_helper() {
+    for hand in [
+        r#"fn f() { log.status(&format!("dmg config skipped for crate {}", k)); }"#,
+        r#"fn f() { log.status(&format!("skipped dockers_v2[{}] for crate {} — skip=true", i, k)); }"#,
+        r#"fn f() { log.status(&format!("skipped pkg config '{}' for crate {} — `if` condition evaluated falsy", i, k)); }"#,
+        r#"fn f() { log.status(&format!("blob config for crate {} skipped — x", k)); }"#,
+        r#"fn f() { if ctx.skip_with_log(&s, &log, &format!("checksum for crate {c}"))? {} }"#,
+    ] {
+        assert!(spells_a_crate_gate_line(hand), "{hand}");
+    }
+    for clean in [
+        r#"fn f() { report_crate_skip(ctx, log, "dmg", &entry_key("dmgs", i), &k); }"#,
+        r#"fn f() { log.status(&format!("skipped flatpak for crate '{}' — no Linux binary", k)); }"#,
+        r#"fn f() { // dmg config skipped for crate x
+        }"#,
+        r#"fn f() { if ctx.skip_with_log(&s, &log, "checksum globally")? {} }"#,
+        r#"fn f() { Some(format!("release skipped for crate '{c}'")) }"#,
+    ] {
+        assert!(!spells_a_crate_gate_line(clean), "{clean}");
+    }
 }

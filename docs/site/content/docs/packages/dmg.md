@@ -83,8 +83,8 @@ DMG only processes binary artifacts targeting Darwin (macOS). Binaries for other
 | `mod_timestamp` | string | | Fixed timestamp for reproducible builds. Supports templates (e.g. `{{ CommitTimestamp }}`). |
 | `use` | string | `binary` | Which artifact type to package: `binary` or `appbundle`. |
 | `amd64_variant` | enum | | amd64 microarchitecture variant filter — exactly one of `v1`/`v2`/`v3`/`v4` (any other value is rejected when the config is parsed). |
-| `if` | string | | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `skip` | bool/string | `false` | Skip this DMG config. Accepts bool or template string. |
+| `if` | string | | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped dmgs[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
+| `skip` | bool/string | `false` | Skip this DMG config. Accepts bool or template string. A crate whose entry it skips prints `` skipped dmgs[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `timeout` | duration | `10m` | The longest one hdiutil attempt may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ## Volume name

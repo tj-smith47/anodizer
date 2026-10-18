@@ -94,8 +94,8 @@ The WiX version is determined in this order:
 | `amd64_variant` | enum | | amd64 microarchitecture variant filter — exactly one of `v1`/`v2`/`v3`/`v4` (any other value is rejected when the config is parsed). |
 | `extra_files` | list | | Plain filename strings (not `{src, dst}` objects) copied into the WiX build context alongside the rendered `.wxs`. |
 | `extensions` | list | | WiX extensions to enable (e.g. `WixUIExtension`). Each entry is a template. |
-| `if` | string | | Skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. Anodizer-additive — see note below. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
-| `skip` | bool or string | `false` | Skip this MSI config. Accepts a bool or a template string. The older spelling `disable` still loads, with a deprecation warning. |
+| `if` | string | | Skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. Anodizer-additive — see note below. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped msis[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
+| `skip` | bool or string | `false` | Skip this MSI config. Accepts a bool or a template string. The older spelling `disable` still loads, with a deprecation warning. A crate whose entry it skips prints `` skipped msis[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `hooks.pre` | list | | Commands to run before the WiX build. |
 | `hooks.post` | list | | Commands to run after the WiX build. Receives `ArtifactPath`, `ArtifactName`, and `ArtifactExt`. |
 | `timeout` | duration | `10m` | The longest one WiX tool run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |

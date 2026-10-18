@@ -4189,8 +4189,8 @@ fn a_per_crate_run_for_a_non_owner_crate_produces_no_repository_level_artifact()
             format!("skipped source RPM — {reason}"),
             format!("skipped templated files — {reason}"),
             format!("skipped install scripts — {reason}"),
-            format!("skipped sbom[default] — {reason}"),
-            "skipped checksums for crate op — no checksummable artifacts".to_string(),
+            format!("skipped sboms[0] — {reason}"),
+            "skipped checksums for crate 'op' — no checksummable artifacts".to_string(),
         ]
     );
     let dist = tmp.path().join("dist");
@@ -4405,4 +4405,79 @@ fn a_skip_a_workspace_puts_in_the_run_names_the_workspace_in_every_run_shape() {
             );
         }
     }
+}
+
+/// Every command's context is built by `command_context`, which roots it at
+/// the config's directory, so `Context::project_dir` names that directory for
+/// every command. A production `Context::new` anywhere else in the CLI would
+/// build a context with no root.
+#[test]
+fn every_cli_context_is_built_rooted_by_command_context() {
+    use anodizer_core::test_helpers::test_sources::production_corpus;
+    let mut found = Vec::new();
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        if !path.contains("crates/cli/src/") {
+            continue;
+        }
+        for body in &source.bodies {
+            let text = anodizer_core::test_helpers::test_sources::without_comments(body);
+            let builds = text.match_indices("Context::new(").any(|(at, _)| {
+                !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if builds && !text.contains("fn command_context(") {
+                let head = body.lines().next().unwrap_or("").trim().to_string();
+                found.push(format!("{path}: {head}"));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "these CLI bodies build a Context outside command_context, so it has no project root:\n{}",
+        found.join("\n")
+    );
+
+    let root = Path::new("/work/repo");
+    let ctx = command_context(Config::default(), ContextOptions::default(), root);
+    assert_eq!(ctx.options.project_root.as_deref(), Some(root));
+    assert_eq!(ctx.project_dir(), root);
+    let other = Path::new("/elsewhere");
+    let opts = ContextOptions {
+        project_root: Some(other.to_path_buf()),
+        ..Default::default()
+    };
+    let ctx = command_context(Config::default(), opts, root);
+    assert_eq!(
+        ctx.project_dir(),
+        other,
+        "a --project-root the command set is kept"
+    );
+}
+
+/// The `-f` row of the CLI reference is generated from the flag's help, and
+/// the how-it-works page states the same project root in prose; both are
+/// held to what `enter_config_root` does.
+#[test]
+fn the_docs_state_that_a_config_run_reads_and_writes_in_its_directory() {
+    use anodizer_core::test_helpers::docs_pages::read_docs_page;
+    let cli = read_docs_page("reference/cli.md");
+    let row = cli
+        .lines()
+        .find(|l| l.starts_with("| `--config` | `-f` |"))
+        .expect("the -f row of the CLI reference");
+    assert!(
+        row.contains("the run reads and writes as if started in that file's directory"),
+        "{row}"
+    );
+    let page = read_docs_page("getting-started/how-it-works.md");
+    let prose = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains(
+            "A run started with `-f <path>` behaves as if it were started in that file's directory"
+        ),
+        "how-it-works.md no longer states the project root of a -f run"
+    );
 }

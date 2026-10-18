@@ -120,7 +120,7 @@ appimages:
 | `extra_args` | list | none | Extra `linuxdeploy` CLI arguments |
 | `os` | list | `["linux"]` | Target OS filter |
 | `arch` | list | all | Target architecture filter |
-| `skip` | string/bool | none | Skip this config (alias: `disable`) |
+| `skip` | string/bool | none | Skip this config (alias: `disable`). When the crates tag separately a template is read under each crate's own version, and a crate it skips prints `` skipped appimages[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `timeout` | duration | `10m` | The longest one linuxdeploy run may take (`"10m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ### `appdir_extra` entries

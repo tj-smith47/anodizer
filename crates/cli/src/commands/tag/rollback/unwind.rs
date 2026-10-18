@@ -85,7 +85,7 @@ pub(super) fn unwind_published_state(
     // refusal leaves all of them in place.
     let mut plans: Vec<(UnwindTarget, Context, Option<Vec<String>>)> = Vec::new();
     for target in targets {
-        let ctx = unwind_context(repo_config, &target, opts)?;
+        let ctx = unwind_context(cwd, repo_config, &target, opts)?;
         // A test's capture on the command logger also records the lines the
         // publisher unwind logs through the context.
         #[cfg(test)]
@@ -398,13 +398,14 @@ fn unwind_scope(
 /// (token files included), and the date variables are read
 /// through the source date reader the release run used.
 fn unwind_context(
+    root: &Path,
     repo_config: &Config,
     target: &UnwindTarget,
     opts: &RollbackOpts,
 ) -> Result<Context> {
     let mut config = repo_config.clone();
     config.dist = target.dist.clone();
-    let mut ctx = Context::new(
+    let mut ctx = crate::commands::helpers::command_context(
         config.clone(),
         ContextOptions {
             verbose: opts.verbose,
@@ -412,6 +413,7 @@ fn unwind_context(
             quiet: opts.quiet,
             ..Default::default()
         },
+        root,
     );
     crate::commands::helpers::resolve_scm_token_type(&mut ctx, &config)?;
     match anodizer_core::git::split_tag_family(&target.tag) {
@@ -740,7 +742,13 @@ mod tests {
             tag: "crate-a-v2.5.1".to_string(),
             dist: per_crate.clone(),
         };
-        let ctx = unwind_context(&Config::default(), &target, &opts(false, false)).unwrap();
+        let ctx = unwind_context(
+            Path::new("."),
+            &Config::default(),
+            &target,
+            &opts(false, false),
+        )
+        .unwrap();
         assert_eq!(ctx.config.dist, per_crate);
         assert!(
             ctx.template_vars()

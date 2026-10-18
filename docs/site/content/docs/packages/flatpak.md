@@ -90,6 +90,7 @@ Not applicable — this is a local packaging stage and publishes nothing.
 - Extra files are installed to `/app/share/{app_id}/`
 - Output is placed in `dist/flatpak/`
 - Skippable with `--skip flatpak`
+- `skip:` skips the config, and a crate whose entry it skips prints `` skipped flatpaks[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``
 
 ## Sandbox permissions
 

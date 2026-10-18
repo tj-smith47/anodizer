@@ -278,6 +278,7 @@ pub(crate) fn run(
     let (docker_configs, docker_declared) = if stages.contains(&StageId::Docker) {
         classify_docker_stage_state(
             resolve_docker_configs(
+                &repo_root,
                 repo_config.as_ref(),
                 args.crate_name.as_deref(),
                 child_snapshot,
@@ -305,13 +306,13 @@ pub(crate) fn run(
     // - `upx`: each enabled `upx:` entry's binary (default `upx`).
     let mut config_tools: BTreeMap<StageId, Vec<String>> = BTreeMap::new();
     if stages.contains(&StageId::Msi) {
-        let tools = resolve_msi_tools(repo_config.as_ref());
+        let tools = resolve_msi_tools(&repo_root, repo_config.as_ref());
         if !tools.is_empty() {
             config_tools.insert(StageId::Msi, tools);
         }
     }
     if stages.contains(&StageId::Upx) {
-        let tools = resolve_upx_tools(repo_config.as_ref());
+        let tools = resolve_upx_tools(&repo_root, repo_config.as_ref());
         if !tools.is_empty() {
             config_tools.insert(StageId::Upx, tools);
         }

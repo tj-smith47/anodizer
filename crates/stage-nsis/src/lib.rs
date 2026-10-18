@@ -210,6 +210,7 @@ impl Stage for NsisStage {
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, nsis_cfg) in nsis_configs.iter().enumerate() {
                     let nsis_id_for_log = nsis_cfg.id.as_deref().unwrap_or("default").to_string();
+                    let key = anodizer_core::entry_gate::entry_key("nsis", entry);
 
                     // `nsis.if`: template-conditional skip (opt-in).
                     // Render error => hard bail.
@@ -222,10 +223,14 @@ impl Stage for NsisStage {
                         |t| ctx.render_template(t),
                     )?;
                     if !proceed {
-                        log.status(&format!(
-                        "skipped nsis config '{}' for crate {} — `if` condition evaluated falsy",
-                        nsis_id_for_log, krate.name
-                    ));
+                        anodizer_core::entry_gate::report_crate_gate(
+                            ctx,
+                            &log,
+                            "nsis",
+                            &key,
+                            &krate.name,
+                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+                        );
                         continue;
                     }
 
@@ -237,7 +242,13 @@ impl Stage for NsisStage {
                                 format!("nsis: render skip template for crate {}", krate.name)
                             })?;
                         if off {
-                            log.status(&format!("NSIS config skipped for crate {}", krate.name));
+                            anodizer_core::entry_gate::report_crate_skip(
+                                ctx,
+                                &log,
+                                "nsis",
+                                &key,
+                                &krate.name,
+                            );
                             continue;
                         }
                     }
@@ -1056,7 +1067,16 @@ mod tests {
         });
 
         let stage = NsisStage;
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         stage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "nsis",
+            "skipped nsis[0] for crate 'myapp' — `skip` condition evaluated truthy",
+            "nsis[0] for crate 'myapp'",
+        );
 
         // No installer artifacts should be produced because config is disabled
         let installers = ctx.artifacts.by_kind(ArtifactKind::Installer);
@@ -1740,7 +1760,16 @@ crates:
     fn test_nsis_if_false_skips_config() {
         use anodizer_core::artifact::ArtifactKind;
         let mut ctx = nsis_if_test_ctx(Some("false"));
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         NsisStage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "nsis",
+            "skipped nsis[0] for crate 'myapp' — `if` condition evaluated falsy",
+            "nsis[0] for crate 'myapp'",
+        );
         assert_eq!(
             ctx.artifacts.by_kind(ArtifactKind::Installer).len(),
             0,

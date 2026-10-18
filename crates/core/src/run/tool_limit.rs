@@ -751,12 +751,6 @@ mod tests {
                 "a git command over the checkout, which takes seconds",
             ),
             (
-                "stage-sbom/src/builtin.rs",
-                "get_repo_root",
-                1,
-                "a git command over the checkout, which takes seconds",
-            ),
-            (
                 "stage-sign/src/process/mod.rs",
                 "run_at_the_terminal",
                 1,
@@ -1111,7 +1105,7 @@ mod tests {
             (
                 "stage-sign/src/process/sign_configs.rs",
                 "timeout_key",
-                r#""{}[{sign_idx}].timeout","#,
+                r#""{sub_label}.timeout""#,
             ),
             (
                 "stage-sign/src/process/authenticode.rs",

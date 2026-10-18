@@ -19,6 +19,12 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // `version_files` enrollment from any working directory.
     let loaded_config: anodizer_core::config::Config = load_config_at(&opts, &workspace_root_path)?;
     let loaded_workspace: Option<WorkspaceInfo> = load_workspace(&workspace_root_path)?;
+    refuse_a_workspace_version_above_the_root(
+        &workspace_root_path,
+        Some(&loaded_config),
+        loaded_workspace.as_ref(),
+        "tag",
+    )?;
 
     // `--crate` naming the shared-root aggregate itself selects the same unit
     // a bare `tag` releases (the aggregate's name never appears in the crate

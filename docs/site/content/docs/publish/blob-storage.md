@@ -366,7 +366,7 @@ Each request to the bucket is limited to the time the parts in flight need at 32
 | `content_disposition` | string | `attachment;filename={{Filename}}` | HTTP `Content-Disposition` header. Set to `-` to disable. Supports templates (includes `{{ Filename }}`). |
 | `kms_key` | string | | A plain AWS KMS key ARN or ID: server-side encryption (S3 only). An `awskms://`, `gcpkms://` or `azurekeyvault://` URL: [client-side encryption](#client-side-encryption), with a per-provider file size limit. |
 | `ids` | list | all | Filter to artifacts with these IDs. |
-| `skip` | bool or template | `false` | Skip this blob config. Accepts a bool or a template string (e.g. `"{{ if IsSnapshot }}true{{ end }}"`). |
+| `skip` | bool or template | `false` | Skip this blob config. Accepts a bool or a template string (e.g. `"{{ if IsSnapshot }}true{{ end }}"`). A crate whose entry it skips prints `` skipped blobs[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 | `include_meta` | bool | `false` | Also upload `metadata.json`. The sibling `dist/artifacts.json` manifest is never uploaded. |
 | `extra_files` | list | | Additional files to upload. Supports glob patterns and optional name templates. |
 | `extra_files_only` | bool | `false` | Upload only `extra_files`; skip all artifact uploads. |

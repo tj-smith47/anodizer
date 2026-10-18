@@ -703,7 +703,16 @@ fn test_checksum_stage_per_crate_disable() {
     });
 
     let stage = ChecksumStage;
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     stage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "checksum",
+        "skipped checksum for crate 'myapp' — `skip` condition evaluated truthy",
+        "checksum for crate 'myapp'",
+    );
 
     // No checksums should be generated for the disabled crate
     let checksums = ctx.artifacts.by_kind(ArtifactKind::Checksum);

@@ -2829,6 +2829,76 @@ fn the_packing_owner_order_is_the_one_the_resilience_page_states_and_the_one_rea
     );
 }
 
+/// A run that builds a subset of the targets plans the owner the publish
+/// names: a crate whose every build the run's target selection drops builds
+/// nothing, so neither the plan (no artifacts yet) nor the publish (the
+/// artifacts the kept builds made) picks it. Held in every config mode under
+/// `--targets` and `--single-target`.
+#[test]
+fn a_run_building_a_target_subset_plans_the_owner_the_publish_names_in_every_config_mode() {
+    use crate::partial::PartialTarget;
+    fn archive(a: &crate::artifact::Artifact) -> bool {
+        a.kind == crate::artifact::ArtifactKind::Archive
+    }
+    let packs = EntryPacks {
+        artifact: archive,
+        output: PackedOutput::Archives,
+    };
+    const LINUX: &str = "x86_64-unknown-linux-gnu";
+    let repo = two_family_repo();
+    let selection = |flag: &str| match flag {
+        "--targets" => ContextOptions {
+            partial_target: Some(PartialTarget::Targets(vec![LINUX.to_string()])),
+            ..Default::default()
+        },
+        _ => ContextOptions {
+            single_target: Some(LINUX.to_string()),
+            ..Default::default()
+        },
+    };
+    for mode in crate::test_helpers::tag_families::SCOPE_MODES {
+        for flag in ["--targets", "--single-target"] {
+            let config = scope_mode_config(mode, |c| {
+                let target = if c.name == "core" {
+                    "aarch64-apple-darwin"
+                } else {
+                    LINUX
+                };
+                c.builds = Some(vec![crate::config::BuildConfig {
+                    binary: Some(c.name.clone()),
+                    targets: Some(vec![target.to_string()]),
+                    ..Default::default()
+                }]);
+            });
+            let mut ctx = scope_mode_ctx(repo.path(), config, selection(flag));
+            let planned = packing_entry_owner(&ctx, None, &packs);
+            ctx.artifacts.add(crate::artifact::Artifact {
+                kind: crate::artifact::ArtifactKind::Archive,
+                path: std::path::PathBuf::from("dist/app.tar.gz"),
+                name: "app.tar.gz".to_string(),
+                target: Some(LINUX.to_string()),
+                crate_name: "app".to_string(),
+                metadata: Default::default(),
+                size: None,
+            });
+            let published = packing_entry_owner(&ctx, None, &packs);
+            assert_eq!(planned, published, "{mode} {flag}");
+            assert_eq!(planned, "app", "{mode} {flag}");
+        }
+    }
+    // With no target selection the darwin-only crate still builds, so it
+    // keeps the first place a plan gives it.
+    let config = scope_mode_config("lockstep", |c| {
+        c.builds = Some(vec![crate::config::BuildConfig {
+            binary: Some(c.name.clone()),
+            targets: Some(vec!["aarch64-apple-darwin".to_string()]),
+            ..Default::default()
+        }]);
+    });
+    let ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
+    assert_eq!(packing_entry_owner(&ctx, None, &packs), "core");
+}
+
 /// The bodies that may read a part of a crate's release skip itself: the one
 /// reader and the gate it asks. Every other body asks
 /// [`release_skipped_by_config`] (or [`release_gate_skips`] for the gate

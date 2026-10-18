@@ -83,16 +83,13 @@ pub(crate) fn plan_prebuilt_build(
     // way the cargo path does so operators can shard prebuilt imports.
     let mut targets: Vec<String> = build.targets.clone().unwrap_or_default();
     if let Some(ref single) = ctx.options.single_target {
-        let original = targets.clone();
-        targets.retain(|t| t == single);
-        if targets.is_empty()
-            && let Some(matched) = anodizer_core::partial::find_runtime_target(single, &original)
-        {
+        let original = std::mem::take(&mut targets);
+        targets = anodizer_core::partial::single_target_kept(single, &original);
+        if let Some(matched) = targets.first().filter(|m| *m != single) {
             log.verbose(&format!(
                 "host '{}' matched configured prebuilt target '{}' via alias table (--single-target)",
                 single, matched
             ));
-            targets.push(matched);
         }
         if targets.is_empty() {
             anyhow::bail!(

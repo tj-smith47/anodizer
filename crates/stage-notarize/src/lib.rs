@@ -1845,12 +1845,14 @@ crates: []
             let want_lines: Vec<String> = skipped
                 .iter()
                 .map(|c| {
-                    format!("skipped macos[0] for crate '{c}' — `skip` condition evaluated truthy")
+                    format!("skipped notarize.macos[0] for crate '{c}' — `skip` condition evaluated truthy")
                 })
                 .collect();
             let want_summary: Vec<String> = skipped
                 .iter()
-                .map(|c| format!("macos[0] for crate '{c}' — `skip` condition evaluated truthy"))
+                .map(|c| {
+                    format!("notarize.macos[0] for crate '{c}' — `skip` condition evaluated truthy")
+                })
                 .collect();
             assert_eq!(lines, want_lines, "{mode}");
             assert_eq!(summary, want_summary, "{mode}");

@@ -371,10 +371,16 @@ fn should_skip_msi_config(
         &format!("msi config '{msi_id_for_log}' for crate '{crate_name}'"),
         |t| ctx.render_template(t),
     )?;
+    let key = anodizer_core::entry_gate::entry_key("msis", entry);
     if !proceed {
-        log.status(&format!(
-            "skipped msi config '{msi_id_for_log}' for crate {crate_name} — `if` condition evaluated falsy"
-        ));
+        anodizer_core::entry_gate::report_crate_gate(
+            ctx,
+            log,
+            "msi",
+            &key,
+            crate_name,
+            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+        );
         return Ok(true);
     }
 
@@ -383,7 +389,7 @@ fn should_skip_msi_config(
             .try_evaluates_to_true(|s| ctx.render_template(s))
             .with_context(|| format!("msi: render skip template for crate {}", crate_name))?;
         if off {
-            log.status(&format!("MSI config skipped for crate {}", crate_name));
+            anodizer_core::entry_gate::report_crate_skip(ctx, log, "msi", &key, crate_name);
             return Ok(true);
         }
     }

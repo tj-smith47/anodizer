@@ -370,7 +370,7 @@ impl Stage for AppBundleStage {
                         bundle_cfg.id.as_deref().unwrap_or("default").to_string();
 
                     // `app_bundle.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail (W1 avoidance).
+                    // Render error => hard bail.
                     let proceed = anodizer_core::config::evaluate_if_condition(
                         bundle_cfg.if_condition.as_deref(),
                         &format!(
@@ -379,11 +379,16 @@ impl Stage for AppBundleStage {
                         ),
                         |t| ctx.render_template(t),
                     )?;
+                    let key = anodizer_core::entry_gate::entry_key("app_bundles", entry);
                     if !proceed {
-                        log.status(&format!(
-                        "skipped appbundle config '{}' for crate {} — `if` condition evaluated falsy",
-                        bundle_id_for_log, krate.name
-                    ));
+                        anodizer_core::entry_gate::report_crate_gate(
+                            ctx,
+                            &log,
+                            "appbundle",
+                            &key,
+                            &krate.name,
+                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
+                        );
                         continue;
                     }
 
@@ -395,10 +400,13 @@ impl Stage for AppBundleStage {
                                 format!("appbundle: render skip template for crate {}", krate.name)
                             })?;
                         if off {
-                            log.status(&format!(
-                                "appbundle config skipped for crate {}",
-                                krate.name
-                            ));
+                            anodizer_core::entry_gate::report_crate_skip(
+                                ctx,
+                                &log,
+                                "appbundle",
+                                &key,
+                                &krate.name,
+                            );
                             continue;
                         }
                     }
@@ -1845,7 +1853,16 @@ crates:
         });
 
         let stage = AppBundleStage;
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         stage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "appbundle",
+            "skipped app_bundles[1] for crate 'myapp' — `skip` condition evaluated truthy",
+            "app_bundles[1] for crate 'myapp'",
+        );
 
         // Only the enabled config should produce an artifact
         let installers = ctx.artifacts.by_kind(ArtifactKind::Installer);
@@ -2185,7 +2202,16 @@ crates:
     fn test_appbundle_if_false_skips_config() {
         use anodizer_core::artifact::ArtifactKind;
         let mut ctx = appbundle_if_test_ctx(Some("false"));
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         AppBundleStage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "appbundle",
+            "skipped app_bundles[0] for crate 'myapp' — `if` condition evaluated falsy",
+            "app_bundles[0] for crate 'myapp'",
+        );
         assert_eq!(
             ctx.artifacts.by_kind(ArtifactKind::Installer).len(),
             0,

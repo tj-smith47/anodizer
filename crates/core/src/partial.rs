@@ -341,6 +341,38 @@ pub fn find_runtime_target(host: &str, configured: &[String]) -> Option<String> 
         .cloned()
 }
 
+/// The configured targets `--single-target` keeps: the named triple when it
+/// is configured, else the configured triple [`find_runtime_target`] matches
+/// through the OS / arch alias tables, else none.
+pub fn single_target_kept(single: &str, configured: &[String]) -> Vec<String> {
+    if configured.iter().any(|t| t == single) {
+        return vec![single.to_string()];
+    }
+    find_runtime_target(single, configured)
+        .into_iter()
+        .collect()
+}
+
+/// The configured targets a run builds: [`single_target_kept`] under
+/// `--single-target`, then the ones a `--targets` / `--host-targets` /
+/// `--split` filter ([`PartialTarget::filter_targets`]) matches. The build
+/// stage applies these two steps in this order, so a plan made before the
+/// builds run reads the targets the builds will produce.
+pub fn run_kept_targets(
+    single: Option<&str>,
+    partial: Option<&PartialTarget>,
+    configured: &[String],
+) -> Vec<String> {
+    let kept = match single {
+        Some(single) => single_target_kept(single, configured),
+        None => configured.to_vec(),
+    };
+    match partial {
+        Some(partial) => partial.filter_targets(&kept),
+        None => kept,
+    }
+}
+
 /// Replace the OS / arch first-component of `host_triple` with the
 /// supplied `GGOOS` / `GGOARCH` overrides so the synthesized string
 /// passes through [`find_runtime_target`] correctly.
@@ -937,6 +969,40 @@ mod tests {
         let synthesized =
             synthesize_triple_with_overrides("x86_64-unknown-linux-gnu", None, Some("arm64"));
         assert_eq!(synthesized, "aarch64-unknown-linux-gnu");
+    }
+
+    #[test]
+    fn the_run_keeps_the_single_target_then_the_partial_filters_matches() {
+        let configured: Vec<String> = [
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-apple-darwin",
+        ]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+        assert_eq!(run_kept_targets(None, None, &configured), configured);
+        assert_eq!(
+            run_kept_targets(Some("x86_64-unknown-linux-musl"), None, &configured),
+            ["x86_64-unknown-linux-musl"]
+        );
+        // An alias match keeps the configured spelling.
+        let darwin_only = vec!["aarch64-apple-darwin".to_string()];
+        assert_eq!(
+            run_kept_targets(Some("arm64-apple-darwin"), None, &darwin_only),
+            ["aarch64-apple-darwin"]
+        );
+        let linux = PartialTarget::OsArch {
+            os: "linux".to_string(),
+            arch: None,
+        };
+        assert_eq!(
+            run_kept_targets(None, Some(&linux), &configured),
+            ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+        );
+        assert!(
+            run_kept_targets(Some("aarch64-apple-darwin"), Some(&linux), &configured).is_empty()
+        );
     }
 
     // find_runtime_target (host-alias fallback for --single-target)

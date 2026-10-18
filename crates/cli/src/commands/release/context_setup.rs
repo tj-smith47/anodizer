@@ -379,56 +379,19 @@ pub(crate) fn parse_allow_nondeterministic(entries: &[String]) -> Result<Vec<(St
         .collect()
 }
 
-/// Resolve `project_root` for [`ContextOptions::project_root`].
-///
-/// Precedence:
-///   1. The parent directory of the resolved config file (authoritative
-///      — the operator may have invoked anodizer from a subdirectory
-///      with `--config=../anodizer.yaml`).
-///   2. Process CWD (`current_dir`), as a fallback when the config path
-///      lacks a parent component (e.g. a bare filename in `/`).
-///
-/// Both branches canonicalize when possible so downstream consumers that
-/// join repo-relative paths (snapcraft icons, extra-file globs, ...) hit
-/// the real tree even when called from a symlinked checkout.
-///
-/// When the CWD fallback fires (bare-filename `--config=anodizer.yaml`)
-/// and `log` is `Some`, a warn is emitted because the resulting CWD
-/// anchor is almost certainly NOT what the operator meant when they
-/// passed a bare filename: repo-relative file lookups (snapcraft icon
-/// resolution, extra-file globs, etc.) will all hit the process CWD
-/// rather than the repo root. A warn rather than a bail, because
-/// legitimate workflows do invoke anodizer with CWD == project root and
-/// a bare filename; the warn lets a misconfiguration become visible
-/// without breaking the working case.
-pub(crate) fn resolve_project_root(
-    config_path: &std::path::Path,
-    log: Option<&StageLogger>,
-) -> Option<PathBuf> {
-    let from_parent = config_path
+/// Resolve `project_root` for [`ContextOptions::project_root`]: the
+/// directory of the config file, made absolute and
+/// canonicalized when possible, so repo-relative lookups (snapcraft icons,
+/// extra-file globs, ...) hit the real tree even from a symlinked checkout.
+/// A bare file name is the current directory, which is the config's
+/// directory: a `-f` run enters it before any command runs.
+pub(crate) fn resolve_project_root(config_path: &std::path::Path) -> Option<PathBuf> {
+    let dir = config_path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(std::path::Path::to_path_buf);
-    let candidate = match from_parent {
-        Some(p) => p,
-        None => {
-            let cwd = std::env::current_dir().ok()?;
-            if let Some(log) = log {
-                log.warn(&format!(
-                    "project_root falling back to CWD `{}` because --config=`{}` is a bare filename",
-                    cwd.display(),
-                    config_path.display()
-                ));
-                log.warn(
-                    "repo-relative file lookups (snapcraft icons, extra-file globs, ...) \
-                     will resolve against the process CWD — pass --config with a parent \
-                     directory (e.g. `--config=./anodizer.yaml`) if this is incorrect",
-                );
-            }
-            cwd
-        }
-    };
-    Some(std::fs::canonicalize(&candidate).unwrap_or(candidate))
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let candidate = std::path::absolute(dir).ok()?;
+    Some(dunce::canonicalize(&candidate).unwrap_or(candidate))
 }
 
 /// Resolve `--host-targets` into `opts.targets` against the detected host

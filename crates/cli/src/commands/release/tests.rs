@@ -1711,57 +1711,19 @@ fn resolve_project_root_uses_config_parent() {
     let cfg_path = repo_dir.join("anodizer.yaml");
     std::fs::write(&cfg_path, "project_name: x\n").expect("write config");
 
-    let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
-    let resolved = resolve_project_root(&cfg_path, Some(&log)).expect("project_root resolved");
-    let expected = std::fs::canonicalize(&repo_dir).expect("canonicalize repo dir");
+    let resolved = resolve_project_root(&cfg_path).expect("project_root resolved");
+    let expected = dunce::canonicalize(&repo_dir).expect("canonicalize repo dir");
     assert_eq!(resolved, expected);
-    assert_eq!(
-        cap.warn_count(),
-        0,
-        "a config path with a parent must NOT trigger the bare-filename warn"
-    );
 }
 
-/// When the config path has no parent component (rare — bare filename),
-/// the resolver must fall back to CWD so consumers still get *some*
-/// anchor instead of `None`. CWD is process state a test cannot
-/// override, so the assertion is that the field is populated rather
-/// than a match on a specific path.
+/// A bare file name is the current directory, the directory a `-f` run
+/// enters before any command runs.
 #[test]
-fn resolve_project_root_falls_back_to_cwd_for_bare_filename() {
-    let bare = std::path::Path::new("anodizer.yaml");
-    let resolved = resolve_project_root(bare, None);
-    assert!(
-        resolved.is_some(),
-        "bare-filename config should fall back to CWD, got None"
-    );
-}
-
-/// Bare-filename `--config=anodizer.yaml` is almost always a
-/// misconfiguration: every repo-relative consumer (snapcraft icon
-/// lookup, extra-file globs, ...) will resolve against the process
-/// CWD. The resolver must emit a `warn`
-/// so the misconfiguration is visible in CI logs without
-/// hard-failing the release (which would break the legitimate
-/// CWD == project-root case).
-#[test]
-fn resolve_project_root_warns_when_falling_back_for_bare_filename() {
-    let bare = std::path::Path::new("anodizer.yaml");
-    let (log, cap) = StageLogger::with_capture("test", Verbosity::Normal);
-    let resolved = resolve_project_root(bare, Some(&log));
-    assert!(resolved.is_some(), "fallback path still resolved");
-    let warns = cap.warn_messages();
-    assert!(
-        warns.iter().any(|m| m.contains("bare filename")),
-        "expected a bare-filename warn; got warns: {warns:?}"
-    );
-    assert!(
-        warns
-            .iter()
-            .any(|m| m.contains("repo-relative file lookups")),
-        "expected the warn to call out the repo-relative file lookups; \
-             got warns: {warns:?}"
-    );
+fn resolve_project_root_reads_a_bare_filename_as_the_current_directory() {
+    let resolved =
+        resolve_project_root(std::path::Path::new("anodizer.yaml")).expect("project_root resolved");
+    let cwd = std::env::current_dir().expect("current dir");
+    assert_eq!(resolved, dunce::canonicalize(&cwd).unwrap_or(cwd));
 }
 
 /// `build_context_options` must return the `project_root` it was

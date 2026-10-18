@@ -938,6 +938,8 @@ fn builtin_archive_emits_single_workspace_sbom() {
     let mut ctx = TestContextBuilder::new()
         .project_name("myproj")
         .tag("v1.0.0")
+        // The built-in SBOM reads the workspace's own Cargo.lock.
+        .project_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .dist(dist.clone())
         // No `cmd`/`args` → use_builtin path. `documents:` provides only the
         // format/extension hint (.cdx.json → cyclonedx); the built-in path
@@ -1528,7 +1530,7 @@ fn an_sbom_skip_reads_the_archives_crate_version_in_every_config_mode() {
         let want_lines: Vec<String> = skipped
             .iter()
             .map(|c| {
-                format!("skipped sbom[gated] for crate '{c}' — `skip` condition evaluated truthy")
+                format!("skipped sboms[0] for crate '{c}' — `skip` condition evaluated truthy")
             })
             .collect();
         assert_eq!(skip_lines, want_lines, "{mode}");
@@ -1541,7 +1543,7 @@ fn an_sbom_skip_reads_the_archives_crate_version_in_every_config_mode() {
             .collect();
         let want_summary: Vec<String> = skipped
             .iter()
-            .map(|c| format!("sbom[gated] for crate '{c}' — `skip` condition evaluated truthy"))
+            .map(|c| format!("sboms[0] for crate '{c}' — `skip` condition evaluated truthy"))
             .collect();
         assert_eq!(summary, want_summary, "{mode}");
         let documented: Vec<String> = capture

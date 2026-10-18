@@ -79,7 +79,7 @@ pub fn assemble_postinstall_tarball(
         )?;
     }
 
-    copy_extra_files(cfg, &pkg_dir)?;
+    copy_extra_files(&ctx.project_dir(), cfg, &pkg_dir)?;
     render_templated_extra_files(ctx, cfg, &pkg_dir)?;
 
     let tarball_name = format!("{}-{}.tgz", sanitize_tarball_basename(&pkg_name), version);
@@ -122,7 +122,7 @@ pub fn assemble_optional_deps_tarball(
             executables.insert(name.replace('\\', "/"));
         }
     }
-    copy_extra_files(cfg, &pkg_dir)?;
+    copy_extra_files(&ctx.project_dir(), cfg, &pkg_dir)?;
     render_templated_extra_files(ctx, cfg, &pkg_dir)?;
 
     let tarball_name = format!("{}-{}.tgz", sanitize_tarball_basename(pkg_name), version);
@@ -136,14 +136,14 @@ pub fn assemble_optional_deps_tarball(
     })
 }
 
-/// Copy `extra_files`-matching files (README/LICENSE globs) into `pkg_dir`.
-fn copy_extra_files(cfg: &NpmConfig, pkg_dir: &Path) -> Result<()> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+/// Copy `extra_files`-matching files (README/LICENSE globs), read against
+/// the project root, into `pkg_dir`.
+fn copy_extra_files(root: &Path, cfg: &NpmConfig, pkg_dir: &Path) -> Result<()> {
     for pattern in resolve_extra_files(cfg) {
         let absolute_pattern = if Path::new(&pattern).is_absolute() {
             pattern.clone()
         } else {
-            cwd.join(&pattern).to_string_lossy().into_owned()
+            root.join(&pattern).to_string_lossy().into_owned()
         };
         let entries = glob::glob(&absolute_pattern)
             .with_context(|| format!("npm: invalid extra_files glob pattern '{}'", pattern))?;

@@ -26,9 +26,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct SignConfig {
     /// Unique identifier for this sign config. The entry's log lines and
-    /// skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its
-    /// position (`sign[0]`) when `id` is unset, so an id of digits only is
-    /// refused.
+    /// skip records name it by its config key and position (`signs[0]`,
+    /// `binary_signs[0]`), with or without an id.
     pub id: Option<String>,
     /// Artifact types to sign: "none" (default), "all", "any", "archive",
     /// "binary", "checksum", "package", "installer", "diskimage",
@@ -460,9 +459,8 @@ pub fn is_gpg_command(cmd: &str) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct DockerSignConfig {
     /// Unique identifier for this docker sign config. The entry's log lines
-    /// and skip records name it `docker-sign[<id>]`, or by its position
-    /// (`docker-sign[0]`) when `id` is unset, so an id of digits only is
-    /// refused.
+    /// and skip records name it by its config key and position
+    /// (`docker_signs[0]`), with or without an id.
     pub id: Option<String>,
     /// Which docker artifacts to sign: `all`, `images`, `manifests`, `none`,
     /// or empty.

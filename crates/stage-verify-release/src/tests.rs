@@ -1655,7 +1655,7 @@ fn derived_expectations_empty_when_run_recorded_intentional_skip() {
     ctx.config.signs = vec![checksum_gpg_sign()];
     add_artifact(&mut ctx, ArtifactKind::Checksum, "app_checksums.txt", "app");
     // The run's own skip record is the authoritative waiver.
-    ctx.remember_skip("sign", "sign[default]", "`if` condition evaluated falsy");
+    ctx.remember_skip("sign", "signs[0]", "`if` condition evaluated falsy");
     let derived = config_expected_asset_names(&ctx, "app", None, None).expect("derivation");
     assert!(derived.is_empty());
 }

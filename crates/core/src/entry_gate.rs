@@ -62,12 +62,20 @@ impl GateVerdict {
     }
 }
 
+/// The label a skip line and the run's Summary name a config entry by: the
+/// entry's config key with its index, the spelling its time-limit key uses
+/// (`dmgs[0]`, `notarize.macos[1]`, `signs[0]`).
+pub fn entry_key(list: &str, index: usize) -> String {
+    format!("{list}[{index}]")
+}
+
 /// Report that `label`'s templated `skip` turned it off for `crate_name`,
 /// when a build stage reads its gate once per crate: the line
 /// `skipped <label> for crate '<crate>' — \`skip\` condition evaluated
 /// truthy` printed once per run ([`Context::report_skip_once`]), and the
 /// skip recorded under `stage` for the run's end-of-pipeline summary
-/// ([`Context::remember_skip`]).
+/// ([`Context::remember_skip`]). `label` is an [`entry_key`], or the block's
+/// key for a single block (`checksum`).
 pub fn report_crate_skip(
     ctx: &Context,
     log: &crate::log::StageLogger,
@@ -75,7 +83,20 @@ pub fn report_crate_skip(
     label: &str,
     crate_name: &str,
 ) {
-    let verdict = GateVerdict::Skip;
+    report_crate_gate(ctx, log, stage, label, crate_name, GateVerdict::Skip);
+}
+
+/// [`report_crate_skip`] for any verdict that turned the entry off, so an
+/// `if:` that renders falsy for one crate is reported the same way:
+/// `skipped dmgs[0] for crate 'core' — \`if\` condition evaluated falsy`.
+pub fn report_crate_gate(
+    ctx: &Context,
+    log: &crate::log::StageLogger,
+    stage: &str,
+    label: &str,
+    crate_name: &str,
+    verdict: GateVerdict,
+) {
     ctx.report_skip_once(log, &verdict.skip_line(label, Some(crate_name)));
     ctx.remember_skip(
         stage,

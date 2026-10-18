@@ -276,6 +276,93 @@ fn a_publisher_its_gates_turn_off_is_planned_inactive_and_not_probed() {
     assert_eq!(ran.puts, vec!["/art/app.tar.gz".to_string()]);
 }
 
+/// A run that builds a subset of the targets (the fixture: `core` builds
+/// only `aarch64-apple-darwin`, `app` only `x86_64-unknown-linux-gnu`,
+/// `--targets x86_64-unknown-linux-gnu`) plans the packed entry under the
+/// owner the publish reads: `core` builds nothing in this run, so `app`
+/// owns the entry at both times and the `eq .CrateName "app"` entry is
+/// planned active, under `--targets` and `--single-target`, in every
+/// config mode.
+#[test]
+fn a_packed_entrys_owner_under_a_target_subset_is_the_same_in_the_plan_and_the_publish() {
+    use anodizer_core::config::{HomebrewCoreConfig, NpmConfig, PypiConfig};
+    use anodizer_core::partial::PartialTarget;
+    const LINUX: &str = "x86_64-unknown-linux-gnu";
+    let gate = r#"{{ eq .CrateName "app" }}"#.to_string();
+    let repo = two_family_repo();
+    for mode in SCOPE_MODES {
+        for flag in ["--targets", "--single-target"] {
+            let mut config = scope_mode_config(mode, |c| {
+                let target = if c.name == "core" {
+                    "aarch64-apple-darwin"
+                } else {
+                    LINUX
+                };
+                c.builds = Some(vec![anodizer_core::config::BuildConfig {
+                    binary: Some(c.name.clone()),
+                    targets: Some(vec![target.to_string()]),
+                    ..Default::default()
+                }]);
+            });
+            config.npms = Some(vec![NpmConfig {
+                name: Some("@o/demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            config.pypis = Some(vec![PypiConfig {
+                name: Some("demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            config.homebrew_cores = Some(vec![HomebrewCoreConfig {
+                name: Some("demo".to_string()),
+                if_condition: Some(gate.clone()),
+                ..Default::default()
+            }]);
+            let options = || match flag {
+                "--targets" => ContextOptions {
+                    partial_target: Some(PartialTarget::Targets(vec![LINUX.to_string()])),
+                    ..Default::default()
+                },
+                _ => ContextOptions {
+                    single_target: Some(LINUX.to_string()),
+                    ..Default::default()
+                },
+            };
+            let plan = scope_mode_ctx(repo.path(), config.clone(), options());
+            let mut publish = scope_mode_ctx(repo.path(), config, options());
+            for (kind, file) in [
+                (ArtifactKind::Archive, "app.tar.gz".to_string()),
+                (ArtifactKind::Binary, "app".to_string()),
+            ] {
+                publish.artifacts.add(Artifact {
+                    kind,
+                    path: std::path::PathBuf::from(format!("dist/{file}")),
+                    name: file,
+                    target: Some(LINUX.to_string()),
+                    crate_name: "app".to_string(),
+                    metadata: Default::default(),
+                    size: None,
+                });
+            }
+            for publisher in [
+                Box::new(crate::npm::NpmPublisher::new()) as Box<dyn Publisher>,
+                Box::new(crate::pypi::publisher::PypiPublisher::new()),
+                Box::new(crate::homebrew_core::publisher::HomebrewCorePublisher::new()),
+            ] {
+                let case = format!("{} {mode} {flag}", publisher.name());
+                let planned = publisher.config_fully_inactive(&plan);
+                let published = publisher.config_fully_inactive(&publish);
+                assert_eq!(
+                    planned, published,
+                    "{case}: the plan and the publish disagree"
+                );
+                assert!(!planned, "{case}: app owns the entry, so it is active");
+            }
+        }
+    }
+}
+
 /// The preflight page quotes the inactive plan row the sweep prints for the
 /// `--crate core` run above, byte for byte.
 #[test]

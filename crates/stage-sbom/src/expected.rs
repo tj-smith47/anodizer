@@ -642,6 +642,8 @@ mod tests {
         let mut ctx = TestContextBuilder::new()
             .project_name("app")
             .tag("v1.0.0")
+            // The built-in SBOM reads the workspace's own Cargo.lock.
+            .project_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .dist(dist.path().to_path_buf())
             .add_sbom(cfg)
             .build();
@@ -680,6 +682,8 @@ mod tests {
         let mut ctx = TestContextBuilder::new()
             .project_name("app")
             .tag("v1.0.0")
+            // The built-in SBOM reads the workspace's own Cargo.lock.
+            .project_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .dist(dist.path().to_path_buf())
             .add_sbom(per_archive_cfg())
             .build();
@@ -782,6 +786,8 @@ mod tests {
         let mut ctx = TestContextBuilder::new()
             .project_name("ws-core")
             .tag("v1.0.0")
+            // The built-in SBOM reads the workspace's own Cargo.lock.
+            .project_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .dist(dist.to_path_buf())
             .add_sbom(cfg)
             .crates(vec![

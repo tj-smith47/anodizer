@@ -70,7 +70,9 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
     // document describe the whole project, so they belong to the release
     // owner's run.
     let whole_project = use_builtin || sbom_cfg.resolved_artifacts() == "any";
-    if whole_project && ctx.skip_repository_level(&log, &format!("sbom[{id}]")) {
+    if whole_project
+        && ctx.skip_repository_level(&log, &anodizer_core::entry_gate::entry_key("sboms", index))
+    {
         return Ok(());
     }
 
@@ -84,8 +86,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         let owner = ctx.config.release_owner_crate_name().to_string();
         if !sbom_skip_admits(ctx, sbom_cfg, &owner)? {
             log.status(&format!(
-                "skipped sbom[{}] — `skip` condition evaluated truthy",
-                id
+                "skipped sboms[{index}] — `skip` condition evaluated truthy"
             ));
             return Ok(());
         }
@@ -227,7 +228,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                 ctx,
                 &log,
                 "sbom",
-                &format!("sbom[{id}]"),
+                &anodizer_core::entry_gate::entry_key("sboms", index),
                 crate_name,
             );
         }
@@ -521,9 +522,8 @@ pub(crate) fn run_sbom_builtin(
         return Ok(());
     }
 
-    let search_dir = get_repo_root(&log)
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let cargo_lock_path = find_cargo_lock(&search_dir)?;
+    let project_dir = std::path::absolute(ctx.project_dir()).unwrap_or_else(|_| ctx.project_dir());
+    let cargo_lock_path = find_cargo_lock(&project_dir)?;
     let cargo_lock_content = std::fs::read_to_string(&cargo_lock_path).with_context(|| {
         format!(
             "sbom: failed to read Cargo.lock at {}",

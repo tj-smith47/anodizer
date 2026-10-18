@@ -1066,7 +1066,16 @@ fn test_blob_stage_skips_disabled_config() {
     ctx.template_vars_mut().set("ProjectName", "test");
 
     let stage = BlobStage;
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     let result = stage.run(&mut ctx);
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "blob",
+        "skipped blobs[0] for crate 'mycrate' — `skip` condition evaluated truthy",
+        "blobs[0] for crate 'mycrate'",
+    );
     assert!(result.is_ok());
 }
 

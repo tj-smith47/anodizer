@@ -277,7 +277,7 @@ The key is `hooks:` in every block. The older `post:` spelling is still accepted
 | `certificate` | string | — | Certificate file to embed in the signature (Cosign bundle signing). |
 | `cmd` | string | — | Signing command to invoke (default: "cosign" or "gpg"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its position (`sign[0]`) when `id` is unset, so an id of digits only is refused. |
+| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it by its config key and position (`signs[0]`, `binary_signs[0]`), with or without an id. |
 | `ids` | list of string | — | Build IDs filter: only sign artifacts from builds whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the signing command. Accepts bool or template string (e.g., "{{ IsSnapshot }}"). |
@@ -421,7 +421,7 @@ Workspace-level defaults. Each key has the same shape as the matching key under 
 | `certificate` | string | — | Certificate file whose PRESENCE selects cosign's bundle verification mode. The path itself never reaches the signing command: `{{ .Certificate }}` in `args:` renders empty on the docker path. |
 | `cmd` | string | — | Signing command to invoke (default: "cosign"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this docker sign config. The entry's log lines and skip records name it `docker-sign[<id>]`, or by its position (`docker-sign[0]`) when `id` is unset, so an id of digits only is refused. |
+| `id` | string | — | Unique identifier for this docker sign config. The entry's log lines and skip records name it by its config key and position (`docker_signs[0]`), with or without an id. |
 | `ids` | list of string | — | Docker config IDs filter: only sign images from configs whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this docker sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the docker signing command. |
@@ -954,7 +954,7 @@ Top-level `schemastore:` block. Shared fields here are defaults for every entry 
 | `certificate` | string | — | Certificate file to embed in the signature (Cosign bundle signing). |
 | `cmd` | string | — | Signing command to invoke (default: "cosign" or "gpg"). |
 | `env` | list of string | — | Environment variables passed to the signing command. |
-| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it `sign[<id>]` (`binary-sign[<id>]`), or by its position (`sign[0]`) when `id` is unset, so an id of digits only is refused. |
+| `id` | string | — | Unique identifier for this sign config. The entry's log lines and skip records name it by its config key and position (`signs[0]`, `binary_signs[0]`), with or without an id. |
 | `ids` | list of string | — | Build IDs filter: only sign artifacts from builds whose `id` is in this list. |
 | `if` | string | — | Template-conditional: skip this sign config when the gate renders `false`, `0`, `no` or empty (any letter case). An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. |
 | `output` | 0 \| 1 \| bool \| string | — | Capture and log stdout/stderr of the signing command. Accepts bool or template string (e.g., "{{ IsSnapshot }}"). |

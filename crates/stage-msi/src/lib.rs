@@ -477,7 +477,16 @@ mod tests {
         ctx.template_vars_mut().set("Version", "1.0.0");
 
         let stage = MsiStage;
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         stage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "msi",
+            "skipped msis[0] for crate 'myapp' — `skip` condition evaluated truthy",
+            "msis[0] for crate 'myapp'",
+        );
 
         // No artifacts because config is disabled
         assert!(ctx.artifacts.by_kind(ArtifactKind::Installer).is_empty());
@@ -1996,7 +2005,16 @@ crates:
     #[test]
     fn test_msi_if_false_skips_config() {
         let mut ctx = msi_test_ctx_with_if(Some("false"));
+        let cap = anodizer_core::log::LogCapture::new();
+        ctx.with_log_capture(cap.clone());
         MsiStage.run(&mut ctx).unwrap();
+        anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+            &ctx,
+            &cap,
+            "msi",
+            "skipped msis[0] for crate 'myapp' — `if` condition evaluated falsy",
+            "msis[0] for crate 'myapp'",
+        );
         assert_eq!(
             ctx.artifacts.by_kind(ArtifactKind::Installer).len(),
             0,

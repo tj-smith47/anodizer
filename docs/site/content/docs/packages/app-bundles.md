@@ -96,7 +96,7 @@ it to Apple for notarization. See the
 | `templated_extra_files` | list | none | Template-rendered extra files |
 | `mod_timestamp` | string | none | Override mtime for reproducible builds (template) |
 | `replace` | bool | `false` | Remove source archives, keeping only the app bundle |
-| `skip` | string/bool | none | Skip this config (bool or template) |
+| `skip` | string/bool | none | Skip this config (bool or template). A crate whose entry it skips prints `` skipped app_bundles[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
 
 ### `extra_files` shape
 

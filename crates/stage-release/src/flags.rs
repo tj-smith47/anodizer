@@ -387,12 +387,7 @@ impl TagFamily {
         purpose: &str,
         reader: TagReader,
     ) -> Result<Option<(String, anodizer_core::git::SemVer)>> {
-        let cwd = ctx
-            .options
-            .project_root
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let cwd = ctx.project_dir();
         let what = format!(
             "read the tags of crate '{}' ({}) to {purpose}",
             self.crate_name, self.template

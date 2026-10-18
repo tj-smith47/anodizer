@@ -1,6 +1,6 @@
-//! A release run with `-f <repo>/.anodizer.yaml` reads its tags, its version
-//! and its changelog from the repository holding that config, whatever
-//! directory it is started in.
+//! A run with `-f <repo>/.anodizer.yaml` reads its tags, its version, its
+//! changelog and its sources from the repository holding that config, and
+//! writes its dist there, whatever directory it is started in.
 #![cfg_attr(
     test,
     allow(
@@ -45,6 +45,7 @@ fn tagged_repo(dir: &Path) {
         &dir.join(".anodizer.yaml"),
         "crates:\n  - name: app\n    path: app\n    tag_template: \"app-v{{ .Version }}\"\n  - name: core\n    path: core\n    tag_template: \"core-v{{ .Version }}\"\n",
     );
+    write(&dir.join(".gitignore"), "dist/\n");
     git(dir, &["init", "-q", "-b", "master"]);
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "feat: first"]);
@@ -122,21 +123,23 @@ fn a_release_named_by_its_config_reads_the_tags_of_that_repository_from_any_cwd(
     let plain = TempDir::new().unwrap();
     let config = repo.path().join(".anodizer.yaml");
 
-    // The runs started elsewhere go first: each writes its `config.yaml`
-    // into the dist of the directory it was started in, and the run in the
-    // repository would leave the repository dirty for the others.
+    // Every run writes its `config.yaml` into the repository's dist, and the
+    // next run reports it as stale; dist is cleared before each run so all
+    // of them meet the repository as a fresh clone would.
     let foreign: Vec<(&str, Vec<String>)> = [
         ("a directory outside any repository", plain.path()),
         ("another repository", other.path()),
     ]
     .into_iter()
     .map(|(shape, cwd)| {
+        std::fs::remove_dir_all(repo.path().join("dist")).ok();
         let (ok, lines) = dry_run(cwd, Some(&config));
         assert!(ok, "from {shape}: {lines:#?}");
         (shape, lines)
     })
     .collect();
 
+    std::fs::remove_dir_all(repo.path().join("dist")).ok();
     let (ok, inside) = dry_run(repo.path(), None);
     assert!(ok, "{inside:#?}");
     assert!(
@@ -148,4 +151,212 @@ fn a_release_named_by_its_config_reads_the_tags_of_that_repository_from_any_cwd(
     for (shape, lines) in foreign {
         assert_eq!(lines, inside, "from {shape}");
     }
+}
+
+/// `anodizer <args>` started in `cwd`: whether it succeeded, its stdout and
+/// its stderr, each `\\` read as `/`.
+fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_anodizer"))
+        .args(args)
+        .current_dir(cwd)
+        .env("NO_COLOR", "1")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("GITHUB_REF_NAME")
+        .env_remove("ANODIZER_CURRENT_TAG")
+        .env_remove("CI")
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\\', "/");
+    (out.status.success(), text(&out.stdout), text(&out.stderr))
+}
+
+#[test]
+fn a_changelog_named_by_its_config_prints_the_same_notes_from_any_cwd() {
+    assert!(tool_on_path("git"), "this test runs git");
+    let repo = TempDir::new().unwrap();
+    tagged_repo(repo.path());
+    let other = TempDir::new().unwrap();
+    other_repo(other.path());
+    let plain = TempDir::new().unwrap();
+    let config = repo.path().join(".anodizer.yaml");
+    let config = config.to_str().unwrap();
+    let args = [
+        "-f",
+        config,
+        "changelog",
+        "app-v2.0.0",
+        "--format",
+        "release-notes",
+    ];
+
+    let (ok, inside, err) = anodizer(repo.path(), &args);
+    assert!(ok, "{err}");
+    assert!(inside.contains("second app change"), "{inside}");
+    for (shape, cwd) in [
+        ("a directory outside any repository", plain.path()),
+        ("another repository", other.path()),
+    ] {
+        let (ok, notes, err) = anodizer(cwd, &args);
+        assert!(ok, "from {shape}: {err}");
+        assert_eq!(notes, inside, "from {shape}");
+    }
+}
+
+#[test]
+fn a_snapshot_named_by_its_config_builds_and_describes_that_repository_from_another_one() {
+    assert!(tool_on_path("git"), "this test runs git");
+    let repo = TempDir::new().unwrap();
+    bootstrap_minimal_cargo_repo(repo.path(), "rooted");
+    let host = host_triple();
+    write(
+        &repo.path().join(".anodizer.yaml"),
+        &format!(
+            "crates:\n  - name: rooted\n    path: .\n    builds:\n      - binary: rooted\n        targets: [{host}]\n    archives:\n      - name_template: \"rooted-archive\"\n        formats: [tar.gz]\nsboms:\n  - artifacts: archive\n    documents: [\"{{{{ .ArtifactName }}}}.cdx.json\"]\n"
+        ),
+    );
+    git(repo.path(), &["add", "-A"]);
+    git(
+        repo.path(),
+        &["commit", "-q", "-m", "chore: release config"],
+    );
+    let other = TempDir::new().unwrap();
+    other_repo(other.path());
+    write(
+        &other.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"decoy-package\"\nversion = \"9.9.9\"\n",
+    );
+    let config = repo.path().join(".anodizer.yaml");
+
+    let (ok, out, err) = anodizer(
+        other.path(),
+        &[
+            "-f",
+            config.to_str().unwrap(),
+            "release",
+            "--snapshot",
+            "--skip=release,publish,docker,sign,announce,changelog,nfpm",
+            "--timeout",
+            "5m",
+        ],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(
+        !other.path().join("dist").exists(),
+        "the other repository gets no dist"
+    );
+    let dist = repo.path().join("dist");
+    let files = walk_files(&dist);
+    let names: Vec<&str> = files.iter().map(|(rel, _)| rel.as_str()).collect();
+    assert!(names.contains(&"rooted-archive.tar.gz"), "{names:#?}");
+    assert!(
+        repo.path().join("target").is_dir() && !other.path().join("target").exists(),
+        "cargo built the config's crate in its own repository"
+    );
+    let (_, sbom) = files
+        .iter()
+        .find(|(rel, _)| rel.ends_with(".cdx.json"))
+        .unwrap_or_else(|| panic!("an SBOM in {names:#?}"));
+    let sbom = std::fs::read_to_string(sbom).unwrap();
+    assert!(sbom.contains("\"rooted\""), "{sbom}");
+    assert!(
+        !sbom.contains("decoy-package"),
+        "the SBOM read the other repository's Cargo.lock: {sbom}"
+    );
+}
+
+/// A lockstep workspace whose `[workspace.package].version` sits above the
+/// config's directory: `tag` refuses the crate before it writes a tag, the
+/// release at the tag the shared version carries builds that version, and
+/// the release at any other tag is refused, both reading the version the
+/// workspace root holds.
+#[test]
+fn a_config_below_its_cargo_workspace_is_refused_alike_by_tag_and_release() {
+    assert!(tool_on_path("git"), "this test runs git");
+    let root = TempDir::new().unwrap();
+    let dir = root.path();
+    write(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"1.2.0\"\n",
+    );
+    write(
+        &dir.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion.workspace = true\nedition = \"2021\"\n",
+    );
+    write(&dir.join("app/src/main.rs"), "fn main() {}\n");
+    let host = host_triple();
+    write(
+        &dir.join("app/.anodizer.yaml"),
+        &format!(
+            "crates:\n  - name: app\n    path: .\n    tag_template: \"v{{{{ .Version }}}}\"\n    builds:\n      - binary: app\n        targets: [{host}]\n"
+        ),
+    );
+    git(dir, &["init", "-q", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "feat: first"]);
+    git(dir, &["tag", "v1.2.0"]);
+    write(&dir.join("app/NOTE"), "x\n");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "fix: second"]);
+    let config = dir.join("app/.anodizer.yaml");
+    let config = config.to_str().unwrap();
+    let reason = "Cargo.toml takes its version from [workspace.package].version (1.2.0)";
+
+    let (ok, out, err) = anodizer(dir, &["-f", config, "tag", "--dry-run"]);
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("cannot tag crate 'app': "), "{err}");
+    assert!(err.contains(reason), "{err}");
+
+    // At the tag the shared version carries, the release builds that version.
+    let (ok, out, err) = anodizer(
+        dir,
+        &[
+            "-f",
+            config,
+            "release",
+            "--snapshot",
+            "--skip=release,publish,announce",
+        ],
+    );
+    assert!(ok, "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("app_1.2.0-SNAPSHOT"),
+        "{out}{err}"
+    );
+
+    // A tag the shared version does not carry is refused, naming the version
+    // the workspace root holds.
+    // The snapshot's dist is cleared so the refusal is the run's first error.
+    std::fs::remove_dir_all(Path::new(config).parent().unwrap().join("dist")).unwrap();
+    git(dir, &["tag", "v1.3.0"]);
+    let (ok, out, err) = anodizer(
+        dir,
+        &[
+            "-f",
+            config,
+            "release",
+            "--dry-run",
+            "--skip=release,publish,announce",
+        ],
+    );
+    assert!(!ok, "{out}{err}");
+    assert!(
+        err.contains(
+            "cannot release crate 'app' at 1.3.0 from tag v1.3.0: tag v1.3.0 does not carry \
+             [workspace.package].version 1.2.0"
+        ),
+        "{out}{err}"
+    );
+    let tags = anodizer_core::test_helpers::output_with_spawn_retry(
+        || {
+            let mut cmd = Command::new("git");
+            cmd.args(["tag", "--list"]).current_dir(dir);
+            cmd
+        },
+        "git",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&tags.stdout).trim(),
+        "v1.2.0\nv1.3.0"
+    );
 }

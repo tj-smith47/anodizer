@@ -1,7 +1,7 @@
 //! `SourceStage` orchestration: source archive emission and SBOM generation.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
@@ -122,12 +122,7 @@ impl SourceStage {
 
         let log = ctx.logger("source");
 
-        let cwd = ctx
-            .options
-            .project_root
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let cwd = ctx.project_dir();
         let repo_root = get_repo_root(&cwd, &log)?;
 
         // Render and expand extra-file globs up front, even in dry-run mode,

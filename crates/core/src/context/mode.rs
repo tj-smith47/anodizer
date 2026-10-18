@@ -28,6 +28,17 @@ impl Context {
         self.options.partial_target.is_some() || self.options.single_target.is_some()
     }
 
+    /// The configured targets this run builds
+    /// ([`crate::partial::run_kept_targets`] over its `--single-target` and
+    /// its `--targets` / `--split` filter).
+    pub fn run_kept_targets(&self, configured: &[String]) -> Vec<String> {
+        crate::partial::run_kept_targets(
+            self.options.single_target.as_deref(),
+            self.options.partial_target.as_ref(),
+            configured,
+        )
+    }
+
     /// Whether this run is `anodizer release --publish-only` (publishing a
     /// preserved dist rather than building from source).
     ///

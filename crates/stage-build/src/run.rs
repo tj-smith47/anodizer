@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 
@@ -207,6 +206,14 @@ fn plan_build_jobs(
     for crate_cfg in crates {
         let mut scope = own_crate_scope_if_tagged(ctx, &crate_cfg.name)?;
         let ctx: &mut Context = &mut scope;
+        // Every read of the crate's sources, and cargo's working directory,
+        // is rooted at the project, so a `-f` run from another directory
+        // builds the config's crate.
+        let crate_path = ctx
+            .project_dir()
+            .join(&crate_cfg.path)
+            .to_string_lossy()
+            .into_owned();
         // Determine builds for this crate via the shared planner SSOT: a
         // non-empty `builds:` list as-is, else a synthesized default `--bin
         // <crate>` build when the crate declares a binary named after itself.
@@ -220,7 +227,7 @@ fn plan_build_jobs(
                 &format!(
                     "skipped build for crate '{}' — no builds configured and {}",
                     crate_cfg.name,
-                    no_default_binary_reason(&crate_cfg.path, &crate_cfg.name)
+                    no_default_binary_reason(&crate_path, &crate_cfg.name)
                 ),
             );
             continue;
@@ -243,7 +250,7 @@ fn plan_build_jobs(
         }
 
         // Detect crate type for cdylib/wasm awareness (once per crate)
-        let crate_type = detect_crate_type(&crate_cfg.path);
+        let crate_type = detect_crate_type(&crate_path);
         let is_wasm_crate = matches!(crate_type.as_deref(), Some("cdylib"));
         let is_library = matches!(
             crate_type.as_deref(),
@@ -276,13 +283,13 @@ fn plan_build_jobs(
             // bins at all OR only differently-named helper bins, the fallback
             // `cargo build --bin <crate>` would fail with `no bin target named
             // '<crate>'`. An explicit `binary:` is left to cargo to resolve.
-            if build.binary.is_none() && !crate_declares_bin(&crate_cfg.path, &crate_cfg.name) {
+            if build.binary.is_none() && !crate_declares_bin(&crate_path, &crate_cfg.name) {
                 log.skip_line(
                     ctx.options.show_skipped,
                     &format!(
                         "skipped build for crate '{}' — no explicit binary and {}",
                         crate_cfg.name,
-                        no_default_binary_reason(&crate_cfg.path, &crate_cfg.name)
+                        no_default_binary_reason(&crate_path, &crate_cfg.name)
                     ),
                 );
                 continue;
@@ -340,17 +347,13 @@ fn plan_build_jobs(
             if let Some(ref single) = ctx.options.single_target {
                 let had_targets = !targets.is_empty();
                 if had_targets {
-                    let original = targets.clone();
-                    targets.retain(|t| t == single);
-                    if targets.is_empty()
-                        && let Some(matched) =
-                            anodizer_core::partial::find_runtime_target(single, &original)
-                    {
+                    let original = std::mem::take(&mut targets);
+                    targets = anodizer_core::partial::single_target_kept(single, &original);
+                    if let Some(matched) = targets.first().filter(|m| *m != single) {
                         log.verbose(&format!(
                             "host '{}' matched configured target '{}' via alias table (--single-target)",
                             single, matched
                         ));
-                        targets.push(matched);
                     }
                     if targets.is_empty() {
                         anyhow::bail!(
@@ -444,7 +447,7 @@ fn plan_build_jobs(
 
             // Workspace --package validation: if building from a workspace root,
             // ensure --package is specified in the build flags.
-            check_workspace_package(&crate_cfg.path, &flags)?;
+            check_workspace_package(&crate_path, &flags)?;
 
             // Resolve no_unique_dist_dir: per-build overrides crate-level
             let no_unique_dist_dir_val = if let Some(s) = build.no_unique_dist_dir.as_ref() {
@@ -613,7 +616,7 @@ fn plan_build_jobs(
                         pre_hooks_key: pre_hooks_key.clone(),
                         post_hooks_key: post_hooks_key.clone(),
                         no_unique_dist_dir: no_unique_dist_dir_val,
-                        crate_path: crate_cfg.path.clone(),
+                        crate_path: crate_path.clone(),
                         mod_timestamp: build.mod_timestamp.clone(),
                         amd64_variant: copy_variant,
                         // copy_from jobs run no pre/post hooks (empty above), so
@@ -725,8 +728,8 @@ fn plan_build_jobs(
                             .or_insert_with(|| epoch.to_string());
                     }
 
-                    let cwd = std::env::current_dir()
-                        .unwrap_or_else(|_| PathBuf::from("."))
+                    let cwd = std::path::absolute(ctx.project_dir())
+                        .unwrap_or_else(|_| ctx.project_dir())
                         .to_string_lossy()
                         .into_owned();
                     let inherited_rustflags = ctx.env_source().var("RUSTFLAGS");
@@ -763,7 +766,7 @@ fn plan_build_jobs(
                 if cross_tool.is_none() {
                     let resolved = crate::command::resolved_strategy_for_target(&strategy, target);
                     let host = anodizer_core::partial::detect_host_target().unwrap_or_default();
-                    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let cwd = ctx.project_dir();
                     match crate::command::cross_gnu_cargo_fallback_gate(
                         &host,
                         target,
@@ -773,7 +776,7 @@ fn plan_build_jobs(
                         &anodizer_core::tool_detect::on_path,
                         crate::command::cargo_config_mentions_linker(&[
                             cwd.as_path(),
-                            std::path::Path::new(&crate_cfg.path),
+                            std::path::Path::new(&crate_path),
                         ]),
                     ) {
                         // A real build with a doomed toolchain fails fast here;
@@ -790,7 +793,7 @@ fn plan_build_jobs(
                 }
 
                 let build_ctx = crate::command::BuildContext {
-                    crate_path: &crate_cfg.path,
+                    crate_path: &crate_path,
                     target,
                     strategy: &strategy,
                     flags: &effective_flags,
@@ -831,7 +834,7 @@ fn plan_build_jobs(
                     pre_hooks_key: pre_hooks_key.clone(),
                     post_hooks_key: post_hooks_key.clone(),
                     no_unique_dist_dir: no_unique_dist_dir_val,
-                    crate_path: crate_cfg.path.clone(),
+                    crate_path: crate_path.clone(),
                     mod_timestamp: build.mod_timestamp.clone(),
                     amd64_variant: build_amd64_variant(
                         build,

@@ -27,12 +27,15 @@ fn resolve_msi_tools_threads_resolved_wix_tool_from_config() {
         }],
         ..Default::default()
     };
-    assert_eq!(resolve_msi_tools(Some(&config)), vec!["wix".to_string()]);
+    assert_eq!(
+        resolve_msi_tools(std::path::Path::new("."), Some(&config)),
+        vec!["wix".to_string()]
+    );
 }
 
 #[test]
 fn resolve_msi_tools_none_config_is_empty() {
-    assert!(resolve_msi_tools(None).is_empty());
+    assert!(resolve_msi_tools(std::path::Path::new("."), None).is_empty());
 }
 
 #[test]
@@ -58,12 +61,15 @@ fn resolve_upx_tools_threads_enabled_binary_from_config() {
         ],
         ..Default::default()
     };
-    assert_eq!(resolve_upx_tools(Some(&config)), vec!["upx".to_string()]);
+    assert_eq!(
+        resolve_upx_tools(std::path::Path::new("."), Some(&config)),
+        vec!["upx".to_string()]
+    );
 }
 
 #[test]
 fn resolve_upx_tools_none_config_is_empty() {
-    assert!(resolve_upx_tools(None).is_empty());
+    assert!(resolve_upx_tools(std::path::Path::new("."), None).is_empty());
 }
 
 #[test]
@@ -88,7 +94,10 @@ fn resolve_upx_tools_force_requires_templated_enabled() {
         }],
         ..Default::default()
     };
-    assert_eq!(resolve_upx_tools(Some(&config)), vec!["upx".to_string()]);
+    assert_eq!(
+        resolve_upx_tools(std::path::Path::new("."), Some(&config)),
+        vec!["upx".to_string()]
+    );
 }
 
 #[test]
@@ -107,7 +116,7 @@ fn resolve_upx_tools_omits_literal_false_enabled() {
         }],
         ..Default::default()
     };
-    assert!(resolve_upx_tools(Some(&config)).is_empty());
+    assert!(resolve_upx_tools(std::path::Path::new("."), Some(&config)).is_empty());
 }
 
 #[test]
@@ -352,8 +361,14 @@ fn resolve_docker_configs_propagates_render_error() {
         ..Default::default()
     };
     let log = StageLogger::new("test", Verbosity::Quiet);
-    let err = resolve_docker_configs(Some(&config), Some("full"), true, &log)
-        .expect_err("a malformed dockerfile template must propagate, not resolve to empty");
+    let err = resolve_docker_configs(
+        std::path::Path::new("."),
+        Some(&config),
+        Some("full"),
+        true,
+        &log,
+    )
+    .expect_err("a malformed dockerfile template must propagate, not resolve to empty");
     let msg = format!("{err:#}");
     assert!(
         msg.contains("dockerfile"),
@@ -385,8 +400,14 @@ fn resolve_docker_configs_truthy_skip_resolves_empty_without_error() {
         ..Default::default()
     };
     let log = StageLogger::new("test", Verbosity::Quiet);
-    let resolved = resolve_docker_configs(Some(&config), Some("full"), true, &log)
-        .expect("a truthy skip must resolve cleanly (Ok), mirroring production");
+    let resolved = resolve_docker_configs(
+        std::path::Path::new("."),
+        Some(&config),
+        Some("full"),
+        true,
+        &log,
+    )
+    .expect("a truthy skip must resolve cleanly (Ok), mirroring production");
     assert!(
         resolved.is_empty(),
         "a skipped entry must produce no ResolvedDockerConfig: {resolved:?}"
@@ -1094,8 +1115,9 @@ fn each_crates_docker_entries_resolve_under_its_own_version_in_every_config_mode
             .collect();
         let _cwd = anodizer_core::test_helpers::CwdGuard::new(repo.path()).unwrap();
         let log = StageLogger::new("test", Verbosity::Quiet);
-        let resolved = resolve_docker_configs(Some(&config), None, false, &log)
-            .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        let resolved =
+            resolve_docker_configs(std::path::Path::new("."), Some(&config), None, false, &log)
+                .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
         let dockerfiles: Vec<String> = resolved.into_iter().map(|r| r.dockerfile).collect();
         assert_eq!(dockerfiles, expected, "{mode}");
     }

@@ -309,51 +309,35 @@ pub(crate) fn redact_password_in_argv(args: &[String]) -> String {
     out.join(" ")
 }
 
-/// The one label a sign entry is printed and recorded under, in its skip
-/// lines, its signing lines and the run's skip summary: `<label>[<id>]` when
-/// the entry sets `id:`, else `<label>[<index>]` (`sign[0]`,
-/// `binary-sign[cosign]`, `docker-sign[1]`).
-pub(crate) fn entry_label(label: &str, index: usize, id: Option<&str>) -> String {
-    match id {
-        Some(id) => format!("{label}[{id}]"),
-        None => format!("{label}[{index}]"),
+/// The config key of the sign list a stage label runs (`sign` is `signs`,
+/// `binary-sign` is `binary_signs`, `docker-sign` is `docker_signs`).
+pub(crate) fn list_key(label: &str) -> &'static str {
+    match label {
+        "binary-sign" => "binary_signs",
+        "docker-sign" => "docker_signs",
+        _ => "signs",
     }
 }
 
-/// Validate a sign-config list's ids: unique, and never colliding with the
-/// positional labels (`sign[0]`, `binary-sign[1]`, …, [`entry_label`]) used
-/// when `id:` is unset. Skip records and the expected-asset derivation key
-/// configs by that label, so an id of digits only would alias another
-/// config's positional label (`id: "0"` is `sign[0]`); rejecting it up front
-/// makes the collision unrepresentable.
+/// The one label a sign entry is printed and recorded under, in its skip
+/// lines, its signing lines and the run's skip summary: its config key with
+/// its index (`signs[0]`, `binary_signs[1]`, `docker_signs[0]`), the spelling
+/// its `timeout` key uses, so two entries never share a label.
+pub(crate) fn entry_label(label: &str, index: usize) -> String {
+    anodizer_core::entry_gate::entry_key(list_key(label), index)
+}
+
+/// Validate a sign-config list's ids are unique.
 ///
-/// `label` is the stage label the entry's label carries (`sign` /
-/// `binary-sign`); `list_name` is the config key for error messages
-/// (`signs` / `binary_signs`).
-pub(crate) fn validate_sign_config_ids(
-    configs: &[SignConfig],
-    label: &str,
-    list_name: &str,
-) -> Result<()> {
+/// `list_name` is the config key for error messages (`signs` /
+/// `binary_signs`).
+pub(crate) fn validate_sign_config_ids(configs: &[SignConfig], list_name: &str) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     for cfg in configs {
         let id = cfg.resolved_id();
         if !seen.insert(id.to_string()) {
             anyhow::bail!("found 2 {} with the ID '{}'", list_name, id);
         }
-        refuse_positional_id(cfg.id.as_deref(), label, list_name)?;
-    }
-    Ok(())
-}
-
-/// Refuse an `id:` of digits only, which [`entry_label`] would print as the
-/// position label of a config without an id (`id: "0"` is `sign[0]`).
-pub(crate) fn refuse_positional_id(id: Option<&str>, label: &str, list_name: &str) -> Result<()> {
-    if let Some(id) = id.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) {
-        anyhow::bail!(
-            "{list_name} config id '{id}' is digits only, which reads as the position \
-             label '{label}[{id}]' of a config without an id; choose a different id"
-        );
     }
     Ok(())
 }
@@ -579,14 +563,14 @@ pub(crate) fn prepare_stdin_from(
 }
 
 /// Determine the default signing command by checking `git config gpg.program`
-/// first, falling back to "gpg" if unset or unavailable. Cached for the
+/// in the project's repository first, falling back to "gpg" if unset or unavailable. Cached for the
 /// life of the process — `git config` is shelled out at most once.
-pub(crate) fn default_sign_cmd() -> String {
+pub(crate) fn default_sign_cmd(root: &std::path::Path) -> String {
     use std::sync::OnceLock;
     static CACHED: OnceLock<String> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            if let Ok(output) = anodizer_core::git::git_command()
+            if let Ok(output) = anodizer_core::git::git_command_in(root)
                 .args(["config", "gpg.program"])
                 .recorded_output()
             {

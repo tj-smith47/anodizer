@@ -147,7 +147,7 @@ pub fn verify_signature_assets(
     let skips = ctx.skip_memento.snapshot();
 
     for (sign_idx, cfg) in ctx.config.signs.iter().enumerate() {
-        let sub_label = crate::helpers::entry_label("sign", sign_idx, cfg.id.as_deref());
+        let sub_label = crate::helpers::entry_label("sign", sign_idx);
         let skip_config = |reason: &str| {
             log.verbose(&format!(
                 "signature re-verification skipped for sign config '{sub_label}' — {reason}"
@@ -190,7 +190,10 @@ pub fn verify_signature_assets(
             continue;
         }
 
-        let cmd = cfg.cmd.clone().unwrap_or_else(default_sign_cmd);
+        let cmd = cfg
+            .cmd
+            .clone()
+            .unwrap_or_else(|| default_sign_cmd(&ctx.project_dir()));
         // Classified on the argv the sign step spawned, never on the
         // template strings: a `--key` can arrive through a template. The
         // config-level render is the shared one the sign stage classifies an

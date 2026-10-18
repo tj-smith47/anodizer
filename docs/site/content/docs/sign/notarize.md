@@ -101,7 +101,7 @@ Native mode always notarizes: an entry with no `notarize` block, or with no
 
 ## Behavior
 
-- Every `macos` or `macos_native` entry runs unless its `skip` is truthy (or its `enabled` is falsy). A top-level `notarize.skip` turns off the whole stage. When the crates tag separately, `notarize.skip` and a templated entry `skip` are read under the version of each artifact's crate, and a crate they skip prints `` skipped macos[<i>] for crate '<crate>' — `skip` condition evaluated truthy `` (`macos_native[<i>]` for a native entry).
+- Every `macos` or `macos_native` entry runs unless its `skip` is truthy (or its `enabled` is falsy). A top-level `notarize.skip` turns off the whole stage. When the crates tag separately, `notarize.skip` and a templated entry `skip` are read under the version of each artifact's crate, and a crate they skip prints `` skipped notarize.macos[<i>] for crate '<crate>' — `skip` condition evaluated truthy `` (`notarize.macos_native[<i>]` for a native entry).
 - `macos` and `macos_native` cannot both hold entries: they sign the same binaries with different tools, so the stage fails before signing anything when both are set.
 - Each entry needs a `sign` block. Cross-platform mode requires `sign.certificate`; native mode requires `sign.identity` and a `notarize` block with `profile_name`.
 - When `ids` matches nothing, the stage prints a warning and moves on; under `--strict` it fails. Cross-platform mode matches darwin binaries and universal binaries. Native mode matches app bundles and DMGs with `use: dmg`, and PKGs with `use: pkg`.

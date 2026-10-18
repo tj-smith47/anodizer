@@ -152,12 +152,16 @@ impl Stage for ChecksumStage {
             let mut scope = own_crate_scope_if_tagged(ctx, crate_name)?;
             let ctx: &mut Context = &mut scope;
 
-            let crate_skip = crate_cfg.checksum.as_ref().and_then(|c| c.skip.clone());
-            if ctx.skip_with_log(
-                &crate_skip,
-                &log,
-                &format!("checksum for crate {crate_name}"),
-            )? {
+            if let Some(skip) = crate_cfg.checksum.as_ref().and_then(|c| c.skip.as_ref())
+                && skip
+                    .try_evaluates_to_true(|s| ctx.render_template(s))
+                    .with_context(|| {
+                        format!("evaluate skip expression for checksum for crate {crate_name}")
+                    })?
+            {
+                anodizer_core::entry_gate::report_crate_skip(
+                    ctx, &log, "checksum", "checksum", crate_name,
+                );
                 continue;
             }
 
@@ -174,7 +178,7 @@ impl Stage for ChecksumStage {
 
             if source_artifacts.is_empty() {
                 log.verbose(&format!(
-                    "skipped checksums for crate {crate_name} — no checksummable artifacts"
+                    "skipped checksums for crate '{crate_name}' — no checksummable artifacts"
                 ));
                 continue;
             }
@@ -206,7 +210,9 @@ impl Stage for ChecksumStage {
             } else {
                 log.skip_line(
                     ctx.options.show_skipped,
-                    &format!("skipped combined checksums file for crate {crate_name} — split mode"),
+                    &format!(
+                        "skipped combined checksums file for crate '{crate_name}' — split mode"
+                    ),
                 );
             }
 
