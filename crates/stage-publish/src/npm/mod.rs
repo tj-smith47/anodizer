@@ -82,43 +82,59 @@ pub fn static_entry_crate_candidates(
     anodizer_core::crate_scope::config_packing_candidates(config, cfg.ids.as_deref(), &PACKS)
 }
 
-/// Static (context-free) published package name for the rollback burn probe:
-/// the postinstall package name, or the optional-deps metapackage name —
-/// resolved without a render context (`manifest::resolve_name` /
-/// `optional_deps::resolve_metapackage`). Returns `None` when that name is a
-/// template expression: outside a release run there is nothing to render it
-/// with, and a destructive rollback that cannot name the immutable package it
-/// would orphan must fail closed rather than probe a guessed name (same
-/// posture as chocolatey's `static_package_id`).
+/// Every package the entry publishes for `crate_name`, read from the config
+/// alone for the rollback burn probe, which asks the registry about each one:
 ///
-/// Also returns `None` in `skip_metapackage` optional-deps mode: there the
-/// metapackage is NEVER published — only the per-platform
-/// `<name>-<os>-<arch>` packages are, and their names derive from a render
-/// context plus the built artifacts this context-free probe deliberately
-/// lacks (`render_platform_name` needs a render context and a per-target
-/// triple). Naming the never-published metapackage here would probe
-/// a package that returns 404 and read a false "clean", letting a same-version
-/// re-cut poison the burned per-platform slots. Failing closed (`None` → the
-/// rollback guard's unresolvable branch refuses) is the only safe verdict. A
-/// templated `skip_metapackage` is likewise unresolvable statically → `None`.
+/// - postinstall mode: the one package (`manifest::resolve_name`);
+/// - optional-deps mode: each per-platform package of the configured targets
+///   (`optional_deps::static_platform_names`, the publisher's own name
+///   derivation), which the release publishes before the metapackage, plus
+///   the metapackage unless `skip_metapackage` is literally true. A templated
+///   `skip_metapackage` keeps the metapackage in the set: asking about a
+///   package that was never published reads as clean.
+///
+/// `Err` names why a package name cannot be known outside a release run (a
+/// template in a name, a `platform_name_template`, a missing scope). The
+/// guard refuses then, since it cannot ask about a package it cannot name.
 ///
 /// Public for the same reason as [`version_visible_on_registry`]: `tag
-/// rollback`'s published-state guard must name the same package the publisher
+/// rollback`'s published-state guard must name the packages the publisher
 /// would push.
-pub fn static_published_name(
+pub fn static_published_names(
+    config: &anodizer_core::config::Config,
     crate_name: &str,
     cfg: &anodizer_core::config::NpmConfig,
-) -> Option<String> {
-    let name = match cfg.mode {
-        anodizer_core::config::NpmMode::Postinstall => manifest::resolve_name(cfg, crate_name),
-        anodizer_core::config::NpmMode::OptionalDeps => match cfg.skip_metapackage.as_ref() {
-            // Templated or truthy skip_metapackage → the metapackage isn't the
-            // published unit; fail closed (see the doc above).
-            Some(s) if s.is_template() || s.as_bool() => return None,
-            _ => optional_deps::resolve_metapackage(cfg, crate_name),
-        },
+) -> Result<Vec<String>, String> {
+    let templated = |name: &str| -> Result<String, String> {
+        if name.contains("{{") {
+            Err(format!(
+                "its package name '{name}' is a template expression"
+            ))
+        } else {
+            Ok(name.to_string())
+        }
     };
-    (!name.contains("{{")).then(|| name.to_string())
+    match cfg.mode {
+        anodizer_core::config::NpmMode::Postinstall => {
+            Ok(vec![templated(manifest::resolve_name(cfg, crate_name))?])
+        }
+        anodizer_core::config::NpmMode::OptionalDeps => {
+            let mut names: Vec<String> =
+                optional_deps::static_platform_names(config, cfg, crate_name)?
+                    .into_iter()
+                    .collect();
+            let skipped = cfg
+                .skip_metapackage
+                .as_ref()
+                .is_some_and(|s| !s.is_template() && s.as_bool());
+            if !skipped {
+                names.push(templated(optional_deps::resolve_metapackage(
+                    cfg, crate_name,
+                ))?);
+            }
+            Ok(names)
+        }
+    }
 }
 
 /// Static (context-free) registry endpoint for the rollback burn probe:
@@ -186,26 +202,12 @@ mod version_visible_tests {
     }
 
     #[test]
-    fn static_published_name_resolves_by_mode_and_rejects_template() {
-        use anodizer_core::config::{NpmConfig, NpmMode};
-        // optional-deps → metapackage (cfg.metapackage else cfg.name else crate).
+    fn a_postinstall_entry_publishes_one_package_and_a_templated_name_fails_closed() {
+        use anodizer_core::config::{Config, NpmConfig, NpmMode};
+        let config = Config::default();
         assert_eq!(
-            super::static_published_name(
-                "mycrate",
-                &NpmConfig {
-                    metapackage: Some("biome".into()),
-                    ..Default::default()
-                }
-            ),
-            Some("biome".to_string())
-        );
-        assert_eq!(
-            super::static_published_name("mycrate", &NpmConfig::default()),
-            Some("mycrate".to_string())
-        );
-        // postinstall → the single `name:` package (else crate).
-        assert_eq!(
-            super::static_published_name(
+            super::static_published_names(
+                &config,
                 "mycrate",
                 &NpmConfig {
                     mode: NpmMode::Postinstall,
@@ -213,19 +215,30 @@ mod version_visible_tests {
                     ..Default::default()
                 }
             ),
-            Some("@scope/app".to_string())
+            Ok(vec!["@scope/app".to_string()])
         );
-        // A templated name is unresolvable outside a release run → fail closed.
         assert_eq!(
-            super::static_published_name(
+            super::static_published_names(
+                &config,
                 "mycrate",
                 &NpmConfig {
-                    metapackage: Some("{{ .ProjectName }}".into()),
+                    mode: NpmMode::Postinstall,
                     ..Default::default()
                 }
             ),
-            None
+            Ok(vec!["mycrate".to_string()])
         );
+        let err = super::static_published_names(
+            &config,
+            "mycrate",
+            &NpmConfig {
+                mode: NpmMode::Postinstall,
+                name: Some("{{ .ProjectName }}".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("template expression"), "{err}");
     }
 
     #[test]

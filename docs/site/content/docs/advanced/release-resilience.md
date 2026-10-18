@@ -149,7 +149,7 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | Publisher | Group | required (default) | Rollback action | Token scope |
 |---|---|---|---|---|
 | github-release | Assets | **true** | delete the release and its uploaded assets (tag refs untouched — `tag rollback` owns them) | `GITHUB_TOKEN contents:write` |
-| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the namespace is the login user's own or an organization that names the user an `Owner` or `Editor`, otherwise absence unproven; the check reads the user's role, not the token's scope; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
+| dockerhub | Assets | false | PATCH the repo description back to the pre-publish snapshot (a repository deleted since counts as restored when a GET with the same token answers 404 and the release recorded the repository as public, otherwise absence unproven; no snapshot is left in place by design) | `DOCKER_PASSWORD description snapshot+restore` |
 | artifactory | Assets | false | parallel HTTP DELETE per uploaded URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch) | `ARTIFACTORY_TOKEN delete` |
 | uploads | Assets | false | HTTP DELETE per recorded upload URL (404/410 already absent only for an anonymous upload deleted anonymously, or for a basic-auth upload when the DELETE authenticates as the user the upload recorded and sends its custom headers and client certificate; an upload authenticated by a header or a certificate alone records no user, so its 404 is absence unproven, as is any other mismatch), with credentials only when the upload sent them | `UPLOAD_<NAME>_SECRET delete` |
 | cloudsmith | Assets | false | DELETE `/packages/<org>/<repo>/<slug>/` (404/410 already absent when the repository's package list, read with the same key, does not list the file and the key authenticates as the user the upload recorded, otherwise absence unproven); with no API key the row fails with a manual checklist, and a target with no slug is left in place by design | `CLOUDSMITH_TOKEN package_delete` (the publish token, then `CLOUDSMITH_API_KEY`) |
@@ -164,7 +164,7 @@ where it stopped; withdrawing it is always an explicit operator command (see
 | gemfury | Manager | **true** | DELETE each pushed package version (404 already absent) | `FURY_API_TOKEN delete` |
 | iru | Manager | **true** | DELETE each Custom App the run created (a 404 is already absent when the same token lists the library without it); PATCH each one it updated back to the file it held before | `IRU_API_TOKEN delete` |
 | cargo | Submitter | **true** | `cargo yank` per crate this run published (the version slot stays reserved) | `CARGO_REGISTRY_TOKEN yank` |
-| npm | Submitter | **true** | `npm unpublish` per published target (an `E404` for the whole package from `npm view` with the same token and registry is already absent); past npm's unpublish window (`E405`) the version is left in place by design, with the `npm deprecate` command to run | `NPM_TOKEN unpublish` |
+| npm | Submitter | **true** | `npm unpublish` per published target (an `E404` for the whole package from `npm view` with the same token and registry is already absent when the token could have seen the package, read as the proof table below says); past npm's unpublish window (`E405`) the version is left in place by design, with the `npm deprecate` command to run | `NPM_TOKEN unpublish` |
 | pypi | Submitter | **true** | none — a PyPI filename can never be re-uploaded, so the unwind names each uploaded file and leaves it in place by design | n/a |
 | homebrew-core | Submitter | false | close the bump PR (a merged PR is left in place by design); write the earlier formula back over a direct-commit bump, unless the formula changed since | `GITHUB_TOKEN pull_request:write` |
 | chocolatey | Submitter | false | none — each package is named with its gallery URL and left in place by design (no programmatic withdraw endpoint) | n/a |
@@ -874,6 +874,17 @@ one-way-door publisher, by evidence strength:
    publish to crates.io proceed (no cargo one-way door exists); crates on
    a custom `registry:`/`index:` are out of the probe's scope, exactly
    like the publish stage's own content guard.
+   **npm and PyPI** are probed the same way, at the version of the crate
+   the run recorded as each entry's owner. An npm entry is asked about
+   every package it publishes: in `optional-deps` mode each per-platform
+   package of its configured targets (the same names the publisher
+   derives) and the metapackage unless `skip_metapackage: true`; in
+   `postinstall` mode its one package. Any one of them live refuses,
+   naming it. An entry whose package names need a release run to render
+   (a `platform_name_template`, a templated `scope`, `name` or `registry`)
+   refuses, since the probe cannot tell which packages to ask about. A
+   PyPI entry publishes one project, and any file at the version makes it
+   live.
 3. **GitHub release probe** — only for tags with NO summary on disk. A
    published (non-draft) release → refuse. An **unanswerable probe**
    (gh missing, auth/network error) also refuses — fail closed: with no
@@ -1172,10 +1183,10 @@ removed only with proof that the same credential would see the target:
 |---|---|
 | artifactory, uploads | the upload was anonymous and so is the DELETE, or the DELETE authenticates as the user the upload recorded |
 | cloudsmith | the repository's package list, read with the same key, does not list the file, and `GET /user/self/` names the uploading user |
-| dockerhub | a GET of the repository with the same token answers 404, and its namespace is the login user's own or an organization whose member list names the user an `Owner` or `Editor` (the user's role; a token scoped to public repositories is not told apart) |
+| dockerhub | a GET of the repository with the same token answers 404, and the run record says the repository was public when the release read it (`is_private: false`); recorded private, or a record with no visibility, is unproven |
 | iru | the same token lists the library and the item is not in it |
 | mcp | the registry's public read of the version answers 404 or lists it as `deleted` |
-| npm | `npm view` of the package with the same token and registry answers `E404` |
+| npm | `npm view` of the package with the same token and registry lists it without the version, or answers `E404` for the whole package where the token could have seen it: an unscoped package on registry.npmjs.org with `npm whoami` naming a user, or, for any other package, `npm whoami` naming the user the publish recorded and that user's `npm access list packages`, read before the unpublish, naming the package |
 | github-release | the same token reads the repository and has push access, and the release list, read to its last page, does not hold the tag |
 | homebrew-core | the same token reads the tap; a public tap's contents API is public, so its 404 is genuine |
 

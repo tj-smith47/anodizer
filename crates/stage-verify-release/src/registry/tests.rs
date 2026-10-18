@@ -88,13 +88,13 @@ fn a_registry_port_and_a_digest_suffix_are_read_correctly() {
         }
     );
     assert_eq!(
-        parse_image_ref("ghcr.io/owner/app@sha256:abc").unwrap(),
+        parse_image_ref("ghcr.io/owner/app@sha256:abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0abc0").unwrap(),
         ImageRef {
             registry: "ghcr.io".into(),
             repository: "owner/app".into(),
-            reference: "sha256:abc".into(),
+            reference: format!("sha256:{}", "abc0".repeat(16)),
             tag: None,
-            digest: Some("sha256:abc".into()),
+            digest: Some(format!("sha256:{}", "abc0".repeat(16))),
         }
     );
 }

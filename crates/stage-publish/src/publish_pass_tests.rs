@@ -1477,9 +1477,12 @@ fn an_entry_without_ids_is_owned_by_the_crate_whose_artifacts_it_packs_in_every_
     }
 }
 
-/// Each `npm` row records the crate the run made the owner of its entry,
-/// in the report and in the summary: `core` builds only a bare binary, so
-/// the entry packs `app`'s archive in every config mode.
+/// Each packed entry's row records the crate the run made the owner of
+/// that entry, in the report and in the summary, for every kind
+/// `packed_entries` lists: `core` builds only a bare binary and `app` a
+/// macOS archive and binary, so the npm, cask and Iru entries pack `app`'s
+/// archive and the PyPI and homebrew-core entries pack `core`'s binary
+/// where `core` exists.
 #[test]
 fn every_packed_entry_row_records_the_owner_the_run_chose_in_every_config_mode() {
     for mode in SCOPE_MODES {
@@ -1493,37 +1496,91 @@ fn every_packed_entry_row_records_the_owner_the_run_chose_in_every_config_mode()
             }
         });
         config.dist = dist.path().to_path_buf();
-        config.npms = serde_yaml_ng::from_str("- name: demo-cli").expect("npms");
+        let blocks: anodizer_core::config::Config = serde_yaml_ng::from_str(
+            "npms:\n  - name: demo-cli\npypis:\n  - name: demo\nhomebrew_cores:\n  - name: demo\n\
+             homebrew_casks:\n  - name: demo\niru:\n  url: https://iru.example.com\n  \
+             library_item_id: item-1\n",
+        )
+        .expect("blocks");
+        config.npms = blocks.npms;
+        config.pypis = blocks.pypis;
+        config.homebrew_cores = blocks.homebrew_cores;
+        config.homebrew_casks = blocks.homebrew_casks;
+        config.iru = blocks.iru;
         let mut ctx = scope_mode_ctx(repo.path(), config, ContextOptions::default());
         if mode != "single" {
             let mut core = artifact("core", "core");
             core.kind = ArtifactKind::Binary;
             ctx.artifacts.add(core);
         }
-        ctx.artifacts.add(artifact("app", "app.tar.gz"));
-        let publishers = vec![fake(
-            "npm",
-            PublisherGroup::Submitter,
-            true,
-            FakeOutcome::Succeed,
-        )];
+        for (kind, file) in [
+            (ArtifactKind::Archive, "app.tar.gz"),
+            (ArtifactKind::Binary, "app"),
+        ] {
+            let mut a = artifact("app", file);
+            a.kind = kind;
+            a.target = Some("aarch64-apple-darwin".to_string());
+            ctx.artifacts.add(a);
+        }
+        let binary_owner = if mode == "single" { "app" } else { "core" };
+        let want: Vec<(&str, &str, &str)> = vec![
+            (crate::npm::NpmPublisher::PUBLISHER_NAME, "npms[0]", "app"),
+            (
+                crate::pypi::PypiPublisher::PUBLISHER_NAME,
+                "pypis[0]",
+                binary_owner,
+            ),
+            (
+                crate::homebrew_core::publisher::HomebrewCorePublisher::PUBLISHER_NAME,
+                "homebrew_cores[0]",
+                binary_owner,
+            ),
+            (
+                crate::homebrew::publisher::HomebrewPublisher::PUBLISHER_NAME,
+                "homebrew_casks[0]",
+                "app",
+            ),
+            (crate::iru::IruPublisher::PUBLISHER_NAME, "iru", "app"),
+        ];
+        let listed: Vec<(&str, String)> = crate::packed_entries::packed_entries(&ctx.config)
+            .into_iter()
+            .map(|e| (e.publisher, e.key))
+            .collect();
+        assert_eq!(
+            listed,
+            want.iter()
+                .map(|(p, k, _)| (*p, k.to_string()))
+                .collect::<Vec<_>>(),
+            "{mode}: every packed kind is in the fixture"
+        );
+        let publishers: Vec<_> = want
+            .iter()
+            .map(|(p, _, _)| fake(p, PublisherGroup::Submitter, true, FakeOutcome::Succeed))
+            .collect();
         let log = ctx.logger("publish-test");
         PublishStage::run_publish_pipeline(&mut ctx, &log, &publishers)
             .unwrap_or_else(|e| panic!("{mode}: {e:#}"));
-        let want: std::collections::BTreeMap<String, String> =
-            [("npms[0]".to_string(), "app".to_string())].into();
         let report = ctx.publish_report().expect("report");
-        assert!(!report.results.is_empty(), "{mode}");
-        for row in &report.results {
-            assert_eq!(row.entry_owners, want, "{mode}: {row:?}");
-        }
         let run_dir = crate::run_dir(&ctx, &crate::derive_run_id(&ctx));
         let summary = std::fs::read_to_string(run_dir.join("summary.json")).expect("summary.json");
         let summary = crate::run_summary::parse_run_summary_lenient(&summary).expect("summary");
-        assert_eq!(
-            summary.recorded_entry_owners("npm", "npms[0]"),
-            vec!["app".to_string()],
-            "{mode}"
-        );
+        for (publisher, key, owner) in &want {
+            let rows: Vec<_> = report
+                .results
+                .iter()
+                .filter(|r| r.name == *publisher)
+                .collect();
+            assert!(!rows.is_empty(), "{mode}: no {publisher} row");
+            let expected: std::collections::BTreeMap<String, String> =
+                [(key.to_string(), owner.to_string())].into();
+            for row in rows {
+                assert_eq!(row.entry_owners, expected, "{mode}: {row:?}");
+            }
+            assert_eq!(
+                summary.recorded_entry_owners(publisher, key),
+                vec![owner.to_string()],
+                "{mode}: {publisher}"
+            );
+        }
     }
 }

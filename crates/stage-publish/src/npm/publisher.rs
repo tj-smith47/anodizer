@@ -425,6 +425,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 registry: t.registry.recorded(),
                 dist_tag: t.dist_tag,
                 token_env_var: t.token_env_var,
+                publisher_user: t.publisher_user,
             })
             .collect();
 
@@ -542,6 +543,7 @@ impl anodizer_core::Publisher for NpmPublisher {
                 &t.version,
                 cfg_dir.path(),
                 &registry,
+                t.publisher_user.as_deref(),
                 &log,
             ) {
                 Ok(super::publish::Unpublish::Removed) => {

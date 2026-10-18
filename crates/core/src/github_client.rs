@@ -80,6 +80,9 @@ pub struct AssetInfo {
 pub struct ListReleasesParams {
     pub owner: String,
     pub repo: String,
+    /// A release the caller deleted or looked up, read back by id to show
+    /// that a fine-grained credential sees draft releases.
+    pub known_release: Option<u64>,
 }
 
 /// Parameters for deleting a release.
@@ -586,6 +589,7 @@ mod tests {
         let params = ListReleasesParams {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
+            known_release: None,
         };
 
         let result = mock.list_releases(&params).unwrap();

@@ -89,6 +89,7 @@ dependencies = [
  "clap_mangen",
  "colored",
  "dialoguer",
+ "dunce",
  "glob",
  "regex",
  "reqwest",

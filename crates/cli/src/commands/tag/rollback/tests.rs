@@ -1154,11 +1154,26 @@ fn write_lookup_404_gh_stub_with(
     permissions: &str,
     listing: &str,
 ) -> std::path::PathBuf {
+    write_lookup_404_gh_stub_as(dir, record, permissions, "ghp_classic", listing)
+}
+
+/// [`write_lookup_404_gh_stub_with`] whose `gh auth token` prints `token`;
+/// a release read by id answers 404.
+#[cfg(unix)]
+fn write_lookup_404_gh_stub_as(
+    dir: &Path,
+    record: &Path,
+    permissions: &str,
+    token: &str,
+    listing: &str,
+) -> std::path::PathBuf {
     write_gh_stub(
         dir,
         &format!(
             "echo \"$@\" >> {record}\n\
-                 case \"$*\" in *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
+                 case \"$*\" in 'auth token') echo '{token}';; \
+                 *releases/tags/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
+                 *releases/[0-9]*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; \
                  *releases\\?per_page*) {listing};; \
                  'api /repos/o/r') echo '{{\"permissions\": {permissions}}}';; \
                  'api /user') echo '{{\"login\": \"octo\"}}';; \
@@ -1269,6 +1284,45 @@ fn release_cleanup_keeps_the_tag_when_a_404_has_no_listing_behind_it() {
     );
     let calls = std::fs::read_to_string(&record).unwrap();
     assert!(!calls.contains("releases?per_page"), "{calls}");
+}
+
+/// A fine-grained token's listing of a repository whose drafts it may not be
+/// granted proves no absence: the listed draft, read back by id, answers
+/// 404, so an attributed rollback keeps the tag as unproven.
+#[test]
+#[cfg(unix)]
+fn a_fine_grained_token_whose_draft_does_not_read_back_leaves_the_release_unproven() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_github_origin_repo(tmp.path());
+    let record = tmp.path().join("gh-calls.log");
+    let gh = write_lookup_404_gh_stub_as(
+        tmp.path(),
+        &record,
+        r#"{"push": true}"#,
+        "github_pat_fine",
+        r#"echo '[{"id": 5, "tag_name": "v0.9.0", "draft": true}]'"#,
+    );
+    let (log, capture) = StageLogger::with_capture("tag-rollback", Verbosity::Normal);
+    let outcome = delete_release_at_tag(tmp.path(), &gh, "v1.0.0", true, &log);
+    assert!(matches!(outcome, ReleaseCleanup::Unproven));
+    let lines: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        lines.iter().any(|m| m.contains(
+            "cannot tell an absent target from one this credential cannot see: listing the \
+             releases of o/r answered: the credential gh holds is a fine-grained personal access \
+             token, whose own repository grant can hide draft releases its user's role shows, \
+             and no release of o/r read back by id with it (GET /repos/o/r/releases/5 answered \
+             404), so the listing cannot be shown to hold draft releases"
+        )),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|m| m.contains("github_pat_fine")),
+        "the token is never printed: {lines:#?}"
+    );
+    let calls = std::fs::read_to_string(&record).unwrap();
+    assert!(calls.contains("api /repos/o/r/releases/5\n"), "{calls}");
+    assert!(!calls.contains("DELETE"), "{calls}");
 }
 
 #[test]

@@ -142,7 +142,7 @@ pub(super) fn delete_release_at_tag(
             // repository or its drafts, so the release is absent only when the
             // same credential lists the releases and the tag is not among them.
             if git::github_http_status(&e) == Some(404) {
-                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo) {
+                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, None) {
                     Ok(listed) if !listed.iter().any(|(_, listed_tag)| listed_tag == tag) => {
                         log.verbose(&format!(
                             "no GitHub release exists at {tag} — nothing to clean up"

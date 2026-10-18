@@ -54,7 +54,7 @@ pub fn packed_entries(config: &Config) -> Vec<PackedEntry> {
     };
     for (i, e) in config.npms.iter().flatten().enumerate() {
         add(
-            "npm",
+            crate::npm::NpmPublisher::PUBLISHER_NAME,
             "npms",
             Some(i),
             e.name.as_deref(),
@@ -64,7 +64,7 @@ pub fn packed_entries(config: &Config) -> Vec<PackedEntry> {
     }
     for (i, e) in config.pypis.iter().flatten().enumerate() {
         add(
-            "pypi",
+            crate::pypi::PypiPublisher::PUBLISHER_NAME,
             "pypis",
             Some(i),
             e.name.as_deref(),
@@ -74,7 +74,7 @@ pub fn packed_entries(config: &Config) -> Vec<PackedEntry> {
     }
     for (i, e) in config.homebrew_cores.iter().flatten().enumerate() {
         add(
-            "homebrew-core",
+            crate::homebrew_core::publisher::HomebrewCorePublisher::PUBLISHER_NAME,
             "homebrew_cores",
             Some(i),
             e.name.as_deref(),
@@ -84,7 +84,7 @@ pub fn packed_entries(config: &Config) -> Vec<PackedEntry> {
     }
     for (i, e) in config.homebrew_casks.iter().flatten().enumerate() {
         add(
-            "homebrew",
+            crate::homebrew::publisher::HomebrewPublisher::PUBLISHER_NAME,
             "homebrew_casks",
             Some(i),
             e.name.as_deref(),
@@ -94,7 +94,7 @@ pub fn packed_entries(config: &Config) -> Vec<PackedEntry> {
     }
     if !config.iru.creates() && !config.iru.url.as_deref().unwrap_or("").trim().is_empty() {
         add(
-            "iru",
+            crate::iru::IruPublisher::PUBLISHER_NAME,
             "iru",
             None,
             None,

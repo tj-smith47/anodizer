@@ -1631,6 +1631,7 @@ mod live_http_tests {
             secret_env_var: "DOCKER_PASSWORD".into(),
             snapshot_description: Some("prior short".into()),
             snapshot_full_description: Some("# Prior README".into()),
+            repository_private: None,
         };
         let mut env = MapEnvSource::new();
         env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
@@ -1663,37 +1664,80 @@ mod live_http_tests {
     }
 
     /// A repository deleted since the release answers the rollback PATCH with
-    /// 404. The description the release set is gone with it only when a GET
-    /// of the repository with the same token answers 404 too and the
-    /// namespace is the login user's own: a retried rollback then converges.
-    /// A GET that does not answer cannot tell a deleted repository from a
-    /// private one the token cannot see, and a GET that finds the repository
-    /// is an error. An organization namespace is read by
-    /// `an_org_namespace_is_proven_only_by_a_role_that_sees_every_repository`.
+    /// 404. Docker Hub answers 404 for a private repository the token cannot
+    /// see too, so the description the release set is gone with the
+    /// repository only when a GET with the same token answers 404 as well
+    /// and the run record says the repository was public. Recorded private,
+    /// or a record with no visibility, is absence unproven naming why; a GET
+    /// that does not answer is unproven; a GET that finds the repository is
+    /// an error. The namespace plays no part, and no other API is asked.
     #[test]
-    fn restore_reads_a_404_as_a_deleted_repository_only_with_proof() {
+    fn restore_reads_a_404_as_a_deleted_repository_only_for_a_repository_recorded_public() {
         const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-        let cases: [(&str, &str, &str, Option<RestoreOutcome>); 3] = [
+        enum Want {
+            Gone,
+            Unproven(&'static str),
+            Error,
+        }
+        let cases: [(&str, &str, Option<bool>, &str, Want); 7] = [
             (
-                "own namespace, GET 404",
+                "public, own namespace",
                 "ci-bot",
+                Some(false),
                 NOT_FOUND,
-                Some(RestoreOutcome::RepositoryGone),
+                Want::Gone,
             ),
             (
-                "own namespace, GET 200",
+                "public, an organization",
+                "myorg",
+                Some(false),
+                NOT_FOUND,
+                Want::Gone,
+            ),
+            (
+                "private, own namespace",
                 "ci-bot",
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                Some(true),
+                NOT_FOUND,
+                Want::Unproven(
+                    "the release recorded the repository as private, and Docker Hub answers a \
+                     GET of a private repository the token cannot see with 404 as well",
+                ),
+            ),
+            (
+                "private, an organization",
+                "myorg",
+                Some(true),
+                NOT_FOUND,
+                Want::Unproven("the release recorded the repository as private"),
+            ),
+            (
+                "no recorded visibility",
+                "ci-bot",
                 None,
+                NOT_FOUND,
+                Want::Unproven(
+                    "the run record holds no visibility for the repository (written before \
+                     anodizer recorded it), so the 404 may be a private repository the token \
+                     cannot see",
+                ),
             ),
             (
-                "own namespace, GET 403",
+                "public, GET 200",
                 "ci-bot",
+                Some(false),
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                Want::Error,
+            ),
+            (
+                "public, GET 403",
+                "ci-bot",
+                Some(false),
                 "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
-                Some(RestoreOutcome::Unproven(String::new())),
+                Want::Unproven("reading the repository with the same token failed"),
             ),
         ];
-        for (case, namespace, get, expected) in cases {
+        for (case, namespace, private, get, want) in cases {
             let repo: &'static str =
                 Box::leak(format!("/v2/repositories/{namespace}/myapp/").into_boxed_str());
             let (addr, log) = spawn_scripted_responder(vec![
@@ -1730,6 +1774,7 @@ mod live_http_tests {
                 secret_env_var: "DOCKER_PASSWORD".into(),
                 snapshot_description: Some("prior".into()),
                 snapshot_full_description: None,
+                repository_private: private,
             };
             let mut env = MapEnvSource::new();
             env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
@@ -1742,213 +1787,164 @@ mod live_http_tests {
                 &env,
                 anodizer_core::test_helpers::test_logger(),
             );
+            let entries = log.lock().unwrap();
+            let gets: Vec<_> = entries.iter().filter(|e| e.method == "GET").collect();
             assert_eq!(
-                log.lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|e| e.method == "GET")
-                    .count(),
+                gets.len(),
                 1,
-                "{case}: one GET of the repository"
+                "{case}: one GET, of the repository: {gets:?}"
             );
-            match (result, expected) {
-                (Ok(RestoreOutcome::Unproven(why)), Some(RestoreOutcome::Unproven(want)))
-                    if want.is_empty() =>
-                {
-                    assert!(
-                        why.starts_with("reading the repository with the same token failed"),
-                        "{case}: {why}"
-                    );
+            assert_eq!(gets[0].path, repo, "{case}");
+            assert_eq!(
+                gets[0].header("authorization"),
+                Some("Bearer jwt-back"),
+                "{case}: the GET sends the rollback token"
+            );
+            match (result, want) {
+                (Ok(RestoreOutcome::RepositoryGone), Want::Gone) => {}
+                (Ok(RestoreOutcome::Unproven(why)), Want::Unproven(prefix)) => {
+                    assert!(why.starts_with(prefix), "{case}: {why}")
                 }
-                (Ok(got), Some(want)) => assert_eq!(got, want, "{case}"),
-                (Err(e), None) => assert!(
+                (Err(e), Want::Error) => assert!(
                     format!("{e:#}")
                         .contains("yet a GET of the repository with the same token finds it"),
                     "{case}: {e:#}"
                 ),
-                (got, want) => panic!("{case}: {got:?} against {want:?}"),
+                (got, _) => panic!("{case}: {got:?}"),
             }
         }
     }
 
-    /// A 404 in an organization's namespace counts as a deleted repository
-    /// only when `GET /v2/orgs/{org}/members` with the same token, read to its
-    /// last page, lists the login user as an `Owner` or `Editor`, the roles
-    /// that see every repository of the organization. A `Member`, a user the
-    /// listing leaves out, a listing that fails and a next page on another
-    /// host are absence unproven, each naming why.
+    /// The rollback pass over a 404: a repository recorded public is counted
+    /// gone and the row succeeds; one recorded private is absence unproven,
+    /// warned with the cannot-show-absent sentence, and fails the row.
     #[test]
-    fn an_org_namespace_is_proven_only_by_a_role_that_sees_every_repository() {
-        use anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder_with;
-        fn page(results: &str, next: Option<&str>) -> &'static str {
-            let next = next.map_or("null".to_string(), |n| format!("\"{n}\""));
-            let body =
-                format!(r#"{{"count":2,"previous":null,"next":{next},"results":[{results}]}}"#);
-            Box::leak(
+    fn a_private_repository_answering_404_fails_the_rollback_as_absence_unproven() {
+        const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        for private in [false, true] {
+            let (addr, _log) = spawn_scripted_responder(vec![
+                ScriptedRoute {
+                    method: "POST",
+                    path_pattern: "/v2/users/login/",
+                    response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "PATCH",
+                    path_pattern: "/v2/repositories/myorg/myapp/",
+                    response: NOT_FOUND,
+                    times: None,
+                },
+                ScriptedRoute {
+                    method: "GET",
+                    path_pattern: "/v2/repositories/myorg/myapp/",
+                    response: NOT_FOUND,
+                    times: None,
+                },
+            ]);
+            let capture = anodizer_core::log::LogCapture::new();
+            let config = Config {
+                retry: Some(fast_retry()),
+                ..Default::default()
+            };
+            let mut ctx = Context::new(
+                config,
+                ContextOptions {
+                    dry_run: false,
+                    ..Default::default()
+                },
+            );
+            let mut env = MapEnvSource::new();
+            env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
+            env.set("DOCKER_PASSWORD", "rollback-pat");
+            ctx.set_env_source(env);
+            ctx.with_log_capture(capture.clone());
+            let mut evidence = PublishEvidence::new("dockerhub");
+            evidence.extra =
+                PublishEvidenceExtra::Dockerhub(anodizer_core::publish_evidence::DockerhubExtra {
+                    dockerhub_targets: vec![DockerhubTarget {
+                        target: "myorg/myapp".into(),
+                        repo_url: format!("http://{addr}/v2/repositories/myorg/myapp/"),
+                        namespace: "myorg".into(),
+                        name: "myapp".into(),
+                        username: "ci-bot".into(),
+                        secret_env_var: "DOCKER_PASSWORD".into(),
+                        snapshot_description: Some("prior".into()),
+                        snapshot_full_description: None,
+                        repository_private: Some(private),
+                    }],
+                });
+            let result = DockerhubPublisher::new().rollback(&mut ctx, &evidence);
+            let warns = capture.warn_messages();
+            if private {
+                let err = result.expect_err("a private 404 proves nothing");
+                assert!(format!("{err:#}").contains("myorg/myapp"), "{err:#}");
+                assert!(
+                    warns.iter().any(|m| m.contains(
+                        "the rollback PATCH of dockerhub repository 'myorg/myapp' answered 404"
+                    ) && m.contains("recorded the repository as private")),
+                    "{warns:?}"
+                );
+            } else {
+                result.expect("a public 404 is a deleted repository");
+                assert!(warns.is_empty(), "{warns:?}");
+                assert!(
+                    capture.all_messages().iter().any(|(_, m)| m.contains(
+                        "dockerhub repository 'myorg/myapp' is gone, and the release's description with it"
+                    )),
+                    "{:?}",
+                    capture.all_messages()
+                );
+            }
+        }
+    }
+
+    /// The release records the repository's `is_private` from its GET before
+    /// the PATCH, and the run record carries it; a GET body without the
+    /// field records nothing, and an old record decodes to `None`.
+    #[test]
+    fn the_publish_records_the_repositorys_visibility() {
+        for (field, want) in [
+            (r#","is_private":false"#, Some(false)),
+            (r#","is_private":true"#, Some(true)),
+            ("", None),
+        ] {
+            let body = format!(r#"{{"description":"old","full_description":"old full"{field}}}"#);
+            let snapshot: &'static str = Box::leak(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )
                 .into_boxed_str(),
-            )
-        }
-        const FIRST: &str = "/v2/orgs/myorg/members?search=ci-bot&page_size=100";
-        const SECOND: &str = "/v2/orgs/myorg/members?search=ci-bot&page_size=100&page=2";
-        const OTHER: &str = r#"{"username":"ci-bot-two","role":"Owner"}"#;
-        type Pages = fn(std::net::SocketAddr) -> Vec<(&'static str, &'static str)>;
-        let cases: [(&str, Pages, Result<(), &str>); 6] = [
-            (
-                "an editor on the first page",
-                |_| {
-                    vec![(
-                        FIRST,
-                        page(r#"{"username":"CI-Bot","role":"Editor"}"#, None),
-                    )]
-                },
-                Ok(()),
-            ),
-            (
-                "an owner on the second page",
-                |addr| {
-                    vec![
-                        (FIRST, page(OTHER, Some(&format!("http://{addr}{SECOND}")))),
-                        (
-                            SECOND,
-                            page(r#"{"username":"ci-bot","role":"Owner"}"#, None),
-                        ),
-                    ]
-                },
-                Ok(()),
-            ),
-            (
-                "a member",
-                |_| {
-                    vec![(
-                        FIRST,
-                        page(r#"{"username":"ci-bot","role":"Member"}"#, None),
-                    )]
-                },
-                Err(
-                    "and the organization lists the user as Member, which sees only the \
-                     repositories its teams grant",
-                ),
-            ),
-            (
-                "a user the listing leaves out",
-                |_| vec![(FIRST, page(OTHER, None))],
-                Err("and GET /v2/orgs/myorg/members with the same token does not list the user"),
-            ),
-            (
-                "a next page on another host",
-                |_| {
-                    vec![(
-                        FIRST,
-                        page(
-                            OTHER,
-                            Some("https://elsewhere.example/v2/orgs/myorg/members?page=2"),
-                        ),
-                    )]
-                },
-                Err("and GET /v2/orgs/myorg/members named a next page on another host"),
-            ),
-            (
-                "a listing that fails",
-                |_| vec![(FIRST, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")],
-                Err("and reading the organization's members with the same token failed"),
-            ),
-        ];
-        for (case, pages, expected) in cases {
-            let (addr, log) = spawn_scripted_responder_with(|addr| {
-                let mut routes = vec![
-                    ScriptedRoute {
-                        method: "POST",
-                        path_pattern: "/v2/users/login/",
-                        response: "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"token\":\"jwt-back\"}",
-                        times: None,
-                    },
-                    ScriptedRoute {
-                        method: "PATCH",
-                        path_pattern: "/v2/repositories/myorg/myapp/",
-                        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-                        times: None,
-                    },
-                    ScriptedRoute {
-                        method: "GET",
-                        path_pattern: "/v2/repositories/myorg/myapp/",
-                        response: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-                        times: None,
-                    },
-                ];
-                routes.extend(
-                    pages(addr)
-                        .into_iter()
-                        .map(|(path, response)| ScriptedRoute {
-                            method: "GET",
-                            path_pattern: path,
-                            response,
-                            times: None,
-                        }),
-                );
-                routes
-            });
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(2))
-                .build()
-                .expect("client");
-            let policy = fast_retry().to_policy();
-            let target = DockerhubTarget {
-                target: "myorg/myapp".into(),
-                repo_url: format!("http://{addr}/v2/repositories/myorg/myapp/"),
-                namespace: "myorg".into(),
-                name: "myapp".into(),
-                username: "ci-bot".into(),
-                secret_env_var: "DOCKER_PASSWORD".into(),
-                snapshot_description: Some("prior".into()),
-                snapshot_full_description: None,
-            };
-            let mut env = MapEnvSource::new();
-            env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
-            env.set("DOCKER_PASSWORD", "pw");
-            let result = restore_dockerhub_target_with_env(
-                &client,
-                &policy,
-                None,
-                &target,
-                &env,
-                anodizer_core::test_helpers::test_logger(),
-            )
-            .expect(case);
-            let members: Vec<_> = log
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|e| e.path.starts_with("/v2/orgs/"))
-                .map(|e| {
-                    (
-                        e.header("authorization").map(str::to_string),
-                        e.path.clone(),
-                    )
-                })
-                .collect();
-            assert!(
-                members
-                    .iter()
-                    .all(|(auth, _)| auth.as_deref() == Some("Bearer jwt-back")),
-                "{case}: every members read sends the rollback token: {members:?}"
             );
-            match expected {
-                Ok(()) => assert_eq!(result, RestoreOutcome::RepositoryGone, "{case}"),
-                Err(why) => match result {
-                    RestoreOutcome::Unproven(got) => assert!(
-                        got.starts_with(&format!(
-                            "the namespace 'myorg' is not the login user 'ci-bot', {why}"
-                        )),
-                        "{case}: {got}"
-                    ),
-                    other => panic!("{case}: {other:?}"),
-                },
+            let mut routes = flow_routes("", "");
+            routes[1].response = snapshot;
+            let (addr, _log) = spawn_scripted_responder(routes);
+            let config = Config {
+                retry: Some(fast_retry()),
+                dockerhub: Some(vec![entry(vec!["myorg/myapp"], Some("new desc"))]),
+                ..Default::default()
+            };
+            let mut ctx = live_ctx(config, &format!("http://{addr}"), false);
+            let evidence = DockerhubPublisher::new().run(&mut ctx).expect("run");
+            let PublishEvidenceExtra::Dockerhub(d) = &evidence.extra else {
+                panic!("{:?}", evidence.extra)
+            };
+            assert_eq!(d.dockerhub_targets[0].repository_private, want, "{field}");
+            let json = serde_json::to_string(&d.dockerhub_targets[0]).unwrap();
+            match want {
+                Some(p) => assert!(
+                    json.contains(&format!("\"repository_private\":{p}")),
+                    "{json}"
+                ),
+                None => assert!(!json.contains("repository_private"), "{json}"),
             }
         }
+        let old: DockerhubTarget = serde_json::from_str(
+            r#"{"target":"a/b","repo_url":"u","namespace":"a","name":"b","username":"u","secret_env_var":"P"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.repository_private, None);
     }
 
     /// Rollback login 403 returns an error naming the rollback-auth
@@ -1977,6 +1973,7 @@ mod live_http_tests {
             secret_env_var: "DOCKER_PASSWORD".into(),
             snapshot_description: Some("prior".into()),
             snapshot_full_description: None,
+            repository_private: None,
         };
         let mut env = MapEnvSource::new();
         env.set("ANODIZER_DOCKERHUB_API_BASE", format!("http://{addr}"));
@@ -2049,6 +2046,7 @@ mod live_http_tests {
                     secret_env_var: "DOCKER_PASSWORD".into(),
                     snapshot_description: Some("prior short".into()),
                     snapshot_full_description: None,
+                    repository_private: None,
                 }],
             });
 
@@ -2103,6 +2101,7 @@ mod live_http_tests {
                     secret_env_var: "DOCKER_PASSWORD".into(),
                     snapshot_description: Some("prior".into()),
                     snapshot_full_description: None,
+                    repository_private: None,
                 }],
             });
 
@@ -2274,6 +2273,7 @@ mod publisher_tests {
                     secret_env_var: "DOCKER_PASSWORD".into(),
                     snapshot_description: Some("prior short desc".into()),
                     snapshot_full_description: Some("# Prior README\nbody".into()),
+                    repository_private: None,
                 }],
             },
         );
@@ -2306,6 +2306,7 @@ mod publisher_tests {
             secret_env_var: "DOCKER_PASSWORD".into(),
             snapshot_description: Some("prior".into()),
             snapshot_full_description: None,
+            repository_private: None,
         }];
         let extra = anodizer_core::PublishEvidenceExtra::Dockerhub(
             anodizer_core::publish_evidence::DockerhubExtra {
@@ -2353,6 +2354,7 @@ mod publisher_tests {
             secret_env_var: "DOCKER_PASSWORD".into(),
             snapshot_description: Some("prior short".into()),
             snapshot_full_description: Some("# prior README".into()),
+            repository_private: None,
         };
 
         // Reproduce the body-construction the restore function would
@@ -2405,6 +2407,7 @@ mod publisher_tests {
             secret_env_var: "DOCKER_PASSWORD_UNSET_FOR_TEST_XYZ".into(),
             snapshot_description: None,
             snapshot_full_description: None,
+            repository_private: None,
         };
         // Note: the unreachable URL + unset env var would normally
         // make this fail loudly. The no-op short-circuit must fire
@@ -2447,6 +2450,7 @@ mod publisher_tests {
             secret_env_var: env_var.into(),
             snapshot_description: Some("prior".into()),
             snapshot_full_description: None,
+            repository_private: None,
         };
         let env = anodizer_core::MapEnvSource::new();
         let err = restore_dockerhub_target_with_env(
@@ -2582,7 +2586,10 @@ fn a_dockerhub_entry_is_owned_by_the_crate_pushing_its_repository_in_any_spellin
     let pairs = [
         ("acme/app:{{ .Version }}", "acme/app"),
         ("docker.io/acme/app:v1", "acme/app"),
-        ("index.docker.io/acme/app@sha256:ab", "docker.io/acme/app"),
+        (
+            "index.docker.io/acme/app@sha256:abababababababababababababababababababababababababababababababab",
+            "docker.io/acme/app",
+        ),
         ("registry-1.docker.io/acme/app", "acme/app:latest"),
         ("alpine:3", "library/alpine"),
     ];

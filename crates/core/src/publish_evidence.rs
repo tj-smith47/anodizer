@@ -245,6 +245,13 @@ pub struct DockerhubTargetSnapshot {
     pub snapshot_description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_full_description: Option<String>,
+    /// The repository's `is_private`, read by the release's GET before its
+    /// PATCH. Docker Hub answers 404 for a private repository a token cannot
+    /// see, so a rollback reads a 404 as a deleted repository only when this
+    /// says the repository was public. `None` in a record written before
+    /// anodizer kept it, which proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_private: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

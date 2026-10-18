@@ -1838,62 +1838,130 @@ fn skip_metapackage_templated_string_is_rendered() {
     );
 }
 
+/// The rollback burn probe names the packages the publisher pushes: for the
+/// same config, `static_published_names` lists every per-platform package
+/// `generate_layout` emits, then the metapackage unless `skip_metapackage` is
+/// literally true.
 #[test]
-fn static_published_name_fails_closed_under_skip_metapackage() {
-    use super::optional_deps::resolve_metapackage;
-    use super::static_published_name;
-
-    // Baseline: optional-deps WITHOUT skip_metapackage names the metapackage —
-    // the unit the rollback burn probe queries.
-    let published = NpmConfig {
-        mode: NpmMode::OptionalDeps,
-        ..opt_cfg()
+fn the_burn_probe_names_every_package_the_optional_deps_layout_publishes() {
+    use super::static_published_names;
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let crate_cfg = demo_crate_with_targets(
+        &[
+            "x86_64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ],
+        &["x86_64-unknown-linux-musl"],
+    );
+    let mut ctx = TestContextBuilder::new()
+        .sealed_env()
+        .project_name("demo")
+        .tag("v1.2.3")
+        .crates(vec![crate_cfg])
+        .build();
+    add_binary(&mut ctx, tmp.path(), "x86_64-unknown-linux-musl", "demo");
+    add_binary(&mut ctx, tmp.path(), "x86_64-unknown-linux-gnu", "demo");
+    add_binary(&mut ctx, tmp.path(), "x86_64-apple-darwin", "demo");
+    add_binary(&mut ctx, tmp.path(), "x86_64-pc-windows-msvc", "demo.exe");
+    let published = |cfg: &NpmConfig| -> Vec<String> {
+        let layout = generate_layout(&ctx, cfg, "demo", "1.2.3", None, &ctx.logger("publish"))
+            .expect("layout");
+        let mut names: Vec<String> = layout.platforms.iter().map(|p| p.name.clone()).collect();
+        if layout.metapackage_files.is_some() {
+            names.push(layout.metapackage.clone());
+        }
+        names
     };
+    let cases = [
+        ("libc-aware", opt_cfg()),
+        (
+            "one linux package per cpu",
+            NpmConfig {
+                libc_aware: false,
+                ..opt_cfg()
+            },
+        ),
+        (
+            "targets narrowed",
+            NpmConfig {
+                targets: Some(vec!["x86_64-apple-darwin".into()]),
+                ..opt_cfg()
+            },
+        ),
+        (
+            "skip_metapackage: true",
+            NpmConfig {
+                skip_metapackage: Some(StringOrBool::Bool(true)),
+                ..opt_cfg()
+            },
+        ),
+    ];
+    for (label, cfg) in cases {
+        let mut want = published(&cfg);
+        want.sort();
+        let mut got = static_published_names(&ctx.config, "demo", &cfg).expect(label);
+        got.sort();
+        assert_eq!(got, want, "{label}");
+    }
     assert_eq!(
-        static_published_name("demo", &published).as_deref(),
-        Some(resolve_metapackage(&published, "demo")),
-        "no skip_metapackage → probe the metapackage"
+        static_published_names(&ctx.config, "demo", &opt_cfg()).unwrap(),
+        [
+            "@anodizer/demo-darwin-x64",
+            "@anodizer/demo-linux-x64-glibc",
+            "@anodizer/demo-linux-x64-musl",
+            "@anodizer/demo-win32-x64",
+            "demo",
+        ]
     );
 
-    // skip_metapackage: true → the metapackage is NEVER published; the probe
-    // cannot name the per-platform packages context-free, so it must fail
-    // closed (None → the rollback guard refuses) and never probe a
-    // never-published metapackage and read a false 'clean'.
-    let skipped_bool = NpmConfig {
-        mode: NpmMode::OptionalDeps,
-        skip_metapackage: Some(StringOrBool::Bool(true)),
-        ..opt_cfg()
-    };
-    assert_eq!(static_published_name("demo", &skipped_bool), None);
-
-    // A truthy skip_metapackage *string* is likewise a skip.
-    let skipped_str = NpmConfig {
-        mode: NpmMode::OptionalDeps,
-        skip_metapackage: Some(StringOrBool::String("true".into())),
-        ..opt_cfg()
-    };
-    assert_eq!(static_published_name("demo", &skipped_str), None);
-
-    // A *templated* skip_metapackage cannot be evaluated statically → also
-    // fail closed (its truthiness is unknown outside a release run).
-    let templated = NpmConfig {
-        mode: NpmMode::OptionalDeps,
+    // A templated skip_metapackage may publish the metapackage, so the probe
+    // asks about it too.
+    let templated_skip = NpmConfig {
         skip_metapackage: Some(StringOrBool::String("{{ .IsSnapshot }}".into())),
         ..opt_cfg()
     };
-    assert_eq!(static_published_name("demo", &templated), None);
+    assert_eq!(
+        static_published_names(&ctx.config, "demo", &templated_skip)
+            .unwrap()
+            .last()
+            .map(String::as_str),
+        Some("demo")
+    );
 
-    // Falsey skip_metapackage keeps the metapackage as the published unit.
-    let not_skipped = NpmConfig {
-        mode: NpmMode::OptionalDeps,
-        skip_metapackage: Some(StringOrBool::Bool(false)),
+    // With no scope the publisher refuses the entry before any publish, so
+    // only the metapackage name is asked about.
+    let unscoped = NpmConfig {
+        scope: None,
         ..opt_cfg()
     };
     assert_eq!(
-        static_published_name("demo", &not_skipped).as_deref(),
-        Some(resolve_metapackage(&not_skipped, "demo")),
-        "skip_metapackage:false → still probe the metapackage"
+        static_published_names(&ctx.config, "demo", &unscoped).unwrap(),
+        ["demo"]
     );
+
+    // A name only a release run can render fails closed, naming why.
+    let unresolvable = [
+        (
+            NpmConfig {
+                platform_name_template: Some("{{ .Os }}-pkg".into()),
+                ..opt_cfg()
+            },
+            "platform_name_template",
+        ),
+        (
+            NpmConfig {
+                metapackage: Some("{{ .ProjectName }}".into()),
+                bin: None,
+                ..opt_cfg()
+            },
+            "template expression",
+        ),
+    ];
+    for (cfg, needle) in unresolvable {
+        let err = static_published_names(&ctx.config, "demo", &cfg).unwrap_err();
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
 }
 
 #[test]
@@ -4593,6 +4661,66 @@ esac
     );
 }
 
+/// Every published package records the user `npm whoami` names for the
+/// publishing token, which its rollback compares with the token it holds;
+/// a token npm names no user for records none, and a record written before
+/// the field existed reads as none.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(npm_counter, path_env)]
+fn every_published_package_records_the_user_that_published_it() {
+    for (whoami, recorded) in [
+        ("printf '%s\\n' acme; exit 0", Some("acme")),
+        ("echo 'npm error code E401' >&2; exit 1", None),
+    ] {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        anodizer_core::test_helpers::fake_tool::write_executable_script(
+            &bin_dir.join("npm"),
+            &format!(
+                "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    view) echo 'npm error code E404' >&2; exit 1 ;;\n    whoami) {whoami} ;;\n    publish) exit 0 ;;\n  esac\ndone\nexit 0\n"
+            ),
+        );
+        let mut ctx = TestContextBuilder::new()
+            .project_name("demo")
+            .tag("v1.2.3")
+            .env("NPM_TOKEN", "fake-token")
+            .crates(vec![demo_crate()])
+            .build();
+        add_binary(&mut ctx, tmp.path(), "x86_64-unknown-linux-musl", "demo");
+        add_binary(&mut ctx, tmp.path(), "aarch64-apple-darwin", "demo");
+        ctx.config.npms = Some(vec![opt_cfg()]);
+        let _g = anodizer_core::test_helpers::env::env_mutex()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
+
+        let evidence = NpmPublisher::new().run(&mut ctx).expect("publish");
+        assert!(ctx.take_pending_outcome().is_none(), "{whoami}");
+        let anodizer_core::PublishEvidenceExtra::Npm(n) = &evidence.extra else {
+            panic!("expected Npm evidence, got {:?}", evidence.extra);
+        };
+        assert_eq!(n.npm_targets.len(), 3, "two platforms and the metapackage");
+        for t in &n.npm_targets {
+            assert_eq!(t.publisher_user.as_deref(), recorded, "{}", t.package);
+        }
+        let json = serde_json::to_string(&n.npm_targets[0]).expect("encode");
+        assert_eq!(
+            json.contains("\"publisher_user\":\"acme\""),
+            recorded.is_some(),
+            "{json}"
+        );
+        assert!(!json.contains("publisher_user\":null"), "{json}");
+    }
+    let old: anodizer_core::publish_evidence::NpmTargetSnapshot = serde_json::from_str(
+        r#"{"target":"demo","package":"demo","version":"1.2.3","registry":"https://registry.npmjs.org","registry_carries_secret":false,"dist_tag":"latest","token_env_var":"NPM_TOKEN"}"#,
+    )
+    .expect("an old record decodes");
+    assert_eq!(old.publisher_user, None);
+}
+
 /// A missing platform binary must abort the optional-deps publish with
 /// NOTHING published — the staging pass reads every binary BEFORE the first
 /// `npm publish`, so a binary that is not on disk fails fast and no irreversible
@@ -5608,6 +5736,7 @@ fn npm_target(token_env: &str) -> anodizer_core::publish_evidence::NpmTargetSnap
         registry_carries_secret: false,
         dist_tag: "latest".to_string(),
         token_env_var: token_env.to_string(),
+        publisher_user: None,
     }
 }
 
@@ -5762,6 +5891,8 @@ fn npm_rollback_answering(
 ) -> (anyhow::Result<()>, Vec<String>) {
     let (res, msgs, _) = npm_rollback_of(
         "demo",
+        "https://registry.npmjs.org",
+        None,
         unpublish_stderr,
         view_stdout,
         view_stderr,
@@ -5771,12 +5902,15 @@ fn npm_rollback_answering(
     (res, msgs)
 }
 
-/// [`npm_rollback_answering`] for a target named `package`, with the fake's
-/// `whoami` and `access` answers given; also returns every argv the fake
-/// was called with.
+/// [`npm_rollback_answering`] for a target named `package` on `registry`,
+/// recorded as published by `publisher_user`, with the fake's `whoami` and
+/// `access` answers given; also returns every argv the fake was called with.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn npm_rollback_of(
     package: &str,
+    registry: &str,
+    publisher_user: Option<&str>,
     unpublish_stderr: &str,
     view_stdout: &str,
     view_stderr: &str,
@@ -5809,6 +5943,8 @@ fn npm_rollback_of(
     let _path = EnvGuard::set("PATH", format!("{}:{}", bin_dir.display(), orig_path));
     let mut target = npm_target("NPM_TOKEN");
     target.package = package.to_string();
+    target.registry = registry.to_string();
+    target.publisher_user = publisher_user.map(str::to_string);
     let res = NpmPublisher::new().rollback(&mut ctx, &npm_evidence(vec![target]));
     let msgs = capture.all_messages().into_iter().map(|(_, m)| m).collect();
     let calls = std::fs::read_to_string(bin_dir.join("calls.log")).unwrap_or_default();
@@ -5882,104 +6018,201 @@ fn an_e404_the_token_cannot_back_with_a_read_of_the_package_fails_the_row() {
     }
 }
 
-/// A whole-package `E404` is an absence only when the token is a logged-in
-/// user's and, for a scoped package, the scope is that user's own and does
-/// not list the package: npm answers `E404` to an anonymous reader, and to a
-/// user outside a private scoped package's access (token B reading user A's
-/// restricted `@acme/demo`), as well.
+/// A whole-package `E404` is an absence only when the token could have seen
+/// the package. On registry.npmjs.org an unscoped package is public, so a
+/// logged-in token is enough. Anywhere else, and for a scoped package, the
+/// token must still be the user the run recorded as publishing it
+/// (`npm whoami`), and that user's package listing, read before the
+/// unpublish, must name the package: npm answers `E404` to an anonymous
+/// reader and to a user outside a private package's access (token B reading
+/// user A's restricted `@acme/demo`) as well.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial(npm_counter, path_env)]
 fn a_package_e404_is_absent_only_for_a_token_that_could_see_the_package() {
+    const NPMJS: &str = "https://registry.npmjs.org";
+    const PRIVATE: &str = "https://npm.example.test";
     let refuse = "printf '%s\\n' 'npm error code E401' >&2; exit 1";
     let user = |name: &str| format!("printf '%s\\n' '{name}'; exit 0");
     let lists = |json: &str| format!("printf '%s\\n' '{json}'; exit 0");
     let none = lists("{}");
     let acme = user("acme");
     let user_b = user("userb");
-    let lists_demo = lists(r#"{"@acme/demo":"read-write"}"#);
-    for (package, whoami, access, absent, reason) in [
-        ("demo", "exit 0", refuse, true, ""),
-        ("demo", acme.as_str(), none.as_str(), true, ""),
-        ("@acme/demo", acme.as_str(), none.as_str(), true, ""),
-        ("@acme/demo", acme.as_str(), "exit 0", true, ""),
+    let lists_scoped = lists(r#"{"@acme/demo":"read-write"}"#);
+    let lists_demo = lists(r#"{"demo":"read-write"}"#);
+    // (package, registry, recorded user, whoami, access, absent, reason, asks whoami, asks access)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        &'a str,
+        bool,
+        &'a str,
+        bool,
+        bool,
+    );
+    let cases: [Case; 11] = [
+        ("demo", NPMJS, None, "exit 0", refuse, true, "", true, false),
         (
             "demo",
+            NPMJS,
+            None,
+            acme.as_str(),
+            none.as_str(),
+            true,
+            "",
+            true,
+            false,
+        ),
+        (
+            "demo",
+            NPMJS,
+            None,
             refuse,
             "exit 0",
             false,
             "`npm whoami` with the same token on https://registry.npmjs.org answered: npm error code E401",
-        ),
-        (
-            "@acme/demo",
-            refuse,
-            "exit 0",
+            true,
             false,
-            "`npm whoami` with the same token",
         ),
         (
             "@acme/demo",
-            "exit 0",
-            none.as_str(),
-            false,
-            "`npm whoami` printed no user name",
-        ),
-        (
-            "@acme/demo",
+            NPMJS,
+            Some("acme"),
             acme.as_str(),
-            refuse,
-            false,
-            "`npm access list packages @acme --json` with the same token on https://registry.npmjs.org answered: npm error code E401",
+            lists_scoped.as_str(),
+            true,
+            "",
+            true,
+            true,
         ),
         (
-            "@acme/demo",
-            user_b.as_str(),
-            none.as_str(),
-            false,
-            "npm user 'userb' does not own the scope @acme: an org's member reads only the packages its teams are granted",
+            "demo",
+            PRIVATE,
+            Some("acme"),
+            acme.as_str(),
+            lists_demo.as_str(),
+            true,
+            "",
+            true,
+            true,
         ),
         (
-            "@acme/demo",
+            "demo",
+            PRIVATE,
+            None,
             acme.as_str(),
             lists_demo.as_str(),
             false,
-            "`npm access list packages @acme --json` still lists @acme/demo",
+            "the run record names no npm user that published demo",
+            false,
+            false,
         ),
-    ] {
+        (
+            "@acme/demo",
+            NPMJS,
+            None,
+            acme.as_str(),
+            lists_scoped.as_str(),
+            false,
+            "the run record names no npm user that published @acme/demo",
+            false,
+            false,
+        ),
+        (
+            "@acme/demo",
+            NPMJS,
+            Some("acme"),
+            user_b.as_str(),
+            lists_scoped.as_str(),
+            false,
+            "`npm whoami` with the same token names 'userb', and the run record says 'acme' published @acme/demo",
+            true,
+            false,
+        ),
+        (
+            "@acme/demo",
+            NPMJS,
+            Some("acme"),
+            refuse,
+            lists_scoped.as_str(),
+            false,
+            "`npm whoami` with the same token on https://registry.npmjs.org answered: npm error code E401",
+            true,
+            false,
+        ),
+        (
+            "@acme/demo",
+            NPMJS,
+            Some("acme"),
+            acme.as_str(),
+            none.as_str(),
+            false,
+            "`npm access list packages acme --json`, read with the same token before the unpublish, does not list @acme/demo",
+            true,
+            true,
+        ),
+        (
+            "demo",
+            PRIVATE,
+            Some("acme"),
+            acme.as_str(),
+            refuse,
+            false,
+            "`npm access list packages acme --json` with the same token on https://npm.example.test answered: npm error code E401",
+            true,
+            true,
+        ),
+    ];
+    for (package, registry, recorded, whoami, access, absent, reason, asks_whoami, asks_access) in
+        cases
+    {
         let (res, msgs, calls) = npm_rollback_of(
             package,
+            registry,
+            recorded,
             "npm error code E404",
             "",
             "npm error code E404",
             whoami,
             access,
         );
+        let case = format!("{package} on {registry} recorded {recorded:?} whoami {whoami}");
         if absent {
-            res.unwrap_or_else(|e| panic!("{package}/{whoami}/{access}: {e:#}"));
+            res.unwrap_or_else(|e| panic!("{case}: {e:#}"));
             assert!(
                 msgs.iter().any(|m| m
                     == &format!("'{package}@1.2.3' already absent: the registry holds no package '{package}'")),
-                "{msgs:?}"
+                "{case}: {msgs:?}"
             );
         } else {
             let err = res.expect_err("an unproven package E404 fails the row");
             assert!(
                 err.downcast_ref::<anodizer_core::AbsenceUnproven>()
                     .is_some(),
-                "{package}: {err:#}"
+                "{case}: {err:#}"
             );
             assert!(
                 msgs.iter().any(|m| m.starts_with(&format!("could not show '{package}@1.2.3' unpublished: npm: `npm unpublish {package}@1.2.3` answered E404 (npm error code E404) and so did `npm view {package}`; cannot tell an absent target from one this credential cannot see: "))
                     && m.contains(reason)),
-                "{package}/{whoami}/{access}: {msgs:#?}"
+                "{case}: {msgs:#?}"
             );
         }
-        assert!(calls.contains("whoami"), "{calls}");
+        assert_eq!(calls.contains("whoami"), asks_whoami, "{case}: {calls}");
         assert_eq!(
-            calls.contains("access list packages @acme --json"),
-            package.starts_with('@') && whoami != refuse && whoami != "exit 0",
-            "{calls}"
+            calls.contains("access list packages acme --json"),
+            asks_access,
+            "{case}: {calls}"
         );
+        if asks_access {
+            let access_at = calls.find("access list").expect("asked");
+            let unpublish_at = calls.find("unpublish").expect("unpublished");
+            assert!(
+                access_at < unpublish_at,
+                "{case}: the listing is read before the unpublish: {calls}"
+            );
+        }
     }
 }
 
@@ -6582,7 +6815,8 @@ fn a_registry_carrying_a_rendered_secret_is_never_printed_with_it() {
         "the secret reached the error: {text}"
     );
     let unpublish =
-        super::publish::run_npm_unpublish("app", "1.0.0", tmp.path(), &registry, &log).unwrap_err();
+        super::publish::run_npm_unpublish("app", "1.0.0", tmp.path(), &registry, None, &log)
+            .unwrap_err();
     assert!(!format!("{unpublish:#}").contains(SECRET), "{unpublish:#}");
     let logged = capture.all_messages();
     assert!(

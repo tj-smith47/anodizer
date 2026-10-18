@@ -410,15 +410,19 @@ pub(crate) fn an_authenticated_upload_lacks_its_credential(
 /// as well, and a read of any other path proves nothing about this file.
 pub(crate) fn delete_one(job: &RollbackJob) -> (DeleteOutcome, String) {
     let request = job.client.delete(job.url.as_str());
+    let (username, password) = job
+        .basic_auth
+        .as_ref()
+        .map_or(("", ""), |(u, pw)| (u.as_str(), pw.as_str()));
     let request = match (&job.basic_auth, &job.bearer) {
-        (Some((u, pw)), _) => request.basic_auth(u, Some(pw)),
         (None, Some(tok)) => request.bearer_auth(tok),
-        (None, None) => request,
+        _ => request,
     };
-    let request = job
-        .headers
-        .iter()
-        .fold(request, |r, (k, v)| r.header(k.as_str(), v));
+    let request = super::upload::authorized(
+        request,
+        &super::upload::UploadAuth { username, password },
+        &job.headers,
+    );
     let status = match request.send() {
         Ok(resp) => resp.status(),
         Err(e) => {

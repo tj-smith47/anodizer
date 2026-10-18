@@ -85,6 +85,9 @@ pub struct NpmTarget {
     pub dist_tag: String,
     /// Env var NAME the rollback path consults to re-resolve the token.
     pub token_env_var: String,
+    /// The user `npm whoami` named for the publishing token, `None` when
+    /// it named none (an OIDC publish).
+    pub publisher_user: Option<String>,
 }
 
 /// Hard-error when an `archives:` block declares multiple `formats:` AND the
@@ -570,6 +573,7 @@ fn publish_one_tarball(
             registry: registry.clone(),
             dist_tag: dist_tag.to_string(),
             token_env_var: token_env_var(cfg).to_string(),
+            publisher_user: super::unpublish::publishing_user(cfg_dir.path(), registry, log),
         }));
     }
 
@@ -615,6 +619,7 @@ fn publish_one_tarball(
         registry: registry.clone(),
         dist_tag: dist_tag.to_string(),
         token_env_var: token_env_var(cfg).to_string(),
+        publisher_user: super::unpublish::publishing_user(cfg_dir.path(), registry, log),
     }))
 }
 

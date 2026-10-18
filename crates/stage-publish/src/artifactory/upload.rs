@@ -49,11 +49,11 @@ enum ArtifactPresence {
 }
 
 /// `req` with the entry's credentials and rendered `custom_headers`, the
-/// ones every request to the path carries. The presence probe and the
-/// upload both go through it: a server that authenticates by a custom
-/// header (an API key, a token header) answers a bare HEAD with 401 or 404,
-/// and a 404 there would be read as an absent path.
-fn authorized(
+/// ones every request to the path carries. The presence probe, the upload
+/// and the rollback DELETE all go through it: a server that authenticates
+/// by a custom header (an API key, a token header) answers a bare HEAD with
+/// 401 or 404, and a 404 there would be read as an absent path.
+pub(crate) fn authorized(
     mut req: reqwest::blocking::RequestBuilder,
     auth: &UploadAuth<'_>,
     rendered_headers: &[(String, String)],

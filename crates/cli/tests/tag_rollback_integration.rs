@@ -400,7 +400,9 @@ fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_bin
     });
 
     let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
+    // The binary prints paths under the cwd it reads back, which macOS
+    // resolves through `/private`; dunce keeps a Windows path free of `\\?\`.
+    let dir = &dunce::canonicalize(tmp.path()).unwrap();
     git_init(dir);
     let mut yaml = String::from("project_name: demo\ncrates:\n");
     for (name, version) in [("core", "1.0.0"), ("app", "2.0.0")] {
@@ -557,11 +559,11 @@ fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_bin
         "exit {:?}:\n{text}",
         out.status.code()
     );
-    let shown_run_dir = run_dir.display().to_string();
+    let shown_dir = dir.display().to_string();
     let printed: Vec<String> = text
         .lines()
         .filter_map(|l| l.trim_start().strip_prefix("• "))
-        .map(|m| m.replace(&shown_run_dir, "/src/proj/dist/run-core-v1.0.0"))
+        .map(|m| m.replace(&shown_dir, "/src/proj").replace('\\', "/"))
         .collect();
     let page =
         anodizer_core::test_helpers::docs_pages::read_docs_page("advanced/release-resilience.md");
@@ -610,5 +612,86 @@ fn the_partial_rollback_transcript_quoted_in_the_resilience_docs_is_what_the_bin
     assert!(
         seen.iter().all(|r| !r.path.contains("app")),
         "no request touches app's work: {seen:?}"
+    );
+}
+
+/// An optional-deps npm entry publishes each per-platform package before its
+/// metapackage, so a run that stopped between them burned the platform
+/// version alone. `tag rollback` asks the registry about every package the
+/// entry publishes: here the platform package is live and the metapackage is
+/// not, and the rollback refuses naming the platform package, unpublishes
+/// nothing and keeps the tag.
+#[test]
+fn a_live_platform_package_beside_an_absent_metapackage_refuses_the_rollback() {
+    use anodizer_core::test_helpers::scripted_responder::{
+        ScriptedRoute, spawn_scripted_responder,
+    };
+    let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "GET",
+        path_pattern: "/npm/@o%2Fdemo-cli-linux-x64-glibc/1.0.0",
+        response: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+        times: None,
+    }]);
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    git_init(dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".anodizer.yaml"),
+        format!(
+            "project_name: demo\ncrates:\n  - name: demo\n    path: .\n    tag_template: \"v{{{{ .Version }}}}\"\n    builds:\n      - targets: [x86_64-unknown-linux-gnu, x86_64-apple-darwin]\nnpms:\n  - name: demo-cli\n    scope: \"@o\"\n    registry: \"http://{addr}/npm/\"\n    targets: [x86_64-unknown-linux-gnu]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    run_git(dir, &["add", "-A"]);
+    run_git(
+        dir,
+        &["commit", "-q", "-m", "chore(release): bump to 1.0.0"],
+    );
+    run_git(dir, &["tag", "v1.0.0"]);
+    add_non_github_origin(dir);
+
+    let (mut cmd, _scratch) = anodizer();
+    let out = cmd
+        .current_dir(dir)
+        .args(["tag", "rollback", "--no-push"])
+        .output()
+        .expect("anodizer tag rollback should spawn");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "the rollback must refuse:\n{text}");
+    assert!(
+        text.contains("v1.0.0: npm '@o/demo-cli-linux-x64-glibc@1.0.0' on http://"),
+        "the refusal names the live platform package:\n{text}"
+    );
+    assert!(
+        !text.contains("carries no npm one-way door"),
+        "no line may call the tag clear:\n{text}"
+    );
+    assert!(git_tag_exists(dir, "v1.0.0"), "the tag is kept");
+    let seen: Vec<String> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect();
+    assert!(
+        seen.contains(&"GET /npm/demo-cli/1.0.0".to_string()),
+        "the metapackage is asked about too: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|r| r.starts_with("GET ")),
+        "nothing is unpublished: {seen:?}"
     );
 }

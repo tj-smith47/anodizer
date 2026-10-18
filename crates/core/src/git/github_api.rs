@@ -127,14 +127,24 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
 /// access" are listed draft releases; neither says whether a fine-grained
 /// personal access token's own Contents grant narrows what its user's role
 /// allows. So a credential with a user login (`GET /user`: an OAuth token,
-/// a classic or a fine-grained personal access token, which gh does not
-/// tell apart) is taken to see the drafts only when `permissions.push` is
+/// a classic or a fine-grained personal access token) is taken to see the drafts only when `permissions.push` is
 /// not `false` and `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
 /// gives the login `admin`, `maintain` or `write`, the role GitHub
 /// calculates from every grant. An installation token (a GitHub App's, or
 /// Actions' `GITHUB_TOKEN`) has no login (`GET /user` answers 403), so for
 /// it `permissions.push = true` is the proof, and a repository answer with
-/// no `permissions` proves nothing.
+/// no `permissions` proves nothing. A credential is taken to be an
+/// installation token only when the token gh holds (`gh auth token`) starts
+/// with `ghs_` or `GET /user` answers GitHub's "Resource not accessible by
+/// integration": a rate limit and an SSO enforcement answer 403 as well.
+///
+/// A fine-grained personal access token (`github_pat_`) carries a
+/// repository grant of its own, which the role does not show, so its
+/// listing is proof only when a release read back by id with the same
+/// credential answers: `known_release` (the release the caller deleted or
+/// looked up) first, then the first draft the listing holds. A 404 there
+/// leaves the listing unproven. A token gh cannot name is held to the same
+/// read.
 ///
 /// # Errors
 ///
@@ -144,7 +154,9 @@ pub fn gh_list_releases_with_binary(
     gh_binary: &Path,
     owner: &str,
     repo: &str,
+    known_release: Option<u64>,
 ) -> Result<Vec<(u64, String)>> {
+    let credential = gh_credential(gh_binary);
     let repository = format!("/repos/{owner}/{repo}");
     let info = gh_api_get_with_binary(gh_binary, &repository, None)?;
     let pushes = match info.get("permissions").filter(|p| !p.is_null()) {
@@ -162,10 +174,10 @@ pub fn gh_list_releases_with_binary(
         }
         None => false,
     };
-    collaborator_can_push(gh_binary, owner, repo, pushes)?;
+    collaborator_can_push(gh_binary, owner, repo, pushes, credential)?;
     let endpoint = format!("{repository}/releases?per_page=100");
     let items = gh_api_get_paginated_with_binary(gh_binary, &endpoint, None)?;
-    items
+    let listed = items
         .iter()
         .map(|r| {
             (|| {
@@ -176,15 +188,114 @@ pub fn gh_list_releases_with_binary(
             })()
             .with_context(|| format!("gh api GET {endpoint} listed a release with no id or tag"))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if matches!(
+        credential,
+        GhCredential::FineGrained | GhCredential::Unknown
+    ) {
+        let first_draft = items
+            .iter()
+            .find(|r| r.get("draft").and_then(serde_json::Value::as_bool) == Some(true))
+            .and_then(|r| r.get("id").and_then(serde_json::Value::as_u64));
+        reads_a_release_back(
+            gh_binary,
+            owner,
+            repo,
+            credential,
+            known_release,
+            first_draft,
+        )?;
+    }
+    Ok(listed)
+}
+
+/// The kind of credential gh holds, read from the prefix of the token
+/// `gh auth token` prints; the token itself is neither kept nor printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GhCredential {
+    /// `github_pat_`: a fine-grained personal access token.
+    FineGrained,
+    /// `ghs_`: an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`).
+    Installation,
+    /// Any other token (classic `ghp_`, OAuth `gho_`).
+    Other,
+    /// `gh auth token` failed or printed nothing.
+    Unknown,
+}
+
+fn gh_credential(gh_binary: &Path) -> GhCredential {
+    let mut cmd = crate::tool_detect::command(gh_binary);
+    cmd.args(["auth", "token"]);
+    match cmd.recorded_output() {
+        Ok(out) if out.status.success() => {
+            let printed = String::from_utf8_lossy(&out.stdout);
+            let token = printed.trim();
+            if token.starts_with("github_pat_") {
+                GhCredential::FineGrained
+            } else if token.starts_with("ghs_") {
+                GhCredential::Installation
+            } else if token.is_empty() {
+                GhCredential::Unknown
+            } else {
+                GhCredential::Other
+            }
+        }
+        _ => GhCredential::Unknown,
+    }
+}
+
+/// Proof that a fine-grained (or unnamed) credential sees the draft
+/// releases: `known_release`, else the listing's first draft, read by id
+/// with the same credential answers.
+fn reads_a_release_back(
+    gh_binary: &Path,
+    owner: &str,
+    repo: &str,
+    credential: GhCredential,
+    known_release: Option<u64>,
+    first_draft: Option<u64>,
+) -> Result<()> {
+    let mut tried = Vec::new();
+    for id in known_release.into_iter().chain(first_draft) {
+        let endpoint = format!("/repos/{owner}/{repo}/releases/{id}");
+        match gh_api_get_with_binary(gh_binary, &endpoint, None) {
+            Ok(_) => return Ok(()),
+            Err(e) => tried.push(match github_http_status(&e) {
+                Some(status) => format!("GET {endpoint} answered {status}"),
+                None => format!("GET {endpoint} failed: {e:#}"),
+            }),
+        }
+    }
+    let kind = if credential == GhCredential::FineGrained {
+        "is a fine-grained personal access token, whose own repository grant can hide \
+         draft releases its user's role shows"
+    } else {
+        "could not be named (gh auth token printed no token)"
+    };
+    let tried = if tried.is_empty() {
+        "no release id to read back".to_string()
+    } else {
+        tried.join(", ")
+    };
+    bail!(
+        "the credential gh holds {kind}, and no release of {owner}/{repo} read back by id \
+         with it ({tried}), so the listing cannot be shown to hold draft releases"
+    )
 }
 
 /// Proof that the credential gh holds can push: its login's collaborator
 /// permission on the repository is `admin`, `maintain` or `write`. A
-/// credential with no login (`GET /user` answers 403, an installation
-/// token) passes when the repository answered `permissions.push = true`
-/// (`pushes`).
-fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str, pushes: bool) -> Result<()> {
+/// credential with no login passes when the repository answered
+/// `permissions.push = true` (`pushes`) and it is named an installation
+/// token, by its `ghs_` prefix or by `GET /user` answering "Resource not
+/// accessible by integration"; any other 403 proves nothing.
+fn collaborator_can_push(
+    gh_binary: &Path,
+    owner: &str,
+    repo: &str,
+    pushes: bool,
+    credential: GhCredential,
+) -> Result<()> {
     let cannot_tell = |why: String| {
         let answered = if pushes {
             "permissions.push = true"
@@ -196,13 +307,25 @@ fn collaborator_can_push(gh_binary: &Path, owner: &str, repo: &str, pushes: bool
              cannot be shown to hold draft releases"
         )
     };
+    let installation = |e: &anyhow::Error| {
+        credential == GhCredential::Installation
+            || format!("{e:#}").contains("Resource not accessible by integration")
+    };
     let login = match gh_api_get_with_binary(gh_binary, "/user", None) {
         Ok(user) => user
             .get("login")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| cannot_tell("GET /user answered no login".to_string()))?,
-        Err(e) if pushes && github_http_status(&e) == Some(403) => return Ok(()),
+        Err(e) if pushes && github_http_status(&e) == Some(403) && installation(&e) => {
+            return Ok(());
+        }
+        Err(e) if github_http_status(&e) == Some(403) && !installation(&e) => {
+            return Err(cannot_tell(format!(
+                "GET /user answered 403 without naming an installation token (a rate limit \
+                 or an SSO enforcement answers 403 too): {e:#}"
+            )));
+        }
         Err(e) => {
             return Err(cannot_tell(format!(
                 "the credential has no user login (an installation token has none): {e:#}"
@@ -1114,6 +1237,29 @@ mod tests {
         user: &str,
         collaborator: &str,
     ) {
+        release_listing_gh_as(
+            dir,
+            push,
+            pages,
+            user,
+            collaborator,
+            "printf '%s\\n' ghp_classic",
+            "printf '%s\\n' 'gh: Not Found (HTTP 404)' >&2; exit 1",
+        );
+    }
+
+    /// [`release_listing_gh_with`] whose `gh auth token` and release read
+    /// by id (`/releases/<id>`) answer as the given shell.
+    #[cfg(unix)]
+    fn release_listing_gh_as(
+        dir: &crate::test_helpers::fake_tool::FakeToolDir,
+        push: &str,
+        pages: &str,
+        user: &str,
+        collaborator: &str,
+        token: &str,
+        by_id: &str,
+    ) {
         let pages_file = dir.bin_dir().join("pages.json");
         std::fs::write(&pages_file, pages).expect("pages");
         let first_file = dir.bin_dir().join("first.json");
@@ -1125,7 +1271,9 @@ mod tests {
         dir.tool("gh")
             .script(format!(
                 r#"case "$*" in
+  'auth token') {token};;
   *--paginate*) cat '{pages}';;
+  */releases/[0-9]*) {by_id};;
   *releases*) cat '{first}';;
   *collaborators*) printf '%s' '{collaborator}';;
   */user) {user};;
@@ -1133,6 +1281,8 @@ mod tests {
 esac"#,
                 collaborator = collaborator,
                 user = user,
+                token = token,
+                by_id = by_id,
                 repository = if push == "absent" {
                     "{\"name\":\"widget\"}".to_string()
                 } else {
@@ -1150,7 +1300,7 @@ esac"#,
         let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
         let gh = dir.tool_path("gh");
         release_listing_gh(&dir, r#"{"push":true}"#, &paginated_releases(150));
-        let listed = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap();
+        let listed = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap();
         assert_eq!(listed.len(), 150, "both pages: {listed:?}");
         assert_eq!(
             listed[149],
@@ -1161,6 +1311,7 @@ esac"#,
         assert_eq!(
             calls,
             vec![
+                vec!["auth".to_string(), "token".to_string()],
                 vec!["api".to_string(), "/repos/acme/widget".to_string()],
                 vec!["api".to_string(), "/user".to_string()],
                 vec![
@@ -1177,7 +1328,7 @@ esac"#,
 
         for push in [r#"{"push":false}"#, r#"{"pull":true}"#] {
             release_listing_gh(&dir, push, &paginated_releases(3));
-            let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+            let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
             assert!(
                 format!("{err:#}").contains(
                     "the credential gh holds cannot push to acme/widget (GET /repos/acme/widget answered permissions.push = "
@@ -1191,7 +1342,7 @@ esac"#,
             r#"{"push":true}"#,
             "[{\"id\":1,\"tag_name\":\"v1\"}][{\"id\":",
         );
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
         assert!(
             format!("{err:#}").contains("printed a page that is not JSON"),
             "a broken page fails the read: {err:#}"
@@ -1201,7 +1352,7 @@ esac"#,
             .stderr("gh: Not Found (HTTP 404)\n")
             .exit(1)
             .install();
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
         assert_eq!(github_http_status(&err), Some(404));
     }
 
@@ -1219,7 +1370,7 @@ esac"#,
                 user,
                 &format!("{{\"permission\":\"write\",\"role_name\":\"{role}\"}}"),
             );
-            let listed = gh_list_releases_with_binary(&gh, "acme", "widget")
+            let listed = gh_list_releases_with_binary(&gh, "acme", "widget", None)
                 .unwrap_or_else(|e| panic!("{role}: {e:#}"));
             assert_eq!(listed.len(), 2, "{role}");
         }
@@ -1230,7 +1381,7 @@ esac"#,
             user,
             r#"{"permission":"read","role_name":"triage"}"#,
         );
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err();
+        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
         assert_eq!(
             format!("{err:#}"),
             "the credential gh holds cannot push to acme/widget (GET \
@@ -1248,7 +1399,7 @@ esac"#,
         );
         let err = format!(
             "{:#}",
-            gh_list_releases_with_binary(&gh, "acme", "widget").unwrap_err()
+            gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err()
         );
         assert!(
             err.starts_with(
@@ -1265,9 +1416,8 @@ esac"#,
         );
     }
 
-    /// `permissions.push = true` from a credential with a user login (a
-    /// fine-grained personal access token among them, which gh does not tell
-    /// apart) is proof only beside a collaborator role that can push; for an
+    /// `permissions.push = true` from a credential with a user login is
+    /// proof only beside a collaborator role that can push; for an
     /// installation token, whose `GET /user` answers 403, it is the proof.
     #[cfg(unix)]
     #[test]
@@ -1308,7 +1458,7 @@ esac"#,
                 user_answer,
                 collaborator,
             );
-            let got = gh_list_releases_with_binary(&gh, "acme", "widget");
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", None);
             if listed {
                 assert_eq!(got.expect(user_answer).len(), 2, "{user_answer}");
             } else {
@@ -1321,6 +1471,161 @@ esac"#,
                     "no listing is read for an unproven credential"
                 );
             }
+        }
+    }
+
+    /// An installation token is named by its `ghs_` prefix or by GitHub's
+    /// "Resource not accessible by integration"; a bare 403, a rate limit
+    /// and an SSO enforcement prove nothing, whatever `permissions.push`
+    /// says.
+    #[cfg(unix)]
+    #[test]
+    fn an_installation_token_is_named_by_its_prefix_or_message_never_by_a_bare_403() {
+        let refused = |line: &str| format!("printf '%s\\n' '{line}' >&2; exit 1");
+        let ghs = "printf '%s\\n' ghs_installation";
+        let ghp = "printf '%s\\n' ghp_classic";
+        let unnamed = "exit 1";
+        for (token, user, listed) in [
+            (ghs, refused("gh: Forbidden (HTTP 403)"), true),
+            (
+                ghp,
+                refused("gh: Resource not accessible by integration (HTTP 403)"),
+                true,
+            ),
+            (ghp, refused("gh: Forbidden (HTTP 403)"), false),
+            (
+                ghp,
+                refused("gh: API rate limit exceeded for user ID 1. (HTTP 403)"),
+                false,
+            ),
+            (
+                ghp,
+                refused(
+                    "gh: Resource protected by organization SAML enforcement. You must grant \
+                     your Personal Access token access to this organization. (HTTP 403)",
+                ),
+                false,
+            ),
+            (unnamed, refused("gh: Forbidden (HTTP 403)"), false),
+        ] {
+            let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+            let gh = dir.tool_path("gh");
+            release_listing_gh_as(
+                &dir,
+                r#"{"push":true}"#,
+                &paginated_releases(2),
+                &user,
+                "{}",
+                token,
+                "exit 1",
+            );
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", None);
+            if listed {
+                assert_eq!(got.expect(&user).len(), 2, "{token} {user}");
+                continue;
+            }
+            let err = format!("{:#}", got.unwrap_err());
+            assert!(
+                err.starts_with(
+                    "GET /repos/acme/widget answered permissions.push = true, and GET /user \
+                     answered 403 without naming an installation token (a rate limit or an SSO \
+                     enforcement answers 403 too): gh api GET /user failed: "
+                ) && err.ends_with(", so the listing cannot be shown to hold draft releases"),
+                "{token} {user}: {err}"
+            );
+            assert!(
+                !dir.calls("gh")
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("releases"))),
+                "no listing is read for an unproven credential"
+            );
+        }
+    }
+
+    /// A fine-grained personal access token, and a token gh cannot name, can
+    /// push by role and still be granted no draft: the listing is proof only
+    /// when a release read back by id with the same credential answers. A
+    /// classic token reads nothing back.
+    #[cfg(unix)]
+    #[test]
+    fn a_fine_grained_token_is_proof_only_when_a_release_reads_back_by_id() {
+        let user = "printf '%s' '{\"login\":\"octo\"}'";
+        let write = r#"{"permission":"write","role_name":"write"}"#;
+        let fine = "printf '%s\\n' github_pat_fine";
+        let found = "printf '%s' '{\"id\":7,\"draft\":true}'";
+        let gone = "printf '%s\\n' 'gh: Not Found (HTTP 404)' >&2; exit 1";
+        let with_draft =
+            r#"[{"id":1,"tag_name":"v1.0.0"},{"id":3,"tag_name":"v2.0.0","draft":true}]"#;
+        let no_draft = r#"[{"id":1,"tag_name":"v1.0.0"}]"#;
+        let refused = |kind: &str, tried: &str| {
+            format!(
+                "the credential gh holds {kind}, and no release of acme/widget read back by id \
+                 with it ({tried}), so the listing cannot be shown to hold draft releases"
+            )
+        };
+        let fine_kind = "is a fine-grained personal access token, whose own repository grant \
+                         can hide draft releases its user's role shows";
+        for (token, pages, known, by_id, read, outcome) in [
+            (fine, no_draft, Some(7), found, vec![7], Ok(1)),
+            (fine, with_draft, None, found, vec![3], Ok(2)),
+            (
+                fine,
+                with_draft,
+                Some(7),
+                gone,
+                vec![7, 3],
+                Err(refused(
+                    fine_kind,
+                    "GET /repos/acme/widget/releases/7 answered 404, GET \
+                     /repos/acme/widget/releases/3 answered 404",
+                )),
+            ),
+            (
+                fine,
+                no_draft,
+                None,
+                found,
+                vec![],
+                Err(refused(fine_kind, "no release id to read back")),
+            ),
+            (
+                "exit 1",
+                no_draft,
+                Some(7),
+                gone,
+                vec![7],
+                Err(refused(
+                    "could not be named (gh auth token printed no token)",
+                    "GET /repos/acme/widget/releases/7 answered 404",
+                )),
+            ),
+            (
+                "printf '%s\\n' ghp_classic",
+                no_draft,
+                Some(7),
+                gone,
+                vec![],
+                Ok(1),
+            ),
+        ] {
+            let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+            let gh = dir.tool_path("gh");
+            release_listing_gh_as(&dir, r#"{"push":true}"#, pages, user, write, token, by_id);
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", known)
+                .map(|listed| listed.len())
+                .map_err(|e| format!("{e:#}"));
+            assert_eq!(got, outcome, "{token} {pages} {known:?}");
+            let read_back: Vec<u64> = dir
+                .calls("gh")
+                .iter()
+                .filter_map(|c| {
+                    c.last()?
+                        .strip_prefix("/repos/acme/widget/releases/")?
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            assert_eq!(read_back, read, "{token} {pages} {known:?}");
         }
     }
 }

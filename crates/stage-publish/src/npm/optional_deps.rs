@@ -414,6 +414,88 @@ fn platform_suffix(triple: &NpmTriple, libc_aware: bool) -> String {
     }
 }
 
+/// The default name of the per-platform package for `triple`,
+/// `<scope>/<bin>-<os>-<cpu>[-<libc>]`, validated as an npm package name. The
+/// publisher and the rollback burn probe both name a package through it.
+fn default_platform_name(
+    scope: &str,
+    bin: &str,
+    triple: &NpmTriple,
+    libc_aware: bool,
+) -> Result<String> {
+    let name = format!("{scope}/{bin}-{}", platform_suffix(triple, libc_aware));
+    validate_npm_package_name(&name)?;
+    Ok(name)
+}
+
+/// Every per-platform package an optional-deps entry can publish for
+/// `crate_name`, read from the config alone: the default name of each
+/// configured target of the crates the entry packs (`ids:`, else every crate),
+/// narrowed by `targets:`. A build's `skip` is not read, so the set holds every
+/// name a run of this config could publish; a name no run published answers
+/// 404 and reads as clean.
+///
+/// An entry with no `scope` and no `platform_name_template` publishes no
+/// per-platform package (`generate_layout_in` refuses it before any publish),
+/// so its set is empty.
+///
+/// `Err` names why the set cannot be known without a release run: a
+/// `platform_name_template` (it renders per target), or a templated scope,
+/// metapackage or `bin`.
+pub(super) fn static_platform_names(
+    config: &anodizer_core::config::Config,
+    cfg: &NpmConfig,
+    crate_name: &str,
+) -> std::result::Result<BTreeSet<String>, String> {
+    if cfg
+        .platform_name_template
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        return Err(
+            "its platform_name_template renders each package name per target, \
+                    which needs a release run"
+                .to_string(),
+        );
+    }
+    let Some(scope) = cfg
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/'))
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let metapackage = resolve_metapackage(cfg, crate_name);
+    let bin = resolve_bin(cfg, metapackage);
+    if [scope, metapackage, bin].iter().any(|s| s.contains("{{")) {
+        return Err("its scope, metapackage or bin is a template expression".to_string());
+    }
+    let default_targets = config.effective_default_targets();
+    let mut names = BTreeSet::new();
+    for c in config.crate_universe() {
+        if let Some(ids) = cfg.ids.as_ref()
+            && !ids.iter().any(|id| id == &c.name)
+        {
+            continue;
+        }
+        for entry in crate_build_target_entries(c, &default_targets, |_| false) {
+            for t in &entry.targets {
+                if !crate::publisher_helpers::target_in_allowlist(cfg.targets.as_ref(), t) {
+                    continue;
+                }
+                if let Some(triple) = npm_triple(t) {
+                    let name = default_platform_name(scope, bin, &triple, cfg.libc_aware)
+                        .map_err(|e| format!("{e:#}"))?;
+                    names.insert(name);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
 /// How per-platform package names are derived: the default
 /// `<scope>/<bin>-<suffix>` scheme, or a user-supplied
 /// `platform_name_template` (with which `scope` is optional).
@@ -613,10 +695,7 @@ pub(crate) fn generate_layout_in(
         };
         let pkg_name = match naming {
             PlatformNaming::Default { scope } => {
-                let suffix = platform_suffix(&triple, libc_aware);
-                let name = format!("{}/{}-{}", scope, bin, suffix);
-                validate_npm_package_name(&name)?;
-                name
+                default_platform_name(scope, &bin, &triple, libc_aware)?
             }
             PlatformNaming::Template { template, scope } => render_platform_name(
                 vars,

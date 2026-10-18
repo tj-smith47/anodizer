@@ -405,6 +405,17 @@ left in place by design, and the warning names the `npm deprecate` command
 to run, with `--registry <url>` when the entry publishes to another
 registry than npmjs.org.
 
+Before it deletes anything, `tag rollback` asks the registry whether the
+version is already live, since npm never takes a version twice. It asks
+about every package the entry publishes: each per-platform package of the
+configured targets and the metapackage unless `skip_metapackage: true`.
+One live package refuses the rollback and keeps the tags, and the refusal
+names the package, its version and the registry.
+
+A `platform_name_template`, or a `scope`, `name` or `registry` written
+as a template, needs a release run to render, so the probe cannot name the
+packages and refuses as well; `--force` rolls back past it.
+
 npm answers `E404` both for a version it does not hold and for a package
 the token cannot see (a private package, a token for another account or
 registry). So an `E404` counts as already unpublished only when `npm view
@@ -412,11 +423,25 @@ registry). So an `E404` counts as already unpublished only when `npm view
 package without that version, or answers `E404` for the whole package, which
 is what the registry answers once a package's last version is unpublished.
 A whole-package `E404` counts only when the token could have seen the
-package: `npm whoami` names a user, and for a scoped `@scope/name` the scope
-is that user's own and `npm access list packages @scope --json` does not
-list it. In an org's scope a member reads only the packages its teams are
-granted, and npm's role table gives no role read access to every package,
-so there the row fails as unproven and names the user and the scope.
+package:
+
+- An unscoped package on `https://registry.npmjs.org` (the default
+  `registry:`) is public, since npmjs.org keeps private packages only under
+  a scope, so `npm whoami` naming a user is enough.
+- Any other package, a scoped one or one on another registry, needs the
+  token to be the user that published it. The publish records the user
+  `npm whoami` names for the publishing token in the run record. Before the
+  unpublish, the rollback runs `npm whoami` with its own token and
+  `npm access list packages <user> --json`. The `E404` counts only when the
+  user is the recorded one and the listing names the package. The listing
+  is read first because a registry lists a package to nobody once its last
+  version is gone.
+
+A record with no user (an OIDC publish, or a record written before anodizer
+kept the user), another user, or a listing that does not name the package
+fails the row as unproven, with the reason. A rollback run again after an
+earlier pass removed a scoped package's last version is unproven for the
+same reason, and `tag rollback --force` deletes its tags.
 When that read fails another way, the row fails with `cannot tell an absent
 target from one this credential cannot see` and the tags are kept.
 See [Release resilience — Recovering a poisoned

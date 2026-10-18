@@ -354,24 +354,36 @@ pub(super) fn check_not_burned_on_npm_pypi(
                 let Some(version) = versioned.get(crate_name.as_str()) else {
                     continue;
                 };
-                match (
-                    anodizer_stage_publish::npm::static_registry(cfg),
-                    anodizer_stage_publish::npm::static_published_name(&crate_name, cfg),
-                ) {
-                    (Some(registry), Some(package)) => {
-                        if probed.insert(("npm", format!("{registry}#{package}"), version.clone()))
-                        {
-                            pending.push(ImmutableProbe::Npm {
-                                tag: tag.clone(),
-                                registry,
-                                package,
-                                version: version.clone(),
-                            });
+                let Some(registry) = anodizer_stage_publish::npm::static_registry(cfg) else {
+                    unresolvable.push(format!(
+                        "  {tag}: npm packages of npms[{i}] for crate '{crate_name}' — its \
+                         registry is a template expression"
+                    ));
+                    continue;
+                };
+                // Every package the entry publishes: a run that stopped after
+                // the per-platform packages and before the metapackage burned
+                // the platform versions alone.
+                match anodizer_stage_publish::npm::static_published_names(config, &crate_name, cfg)
+                {
+                    Ok(packages) => {
+                        for package in packages {
+                            if probed.insert((
+                                "npm",
+                                format!("{registry}#{package}"),
+                                version.clone(),
+                            )) {
+                                pending.push(ImmutableProbe::Npm {
+                                    tag: tag.clone(),
+                                    registry: registry.clone(),
+                                    package,
+                                    version: version.clone(),
+                                });
+                            }
                         }
                     }
-                    _ => unresolvable.push(format!(
-                        "  {tag}: npm package for crate '{crate_name}' — its name or registry is a \
-                     template expression that cannot be resolved outside a release run"
+                    Err(why) => unresolvable.push(format!(
+                        "  {tag}: npm packages of npms[{i}] for crate '{crate_name}' — {why}"
                     )),
                 }
             }
@@ -451,9 +463,10 @@ pub(super) fn check_not_burned_on_npm_pypi(
                     Ok(true) => {
                         burned.push(format!("  {tag}: npm '{package}@{version}' on {registry}"))
                     }
+                    // One package of several: the tag is clear only when no
+                    // probe of it reads live, which the refusal below decides.
                     Ok(false) => log.status(&format!(
-                        "npm '{package}@{version}' is not published on {registry} — {tag} carries \
-                         no npm one-way door"
+                        "npm '{package}@{version}' ({tag}) is not published on {registry}"
                     )),
                     Err(e) => indeterminate.push(format!(
                         "  {tag}: npm '{package}@{version}' on {registry} ({e:#})"
@@ -472,8 +485,7 @@ pub(super) fn check_not_burned_on_npm_pypi(
                         "  {tag}: pypi '{project}=={version}' on {repository}"
                     )),
                     Ok(false) => log.status(&format!(
-                        "pypi '{project}=={version}' is not released on {repository} — {tag} \
-                         carries no pypi one-way door"
+                        "pypi '{project}=={version}' ({tag}) is not released on {repository}"
                     )),
                     Err(e) => indeterminate.push(format!(
                         "  {tag}: pypi '{project}=={version}' on {repository} ({e:#})"

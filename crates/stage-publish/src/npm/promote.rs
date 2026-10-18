@@ -772,6 +772,7 @@ mod tests {
                 registry_carries_secret: false,
                 dist_tag: "next".into(),
                 token_env_var: "NPM_TOKEN".into(),
+                publisher_user: None,
             }],
         });
         let mut report = PublishReport::default();
@@ -1001,6 +1002,7 @@ mod tests {
                 registry_carries_secret: false,
                 dist_tag: "next".into(),
                 token_env_var: "DEFINITELY_UNSET_NPM_TOKEN".into(),
+                publisher_user: None,
             }],
         });
         let mut report = PublishReport::default();

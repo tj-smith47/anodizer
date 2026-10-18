@@ -35,6 +35,13 @@ pub struct NpmTargetSnapshot {
     /// Env var NAME to consult for the rollback `npm unpublish` token.
     /// NEVER the token VALUE.
     pub token_env_var: String,
+    /// The user `npm whoami` named for the publishing token. A rollback
+    /// takes a whole-package `E404` as an absence only when the same token
+    /// still names this user and its package listing named the package
+    /// before the unpublish. `None` for an OIDC publish and for a record
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_user: Option<String>,
 }
 
 crate::redact::debug_redacted!(NpmTargetSnapshot {
@@ -44,6 +51,7 @@ crate::redact::debug_redacted!(NpmTargetSnapshot {
     registry_carries_secret,
     dist_tag,
     token_env_var,
+    publisher_user,
 } redact { registry });
 
 /// A default snapshot reads as carrying a secret in its URL, as a record
@@ -58,6 +66,7 @@ impl Default for NpmTargetSnapshot {
             registry_carries_secret: carries_secret_by_default(),
             dist_tag: Default::default(),
             token_env_var: Default::default(),
+            publisher_user: Default::default(),
         }
     }
 }

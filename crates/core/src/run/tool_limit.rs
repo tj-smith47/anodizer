@@ -415,6 +415,12 @@ mod tests {
             ),
             (
                 "core/src/git/github_api.rs",
+                "gh_credential",
+                1,
+                "gh auth token prints the stored credential and makes no request",
+            ),
+            (
+                "core/src/git/github_api.rs",
                 "gh_is_available",
                 1,
                 "a git command over the checkout, which takes seconds; a push is held to the run's --timeout",
@@ -763,7 +769,7 @@ mod tests {
             ),
             (
                 "stage-publish/src/npm/unpublish.rs",
-                "package_visible_to_token",
+                "npm_read",
                 1,
                 "one npm registry call",
             ),

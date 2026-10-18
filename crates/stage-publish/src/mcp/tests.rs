@@ -958,7 +958,9 @@ fn image_repo_strips_tag_keeps_registry_port_and_digest() {
     );
     // Digest references trim back to the repo.
     assert_eq!(
-        image_repo("ghcr.io/owner/app@sha256:deadbeef"),
+        image_repo(
+            "ghcr.io/owner/app@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+        ),
         "ghcr.io/owner/app"
     );
 }
@@ -1343,11 +1345,14 @@ fn the_oci_owner_is_found_whatever_spelling_names_the_docker_hub_image() {
     let pairs = [
         ("acme/app:{{ .Version }}", "docker.io/acme/app"),
         ("docker.io/acme/app:v1", "acme/app"),
-        ("index.docker.io/acme/app@sha256:ab", "acme/app:1.0.0"),
+        (
+            "index.docker.io/acme/app@sha256:abababababababababababababababababababababababababababababababab",
+            "acme/app:1.0.0",
+        ),
         ("alpine", "docker.io/library/alpine:3.20"),
         (
             "ghcr.io/acme/app:{{ .Version }}",
-            "ghcr.io/acme/app@sha256:cd",
+            "ghcr.io/acme/app@sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
         ),
     ];
     for (built, packaged) in pairs {

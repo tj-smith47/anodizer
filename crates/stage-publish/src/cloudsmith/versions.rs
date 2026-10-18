@@ -124,11 +124,22 @@ pub(crate) fn list_packages_paged(
         });
         // Cloudsmith answers a page past the last with 404 `{"detail":
         // "Invalid page."}`, so a list whose length is a multiple of the
-        // page size ends at a 404. On page 1 a 404 is a missing repository.
+        // page size ends there. Any other 404 is a missing repository (or
+        // one the token cannot see), on page 1 or after it.
         let body = match answer {
             Ok((_status, body)) => body,
-            Err(e) if page > 1 && anodizer_core::retry::http_status(&e) == 404 => {
-                return Ok(out);
+            Err(e) if anodizer_core::retry::http_status(&e) == 404 => {
+                if page > 1 && format!("{e:#}").contains("\"Invalid page.\"") {
+                    return Ok(out);
+                }
+                let repository = list_url
+                    .split("/packages/")
+                    .nth(1)
+                    .map_or(list_url, |r| r.trim_end_matches('/'));
+                return Err(e.context(format!(
+                    "cloudsmith: the packages list of {repository} answered 404 on page {page} \
+                     (the repository does not exist or the token cannot see it)"
+                )));
             }
             Err(e) => return Err(e),
         };

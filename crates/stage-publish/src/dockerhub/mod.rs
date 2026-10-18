@@ -415,6 +415,7 @@ fn publish_to_dockerhub_into(
                 .get("full_description")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            let repository_private = snapshot_json.get("is_private").and_then(|v| v.as_bool());
 
             // Content-hash idempotency: skip the PATCH entirely when the
             // snapshot already matches the values to send. Saves an API
@@ -486,6 +487,7 @@ fn publish_to_dockerhub_into(
                 secret_env_var: secret_name.to_string(),
                 snapshot_description,
                 snapshot_full_description,
+                repository_private,
             });
         }
     }

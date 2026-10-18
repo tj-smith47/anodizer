@@ -2351,6 +2351,41 @@ fn pypi_version_live_reports_true_on_simple_index_hit() {
     );
 }
 
+/// A pypi entry publishes one project: every platform's wheel and the sdist
+/// are files of the same `<project>==<version>`, uploaded one at a time. The
+/// burn probe asks about the version, so a run that stopped after one
+/// platform's wheel reads as burned through that one file, and no file needs
+/// a probe of its own.
+#[test]
+fn one_platform_wheel_alone_reads_the_version_as_burned() {
+    use super::publisher::pypi_version_live;
+    let page = "<a href=\"/x/my_tool-1.2.3-py3-none-manylinux_2_17_x86_64.whl\">w</a>";
+    let response: &'static str = Box::leak(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{page}",
+            page.len()
+        )
+        .into_boxed_str(),
+    );
+    let (addr, _log) = spawn_scripted_responder(vec![ScriptedRoute {
+        method: "GET",
+        path_pattern: "/simple/my-tool/",
+        response,
+        times: None,
+    }]);
+    assert!(
+        pypi_version_live(
+            &format!("http://{addr}/legacy/"),
+            "my-tool",
+            "1.2.3",
+            &probe_policy(),
+            None,
+            &probe_logger(),
+        )
+        .expect("reachable index resolves")
+    );
+}
+
 #[test]
 fn pypi_version_live_normalizes_prerelease_to_pep440() {
     use super::publisher::pypi_version_live;

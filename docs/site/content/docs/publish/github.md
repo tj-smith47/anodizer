@@ -424,15 +424,21 @@ absent only when the same credential lists every page of the repository's
 releases and the tag is on none of them, and only after it shows that the
 credential can push:
 
-| Credential | Proof that it can push |
+anodizer names the credential by the token gh holds (`gh auth token`; the
+token itself is never printed):
+
+| Credential | Proof that its listing holds the drafts |
 |---|---|
-| a user's token (OAuth, classic or fine-grained personal access token) | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
-| an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`; `GET /user` answers 403) | `GET /repos/{owner}/{repo}` answers `permissions.push = true` |
+| a classic personal access token or an OAuth token | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
+| a fine-grained personal access token (`github_pat_`) | the same role check, and then a release read back by id with the same token answers: the release the rollback deleted or looked up, else the first draft the listing holds. A 404 there leaves the absence unproven |
+| an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`), named by its `ghs_` prefix or by `GET /user` answering "Resource not accessible by integration" | `GET /repos/{owner}/{repo}` answers `permissions.push = true` |
+| a token gh does not print | held to the fine-grained read |
 
 GitHub's docs do not say whether a fine-grained token's own Contents grant
-narrows the drafts its user's role would list: both answers above report
-the user's role. A fine-grained token with Contents read-only, held by a
-user who can push, is read as able to see the drafts. Without that proof
+narrows the drafts its user's role would list, and both answers in the first
+row report the user's role, so a fine-grained token proves it sees the
+drafts only by reading one. A 403 on `GET /user` that names no installation
+token (a rate limit, an SSO enforcement) proves nothing. Without that proof
 the row is `rollback-failed` (absence unproven) and the tag is kept.
 
 ### Draft reuse

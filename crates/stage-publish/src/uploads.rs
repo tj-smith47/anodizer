@@ -3106,6 +3106,59 @@ mod live_http_tests {
         }
     }
 
+    /// The presence probe, the upload and the rollback DELETE of one path
+    /// carry the same credentials and the same custom headers: all three
+    /// build their request through `artifactory::upload::authorized`.
+    #[test]
+    fn the_head_the_put_and_the_delete_carry_one_credential_and_one_set_of_headers() {
+        use anodizer_core::Publisher;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_addr, req_log) = spawn_scripted_responder_on(listener, |_| {
+            let mut routes = published_entry_routes();
+            routes.push(ScriptedRoute {
+                method: "DELETE",
+                path_pattern: "/repo/app-1.0.0.tar.gz",
+                response: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                times: None,
+            });
+            routes
+        });
+        let env = MapEnvSource::new()
+            .with("UPLOAD_JARVISPRO_USERNAME", "deployer")
+            .with("UPLOAD_JARVISPRO_SECRET", "tok");
+        let (_dir, mut ctx, _checksum, _name) = live_ctx(addr, env, |entry| {
+            entry.custom_headers = Some(std::collections::HashMap::from([(
+                "X-Api-Key".to_string(),
+                "k3y-{{ .Version }}".to_string(),
+            )]));
+        });
+        let p = UploadsPublisher::new();
+        let evidence = p.run(&mut ctx).expect("the upload lands");
+        p.rollback(&mut ctx, &evidence)
+            .expect("the upload is deleted the way it was made");
+        let entries = req_log.lock().unwrap();
+        let sent: Vec<(&str, Option<&str>, Option<&str>)> = ["HEAD", "PUT", "DELETE"]
+            .into_iter()
+            .map(|method| {
+                let e = entries
+                    .iter()
+                    .find(|e| e.method == method)
+                    .unwrap_or_else(|| panic!("one {method}"));
+                (method, e.header("Authorization"), e.header("X-Api-Key"))
+            })
+            .collect();
+        let basic = "Basic ZGVwbG95ZXI6dG9r";
+        assert_eq!(
+            sent,
+            vec![
+                ("HEAD", Some(basic), Some("k3y-1.0.0")),
+                ("PUT", Some(basic), Some("k3y-1.0.0")),
+                ("DELETE", Some(basic), Some("k3y-1.0.0")),
+            ]
+        );
+    }
+
     /// An upload that authenticated with a custom header or a client
     /// certificate, and no username, is recorded as authenticated, with the
     /// header's name (never its value) and the certificate, and its rollback

@@ -125,6 +125,7 @@ fn confirm_release_absent(
     let listed = client.list_releases(&ListReleasesParams {
         owner: target.owner.clone(),
         repo: target.repo.clone(),
+        known_release: id,
     });
     match listed {
         Ok(releases)
@@ -705,6 +706,7 @@ mod gh_cli_client {
                 std::path::Path::new("gh"),
                 &params.owner,
                 &params.repo,
+                params.known_release,
             )?;
             Ok(listed
                 .into_iter()
