@@ -332,10 +332,19 @@ fn run_backend_capturing(
 #[test]
 fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
     let listing = "/repos/o/r/releases?per_page=100&page=1";
-    for (case, listed, want) in [
-        ("held", Some(true), Some(true)),
-        ("other drafts only", Some(false), Some(false)),
-        ("listing fails", None, None),
+    for (case, listed, want, token, fingerprinted) in [
+        ("held", Some(true), Some(true), "github_pat_test", true),
+        ("held", Some(true), Some(true), "ghu_app_user", true),
+        ("held", Some(true), Some(true), "ghs_actions", false),
+        ("held", Some(true), Some(true), "test-token", false),
+        (
+            "other drafts only",
+            Some(false),
+            Some(false),
+            "github_pat_test",
+            true,
+        ),
+        ("listing fails", None, None, "github_pat_test", true),
     ] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -363,20 +372,28 @@ fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
         let ctx = build_ctx(addr);
         let crate_cfg = build_crate_cfg();
         let rt = tokio::runtime::Runtime::new().expect("rt");
-        let token = Some("test-token".to_string());
         let anc = spec_ancillary_default();
         let mut opts = base_opts();
         opts.skip_upload = true;
-        let written = run_backend(&rt, &ctx, &token, &crate_cfg, &make_spec(&anc), &opts, &[])
-            .expect("run_github_backend succeeds")
-            .expect("returns Some");
+        let written = run_backend(
+            &rt,
+            &ctx,
+            &Some(token.to_string()),
+            &crate_cfg,
+            &make_spec(&anc),
+            &opts,
+            &[],
+        )
+        .expect("run_github_backend succeeds")
+        .expect("returns Some");
+        // Only a token whose rollback reads the record keeps its hash.
         assert_eq!(
             written.drafts_listed,
             want.map(|held| anodizer_core::publish_evidence::DraftListing {
                 held,
-                by: Some(anodizer_core::git::credential_fingerprint("test-token")),
+                by: fingerprinted.then(|| anodizer_core::git::credential_fingerprint(token)),
             }),
-            "{case}: the answer and the token that read it"
+            "{case} {token}: the answer and the token that read it"
         );
         let entries = log.lock().expect("log mutex");
         let create = entries
@@ -2470,6 +2487,7 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
     let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
 
     let mut ctx = build_ctx_attempts_one(addr);
+    ctx.options.token = Some("github_pat_release".to_string());
     let mut crate_cfg = build_crate_cfg();
     crate_cfg.release.as_mut().unwrap().draft = Some(false);
     ctx.config.crates = vec![crate_cfg];
@@ -2510,8 +2528,14 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
     for sentence in [
         "Every release anodizer creates starts as a draft, whatever `draft:` says, and is \
          published only after its assets upload.",
-        "The record is written as soon as the listing answers, so a release whose upload or \
-         publish fails afterwards still has it.",
+        "The record is written as soon as the listing answers, and the run record is written \
+         at the end of every run, so a plain `release` or a `--publish-only` run whose upload \
+         or publish fails afterwards still has it.",
+        "an installation token expires with its job and a classic token is proved by its \
+         role, so neither is kept.",
+        "It is unsalted: it cannot be turned back into the token, but anyone holding the token \
+         can confirm it against the record, and two records with one hash show that their runs \
+         shared a token.",
         "Only a pass that finds the release already published (a re-run over a live release) \
          records nothing.",
     ] {
@@ -2526,12 +2550,139 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
             tag: "v1.2.3".into(),
             url: format!("http://{addr}/o/r/releases/tag/v1.2.3"),
             draft: true,
-            assets: 1,
+            // The upload failed, so no asset is claimed.
+            assets: 0,
             drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
                 held: true,
-                by: Some(anodizer_core::git::credential_fingerprint("test-token")),
+                by: Some(anodizer_core::git::credential_fingerprint(
+                    "github_pat_release"
+                )),
             }),
         }],
         "the draft the failed upload left is recorded with its listing"
     );
+}
+
+/// A release whose publish PATCH went through before a later step failed
+/// (here the nightly retention sweep's listing) is recorded live, with every
+/// planned asset, and the run's `github-release` row names it, so the
+/// rollback deletes it: github-release is reversible, and a live release is
+/// withdrawn like a draft.
+#[test]
+fn a_release_published_before_a_later_step_fails_is_recorded_live_and_rolled_back() {
+    use anodizer_core::Publisher as _;
+    use anodizer_core::artifact::{Artifact, ArtifactKind};
+    use anodizer_core::stage::Stage;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"local content");
+    let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let draft = release_json(addr, 42, true, "v1.2.3");
+    let live = release_json(addr, 42, false, "v1.2.3");
+    let listing = "/repos/o/r/releases?per_page=100&page=1";
+    let routes = vec![
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/repos/o/r/releases",
+            response: http_201(draft.clone()),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: listing,
+            response: http_ok(format!("[{draft}]")),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: listing,
+            response: "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/42",
+            response: http_ok(draft),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/42?name=demo.tar.gz",
+            response: http_201(asset_json(7, "demo.tar.gz", artifact_len)),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "PATCH",
+            path_pattern: "/repos/o/r/releases/42",
+            response: http_ok(live),
+            times: Some(1),
+        },
+    ];
+    let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+
+    let mut ctx = build_ctx_attempts_one(addr);
+    ctx.options.token = Some("github_pat_release".to_string());
+    ctx.options.nightly = true;
+    ctx.config.nightly = Some(anodizer_core::config::NightlyConfig {
+        retention: Some(anodizer_core::config::RetentionConfig { keep_last: 2 }),
+        ..Default::default()
+    });
+    let mut crate_cfg = build_crate_cfg();
+    crate_cfg.release.as_mut().unwrap().draft = Some(false);
+    ctx.config.crates = vec![crate_cfg];
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::Archive,
+        name: "demo.tar.gz".to_string(),
+        path: artifact_path,
+        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        crate_name: "demo".to_string(),
+        metadata: Default::default(),
+        size: None,
+    });
+
+    crate::ReleaseStage
+        .run(&mut ctx)
+        .expect_err("the retention listing fails the stage after the publish");
+
+    let entries = log.lock().unwrap().clone();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.method == "PATCH" && e.path == "/repos/o/r/releases/42"),
+        "the release was published: {entries:?}"
+    );
+    let written = ctx.stage_outputs.releases_written.clone();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(!written[0].draft, "the PATCH made the release live");
+    assert_eq!(written[0].assets, 1, "the upload loop finished");
+
+    crate::publisher::record_unreported_releases(&mut ctx);
+    let report = ctx.publish_report.as_ref().expect("the row is recorded");
+    let row = &report.results[0];
+    assert_eq!(row.name, "github-release");
+    assert!(matches!(
+        row.outcome,
+        anodizer_core::publish_report::PublisherOutcome::Failed(_)
+    ));
+    let evidence = row.evidence.clone().expect("the row names the release");
+    assert!(evidence.records_published_work());
+
+    let mock = anodizer_core::github_client::MockGitHubClient::new();
+    mock.set_get_release_by_tag_response(Ok(Some(anodizer_core::github_client::ReleaseInfo {
+        id: 42,
+        html_url: format!("http://{addr}/o/r/releases/42"),
+        tag_name: written[0].tag.clone(),
+        name: None,
+        draft: false,
+    })));
+    mock.set_delete_release_response(Ok(()));
+    let mock = std::sync::Arc::new(mock);
+    crate::publisher::GithubReleasePublisher::with_client(mock.clone())
+        .rollback(&mut ctx, &evidence)
+        .expect("the live release is deleted");
+    let deletes = mock.delete_release_calls();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].release_id, 42);
 }

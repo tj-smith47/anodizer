@@ -460,7 +460,7 @@ pub(crate) fn run_github_backend(
             {
                 Ok(held) => Some(anodizer_core::publish_evidence::DraftListing {
                     held,
-                    by: Some(anodizer_core::git::credential_fingerprint(&token_str)),
+                    by: anodizer_core::git::draft_listing_fingerprint(&token_str),
                 }),
                 Err(e) => {
                     log.verbose(&format!(
@@ -496,6 +496,7 @@ pub(crate) fn run_github_backend(
             repo: github.name.clone(),
             drafts_listed,
             live: !release.draft,
+            assets_attached: false,
         });
 
         // Re-touching an already-live release (the publish-pipeline pass that
@@ -545,6 +546,9 @@ pub(crate) fn run_github_backend(
                 log: log.clone(),
             });
             crate::forge::run_upload_loop(forge_client, &plan, artifact_entries, log).await?;
+        }
+        if let Some(w) = written.as_mut() {
+            w.assets_attached = true;
         }
 
         // Draft-then-publish: if the user's config has draft=false,

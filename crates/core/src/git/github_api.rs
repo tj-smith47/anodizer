@@ -155,7 +155,7 @@ pub fn gh_list_releases_with_binary(
     gh_binary: &Path,
     owner: &str,
     repo: &str,
-    recorded: Option<&crate::publish_evidence::DraftListing>,
+    recorded: &crate::publish_evidence::DraftListingRecords,
 ) -> Result<Vec<(u64, String)>> {
     let token = gh_auth_token(gh_binary);
     let credential = GhCredential::of(token.as_deref());
@@ -193,10 +193,7 @@ pub fn gh_list_releases_with_binary(
             .with_context(|| format!("gh api GET {endpoint} listed a release with no id or tag"))
         })
         .collect::<Result<Vec<_>>>()?;
-    if matches!(
-        credential,
-        GhCredential::FineGrained | GhCredential::UserToServer | GhCredential::Unknown
-    ) {
+    if credential.proved_by_its_draft_listing() {
         recorded_draft_listing(owner, repo, credential, live.as_deref(), recorded)?;
     }
     Ok(listed)
@@ -229,6 +226,17 @@ impl GhCredential {
             Some(t) if !t.is_empty() => GhCredential::Other,
             _ => GhCredential::Unknown,
         }
+    }
+
+    /// Whether a listing read with this kind of token is proof only through
+    /// the release run's record of the same token's listing: a fine-grained
+    /// or user-to-server grant can hide drafts its user's role shows, and a
+    /// token gh cannot name is held to the same record.
+    fn proved_by_its_draft_listing(self) -> bool {
+        matches!(
+            self,
+            GhCredential::FineGrained | GhCredential::UserToServer | GhCredential::Unknown
+        )
     }
 
     /// The kind as a recorded fingerprint names it.
@@ -271,18 +279,45 @@ pub fn credential_fingerprint(token: &str) -> crate::publish_evidence::Credentia
     }
 }
 
+/// The fingerprint a release run records beside its draft listing for
+/// `token`: only for the kinds whose rollback reads it (fine-grained,
+/// user-to-server, unnamed). An installation token expires with its job and
+/// a classic token is proved by its role, so their hash is not kept.
+pub fn draft_listing_fingerprint(
+    token: &str,
+) -> Option<crate::publish_evidence::CredentialFingerprint> {
+    GhCredential::of(Some(token))
+        .proved_by_its_draft_listing()
+        .then(|| credential_fingerprint(token))
+}
+
+/// Where a rollback gets the token the release read its listing with: gh
+/// reads `GH_TOKEN` before `GITHUB_TOKEN` and never `ANODIZER_GITHUB_TOKEN`,
+/// while the release reads the three in [`GITHUB_TOKEN_ENV_LADDER`] order.
+pub const ROLLBACK_TOKEN_REMEDY: &str = "set GH_TOKEN to the token that released (the release \
+     reads ANODIZER_GITHUB_TOKEN, then GITHUB_TOKEN, then GH_TOKEN; gh reads GH_TOKEN, then \
+     GITHUB_TOKEN), or confirm the release is gone and pass --force";
+
 /// Proof that a fine-grained, user-to-server or unnamed credential sees the
-/// draft releases: the release run recorded that its token's listing held
-/// its own release while it was a draft, and `live`, the SHA-256 of the
-/// token gh holds, is the recorded token's. The hashes are compared and
-/// never printed.
+/// draft releases: a release run recorded that its token's listing held its
+/// own release while it was a draft, and `live`, the SHA-256 of the token gh
+/// holds, is that record's token. A `false` from another token does not
+/// veto it. The hashes are compared and never printed.
 fn recorded_draft_listing(
     owner: &str,
     repo: &str,
     credential: GhCredential,
     live: Option<&str>,
-    recorded: Option<&crate::publish_evidence::DraftListing>,
+    recorded: &crate::publish_evidence::DraftListingRecords,
 ) -> Result<()> {
+    let listings = &recorded.listings;
+    let same_token = |l: &crate::publish_evidence::DraftListing| {
+        l.by.as_ref()
+            .is_some_and(|by| live == Some(by.sha256.as_str()))
+    };
+    if listings.iter().any(|l| same_token(l) && l.held) {
+        return Ok(());
+    }
     let kind = match credential {
         GhCredential::FineGrained => {
             "is a fine-grained personal access token, whose own repository grant can hide \
@@ -294,23 +329,46 @@ fn recorded_draft_listing(
         }
         _ => "could not be named (gh auth token printed no token)",
     };
-    let record = match recorded {
-        Some(listing) if listing.held => match &listing.by {
-            Some(by) if live == Some(by.sha256.as_str()) => return Ok(()),
-            Some(by) => bail!(
-                "the credential gh holds {kind}, and the run's draft listing on \
-                 {owner}/{repo} was proved with a different token ({}), so the listing \
-                 cannot be shown to hold draft releases; run the rollback with the token \
-                 that released, or confirm the release is gone and pass --force",
-                by.kind
-            ),
-            None => "the release run recorded no token beside its draft listing",
-        },
-        Some(_) => {
-            "the release run recorded that its token's listing of the releases \
-                        did not hold its own draft"
+    let fingerprinted = listings.iter().any(|l| l.by.is_some());
+    if live.is_none() && fingerprinted {
+        bail!(
+            "gh holds no token to compare with the run's draft listing on {owner}/{repo}, so \
+             the listing cannot be shown to hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+        );
+    }
+    if !listings.iter().any(same_token) {
+        let mut others: Vec<&str> = listings
+            .iter()
+            .filter_map(|l| l.by.as_ref().map(|by| by.kind.as_str()))
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        if !others.is_empty() {
+            bail!(
+                "the credential gh holds {kind}, and the run's draft listing on {owner}/{repo} \
+                 was proved with a different token ({}), so the listing cannot be shown to hold \
+                 draft releases; {ROLLBACK_TOKEN_REMEDY}",
+                others.join(", ")
+            );
         }
-        None => "no release run recorded whether its token's listing held its own draft",
+    }
+    let record = if listings.is_empty() {
+        if let Some(other) = recorded.recorded_under.as_deref() {
+            bail!(
+                "the credential gh holds {kind}, and the release run recorded its draft listing \
+                 under {other}, not {owner}/{repo} (the repository was renamed, or the release \
+                 went to a repository origin does not name), so the listing cannot be shown to \
+                 hold draft releases; run the rollback from a checkout whose origin is {other}, \
+                 or confirm the release is gone and pass --force"
+            );
+        }
+        "no release run recorded whether its token's listing held its own draft"
+    } else if listings.iter().any(same_token) || listings.iter().all(|l| !l.held) {
+        "the release run recorded that its token's listing of the releases did not hold its \
+         own draft"
+    } else {
+        "the release run recorded no token it can compare beside its draft listing (an \
+         installation or classic token, or a record written before the token was kept)"
     };
     bail!(
         "the credential gh holds {kind}, and {record} on {owner}/{repo}, so the listing \
@@ -1312,7 +1370,8 @@ esac"#,
         let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
         let gh = dir.tool_path("gh");
         release_listing_gh(&dir, r#"{"push":true}"#, &paginated_releases(150));
-        let listed = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap();
+        let listed =
+            gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default()).unwrap();
         assert_eq!(listed.len(), 150, "both pages: {listed:?}");
         assert_eq!(
             listed[149],
@@ -1340,7 +1399,8 @@ esac"#,
 
         for push in [r#"{"push":false}"#, r#"{"pull":true}"#] {
             release_listing_gh(&dir, push, &paginated_releases(3));
-            let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
+            let err = gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default())
+                .unwrap_err();
             assert!(
                 format!("{err:#}").contains(
                     "the credential gh holds cannot push to acme/widget (GET /repos/acme/widget answered permissions.push = "
@@ -1354,7 +1414,8 @@ esac"#,
             r#"{"push":true}"#,
             "[{\"id\":1,\"tag_name\":\"v1\"}][{\"id\":",
         );
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
+        let err =
+            gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default()).unwrap_err();
         assert!(
             format!("{err:#}").contains("printed a page that is not JSON"),
             "a broken page fails the read: {err:#}"
@@ -1364,7 +1425,8 @@ esac"#,
             .stderr("gh: Not Found (HTTP 404)\n")
             .exit(1)
             .install();
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
+        let err =
+            gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default()).unwrap_err();
         assert_eq!(github_http_status(&err), Some(404));
     }
 
@@ -1382,7 +1444,7 @@ esac"#,
                 user,
                 &format!("{{\"permission\":\"write\",\"role_name\":\"{role}\"}}"),
             );
-            let listed = gh_list_releases_with_binary(&gh, "acme", "widget", None)
+            let listed = gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default())
                 .unwrap_or_else(|e| panic!("{role}: {e:#}"));
             assert_eq!(listed.len(), 2, "{role}");
         }
@@ -1393,7 +1455,8 @@ esac"#,
             user,
             r#"{"permission":"read","role_name":"triage"}"#,
         );
-        let err = gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err();
+        let err =
+            gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default()).unwrap_err();
         assert_eq!(
             format!("{err:#}"),
             "the credential gh holds cannot push to acme/widget (GET \
@@ -1411,7 +1474,7 @@ esac"#,
         );
         let err = format!(
             "{:#}",
-            gh_list_releases_with_binary(&gh, "acme", "widget", None).unwrap_err()
+            gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default()).unwrap_err()
         );
         assert!(
             err.starts_with(
@@ -1470,7 +1533,7 @@ esac"#,
                 user_answer,
                 collaborator,
             );
-            let got = gh_list_releases_with_binary(&gh, "acme", "widget", None);
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default());
             if listed {
                 assert_eq!(got.expect(user_answer).len(), 2, "{user_answer}");
             } else {
@@ -1530,7 +1593,7 @@ esac"#,
                 "{}",
                 token,
             );
-            let got = gh_list_releases_with_binary(&gh, "acme", "widget", None);
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", &Default::default());
             if listed {
                 assert_eq!(got.expect(&user).len(), 2, "{token} {user}");
                 continue;
@@ -1553,54 +1616,109 @@ esac"#,
         }
     }
 
-    /// The refusal for a draft listing proved with another token is the line
-    /// the GitHub Releases page quotes, and names neither hash.
+    /// The refusals for a draft listing proved with another token, for a gh
+    /// that holds no token, and for a record made under another repository
+    /// are the lines the GitHub Releases page quotes, and name neither hash.
     #[cfg(unix)]
     #[test]
-    fn the_other_token_refusal_quoted_on_the_github_page_is_what_the_listing_prints() {
-        use crate::publish_evidence::DraftListing;
-        let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
-        let gh = dir.tool_path("gh");
-        release_listing_gh_as(
-            &dir,
-            r#"{"push":true}"#,
-            r#"[{"id":1,"tag_name":"v1.0.0"}]"#,
-            "printf '%s' '{\"login\":\"octo\"}'",
-            r#"{"permission":"write","role_name":"write"}"#,
-            "printf '%s\\n' github_pat_fine",
-        );
-        let recorded = DraftListing {
-            held: true,
-            by: Some(credential_fingerprint("ghs_actions")),
-        };
-        let got = gh_list_releases_with_binary(&gh, "acme", "widget", Some(&recorded))
-            .map(|_| ())
-            .map_err(|e| format!("{e:#}"))
-            .expect_err("another token's record proves nothing");
+    fn the_draft_listing_refusals_quoted_on_the_github_page_are_what_the_listing_prints() {
+        use crate::publish_evidence::{DraftListing, DraftListingRecords};
         let page = crate::test_helpers::docs_pages::read_docs_page("publish/github.md");
-        let quoted = page
-            .lines()
-            .find(|l| l.starts_with("the credential gh holds") && l.contains("different token"))
-            .expect("the page quotes the refusal");
-        assert_eq!(got, quoted);
-        assert!(!got.contains(&recorded.by.as_ref().unwrap().sha256));
-        assert!(!got.contains(&credential_fingerprint("github_pat_fine").sha256));
+        let other = DraftListing {
+            held: true,
+            by: Some(credential_fingerprint("github_pat_other")),
+        };
+        for (token, recorded, quoted_by) in [
+            (
+                "printf '%s\\n' github_pat_fine",
+                DraftListingRecords::from(Some(other.clone())),
+                "different token",
+            ),
+            (
+                "exit 1",
+                DraftListingRecords::from(Some(other.clone())),
+                "gh holds no token to compare",
+            ),
+            (
+                "printf '%s\\n' github_pat_fine",
+                DraftListingRecords {
+                    listings: Vec::new(),
+                    recorded_under: Some("acme/old-widget".to_string()),
+                },
+                "recorded its draft listing under",
+            ),
+        ] {
+            let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+            let gh = dir.tool_path("gh");
+            release_listing_gh_as(
+                &dir,
+                r#"{"push":true}"#,
+                r#"[{"id":1,"tag_name":"v1.0.0"}]"#,
+                "printf '%s' '{\"login\":\"octo\"}'",
+                r#"{"permission":"write","role_name":"write"}"#,
+                token,
+            );
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", &recorded)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+                .expect_err("the record proves nothing for this token");
+            let quoted = page
+                .lines()
+                .find(|l| l.contains(quoted_by) && !l.starts_with('|'))
+                .unwrap_or_else(|| panic!("the page quotes the {quoted_by} refusal"));
+            assert_eq!(got, quoted);
+            assert!(!got.contains(&other.by.as_ref().unwrap().sha256));
+            assert!(!got.contains(&credential_fingerprint("github_pat_fine").sha256));
+        }
+    }
+
+    /// The remedy names the token order the release reads, which is
+    /// [`GITHUB_TOKEN_ENV_LADDER`].
+    #[test]
+    fn the_rollback_token_remedy_names_the_release_token_order() {
+        let order = super::GITHUB_TOKEN_ENV_LADDER.join(", then ");
+        assert!(
+            ROLLBACK_TOKEN_REMEDY.contains(&format!("the release reads {order};")),
+            "{ROLLBACK_TOKEN_REMEDY}"
+        );
+    }
+
+    /// Only the kinds whose rollback reads the record keep a fingerprint: an
+    /// installation token expires with its job and a classic token is
+    /// proved by its role.
+    #[test]
+    fn a_fingerprint_is_kept_only_for_the_kinds_whose_rollback_reads_it() {
+        for (token, kept) in [
+            ("github_pat_fine", true),
+            ("ghu_user", true),
+            ("ghs_actions", false),
+            ("ghp_classic", false),
+            ("gho_oauth", false),
+            ("0123456789abcdef0123456789abcdef01234567", false),
+        ] {
+            assert_eq!(
+                draft_listing_fingerprint(token),
+                kept.then(|| credential_fingerprint(token)),
+                "{token}"
+            );
+        }
     }
 
     /// A fine-grained personal access token, a GitHub App user-to-server
     /// token and a token gh cannot name can push by role and still be
-    /// granted no draft: their listing is proof only when the release run
+    /// granted no draft: their listing is proof only when a release run
     /// recorded that its token's listing held its own draft and gh holds
-    /// that same token (its SHA-256 is the recorded one). A record of
-    /// another token, a record naming no token (written before the token was
-    /// kept), a recorded `false` and no record leave it unproven; neither
-    /// hash is printed. No release is read back by id (after the delete it
-    /// answers 404 whatever the token sees), and a classic token needs no
-    /// record.
+    /// that same token (its SHA-256 is the recorded one). A `false` or a
+    /// `true` from another token beside it does not change that. A record of
+    /// another token, a record naming no token, a recorded `false`, no
+    /// record, a gh holding no token and a record made under another
+    /// repository leave it unproven; neither hash is printed. No release is
+    /// read back by id (after the delete it answers 404 whatever the token
+    /// sees), and a classic token needs no record.
     #[cfg(unix)]
     #[test]
     fn a_scoped_token_is_proof_only_when_the_run_recorded_its_listing_held_the_draft() {
-        use crate::publish_evidence::DraftListing;
+        use crate::publish_evidence::{DraftListing, DraftListingRecords};
         let user = "printf '%s' '{\"login\":\"octo\"}'";
         let write = r#"{"permission":"write","role_name":"write"}"#;
         let fine = "printf '%s\\n' github_pat_fine";
@@ -1618,8 +1736,20 @@ esac"#,
             format!(
                 "the credential gh holds {kind}, and the run's draft listing on acme/widget \
                  was proved with a different token ({by}), so the listing cannot be shown to \
-                 hold draft releases; run the rollback with the token that released, or \
-                 confirm the release is gone and pass --force"
+                 hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+            )
+        };
+        let no_live_token = format!(
+            "gh holds no token to compare with the run's draft listing on acme/widget, so the \
+             listing cannot be shown to hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+        );
+        let elsewhere = |kind: &str| {
+            format!(
+                "the credential gh holds {kind}, and the release run recorded its draft listing \
+                 under acme/old-widget, not acme/widget (the repository was renamed, or the \
+                 release went to a repository origin does not name), so the listing cannot be \
+                 shown to hold draft releases; run the rollback from a checkout whose origin is \
+                 acme/old-widget, or confirm the release is gone and pass --force"
             )
         };
         let fine_kind = "is a fine-grained personal access token, whose own repository grant \
@@ -1630,40 +1760,82 @@ esac"#,
         let said_no = "the release run recorded that its token's listing of the releases did \
                        not hold its own draft";
         let no_record = "no release run recorded whether its token's listing held its own draft";
-        let no_token = "the release run recorded no token beside its draft listing";
-        let by = |token: &str, held: bool| {
-            Some(DraftListing {
-                held,
-                by: Some(credential_fingerprint(token)),
-            })
+        let no_token = "the release run recorded no token it can compare beside its draft \
+                        listing (an installation or classic token, or a record written before \
+                        the token was kept)";
+        let rec = |held: bool, token: Option<&str>| DraftListing {
+            held,
+            by: token.map(credential_fingerprint),
         };
-        let unnamed_by = Some(DraftListing {
-            held: true,
-            by: None,
-        });
+        let of = |listings: Vec<DraftListing>| DraftListingRecords {
+            listings,
+            recorded_under: None,
+        };
+        let one = |held: bool, token: &str| of(vec![rec(held, Some(token))]);
+        let unnamed_by = of(vec![rec(true, None)]);
+        let renamed = DraftListingRecords {
+            listings: Vec::new(),
+            recorded_under: Some("acme/old-widget".to_string()),
+        };
         let pat = "fine-grained personal access token";
         let app = "GitHub App user-to-server token";
         for (token, recorded, outcome) in [
-            (fine, by("github_pat_fine", true), Ok(2)),
+            (fine, one(true, "github_pat_fine"), Ok(2)),
             (
                 fine,
-                by("github_pat_other", true),
+                one(true, "github_pat_other"),
                 Err(another(fine_kind, pat)),
             ),
             (
                 fine,
-                by("ghs_actions", true),
+                one(true, "ghs_actions"),
                 Err(another(fine_kind, "installation token")),
             ),
             (fine, unnamed_by.clone(), Err(refused(fine_kind, no_token))),
             (
                 fine,
-                by("github_pat_fine", false),
+                one(false, "github_pat_fine"),
                 Err(refused(fine_kind, said_no)),
             ),
-            (fine, None, Err(refused(fine_kind, no_record))),
-            (app_user, by("ghu_user_to_server", true), Ok(2)),
-            (app_user, by("ghu_other", true), Err(another(app_kind, app))),
+            (fine, of(Vec::new()), Err(refused(fine_kind, no_record))),
+            (fine, renamed.clone(), Err(elsewhere(fine_kind))),
+            // A rotated token: the first run's record, `true` or `false`,
+            // neither proves nor vetoes the re-run's own.
+            (
+                fine,
+                of(vec![
+                    rec(true, Some("github_pat_old")),
+                    rec(true, Some("github_pat_fine")),
+                ]),
+                Ok(2),
+            ),
+            (
+                fine,
+                of(vec![
+                    rec(false, Some("github_pat_old")),
+                    rec(true, Some("github_pat_fine")),
+                ]),
+                Ok(2),
+            ),
+            (
+                fine,
+                of(vec![
+                    rec(true, Some("github_pat_old")),
+                    rec(false, Some("github_pat_fine")),
+                ]),
+                Err(refused(fine_kind, said_no)),
+            ),
+            (
+                fine,
+                of(vec![rec(true, None), rec(true, Some("github_pat_fine"))]),
+                Ok(2),
+            ),
+            (app_user, one(true, "ghu_user_to_server"), Ok(2)),
+            (
+                app_user,
+                one(true, "ghu_other"),
+                Err(another(app_kind, app)),
+            ),
             (
                 app_user,
                 unnamed_by.clone(),
@@ -1671,35 +1843,42 @@ esac"#,
             ),
             (
                 app_user,
-                by("ghu_user_to_server", false),
+                one(false, "ghu_user_to_server"),
                 Err(refused(app_kind, said_no)),
             ),
-            (app_user, None, Err(refused(app_kind, no_record))),
+            (app_user, of(Vec::new()), Err(refused(app_kind, no_record))),
+            (app_user, renamed.clone(), Err(elsewhere(app_kind))),
             (
                 unnamed,
-                by("github_pat_fine", true),
-                Err(another(unnamed_kind, pat)),
+                one(true, "github_pat_fine"),
+                Err(no_live_token.clone()),
             ),
             (
                 unnamed,
                 unnamed_by.clone(),
                 Err(refused(unnamed_kind, no_token)),
             ),
-            (unnamed, None, Err(refused(unnamed_kind, no_record))),
-            (classic, None, Ok(2)),
-            (classic, by("github_pat_fine", false), Ok(2)),
+            (
+                unnamed,
+                of(Vec::new()),
+                Err(refused(unnamed_kind, no_record)),
+            ),
+            (classic, of(Vec::new()), Ok(2)),
+            (classic, one(false, "github_pat_fine"), Ok(2)),
         ] {
             let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
             let gh = dir.tool_path("gh");
             release_listing_gh_as(&dir, r#"{"push":true}"#, pages, user, write, token);
-            let got = gh_list_releases_with_binary(&gh, "acme", "widget", recorded.as_ref())
+            let got = gh_list_releases_with_binary(&gh, "acme", "widget", &recorded)
                 .map(|listed| listed.len())
                 .map_err(|e| format!("{e:#}"));
-            if let (Err(err), Some(by)) = (&got, recorded.as_ref().and_then(|r| r.by.as_ref())) {
-                assert!(
-                    !err.contains(&by.sha256),
-                    "the fingerprint is never printed: {err}"
-                );
+            if let Err(err) = &got {
+                for by in recorded.listings.iter().filter_map(|r| r.by.as_ref()) {
+                    assert!(
+                        !err.contains(&by.sha256),
+                        "the fingerprint is never printed: {err}"
+                    );
+                }
             }
             assert_eq!(got, outcome, "{token} {recorded:?}");
             assert!(

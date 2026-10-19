@@ -29,7 +29,7 @@ mod npm;
 mod pypi;
 pub use artifactory::*;
 pub use blob::*;
-pub use draft_listing::{CredentialFingerprint, DraftListing};
+pub use draft_listing::{CredentialFingerprint, DraftListing, DraftListingRecords};
 pub use iru::*;
 use mcp::carries_secret_by_default;
 pub use mcp::*;

@@ -262,7 +262,9 @@ fn release_one_crate(
                         url: release.url,
                         draft: !release.live,
                         drafts_listed: release.drafts_listed,
-                        assets: if flags.skip_upload {
+                        // A failed upload loop does not say how many of its
+                        // parallel uploads went through, so none is claimed.
+                        assets: if flags.skip_upload || !release.assets_attached {
                             0
                         } else {
                             artifact_entries.len()
@@ -279,7 +281,7 @@ fn release_one_crate(
         owner: repo_owner,
         repo: repo_name,
         drafts_listed,
-        live: _,
+        ..
     }) = backend_result
     {
         ctx.stage_outputs
@@ -737,6 +739,7 @@ fn dispatch_to_scm_backend(
             repo,
             drafts_listed: None,
             live: true,
+            assets_attached: true,
         })
     };
     match ctx.token_type {
@@ -852,6 +855,9 @@ pub(crate) struct BackendRelease {
     /// Whether the release is published; a backend that fails before its
     /// publish leaves a draft.
     pub(crate) live: bool,
+    /// Whether every planned asset is attached: the upload loop finished,
+    /// or a live release was re-touched with its assets already there.
+    pub(crate) assets_attached: bool,
 }
 
 /// Whether the release written is a draft nobody can download from yet.

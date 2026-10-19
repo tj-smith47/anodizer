@@ -47,3 +47,24 @@ impl super::GithubReleaseTargetSnapshot {
         self.drafts_listed_by = listing.and_then(|l| l.by);
     }
 }
+
+/// Every record the release runs made of one repository and tag, read at
+/// rollback: a re-run with another token keeps its own record beside the
+/// first run's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftListingRecords {
+    pub listings: Vec<DraftListing>,
+    /// The repository (`owner/name`) a record of the same tag was made
+    /// under, when none was made under the repository being rolled back
+    /// (a renamed repository, or a release into one `origin` does not name).
+    pub recorded_under: Option<String>,
+}
+
+impl From<Option<DraftListing>> for DraftListingRecords {
+    fn from(listing: Option<DraftListing>) -> Self {
+        Self {
+            listings: listing.into_iter().collect(),
+            recorded_under: None,
+        }
+    }
+}

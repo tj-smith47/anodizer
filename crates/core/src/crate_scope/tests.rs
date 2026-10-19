@@ -601,6 +601,7 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         "promote",
         PROMOTE,
     ),
+    ("stage-publish/src/npm/promote.rs", "", "preflight", PROMOTE),
     (
         "stage-snapcraft/src/promote.rs",
         "SnapcraftPromoter",
@@ -1158,6 +1159,127 @@ fn block_open(body: &str, in_literal: &[bool], close: usize) -> Option<usize> {
 /// The closures of `body` a `let` binds, each as the byte range of the
 /// closure and the name it is bound to: `let f = |c| …;`, and a closure
 /// that is the value of a block a `let` binds (`let f = { …; |c| … };`).
+/// The names a destructuring pattern binds in `body`, each with the offset
+/// where it takes effect: `for (a, b) in`, `let (a, b) =`, `if let Some(a) =`,
+/// a match arm `Some((_, a)) =>` and a closure's `|(a, b)|`. A name such a
+/// pattern binds is a value of the body, so passing it is no use of a
+/// function of that name.
+fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usize)> {
+    use crate::test_helpers::test_sources::cached_regex;
+    let bytes = body.as_bytes();
+    let code = |i: usize| !in_literal.get(i).copied().unwrap_or(false);
+    // The first offset at depth 0 from `from` where `stop` holds; a bracket
+    // that closes one opened before `from` ends the search.
+    let pattern_end = |from: usize, stop: &dyn Fn(usize) -> bool| -> Option<usize> {
+        let mut depth = 0i32;
+        for (i, &byte) in bytes.iter().enumerate().skip(from) {
+            if !code(i) {
+                continue;
+            }
+            match byte {
+                b'(' | b'[' | b'{' if !(depth == 0 && stop(i)) => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => return None,
+                b')' | b']' | b'}' => depth -= 1,
+                _ if depth == 0 && stop(i) => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    };
+    let take = |from: usize, to: usize, at: usize, out: &mut Vec<(&'a str, usize)>| {
+        let mut pat = &body[from..to];
+        if let Some(guard) = cached_regex(r"\sif\s").find(pat) {
+            pat = &pat[..guard.start()];
+        }
+        for m in cached_regex(r"[A-Za-z_]\w*").find_iter(pat) {
+            let name = m.as_str();
+            let before = pat[..m.start()].trim_end();
+            let rest = pat[m.end()..].trim_start();
+            if matches!(name, "mut" | "ref" | "_" | "box" | "in" | "let")
+                || !code(from + m.start())
+                || name.starts_with(|c: char| c.is_ascii_uppercase())
+                || rest.starts_with(['(', '{', '!', ':'])
+                || before.ends_with([':', '.', '\''])
+            {
+                continue;
+            }
+            out.push((name, at));
+        }
+    };
+    let mut out = Vec::new();
+    for m in cached_regex(r"\bfor\s+").find_iter(body) {
+        if !code(m.start()) {
+            continue;
+        }
+        let end = pattern_end(m.end(), &|i| {
+            body[i..].starts_with("in")
+                && !body[i + 2..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                && body[..i].ends_with(char::is_whitespace)
+        });
+        if let Some(end) = end {
+            take(m.end(), end, end, &mut out);
+        }
+    }
+    for m in cached_regex(r"\blet\s+").find_iter(body) {
+        if !code(m.start()) {
+            continue;
+        }
+        let end = pattern_end(m.end(), &|i| match bytes[i] {
+            b'=' => !matches!(bytes.get(i + 1), Some(b'=' | b'>')),
+            b':' => bytes.get(i + 1) != Some(&b':') && bytes[i - 1] != b':',
+            b';' => true,
+            _ => false,
+        });
+        let Some(end) = end else { continue };
+        // `if let` / `while let` binds inside its block; a `let` statement
+        // binds from the end of its statement.
+        let at = if cached_regex(r"\b(?:if|while)\s*$").is_match(&body[..m.start()]) {
+            pattern_end(end, &|i| bytes[i] == b'{').unwrap_or(end)
+        } else {
+            body[end..].find(';').map_or(body.len(), |i| end + i)
+        };
+        take(m.end(), end, at, &mut out);
+    }
+    for m in cached_regex(r"=>").find_iter(body) {
+        if !code(m.start()) {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut from = 0;
+        for i in (0..m.start()).rev() {
+            if !code(i) {
+                continue;
+            }
+            // A `}` right before the arrow closes a struct pattern; any other
+            // `}` at depth 0 ends the arm before, which needs no comma.
+            let struct_close = bytes[i] == b'}' && body[i + 1..m.start()].trim().is_empty();
+            match bytes[i] {
+                b')' | b']' => depth += 1,
+                b'}' if depth > 0 || struct_close => depth += 1,
+                b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                b'(' | b'[' | b'{' | b'}' | b',' | b';' => {
+                    from = i + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        take(from, m.start(), m.start(), &mut out);
+    }
+    for m in cached_regex(r"\|\s*\(").find_iter(body) {
+        let lead = body[..m.start()].trim_end();
+        let opens = lead.ends_with(['(', ',', '=', '{', ';'])
+            || cached_regex(r"\b(?:move|return)$").is_match(lead);
+        if !code(m.start()) || !opens {
+            continue;
+        }
+        if let Some(end) = pattern_end(m.start() + 1, &|i| bytes[i] == b'|') {
+            take(m.start() + 1, end, end, &mut out);
+        }
+    }
+    out
+}
+
 fn bound_closures(body: &str, in_literal: &[bool]) -> Vec<(std::ops::Range<usize>, String)> {
     use crate::test_helpers::test_sources::cached_regex;
     let bytes = body.as_bytes();
@@ -1636,6 +1758,11 @@ fn scope_scan(
             }) {
                 bindings.entry(name).or_insert(at);
             }
+            for (name, at) in pattern_bindings(&body, &in_literal) {
+                named.insert(name);
+                let first = bindings.entry(name).or_insert(at);
+                *first = (*first).min(at);
+            }
             let mut uses = Vec::new();
             for m in word.find_iter(after) {
                 if in_literal[start + m.start()] {
@@ -2091,6 +2218,25 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
     );
     assert_eq!(
         found(&shadowed).bare,
+        vec![bare("stage-x/src/lib.rs", "resolve")]
+    );
+
+    // A name a destructuring pattern binds is a value, so passing it is no
+    // use of the function of that name; the same pass with no binding is.
+    let passes =
+        |shape: &str| local.replace("    let resolve = |i: i64| i + n;\n    resolve(1)", shape);
+    for shape in [
+        "    for (k, resolve) in pairs {\n        keep(resolve);\n    }\n    0",
+        "    match pair {\n        Some((_, resolve)) => keep(resolve),\n        None => 0,\n    }",
+        "    match pair {\n        None => {\n            0\n        }\n        Some(resolve) if n > 0 => keep(resolve),\n    }",
+        "    if let Some(resolve) = pick(n) {\n        keep(resolve);\n    }\n    0",
+        "    let (k, resolve) = pair;\n    keep(resolve)",
+        "    pairs.iter().map(|(k, resolve)| keep(resolve)).count() as i64",
+    ] {
+        assert!(found(&passes(shape)).bare.is_empty(), "{shape}");
+    }
+    assert_eq!(
+        found(&passes("    keep(resolve)")).bare,
         vec![bare("stage-x/src/lib.rs", "resolve")]
     );
 

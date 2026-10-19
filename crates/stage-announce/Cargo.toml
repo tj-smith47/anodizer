@@ -16,6 +16,7 @@ readme = "README.md"
 [dependencies]
 anodizer-core.workspace = true
 anodizer-stage-publish.workspace = true
+anodizer-stage-release.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 reqwest.workspace = true

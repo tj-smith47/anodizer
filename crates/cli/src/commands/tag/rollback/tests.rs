@@ -1369,7 +1369,9 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     let no_record = "no release run recorded whether its token's listing held its own draft";
     let said_no = "the release run recorded that its token's listing of the releases did not \
                    hold its own draft";
-    let no_token = "the release run recorded no token beside its draft listing";
+    let no_token = "the release run recorded no token it can compare beside its draft listing \
+                    (an installation or classic token, or a record written before the token \
+                    was kept)";
     let refused = |kind: &str, why: &str| {
         format!(
             "the credential gh holds {kind}, and {why} on o/r, so the listing cannot be shown \
@@ -1379,20 +1381,37 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     let another = |kind: &str| {
         format!(
             "the credential gh holds {kind}, and the run's draft listing on o/r was proved with \
-             a different token (installation token), so the listing cannot be shown to hold \
-             draft releases; run the rollback with the token that released, or confirm the \
-             release is gone and pass --force"
+             a different token (fine-grained personal access token), so the listing cannot be \
+             shown to hold draft releases; {}",
+            anodizer_core::git::ROLLBACK_TOKEN_REMEDY
         )
     };
-    let listing = |owner: &str, repo: &str, held: bool, by: Option<&str>| -> DraftListings {
+    let elsewhere = |kind: &str| {
+        format!(
+            "the credential gh holds {kind}, and the release run recorded its draft listing \
+             under o/other, not o/r (the repository was renamed, or the release went to a \
+             repository origin does not name), so the listing cannot be shown to hold draft \
+             releases; run the rollback from a checkout whose origin is o/other, or confirm \
+             the release is gone and pass --force"
+        )
+    };
+    let records = |owner: &str, repo: &str, made: &[(bool, Option<&str>)]| -> DraftListings {
         [(
             (owner.to_string(), repo.to_string(), "v1.0.0".to_string()),
-            DraftListing {
-                held,
-                by: by.map(credential_fingerprint),
-            },
+            (
+                format!("{owner}/{repo}"),
+                made.iter()
+                    .map(|(held, by)| DraftListing {
+                        held: *held,
+                        by: by.map(credential_fingerprint),
+                    })
+                    .collect(),
+            ),
         )]
         .into()
+    };
+    let listing = |owner: &str, repo: &str, held: bool, by: Option<&str>| -> DraftListings {
+        records(owner, repo, &[(held, by)])
     };
     for (token, kind) in [("github_pat_fine", fine), ("ghu_app_user", app_user)] {
         for (case, recorded, why) in [
@@ -1413,15 +1432,33 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
             ),
             (
                 "a record of another token",
-                listing("o", "r", true, Some("ghs_actions")),
+                listing("o", "r", true, Some("github_pat_other")),
                 Some(another(kind)),
             ),
             (
                 "a record of another repository",
                 listing("o", "other", true, Some(token)),
-                Some(refused(kind, no_record)),
+                Some(elsewhere(kind)),
             ),
             ("the same token", listing("o", "r", true, Some(token)), None),
+            (
+                "a re-run with this token beside a first run's true",
+                records(
+                    "o",
+                    "r",
+                    &[(true, Some("github_pat_old")), (true, Some(token))],
+                ),
+                None,
+            ),
+            (
+                "a re-run with this token beside a first run's false",
+                records(
+                    "o",
+                    "r",
+                    &[(false, Some("github_pat_old")), (true, Some(token))],
+                ),
+                None,
+            ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             init_github_origin_repo(tmp.path());
@@ -1484,16 +1521,17 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     }
 }
 
-/// The rollback reads each repository's and tag's draft-listing answer from
+/// The rollback reads each repository's and tag's draft-listing records from
 /// the run records in dist, all of them read once: two repositories that
-/// share a tag keep their own answers, an owner and name are folded to one
-/// case, records of one release that disagree keep `false`, records naming
-/// different tokens name none, and a target that recorded no answer is left
-/// out, so the rollback treats it as unproven. An unreadable summary is
-/// warned about once however many readers ask.
+/// share a tag keep their own records, an owner and name are folded to one
+/// case and the repository is kept as the first record wrote it, every
+/// distinct record of one release is kept (two runs, two tokens), and a
+/// target that recorded no answer is left out, so the rollback treats it as
+/// unproven. An unreadable summary is warned about once however many readers
+/// ask.
 #[test]
 #[cfg(unix)]
-fn the_draft_listing_answer_is_read_per_repository_and_tag_and_a_disagreement_proves_nothing() {
+fn the_draft_listing_records_are_read_per_repository_and_tag_and_every_one_is_kept() {
     use anodizer_core::git::credential_fingerprint;
     use anodizer_core::publish_evidence::{
         DraftListing, GithubReleaseExtra, GithubReleaseTargetSnapshot,
@@ -1565,10 +1603,31 @@ fn the_draft_listing_answer_is_read_per_repository_and_tag_and_a_disagreement_pr
         by: by.map(credential_fingerprint),
     };
     let want: DraftListings = [
-        (key("widget", "v1.0.0"), held(true, Some("ghu_one"))),
-        (key("gadget", "v1.0.0"), held(false, Some("ghu_one"))),
-        (key("widget", "v2.0.0"), held(false, Some("ghu_one"))),
-        (key("widget", "v4.0.0"), held(true, None)),
+        (
+            key("widget", "v1.0.0"),
+            ("Acme/Widget".to_string(), vec![held(true, Some("ghu_one"))]),
+        ),
+        (
+            key("gadget", "v1.0.0"),
+            (
+                "acme/gadget".to_string(),
+                vec![held(false, Some("ghu_one"))],
+            ),
+        ),
+        (
+            key("widget", "v2.0.0"),
+            (
+                "acme/widget".to_string(),
+                vec![held(true, Some("ghu_one")), held(false, Some("ghu_one"))],
+            ),
+        ),
+        (
+            key("widget", "v4.0.0"),
+            (
+                "acme/widget".to_string(),
+                vec![held(true, Some("ghu_one")), held(true, Some("ghu_two"))],
+            ),
+        ),
     ]
     .into();
     assert_eq!(read, want);

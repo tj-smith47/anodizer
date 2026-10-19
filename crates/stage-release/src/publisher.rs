@@ -311,6 +311,56 @@ fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
         .collect()
 }
 
+/// Record a `github-release` row for the releases this run wrote that no
+/// publisher pass recorded: a release stage that failed after creating its
+/// draft, or a run that stopped after the release stage and before the
+/// publish stage. The run's summary epilogue calls it before the run record
+/// is written, so `tag rollback` finds each release the run left behind with
+/// the draft listing read for it. No id is looked up here; the rollback
+/// looks each release up by its tag.
+pub fn record_unreported_releases(ctx: &mut Context) {
+    use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
+    if ctx.is_dry_run() || ctx.is_snapshot() || ctx.token_type != ScmTokenType::GitHub {
+        return;
+    }
+    let per_crate = !anodizer_core::crate_scope::publish_pass_crates(ctx).is_empty();
+    let mut rows: Vec<(Option<String>, Vec<GithubReleaseTarget>)> = Vec::new();
+    for target in written_release_targets(ctx) {
+        let crate_name = per_crate.then(|| target.crate_name.clone());
+        match rows.iter_mut().find(|(name, _)| *name == crate_name) {
+            Some((_, targets)) => targets.push(target),
+            None => rows.push((crate_name, vec![target])),
+        }
+    }
+    let outcome = if ctx.stage_outputs.release_stage_ran {
+        PublisherOutcome::Succeeded
+    } else {
+        PublisherOutcome::Failed(
+            "the release stage failed after creating the release (the error is above)".to_string(),
+        )
+    };
+    for (crate_name, targets) in rows {
+        let report = ctx
+            .publish_report
+            .get_or_insert_with(PublishReport::default);
+        if report.results.iter().any(|row| {
+            row.name == GithubReleasePublisher::PUBLISHER_NAME && row.crate_name == crate_name
+        }) {
+            continue;
+        }
+        report.results.push(PublisherResult {
+            name: GithubReleasePublisher::PUBLISHER_NAME.to_string(),
+            group: GithubReleasePublisher::PUBLISHER_GROUP,
+            required: GithubReleasePublisher::PUBLISHER_REQUIRED,
+            outcome: outcome.clone(),
+            evidence: Some(release_evidence(targets)),
+            entry_skips: Vec::new(),
+            entry_owners: Default::default(),
+            crate_name,
+        });
+    }
+}
+
 /// Resolve each target's numeric release ID via
 /// [`GitHubClient::get_release_by_tag`], memoized by `(owner, repo, tag)`.
 ///
@@ -456,9 +506,10 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
             // stage wrote before failing are what a rollback has to delete;
             // a release that existed before the run is not its work.
             if !ctx.is_dry_run() && !ctx.is_snapshot() {
+                // A release whose id the lookup could not read is kept: the
+                // rollback looks it up by its tag.
                 let mut targets = written_release_targets(ctx);
                 capture_release_ids(self.client.as_ref(), &mut targets);
-                targets.retain(|t| t.release_id.is_some());
                 if !targets.is_empty() {
                     ctx.record_pending_evidence(release_evidence(targets));
                 }
@@ -710,7 +761,7 @@ mod gh_cli_client {
                 std::path::Path::new("gh"),
                 &params.owner,
                 &params.repo,
-                params.drafts_listed.as_ref(),
+                &params.drafts_listed.clone().into(),
             )?;
             Ok(listed
                 .into_iter()
@@ -1923,9 +1974,10 @@ mod publisher_tests {
     }
 
     /// A delegated stage that fails can have created releases already. The
-    /// ones the stage wrote this run are kept for the `Failed` row; a
-    /// release that existed before the run, which the stage never touched,
-    /// is not this run's work and is not recorded.
+    /// ones the stage wrote this run are kept for the `Failed` row, with or
+    /// without the id the lookup read (the rollback looks an id-less one up
+    /// by its tag); a release that existed before the run, which the stage
+    /// never touched, is not this run's work and is not recorded.
     #[test]
     fn a_failed_delegation_keeps_only_the_releases_the_stage_wrote() {
         let run = |written: bool, existing: Option<u64>| {
@@ -1981,6 +2033,165 @@ mod publisher_tests {
             run(false, Some(7)).is_none(),
             "a release that existed before the run is not its work"
         );
-        assert!(run(true, None).is_none());
+        let unread = run(true, None).expect("a release whose id the lookup missed is kept");
+        let targets = decode_github_release_targets(&unread.extra);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            targets[0].release_id, None,
+            "the rollback looks it up by its tag"
+        );
+        assert_eq!(targets[0].tag, "v1.0.0");
+    }
+
+    fn written(crate_name: &str, tag: &str) -> anodizer_core::context::WrittenRelease {
+        anodizer_core::context::WrittenRelease {
+            crate_name: crate_name.into(),
+            owner: "acme".into(),
+            repo: "widget".into(),
+            tag: tag.into(),
+            url: format!("https://github.com/acme/widget/releases/tag/{tag}"),
+            draft: true,
+            assets: 0,
+            drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
+                held: true,
+                by: Some(anodizer_core::git::credential_fingerprint(
+                    "github_pat_release",
+                )),
+            }),
+        }
+    }
+
+    /// A release the stage wrote that no publisher pass recorded gets a
+    /// `github-release` row before the run record is written: `Failed` when
+    /// the stage failed, `Succeeded` when it finished and the publish stage
+    /// never ran, one row per crate in a run whose crates tag separately,
+    /// and none beside a row a publisher pass already wrote. A dry run, a
+    /// snapshot and a GitLab or Gitea run record nothing.
+    #[test]
+    fn a_release_no_publisher_recorded_gets_its_row_before_the_run_record() {
+        use anodizer_core::publish_report::PublisherOutcome;
+        let rows = |ctx: &mut Context| {
+            record_unreported_releases(ctx);
+            ctx.publish_report
+                .as_ref()
+                .map(|r| r.results.clone())
+                .unwrap_or_default()
+        };
+
+        let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
+        ctx.stage_outputs
+            .releases_written
+            .push(written("demo", "v1.0.0"));
+        let failed = rows(&mut ctx);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].name, "github-release");
+        assert_eq!(failed[0].crate_name, None);
+        assert!(matches!(failed[0].outcome, PublisherOutcome::Failed(_)));
+        let evidence = failed[0].evidence.as_ref().expect("evidence");
+        assert!(evidence.records_published_work());
+        let targets = decode_github_release_targets(&evidence.extra);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].tag, "v1.0.0");
+        assert_eq!(targets[0].release_id, None);
+        assert_eq!(targets[0].drafts_listed, Some(true));
+        assert_eq!(
+            targets[0].drafts_listed_by,
+            Some(anodizer_core::git::credential_fingerprint(
+                "github_pat_release"
+            ))
+        );
+        assert_eq!(rows(&mut ctx).len(), 1, "a second call adds no row");
+
+        let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
+        ctx.stage_outputs.release_stage_ran = true;
+        ctx.stage_outputs
+            .releases_written
+            .push(written("demo", "v1.0.0"));
+        let ran = rows(&mut ctx);
+        assert_eq!(ran.len(), 1);
+        assert!(matches!(ran[0].outcome, PublisherOutcome::Succeeded));
+
+        for (case, setup) in [
+            (
+                "dry run",
+                (|c: &mut Context| c.options.dry_run = true) as fn(&mut Context),
+            ),
+            ("snapshot", |c: &mut Context| c.options.snapshot = true),
+            ("gitlab", |c: &mut Context| {
+                c.token_type = ScmTokenType::GitLab
+            }),
+            ("gitea", |c: &mut Context| {
+                c.token_type = ScmTokenType::Gitea
+            }),
+        ] {
+            let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
+            ctx.stage_outputs
+                .releases_written
+                .push(written("demo", "v1.0.0"));
+            setup(&mut ctx);
+            assert!(rows(&mut ctx).is_empty(), "{case}");
+        }
+    }
+
+    /// A run whose crates tag separately records one row per crate, each
+    /// naming its crate, beside a row a pass already wrote for another
+    /// crate; a single-crate or lockstep run records one row naming none.
+    #[test]
+    fn an_unreported_release_is_recorded_under_its_crate_in_every_config_mode() {
+        use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        for mode in SCOPE_MODES {
+            let repo = two_family_repo();
+            let mut ctx = scope_mode_ctx(
+                repo.path(),
+                scope_mode_config(mode, |_| {}),
+                anodizer_core::context::ContextOptions::default(),
+            );
+            let (tags, prior): (&[(&str, &str)], Option<&str>) = match mode {
+                "single" => (&[("app", "v1.0.0")], None),
+                "lockstep" => (&[("core", "v1.0.0"), ("app", "v1.0.0")], None),
+                _ => (
+                    &[("core", "core-v1.0.0"), ("app", "app-v2.0.0")],
+                    Some("core"),
+                ),
+            };
+            for (krate, tag) in tags {
+                ctx.stage_outputs.releases_written.push(written(krate, tag));
+            }
+            if let Some(krate) = prior {
+                ctx.publish_report = Some(PublishReport {
+                    results: vec![PublisherResult {
+                        name: "github-release".into(),
+                        group: GithubReleasePublisher::PUBLISHER_GROUP,
+                        required: GithubReleasePublisher::PUBLISHER_REQUIRED,
+                        outcome: PublisherOutcome::Succeeded,
+                        evidence: None,
+                        entry_skips: Vec::new(),
+                        entry_owners: Default::default(),
+                        crate_name: Some(krate.into()),
+                    }],
+                    ..Default::default()
+                });
+            }
+            record_unreported_releases(&mut ctx);
+            let results = &ctx.publish_report.as_ref().unwrap().results;
+            let added = results.last().unwrap();
+            let targets = decode_github_release_targets(&added.evidence.as_ref().unwrap().extra);
+            let tags: Vec<&str> = targets.iter().map(|t| t.tag.as_str()).collect();
+            match mode {
+                "per-crate" => {
+                    assert_eq!(results.len(), 2, "{mode}: {results:?}");
+                    assert_eq!(added.crate_name.as_deref(), Some("app"), "{mode}");
+                    assert_eq!(tags, ["app-v2.0.0"], "{mode}");
+                }
+                _ => {
+                    assert_eq!(results.len(), 1, "{mode}: {results:?}");
+                    assert_eq!(added.crate_name, None, "{mode}");
+                    assert_eq!(tags.len(), if mode == "single" { 1 } else { 2 }, "{mode}");
+                }
+            }
+        }
     }
 }

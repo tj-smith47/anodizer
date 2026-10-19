@@ -157,6 +157,7 @@ version = "0.30.0"
 dependencies = [
  "anodizer-core",
  "anodizer-stage-publish",
+ "anodizer-stage-release",
  "anyhow",
  "base64 0.23.1",
  "chrono",

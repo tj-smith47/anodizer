@@ -655,12 +655,13 @@ pub(crate) fn mark_withdrawn_in_summary(
 /// The two layouts are the writer-side contract of [`summary_path`]:
 /// per-crate publish runs re-anchor `dist` onto `dist/<crate>/`, so a
 /// reader that wants the whole run's evidence must read both levels.
+/// The paths come back sorted, so every reader takes the runs in one order.
 pub fn collect_run_summary_paths(dist: &Path) -> Vec<std::path::PathBuf> {
     fn summaries_in(dir: &Path) -> Vec<std::path::PathBuf> {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        entries
+        let mut found = entries
             .flatten()
             .filter(|e| {
                 e.file_name()
@@ -669,7 +670,10 @@ pub fn collect_run_summary_paths(dist: &Path) -> Vec<std::path::PathBuf> {
             })
             .map(|e| e.path().join(anodizer_core::dist::SUMMARY_JSON))
             .filter(|p| p.is_file())
-            .collect()
+            .collect::<Vec<_>>();
+        // read_dir order is unspecified; sorted, every reader takes the runs in one order.
+        found.sort();
+        found
     }
 
     anodizer_core::dist::layout_roots(dist)

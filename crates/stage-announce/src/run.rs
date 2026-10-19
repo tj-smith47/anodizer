@@ -433,6 +433,10 @@ fn announce_retry_policy(ctx: &Context) -> anodizer_core::retry::RetryPolicy {
 /// escalates to a pipeline error — the release itself is unaffected
 /// by a missing observability artifact.
 pub fn emit_summary(ctx: &mut Context) {
+    // A release stage that failed after creating its draft, or a run that
+    // stopped before the publish stage, leaves releases no publisher row
+    // names; the rollback reads them from the record written below.
+    anodizer_stage_release::publisher::record_unreported_releases(ctx);
     let summary = anodizer_stage_publish::run_summary::RunSummary::from_context(ctx);
     let path = anodizer_stage_publish::run_summary::summary_path(ctx);
     if let Some(path) = path {
@@ -1440,6 +1444,71 @@ mod summary_tests {
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             before
         );
+    }
+
+    /// A release stage that failed after creating its draft leaves no
+    /// publisher row; the pipeline end records one from the releases the
+    /// stage wrote, so `summary.json` and `report.json` name the release and
+    /// the draft listing read for it, and `tag rollback` can withdraw it.
+    #[test]
+    fn emit_summary_records_a_release_the_failed_release_stage_left() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut ctx = ctx_with(tmp.path(), ContextOptions::default(), None, None);
+        ctx.git_info = Some(anodizer_core::test_helpers::make_git_info(false, None));
+        let by = anodizer_core::git::credential_fingerprint("github_pat_release");
+        ctx.stage_outputs
+            .releases_written
+            .push(anodizer_core::context::WrittenRelease {
+                crate_name: "demo".into(),
+                owner: "acme".into(),
+                repo: "widget".into(),
+                tag: "v1.2.3".into(),
+                url: "https://github.com/acme/widget/releases/tag/v1.2.3".into(),
+                draft: true,
+                assets: 0,
+                drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
+                    held: true,
+                    by: Some(by.clone()),
+                }),
+            });
+        emit_summary(&mut ctx);
+
+        let run_dir = tmp.path().join("run-v1.2.3");
+        let summary: anodizer_stage_publish::run_summary::RunSummary = serde_json::from_str(
+            &std::fs::read_to_string(run_dir.join("summary.json")).expect("summary.json"),
+        )
+        .unwrap();
+        let report: PublishReport = serde_json::from_str(
+            &std::fs::read_to_string(run_dir.join("report.json")).expect("report.json"),
+        )
+        .unwrap();
+        for (file, evidence) in [
+            (
+                "summary.json",
+                summary
+                    .results
+                    .iter()
+                    .find(|r| r.name == "github-release")
+                    .and_then(|r| r.evidence.clone()),
+            ),
+            (
+                "report.json",
+                report
+                    .results
+                    .iter()
+                    .find(|r| r.name == "github-release")
+                    .and_then(|r| r.evidence.clone()),
+            ),
+        ] {
+            let evidence = evidence.unwrap_or_else(|| panic!("{file} names the release"));
+            let anodizer_core::PublishEvidenceExtra::GithubRelease(g) = &evidence.extra else {
+                panic!("{file}: {evidence:?}");
+            };
+            let target = &g.github_release_targets[0];
+            assert_eq!(target.tag, "v1.2.3", "{file}");
+            assert_eq!(target.drafts_listed, Some(true), "{file}");
+            assert_eq!(target.drafts_listed_by.as_ref(), Some(&by), "{file}");
+        }
     }
 
     #[test]

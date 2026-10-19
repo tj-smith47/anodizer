@@ -462,26 +462,50 @@ and is published only after its assets upload. While it is a draft, the
 release run reads `GET /repos/{owner}/{repo}/releases?per_page=100` (every
 page) with the token that created it, and records in the run record whether
 that listing held the draft (`drafts_listed: true` or `false` on the
-release's target) beside the SHA-256 of that token and its kind
-(`drafts_listed_by`). The hash is never printed. The record is written as
-soon as the listing answers, so a release whose upload or publish fails
-afterwards still has it. Only a pass that finds the release already
-published (a re-run over a live release) records nothing.
+release's target). For a fine-grained or user-to-server token, and for a
+token whose kind anodizer cannot name, the record also holds the SHA-256 of
+that token and its kind (`drafts_listed_by`); an installation token expires
+with its job and a classic token is proved by its role, so neither is kept.
+The hash is never printed. It is unsalted: it cannot be turned back into
+the token, but anyone holding the token can confirm it against the record,
+and two records with one hash show that their runs shared a token. The
+record is written as soon as the listing answers, and the run record is
+written at the end of every run, so a plain `release` or a `--publish-only`
+run whose upload or publish fails afterwards still has it. Only a pass that
+finds the release already published (a re-run over a live release) records
+nothing.
 
-At rollback the record for the repository and the tag decides:
+At rollback every record for the repository and the tag is read, from every
+run that made one:
 
 | Record | Absence |
 |---|---|
-| `true`, made with the token gh holds now (its SHA-256 is the recorded one) | proved |
-| `true`, made with another token | unproven, with the line below |
-| `true` with no token recorded (a run record written before anodizer kept it) | unproven |
-| `false`, or no record (the listing failed, or the run record is gone) | unproven |
+| any `true`, made with the token gh holds now (its SHA-256 is the recorded one) | proved |
+| only `true` made with other tokens | unproven, with the first line below |
+| a token recorded, and gh holds none (`gh auth token` prints nothing) | unproven, with the second line below |
+| no record for this repository, and one for the same tag under another repository | unproven, with the third line below |
+| `true` with no token recorded (an installation or classic token, or a run record written before anodizer kept it) | unproven |
+| `false` only, or no record (the listing failed, or the run record is gone) | unproven |
 
-A record made with another token names the kind of each token and never
-either hash:
+A token rotated between the release and the rollback is another token: the
+rollback runs with the token that released, or confirms the release is gone
+by hand and passes `--force`. A record made with another token names the
+kind of each token and never either hash:
 
 ```text
-the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (installation token), so the listing cannot be shown to hold draft releases; run the rollback with the token that released, or confirm the release is gone and pass --force
+the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (fine-grained personal access token), so the listing cannot be shown to hold draft releases; set GH_TOKEN to the token that released (the release reads ANODIZER_GITHUB_TOKEN, then GITHUB_TOKEN, then GH_TOKEN; gh reads GH_TOKEN, then GITHUB_TOKEN), or confirm the release is gone and pass --force
+```
+
+A gh that holds no token has nothing to compare:
+
+```text
+gh holds no token to compare with the run's draft listing on acme/widget, so the listing cannot be shown to hold draft releases; set GH_TOKEN to the token that released (the release reads ANODIZER_GITHUB_TOKEN, then GITHUB_TOKEN, then GH_TOKEN; gh reads GH_TOKEN, then GITHUB_TOKEN), or confirm the release is gone and pass --force
+```
+
+A record made under another repository names it:
+
+```text
+the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the release run recorded its draft listing under acme/old-widget, not acme/widget (the repository was renamed, or the release went to a repository origin does not name), so the listing cannot be shown to hold draft releases; run the rollback from a checkout whose origin is acme/old-widget, or confirm the release is gone and pass --force
 ```
 
 The record is keyed by repository as well as tag, so two repositories

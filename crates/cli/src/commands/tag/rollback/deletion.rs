@@ -100,10 +100,11 @@ pub(super) fn delete_tags(
 /// What the release runs recorded about their token's listing of the draft,
 /// keyed by the repository the release went to and its tag (`owner`, `repo`,
 /// `tag`, the first two case-folded), so a tag two repositories share holds
-/// each one's own answer.
-pub(super) type DraftListings = std::collections::HashMap<
+/// each one's own answer. Each key keeps the repository as recorded and
+/// every record made for it, one per run target.
+pub(super) type DraftListings = std::collections::BTreeMap<
     (String, String, String),
-    anodizer_core::publish_evidence::DraftListing,
+    (String, Vec<anodizer_core::publish_evidence::DraftListing>),
 >;
 
 /// The key of a repository and tag in [`DraftListings`]. GitHub reads an
@@ -114,9 +115,9 @@ fn draft_listing_key(owner: &str, repo: &str, tag: &str) -> (String, String, Str
 
 /// What the release runs recorded about whether their token's releases
 /// listing held the draft (`drafts_listed` and `drafts_listed_by` on each
-/// `github-release` target). Two records of one repository and tag that
-/// disagree hold `false` when either says `false`, and name no token when
-/// they name different ones: each is the answer that proves nothing.
+/// `github-release` target). Every record is kept: a re-run with another
+/// token proves the listing for that token whatever the first run's token
+/// recorded.
 pub(super) fn recorded_draft_listings(
     cwd: &std::path::Path,
     config: &anodizer_core::config::Config,
@@ -144,17 +145,38 @@ pub(super) fn recorded_draft_listings(
                 continue;
             };
             let key = draft_listing_key(&target.owner, &target.repo, &target.tag);
-            out.entry(key)
-                .and_modify(|seen| {
-                    seen.held &= listing.held;
-                    if seen.by != listing.by {
-                        seen.by = None;
-                    }
-                })
-                .or_insert(listing);
+            let (_, listings) = out
+                .entry(key)
+                .or_insert_with(|| (format!("{}/{}", target.owner, target.repo), Vec::new()));
+            if !listings.contains(&listing) {
+                listings.push(listing);
+            }
         }
     }
     out
+}
+
+/// The records of `owner/repo` at `tag`, naming the repository a record of
+/// the same tag was made under when none was made under this one.
+fn draft_listing_records(
+    listings: &DraftListings,
+    owner: &str,
+    repo: &str,
+    tag: &str,
+) -> anodizer_core::publish_evidence::DraftListingRecords {
+    if let Some((_, found)) = listings.get(&draft_listing_key(owner, repo, tag)) {
+        return anodizer_core::publish_evidence::DraftListingRecords {
+            listings: found.clone(),
+            recorded_under: None,
+        };
+    }
+    anodizer_core::publish_evidence::DraftListingRecords {
+        listings: Vec::new(),
+        recorded_under: listings
+            .iter()
+            .find(|((_, _, recorded_tag), _)| recorded_tag == tag)
+            .map(|(_, (repository, _))| repository.clone()),
+    }
 }
 
 /// Whether the tag delete may proceed after the release-cleanup attempt.
@@ -218,8 +240,8 @@ pub(super) fn delete_release_at_tag(
             // repository or its drafts, so the release is absent only when the
             // same credential lists the releases and the tag is not among them.
             if git::github_http_status(&e) == Some(404) {
-                let recorded = drafts_listed.get(&draft_listing_key(&owner, &repo, tag));
-                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, recorded) {
+                let recorded = draft_listing_records(drafts_listed, &owner, &repo, tag);
+                match git::gh_list_releases_with_binary(gh_binary, &owner, &repo, &recorded) {
                     Ok(listed) if !listed.iter().any(|(_, listed_tag)| listed_tag == tag) => {
                         log.verbose(&format!(
                             "no GitHub release exists at {tag} — nothing to clean up"
