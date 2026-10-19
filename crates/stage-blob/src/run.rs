@@ -501,42 +501,17 @@ impl BlobStage {
             // render under its own tag when the crates tag separately.
             anodizer_core::crate_scope::with_own_crate_scope(ctx, &krate.name, |ctx| {
                 for (entry, blob_cfg) in blob_configs.iter().enumerate() {
-                    let key = anodizer_core::entry_gate::entry_key("blobs", entry);
-                    if let Some(skip) = &blob_cfg.skip
-                        && skip
-                            .try_evaluates_to_true(|s| ctx.render_template(s))
-                            .with_context(|| {
-                                format!(
-                                    "evaluate skip expression for {key} of crate '{}'",
-                                    krate.name
-                                )
-                            })?
-                    {
-                        anodizer_core::entry_gate::report_crate_skip(
-                            ctx,
-                            &log,
-                            "blob",
-                            &key,
-                            &krate.name,
-                        );
-                        continue;
-                    }
-
-                    // `blobs[].if:` conditional gate.
-                    let proceed = anodizer_core::config::evaluate_if_condition(
+                    let gate_label = anodizer_core::entry_gate::entry_key("blobs", entry);
+                    if !anodizer_core::entry_gate::crate_entry_runs(
+                        ctx,
+                        &log,
+                        "blob",
+                        &gate_label,
+                        &krate.name,
+                        blob_cfg.skip.as_ref(),
                         blob_cfg.if_condition.as_deref(),
-                        &format!("blob config for crate {}", krate.name),
                         |t| ctx.render_template(t),
-                    )?;
-                    if !proceed {
-                        anodizer_core::entry_gate::report_crate_gate(
-                            ctx,
-                            &log,
-                            "blob",
-                            &key,
-                            &krate.name,
-                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-                        );
+                    )? {
                         continue;
                     }
 

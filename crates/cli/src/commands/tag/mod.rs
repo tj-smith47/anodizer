@@ -222,22 +222,29 @@ fn warn_cargo_lock_stale(log: &StageLogger, cause: &str) {
     ));
 }
 
-/// Refresh `Cargo.lock` after a version writeback and report whether the repo
-/// has one to stage.
+/// Refresh `Cargo.lock` after a version writeback and return the lockfile to
+/// stage, as `root`-relative text (absolute when it sits above `root`).
 ///
-/// The gate is `<root>/Cargo.lock` exists: a repo that commits no lockfile has
+/// The lockfile is the one cargo writes: beside the root manifest of the Cargo
+/// workspace `root` belongs to ([`anodizer_core::config::cargo_workspace_root`]),
+/// else beside the first `Cargo.toml` at or above `root`. A config below its
+/// workspace (`crates/.anodizer.yaml`) still refreshes the workspace's lockfile.
+///
+/// The gate is that lockfile exists: a repo that commits no lockfile has
 /// nothing to go stale, and `cargo update --workspace` there would CREATE a
 /// lockfile the release never asked for and the bump commit would then carry.
-/// Every bump path uses that one gate — three of them used to run the refresh
-/// unconditionally and warn about a lockfile that does not exist.
+/// Every bump path uses that one gate.
 ///
 /// Failure is warn-and-continue by design: a missing or broken `cargo` on PATH
 /// must not block tagging, and [`warn_cargo_lock_stale`] names the consequence.
-pub(crate) fn refresh_cargo_lock(root: &Path, log: &StageLogger) -> bool {
-    if !root.join("Cargo.lock").is_file() {
-        return false;
+pub(crate) fn refresh_cargo_lock(root: &Path, log: &StageLogger) -> Option<String> {
+    let lock_dir = anodizer_core::config::cargo_workspace_root(root)
+        .or_else(|| crate::commands::bump::cargo_edit::cargo_root(root))?;
+    let lockfile = lock_dir.join("Cargo.lock");
+    if !lockfile.is_file() {
+        return None;
     }
-    match anodizer_core::cargo_lock::cargo_update_workspace(Some(root)) {
+    match anodizer_core::cargo_lock::cargo_update_workspace(Some(&lock_dir)) {
         Ok(true) => {}
         Ok(false) => warn_cargo_lock_stale(
             log,
@@ -248,7 +255,9 @@ pub(crate) fn refresh_cargo_lock(root: &Path, log: &StageLogger) -> bool {
             &format!("`cargo update --workspace` did not run to the end: {e:#}"),
         ),
     }
-    true
+    Some(anodizer_core::path_util::display_under_root(
+        root, &lockfile,
+    ))
 }
 
 /// `[skip ci]` suffix appended to a bump-commit subject, or empty when
@@ -317,11 +326,11 @@ fn resolve_config_path(opts: &TagOpts) -> Option<std::path::PathBuf> {
 
 /// Load the anodizer config against a known workspace `root`.
 ///
-/// A `--config` override always wins. Otherwise the config is searched at the
-/// discovered workspace root (via [`crate::pipeline::load_repo_config`]) rather
-/// than the process cwd, so `tag` invoked from a subdirectory still loads the
-/// repo-root `.anodizer.yaml` and its `version_files` enrollment. Returns `None`
-/// when no config is found or it fails to parse.
+/// A `--config` override always wins. Otherwise the config is read at `root`,
+/// the directory of the config the cwd search finds
+/// ([`crate::commands::helpers::project_root_for`]), through
+/// [`crate::pipeline::load_repo_config`], which falls back to the Cargo.toml
+/// defaults when that directory holds none.
 fn load_config_at(opts: &TagOpts, root: &Path) -> Result<anodizer_core::config::Config> {
     match opts.config_override.as_deref() {
         Some(p) => {

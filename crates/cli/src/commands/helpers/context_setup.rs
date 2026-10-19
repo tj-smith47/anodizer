@@ -45,9 +45,11 @@ pub(crate) fn config_root(config_path: &Path) -> std::path::PathBuf {
 ///
 /// When `config` names a file that exists, the process moves into the
 /// file's directory and the path comes back absolute, so every relative
-/// path the run reads or writes (the config's `dist:`, crate paths, globs,
-/// the paths given on the command line) is read against the repository the
-/// config belongs to. A path that does not exist is returned unchanged, so
+/// path the config names (its `dist:`, crate paths, globs) is read against
+/// the repository the config belongs to. A path flag was already made
+/// absolute against the directory the command was typed in when it was
+/// parsed ([`anodizer_core::path_util::absolute_from_caller`]), so it still
+/// names the file the operator meant. A path that does not exist is returned unchanged, so
 /// the command that needs it fails on it with its own message.
 pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<std::path::PathBuf>> {
     let Some(path) = config else {
@@ -59,6 +61,7 @@ pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<st
     let absolute = std::path::absolute(&path)
         .with_context(|| format!("resolve the config path {}", path.display()))?;
     if let Some(dir) = absolute.parent() {
+        anodizer_core::path_util::record_caller_dir();
         std::env::set_current_dir(dir)
             .with_context(|| format!("enter the config's directory {}", dir.display()))?;
     }
@@ -527,7 +530,7 @@ pub fn init_publish_stage_ctx(
     log.status(&format!(
         "loaded {} from {}",
         anodizer_core::text::count_noun(ctx.artifacts.all().len(), "artifact", "artifacts"),
-        dist.display()
+        anodizer_core::path_util::display_as_typed(&dist)
     ));
 
     Ok((config, ctx, dist))
@@ -585,7 +588,7 @@ pub fn load_artifacts_from_manifest(
         anyhow::bail!(
             "no artifacts manifest found at {} (under {}). Run a full release or merge first.",
             manifest_path.display(),
-            dist.display()
+            anodizer_core::path_util::display_as_typed(dist)
         );
     }
 
@@ -641,19 +644,18 @@ pub fn load_artifacts_from_manifest(
     Ok(())
 }
 
-/// Locate the Cargo workspace root for version-aware commands (`bump`, `tag`,
-/// `changelog`, `check version-files`).
-///
-/// The search starts at the config's directory ([`config_root_for`]: the
+/// The directory a version command (`bump`, `tag`, `changelog`,
+/// `check version-files`, the release's crate selection) reads its config's
+/// paths against: the config's directory ([`config_root_for`]: the
 /// `--config` file's directory, else the directory the search finds the
-/// config in) and returns the first directory at or above it holding a
-/// `Cargo.toml`, absolute. Bails when there is none.
-pub(crate) fn discover_workspace_root(config_override: Option<&Path>) -> Result<PathBuf> {
-    let start = std::path::absolute(config_root_for(config_override))
-        .context("failed to resolve the config's directory")?;
-    start
-        .ancestors()
-        .find(|dir| dir.join("Cargo.toml").is_file())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| anyhow::anyhow!("no Cargo.toml found from {}", start.display()))
+/// config in), absolute.
+///
+/// Crate `path:` values, `version_files` and changelog paths join to it, as
+/// they do for `release`. The Cargo workspace the version writeback rewrites
+/// is found from it ([`crate::commands::bump::cargo_edit::load_workspace`]),
+/// so a config below its workspace (`crates/.anodizer.yaml`) still bumps the
+/// workspace manifest one level up.
+pub(crate) fn project_root_for(config_override: Option<&Path>) -> Result<PathBuf> {
+    std::path::absolute(config_root_for(config_override))
+        .context("failed to resolve the config's directory")
 }

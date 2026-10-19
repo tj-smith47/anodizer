@@ -29,6 +29,8 @@ pub enum GateVerdict {
     SkipUpload,
     /// `if:` rendered falsy.
     IfFalsy,
+    /// A positive flag (`upx[i].enabled`) rendered falsy.
+    Disabled,
 }
 
 impl GateVerdict {
@@ -44,6 +46,7 @@ impl GateVerdict {
             GateVerdict::Skip => "`skip` condition evaluated truthy",
             GateVerdict::SkipUpload => "skip_upload is set",
             GateVerdict::IfFalsy => "`if` condition evaluated falsy",
+            GateVerdict::Disabled => "`enabled` evaluated falsy",
         }
     }
 
@@ -103,6 +106,47 @@ pub fn report_crate_gate(
         &format!("{label} for crate '{crate_name}'"),
         verdict.reason(),
     );
+}
+
+/// Read a build-stage entry's `skip` and then its `if` for `crate_name`,
+/// each rendered with `render`, and report the first that turns the entry
+/// off through [`report_crate_gate`]. Returns whether the entry runs.
+///
+/// Every stage that reads a per-crate entry's `skip` and `if` reads them
+/// here, so an entry whose `skip` renders truthy and whose `if` renders
+/// falsy is reported as skipped by its `skip` in every stage, the order
+/// [`entry_gate`] reads them in.
+///
+/// # Errors
+///
+/// A gate's template does not render.
+#[allow(clippy::too_many_arguments)]
+pub fn crate_entry_runs(
+    ctx: &Context,
+    log: &crate::log::StageLogger,
+    stage: &str,
+    label: &str,
+    crate_name: &str,
+    skip: Option<&StringOrBool>,
+    if_condition: Option<&str>,
+    render: impl Fn(&str) -> Result<String>,
+) -> Result<bool> {
+    let verdict = if let Some(s) = skip
+        && s.try_evaluates_to_true(&render).with_context(|| {
+            format!("{stage}: render the skip template of {label} for crate '{crate_name}'")
+        })? {
+        GateVerdict::Skip
+    } else if !crate::config::evaluate_if_condition(
+        if_condition,
+        &format!("{label} for crate '{crate_name}'"),
+        &render,
+    )? {
+        GateVerdict::IfFalsy
+    } else {
+        return Ok(true);
+    };
+    report_crate_gate(ctx, log, stage, label, crate_name, verdict);
+    Ok(false)
 }
 
 /// Whether `template` reads a variable a crate's own release sets: one of

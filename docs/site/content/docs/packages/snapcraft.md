@@ -100,6 +100,7 @@ Not applicable — once a snap revision is uploaded to the Snap Store, it cannot
 | `replace` | bool | `false` | Remove matching archive artifacts, keeping only the snap. |
 | `mod_timestamp` | string | | Fixed timestamp for reproducible builds (e.g. `{{ CommitTimestamp }}`). |
 | `skip` | bool/template | `false` | Skip this snapcraft config. The GoReleaser `disable:` spelling is accepted as a deprecation-warned alias. A crate whose entry it skips prints `` skipped snapcrafts[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
+| `if` | string | | Template-conditional: skip this snapcraft config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped snapcrafts[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
 | `timeout` | duration | `30m` | The longest one snapcraft pack run may take (`"30m"`, `"90s"`). A run still going at the limit is killed with its whole process tree, and the stage fails naming this key. Zero is refused when the config loads. |
 
 ### Confinement values

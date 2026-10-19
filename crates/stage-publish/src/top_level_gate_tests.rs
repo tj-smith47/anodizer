@@ -658,7 +658,13 @@ fn the_untagged_crate_warning_quoted_in_the_monorepo_docs_is_what_the_gate_print
             .filter_map(|line| line.trim_start().strip_prefix("Warning "))
             .map(str::to_string)
             .collect();
-    assert_eq!(quoted.len(), 1, "advanced/monorepo.md quotes {quoted:?}");
+    // The page's other `Warning ` line is `check config`'s, held by
+    // `a_crate_inheriting_a_version_above_its_config_is_refused_alike_by_tag_bump_and_check`.
+    assert_eq!(quoted.len(), 2, "advanced/monorepo.md quotes {quoted:?}");
+    let quoted: Vec<String> = quoted
+        .into_iter()
+        .filter(|m| m.contains("no release tag"))
+        .collect();
     assert_eq!(produced, quoted);
 }
 

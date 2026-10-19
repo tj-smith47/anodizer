@@ -184,6 +184,12 @@ non-blank `if:` renders. Notarize's `enabled` reads the same way: a literal
 `enabled: ""` sets no gate and notarizes, while a template that renders empty
 turns notarizing off.
 
+An entry that sets both `skip:` and `if:` reads `skip:` first. A truthy
+`skip:` turns the entry off with its `skip` line, and the `if:` is not
+rendered; the `if:` is read only when `skip:` lets the entry through. Every
+stage with both fields (dmgs, pkgs, msis, nsis, app_bundles, snapcrafts,
+blobs) reads them in that order.
+
 Fields that take a bool without being templates read the same unquoted
 `1` and `0` when the config loads:
 

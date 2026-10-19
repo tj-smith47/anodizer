@@ -145,15 +145,59 @@ pub fn inherited_package_version(crate_dir: &Path) -> Option<String> {
 /// workspace's version. `anodizer tag`, the build stage's `version_sync` and
 /// `anodizer check config` each put their own subject in front of it.
 ///
-/// `manifest` is the member's manifest as the user's config spells it
-/// (repo-relative), `inherited` the shared `[workspace.package].version`.
-pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
+/// `manifests` names the member's manifest and the workspace manifest it
+/// inherits from ([`InheritedManifests::of`]), `inherited` the shared
+/// `[workspace.package].version`.
+///
+/// ```
+/// use anodizer_core::config::{InheritedManifests, inherited_version_conflict};
+/// let manifests = InheritedManifests {
+///     member: "crates/x/Cargo.toml".into(),
+///     workspace: "Cargo.toml".into(),
+/// };
+/// assert_eq!(
+///     inherited_version_conflict(&manifests, "1.0.0"),
+///     "crates/x/Cargo.toml takes its version from [workspace.package].version (1.0.0) \
+///      in Cargo.toml through `version.workspace = true`, so a bump of this crate alone \
+///      cannot change the version cargo builds; write the crate's own \
+///      `version = \"1.0.0\"` in crates/x/Cargo.toml"
+/// );
+/// ```
+pub fn inherited_version_conflict(manifests: &InheritedManifests, inherited: &str) -> String {
+    let InheritedManifests { member, workspace } = manifests;
     format!(
-        "{manifest} takes its version from [workspace.package].version ({inherited}) \
-         through `version.workspace = true`, so a bump of this crate alone cannot change \
-         the version cargo builds; write the crate's own `version = \"{inherited}\"` in \
-         {manifest}"
+        "{member} takes its version from [workspace.package].version ({inherited}) \
+         in {workspace} through `version.workspace = true`, so a bump of this crate alone \
+         cannot change the version cargo builds; write the crate's own \
+         `version = \"{inherited}\"` in {member}"
     )
+}
+
+/// A member manifest that takes `[workspace.package].version` and the
+/// workspace manifest it takes it from, as a message names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InheritedManifests {
+    /// The member's `Cargo.toml` (`crates/x/Cargo.toml`).
+    pub member: String,
+    /// The workspace root's `Cargo.toml` (`Cargo.toml`).
+    pub workspace: String,
+}
+
+impl InheritedManifests {
+    /// The manifests of the crate at `crate_dir`, each relative to the root
+    /// of the Cargo workspace it belongs to ([`cargo_workspace_root`]), so a
+    /// message reads the same from any config directory: a config sitting in
+    /// the crate's own directory still names `crates/x/Cargo.toml`, never a
+    /// bare `Cargo.toml` the reader cannot tell from the workspace's.
+    pub fn of(crate_dir: &Path) -> Self {
+        let dir = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
+        let root = cargo_workspace_root(&dir).unwrap_or_else(|| dir.clone());
+        let show = |path: &Path| crate::path_util::display_under_root(&root, path);
+        InheritedManifests {
+            member: show(&dir.join("Cargo.toml")),
+            workspace: show(&root.join("Cargo.toml")),
+        }
+    }
 }
 
 /// Why a crate that inherits `[workspace.package].version` cannot be tagged
@@ -164,27 +208,35 @@ pub fn inherited_version_conflict(manifest: &str, inherited: &str) -> String {
 /// (`run \`anodizer tag\` without --crate`).
 ///
 /// ```
-/// use anodizer_core::config::inherited_version_shared_conflict;
+/// use anodizer_core::config::{InheritedManifests, inherited_version_shared_conflict};
+/// let manifests = InheritedManifests {
+///     member: "core/Cargo.toml".into(),
+///     workspace: "Cargo.toml".into(),
+/// };
 /// assert_eq!(
-///     inherited_version_shared_conflict("core/Cargo.toml", "0.1.0", &["app"], "run `anodizer tag` without --crate"),
-///     "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through \
-///      `version.workspace = true`, and so does crate 'app', so a tag of this crate alone \
-///      would move crate 'app''s version with no tag of its own; run `anodizer tag` without \
-///      --crate to tag them together, or write the crate's own `version = \"0.1.0\"` in \
-///      core/Cargo.toml"
+///     inherited_version_shared_conflict(&manifests, "0.1.0", &["app"], "run `anodizer tag` without --crate"),
+///     "core/Cargo.toml takes its version from [workspace.package].version (0.1.0) in \
+///      Cargo.toml through `version.workspace = true`, and so does crate 'app', so a tag of \
+///      this crate alone would move crate 'app''s version with no tag of its own; run \
+///      `anodizer tag` without --crate to tag them together, or write the crate's own \
+///      `version = \"0.1.0\"` in core/Cargo.toml"
 /// );
 /// ```
 pub fn inherited_version_shared_conflict<S: AsRef<str>>(
-    manifest: &str,
+    manifests: &InheritedManifests,
     inherited: &str,
     siblings: &[S],
     together: &str,
 ) -> String {
+    let InheritedManifests {
+        member: manifest,
+        workspace,
+    } = manifests;
     format!(
         "{manifest} takes its version from [workspace.package].version ({inherited}) \
-         through `version.workspace = true`, and so does {}, so a tag of this crate alone \
-         would move {} with no tag of {}; {together} to tag them together, or write the \
-         crate's own `version = \"{inherited}\"` in {manifest}",
+         in {workspace} through `version.workspace = true`, and so does {}, so a tag of this \
+         crate alone would move {} with no tag of {}; {together} to tag them together, or \
+         write the crate's own `version = \"{inherited}\"` in {manifest}",
         crates_phrase(siblings),
         moved_versions_phrase(siblings),
         if siblings.len() > 1 {
@@ -203,31 +255,40 @@ pub fn inherited_version_shared_conflict<S: AsRef<str>>(
 /// releases the tag that carries the shared version.
 ///
 /// ```
-/// use anodizer_core::config::inherited_tag_conflict;
+/// use anodizer_core::config::{InheritedManifests, inherited_tag_conflict};
+/// let manifests = InheritedManifests {
+///     member: "core/Cargo.toml".into(),
+///     workspace: "Cargo.toml".into(),
+/// };
 /// assert_eq!(
-///     inherited_tag_conflict("core-v0.1.1", "core/Cargo.toml", "0.1.0", "0.1.1", &["app"]),
-///     "tag core-v0.1.1 does not carry [workspace.package].version 0.1.0, which \
-///      core/Cargo.toml builds through `version.workspace = true`; set \
+///     inherited_tag_conflict("core-v0.1.1", &manifests, "0.1.0", "0.1.1", &["app"]),
+///     "tag core-v0.1.1 does not carry [workspace.package].version 0.1.0 in Cargo.toml, \
+///      which core/Cargo.toml builds through `version.workspace = true`; set \
 ///      [workspace.package].version to 0.1.1 (it moves crate 'app''s version too), or \
 ///      release the tag carrying 0.1.0"
 /// );
 /// ```
 pub fn inherited_tag_conflict<S: AsRef<str>>(
     tag: &str,
-    manifest: &str,
+    manifests: &InheritedManifests,
     inherited: &str,
     tagged: &str,
     siblings: &[S],
 ) -> String {
+    let InheritedManifests {
+        member: manifest,
+        workspace,
+    } = manifests;
     let moves = if siblings.is_empty() {
         String::new()
     } else {
         format!(" (it moves {} too)", moved_versions_phrase(siblings))
     };
     format!(
-        "tag {tag} does not carry [workspace.package].version {inherited}, which {manifest} \
-         builds through `version.workspace = true`; set [workspace.package].version to \
-         {tagged}{moves}, or release the tag carrying {inherited}"
+        "tag {tag} does not carry [workspace.package].version {inherited} in {workspace}, \
+         which {manifest} builds through `version.workspace = true`; set \
+         [workspace.package].version to {tagged}{moves}, or release the tag carrying \
+         {inherited}"
     )
 }
 
@@ -250,6 +311,76 @@ fn moved_versions_phrase<S: AsRef<str>>(names: &[S]) -> String {
     }
 }
 
+/// The directory of the Cargo workspace the package at `crate_dir` belongs
+/// to, found the way cargo finds it, or `None` when there is none.
+///
+/// - A `package.workspace = "<path>"` key names the root, relative to the
+///   package.
+/// - A manifest that declares `[workspace]` itself is its own root.
+/// - Otherwise the nearest ancestor whose manifest declares `[workspace]`,
+///   passing over one whose `exclude` list holds the package unless its
+///   `members` list names it too.
+///
+/// The one reader of a workspace root: the release, `tag`, `bump`, the build
+/// stage and the cargo publisher all ask it, so they agree with
+/// `cargo metadata` on which `[workspace.package]` a crate inherits.
+///
+/// ```
+/// # let tmp = tempfile::tempdir().unwrap();
+/// # let root = tmp.path();
+/// std::fs::create_dir_all(root.join("mid/c")).unwrap();
+/// std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"mid/c\"]\n").unwrap();
+/// std::fs::write(root.join("mid/Cargo.toml"), "[workspace]\nexclude = [\"c\"]\n").unwrap();
+/// std::fs::write(root.join("mid/c/Cargo.toml"), "[package]\nname = \"c\"\n").unwrap();
+/// let found = anodizer_core::config::cargo_workspace_root(&root.join("mid/c")).unwrap();
+/// assert_eq!(found, std::fs::canonicalize(root).unwrap());
+/// ```
+pub fn cargo_workspace_root(crate_dir: &Path) -> Option<std::path::PathBuf> {
+    let dir = std::fs::canonicalize(crate_dir)
+        .or_else(|_| std::path::absolute(crate_dir))
+        .ok()?;
+    if let Some(own) = read_manifest(&dir) {
+        if own.get("workspace").is_some_and(Value::is_table) {
+            return Some(dir);
+        }
+        if let Some(named) = own
+            .get("package")
+            .and_then(|p| p.get("workspace"))
+            .and_then(Value::as_str)
+        {
+            let root = dir.join(named);
+            return Some(std::fs::canonicalize(&root).unwrap_or(root));
+        }
+    }
+    let manifest = dir.join("Cargo.toml");
+    dir.ancestors().skip(1).find_map(|ancestor| {
+        let doc = read_manifest(ancestor)?;
+        let ws = doc.get("workspace")?.as_table()?;
+        (!excludes(ancestor, ws, &manifest)).then(|| ancestor.to_path_buf())
+    })
+}
+
+/// cargo's `WorkspaceRootConfig::is_excluded`: an `exclude` entry holds the
+/// manifest and no `members` entry does.
+fn excludes(root: &Path, ws: &Table, manifest: &Path) -> bool {
+    let holds = |key: &str| {
+        ws.get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|entry| manifest.starts_with(root.join(entry)))
+            })
+    };
+    holds("exclude") && !holds("members")
+}
+
+fn read_manifest(dir: &Path) -> Option<Value> {
+    let content = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    toml::from_str::<Value>(&content).ok()
+}
+
 /// The workspace root's `[workspace.package]` table, resolved once so
 /// `{ workspace = true }` field inheritance can be honoured.
 struct WorkspacePackage {
@@ -257,24 +388,13 @@ struct WorkspacePackage {
 }
 
 impl WorkspacePackage {
-    /// Search upward from `crate_dir` looking for a `Cargo.toml` that declares
-    /// `[workspace]`. Stops at the filesystem root. The crate's own
-    /// `Cargo.toml` is included in the search (single-crate workspaces declare
-    /// `[workspace]` alongside `[package]`).
+    /// The `[workspace.package]` table of the workspace [`cargo_workspace_root`]
+    /// finds for `crate_dir`.
     fn resolve(crate_dir: &Path) -> Self {
-        let mut dir = Some(crate_dir);
-        while let Some(d) = dir {
-            let candidate = d.join("Cargo.toml");
-            if let Ok(content) = std::fs::read_to_string(&candidate)
-                && let Ok(doc) = toml::from_str::<Value>(&content)
-                && let Some(ws) = doc.get("workspace").and_then(Value::as_table)
-            {
-                let table = ws.get("package").and_then(Value::as_table).cloned();
-                return WorkspacePackage { table };
-            }
-            dir = d.parent();
-        }
-        WorkspacePackage { table: None }
+        let table = cargo_workspace_root(crate_dir)
+            .and_then(|root| read_manifest(&root))
+            .and_then(|doc| doc.get("workspace")?.get("package")?.as_table().cloned());
+        WorkspacePackage { table }
     }
 
     fn string(&self, key: &str) -> Option<String> {

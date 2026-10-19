@@ -205,7 +205,7 @@ fn collect_nfpm_jobs_for_crate(
     for (entry, nfpm_cfg) in nfpm_configs.iter().enumerate() {
         let nfpm_id_for_log = nfpm_cfg.id.as_deref().unwrap_or("default").to_string();
 
-        if should_skip_nfpm_config(ctx, nfpm_cfg, &nfpm_id_for_log, log)? {
+        if should_skip_nfpm_config(ctx, nfpm_cfg, entry, &krate.name, &nfpm_id_for_log, log)? {
             continue;
         }
 

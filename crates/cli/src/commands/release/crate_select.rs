@@ -13,18 +13,11 @@ pub(crate) fn resolve_selected_crates(
         if opts.force {
             all_known_crates.iter().map(|c| c.name.clone()).collect()
         } else {
-            // Resolve crate + workspace-file pathspecs against the discovered
-            // Cargo workspace root, not the process CWD, so change detection is
-            // identical whether `release` is invoked from the root or a
-            // subdirectory. This mirrors the unification `tag`/`changelog`/`bump`
-            // already share via `discover_workspace_root`. From a subdir the old
-            // cwd anchor mis-resolved every pathspec: per-crate paths pointed at
-            // `<subdir>/crates/<x>` (no match → under-detect, masked by the
-            // empty-means-all collapse) and the workspace-level `Cargo.toml`
-            // pathspec pointed at the subdir's own manifest (a per-crate manifest
-            // edit then false-promoted the entire workspace).
+            // Crate pathspecs join to the config's directory, as they do for
+            // `tag`, `changelog` and `bump` (`project_root_for`), so change
+            // detection reads the same paths from any working directory.
             let workspace_root =
-                crate::commands::helpers::discover_workspace_root(opts.config_override.as_deref())?;
+                crate::commands::helpers::project_root_for(opts.config_override.as_deref())?;
             detect_changed_crates(
                 &workspace_root,
                 all_known_crates,
@@ -342,11 +335,19 @@ pub(crate) fn propagate_dependents(crates: &[CrateConfig], changed: Vec<String>)
 /// the process CWD, so a `release --all` from a subdirectory inspects the root
 /// manifests rather than the subdir's own `Cargo.toml`/`Cargo.lock`.
 pub(crate) fn check_workspace_files_changed(workspace_root: &Path, tag: &str) -> Result<bool> {
-    anodizer_core::git::paths_changed_since_tag_in(
-        workspace_root,
-        tag,
-        &["Cargo.toml", "Cargo.lock"],
-    )
+    // The workspace manifest and lockfile sit beside the first `Cargo.toml` at
+    // or above the config's directory, which is above it for a config in
+    // `crates/.anodizer.yaml`.
+    let cargo_dir = crate::commands::bump::cargo_edit::cargo_root(workspace_root)
+        .unwrap_or_else(|| workspace_root.to_path_buf());
+    let files: Vec<String> = ["Cargo.toml", "Cargo.lock"]
+        .iter()
+        .map(|name| {
+            anodizer_core::path_util::display_under_root(workspace_root, &cargo_dir.join(name))
+        })
+        .collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    anodizer_core::git::paths_changed_since_tag_in(workspace_root, tag, &files)
 }
 
 /// Topologically sort the selected crates respecting depends_on order.

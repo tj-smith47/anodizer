@@ -63,6 +63,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         .unwrap_or_else(|| "unknown".to_string());
 
     let id = sbom_cfg.resolved_id();
+    let label = anodizer_core::entry_gate::entry_key("sboms", index);
 
     // Determine if this is a built-in (no external command) or subprocess model
     let use_builtin = sbom_cfg.cmd.is_none() && sbom_cfg.args.is_none();
@@ -84,7 +85,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         !whole_project && anodizer_core::crate_scope::crates_tagged_separately(ctx);
     if !per_crate_gate {
         let owner = ctx.config.release_owner_crate_name().to_string();
-        if !sbom_skip_admits(ctx, sbom_cfg, &owner)? {
+        if !sbom_skip_admits(ctx, sbom_cfg, index, &owner)? {
             log.status(&format!(
                 "skipped sboms[{index}] — `skip` condition evaluated truthy"
             ));
@@ -102,8 +103,8 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         let documents = sbom_cfg.resolved_documents(artifacts_type);
         if artifacts_type != "any" && documents.len() > 1 {
             anyhow::bail!(
-                "sbom[{}]: multiple SBOM outputs when artifacts={:?} is unsupported",
-                id,
+                "{}: multiple SBOM outputs when artifacts={:?} is unsupported",
+                label,
                 artifacts_type
             );
         }
@@ -120,7 +121,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
             .get("Version")
             .cloned()
             .unwrap_or(version);
-        return run_sbom_builtin(ctx, dist, sbom_cfg, &project_name, &version);
+        return run_sbom_builtin(ctx, dist, index, sbom_cfg, &project_name, &version);
     }
 
     let cmd = sbom_cfg.resolved_cmd();
@@ -161,11 +162,17 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                     )
                 })
                 .collect();
-            warn_ids_eliminated_all(&log, id, sbom_cfg.ids.as_deref(), pre_ids, matched.len());
+            warn_ids_eliminated_all(
+                &log,
+                &label,
+                sbom_cfg.ids.as_deref(),
+                pre_ids,
+                matched.len(),
+            );
             matched
         }
         _ => {
-            let kind = typed_artifact_kind(artifacts_type, id)?;
+            let kind = typed_artifact_kind(artifacts_type, &label)?;
 
             // A macOS `.app` bundle registers as Installer + format=appbundle but
             // is a DIRECTORY never uploaded raw (its `.dmg`/`.pkg` wrapper ships).
@@ -195,14 +202,20 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                     )
                 })
                 .collect();
-            warn_ids_eliminated_all(&log, id, sbom_cfg.ids.as_deref(), pre_ids, matched.len());
+            warn_ids_eliminated_all(
+                &log,
+                &label,
+                sbom_cfg.ids.as_deref(),
+                pre_ids,
+                matched.len(),
+            );
 
             if matched.is_empty() {
                 ctx.strict_guard(
                     &log,
                     &format!(
-                        "skipped SBOM generation — no matching '{}' artifacts found (sbom[{}])",
-                        artifacts_type, id
+                        "skipped SBOM generation — no matching '{}' artifacts found ({})",
+                        artifacts_type, label
                     ),
                 )?;
                 return Ok(());
@@ -217,7 +230,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         let mut gated: Vec<String> = Vec::new();
         for subject in matching_artifacts {
             let crate_name = subject.4.clone().unwrap_or_default();
-            if sbom_skip_admits(ctx, sbom_cfg, &crate_name)? {
+            if sbom_skip_admits(ctx, sbom_cfg, index, &crate_name)? {
                 kept.push(subject);
             } else if !gated.contains(&crate_name) {
                 gated.push(crate_name);
@@ -243,16 +256,16 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
     if ctx.is_dry_run() {
         if artifacts_type == "any" {
             log.status(&format!(
-                "(dry-run) would run '{}' for all artifacts (sbom[{}])",
-                cmd, id
+                "(dry-run) would run '{}' for all artifacts ({})",
+                cmd, label
             ));
         } else {
             for (path, _, _, _, _) in &matching_artifacts {
                 log.status(&format!(
-                    "(dry-run) would run '{}' on {} (sbom[{}])",
+                    "(dry-run) would run '{}' on {} ({})",
                     cmd,
                     path.display(),
-                    id
+                    label
                 ));
             }
         }
@@ -303,8 +316,8 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         for doc_tpl in &documents {
             let rendered = anodizer_core::template::render(doc_tpl, &vars).with_context(|| {
                 format!(
-                    "sbom[{}]: failed to render document template '{}'",
-                    id, doc_tpl
+                    "{}: failed to render document template '{}'",
+                    label, doc_tpl
                 )
             })?;
             // Document paths are joined onto `dist/` for both write and
@@ -316,9 +329,9 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
             // checksum/release stages can't find them.
             if Path::new(&rendered).is_absolute() {
                 bail!(
-                    "sbom[{}]: rendered document path '{}' is absolute; \
+                    "{}: rendered document path '{}' is absolute; \
                      SBOM outputs must be relative to the dist directory",
-                    id,
+                    label,
                     rendered
                 );
             }
@@ -334,9 +347,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         for (k, v) in &env_vars {
             let rendered_val =
                 anodizer_core::template::render(v, &vars.with_env_overlay(&rendered_env))
-                    .with_context(|| {
-                        format!("sbom[{}]: failed to render env template '{}'", id, v)
-                    })?;
+                    .with_context(|| format!("{}: failed to render env template '{}'", label, v))?;
             rendered_env.push((k.clone(), rendered_val));
         }
         let job_vars = vars.with_env_overlay(&rendered_env);
@@ -351,7 +362,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
             }
             s = s.replace("$document", &first_doc);
             let rendered_arg = anodizer_core::template::render(&s, &job_vars)
-                .with_context(|| format!("sbom[{}]: failed to render arg template '{}'", id, s))?;
+                .with_context(|| format!("{}: failed to render arg template '{}'", label, s))?;
             rendered_args.push(rendered_arg);
         }
 
@@ -368,10 +379,10 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         }
         let child_log = log.with_child_env(&command);
         child_log.verbose(&child_log.redact(&format!(
-            "running {} {} (sbom[{}])",
+            "running {} {} ({})",
             cmd,
             rendered_args.join(" "),
-            id
+            label
         )));
 
         let output = anodizer_core::run::ToolLimit::new(
@@ -383,12 +394,12 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         .capture(
             &mut command,
             &child_log,
-            &child_log.redact(&format!("cataloging {artifact_rel} for sbom[{id}]")),
+            &child_log.redact(&format!("cataloging {artifact_rel} for {label}")),
         )?;
 
         if !output.status.success() {
             let stderr = child_log.redact(&String::from_utf8_lossy(&output.stderr));
-            bail!("sbom[{}]: '{}' failed: {}", id, cmd, stderr.trim());
+            bail!("{}: '{}' failed: {}", label, cmd, stderr.trim());
         }
 
         let mut any_doc_found = false;
@@ -404,16 +415,16 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
             let pattern_str = full_pattern.to_string_lossy().into_owned();
             let entries = glob::glob(&pattern_str).with_context(|| {
                 child_log.redact(&format!(
-                    "sbom[{}]: invalid glob pattern '{}' for document",
-                    id, pattern_str
+                    "{}: invalid glob pattern '{}' for document",
+                    label, pattern_str
                 ))
             })?;
 
             for entry in entries {
                 let match_path = entry.with_context(|| {
                     child_log.redact(&format!(
-                        "sbom[{}]: failed to read glob match for '{}'",
-                        id, pattern_str
+                        "{}: failed to read glob match for '{}'",
+                        label, pattern_str
                     ))
                 })?;
                 if !match_path.exists() {
@@ -423,8 +434,8 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                 let file_len = std::fs::metadata(&match_path).map(|m| m.len()).unwrap_or(0);
                 if file_len == 0 {
                     bail!(child_log.redact(&format!(
-                        "sbom[{}]: command succeeded but produced empty output file '{}'",
-                        id,
+                        "{}: command succeeded but produced empty output file '{}'",
+                        label,
                         match_path.display()
                     )));
                 }
@@ -471,8 +482,8 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
         }
         if !any_doc_found {
             bail!(child_log.redact(&format!(
-                "sbom[{}]: command '{}' succeeded but produced no output files (expected: {})",
-                id,
+                "{}: command '{}' succeeded but produced no output files (expected: {})",
+                label,
                 cmd,
                 anodizer_core::text::bracketed(&rendered_docs)
             )));
@@ -503,12 +514,14 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
 pub(crate) fn run_sbom_builtin(
     ctx: &mut Context,
     dist: &Path,
+    index: usize,
     sbom_cfg: &SbomConfig,
     project_name: &str,
     version: &str,
 ) -> Result<()> {
     let log = ctx.logger("sbom");
     let id = sbom_cfg.resolved_id();
+    let label = anodizer_core::entry_gate::entry_key("sboms", index);
     let artifacts_type = sbom_cfg.resolved_artifacts();
     let documents = sbom_cfg.resolved_documents(artifacts_type);
 
@@ -516,8 +529,8 @@ pub(crate) fn run_sbom_builtin(
 
     if ctx.is_dry_run() {
         log.status(&format!(
-            "(dry-run) would generate {} SBOM for {} (sbom[{}])",
-            format, project_name, id
+            "(dry-run) would generate {} SBOM for {} ({})",
+            format, project_name, label
         ));
         return Ok(());
     }
@@ -533,9 +546,9 @@ pub(crate) fn run_sbom_builtin(
 
     let packages = parse_cargo_lock(&cargo_lock_content)?;
     log.status(&format!(
-        "parsed {} from Cargo.lock (sbom[{}])",
+        "parsed {} from Cargo.lock ({})",
         anodizer_core::text::count_noun(packages.len(), "package", "packages"),
-        id
+        label
     ));
 
     // Deterministic inputs: the same release tag must produce byte-identical
@@ -551,8 +564,8 @@ pub(crate) fn run_sbom_builtin(
         Some(ts) => ts,
         None => {
             log.warn(&format!(
-                "no SOURCE_DATE_EPOCH or commit time for sbom[{}]; SBOM timestamp will not be reproducible",
-                id
+                "no SOURCE_DATE_EPOCH or commit time for {}; SBOM timestamp will not be reproducible",
+                label
             ));
             anodizer_core::sde::resolve_now_with_env(ctx.env_source())?.to_rfc3339()
         }
@@ -595,11 +608,17 @@ pub(crate) fn run_sbom_builtin(
                     )
                 })
                 .collect();
-            warn_ids_eliminated_all(&log, id, sbom_cfg.ids.as_deref(), pre_ids, matched.len());
+            warn_ids_eliminated_all(
+                &log,
+                &label,
+                sbom_cfg.ids.as_deref(),
+                pre_ids,
+                matched.len(),
+            );
             matched
         }
         _ => {
-            let kind = typed_artifact_kind(artifacts_type, id)?;
+            let kind = typed_artifact_kind(artifacts_type, &label)?;
             // A macOS `.app` bundle registers as Installer + format=appbundle but
             // is a DIRECTORY never uploaded raw; skip it so the native SBOM path
             // mirrors the syft path and emits no SBOM for a never-shipped asset.
@@ -627,7 +646,13 @@ pub(crate) fn run_sbom_builtin(
                     )
                 })
                 .collect();
-            warn_ids_eliminated_all(&log, id, sbom_cfg.ids.as_deref(), pre_ids, matched.len());
+            warn_ids_eliminated_all(
+                &log,
+                &label,
+                sbom_cfg.ids.as_deref(),
+                pre_ids,
+                matched.len(),
+            );
             matched
         }
     };
@@ -639,8 +664,8 @@ pub(crate) fn run_sbom_builtin(
         ctx.strict_guard(
             &log,
             &format!(
-                "skipped SBOM generation — no matching '{}' artifacts found (sbom[{}])",
-                artifacts_type, id
+                "skipped SBOM generation — no matching '{}' artifacts found ({})",
+                artifacts_type, label
             ),
         )?;
         return Ok(());
@@ -672,7 +697,7 @@ pub(crate) fn run_sbom_builtin(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    log.status(&format!("wrote {} for sbom[{}] ({})", name, id, format));
+    log.status(&format!("wrote {} for {} ({})", name, label, format));
 
     let mut metadata = HashMap::new();
     metadata.insert("format".to_string(), format.to_string());
@@ -719,11 +744,16 @@ pub(crate) fn run_sbom_builtin(
 /// `crate_name`, read in that crate's scope when the crates tag separately.
 /// A template that does not render is an error: a silent `false` would skip
 /// the document by mistake.
-fn sbom_skip_admits(ctx: &Context, sbom_cfg: &SbomConfig, crate_name: &str) -> Result<bool> {
-    let id = sbom_cfg.resolved_id();
+fn sbom_skip_admits(
+    ctx: &Context,
+    sbom_cfg: &SbomConfig,
+    index: usize,
+    crate_name: &str,
+) -> Result<bool> {
+    let label = anodizer_core::entry_gate::entry_key("sboms", index);
     Ok(
         anodizer_core::entry_gate::artifact_gate(ctx, crate_name, sbom_cfg.skip.as_ref(), None)
-            .with_context(|| format!("sbom[{id}]: evaluate skip expression"))?
+            .with_context(|| format!("{label}: evaluate skip expression"))?
             .is_active(),
     )
 }

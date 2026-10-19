@@ -233,10 +233,13 @@ fn run_inside_always_bracket(
             format!(
                 "failed to copy binary from {} to {}",
                 binary.path.display(),
-                dest.display()
+                anodizer_core::path_util::display_as_typed(&dest)
             )
         })?;
-        log.status(&format!("copied binary to {}", dest.display()));
+        log.status(&format!(
+            "copied binary to {}",
+            anodizer_core::path_util::display_as_typed(&dest)
+        ));
     }
 
     // The root `after:` hooks are the success lane: they close the run once

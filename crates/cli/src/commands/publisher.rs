@@ -231,7 +231,7 @@ pub fn run_publishers_in_crate_scopes(
                         tpl_specs,
                         base_vars,
                         tpl_dir.path(),
-                        &format!("publisher[{}]", label),
+                        &format!("publishers[{i}]"),
                     )?;
                 for (path, name) in rendered {
                     extra_artifacts.push(Artifact {

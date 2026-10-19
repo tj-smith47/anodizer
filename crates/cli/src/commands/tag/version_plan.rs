@@ -313,11 +313,11 @@ pub(crate) fn bump_repo_level(
 
     // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the moment
     // anything cargo-shaped runs against the tagged commit.
-    let has_lockfile = super::refresh_cargo_lock(root, log);
+    let lockfile = super::refresh_cargo_lock(root, log);
 
     let mut staged: Vec<&str> = vec![&manifest_rel];
-    if has_lockfile {
-        staged.push("Cargo.lock");
+    if let Some(lockfile) = lockfile.as_deref() {
+        staged.push(lockfile);
     }
     for f in &changed {
         staged.push(f);

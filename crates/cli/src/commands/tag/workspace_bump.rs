@@ -166,24 +166,21 @@ pub(crate) fn apply_workspace_bump(
     // dep-spec propagation, so the real path needs no separate sweep.
     apply_plan(workspace_root, &rows, false, log)?;
 
-    let has_lockfile = super::refresh_cargo_lock(workspace_root, log);
+    let lockfile = super::refresh_cargo_lock(workspace_root, log);
 
     let mut staged: Vec<PathBuf> = Vec::new();
-    let root_manifest = workspace_root.join("Cargo.toml");
+    let root_manifest = ws.root.join("Cargo.toml");
     staged.push(root_manifest.clone());
     for m in &members {
         if m.manifest_path != root_manifest && !staged.contains(&m.manifest_path) {
             staged.push(m.manifest_path.clone());
         }
     }
-    if has_lockfile {
-        staged.push(workspace_root.join("Cargo.lock"));
-    }
-
     let mut staged_rel: Vec<String> = staged
         .iter()
         .map(|p| anodizer_core::path_util::display_under_root(workspace_root, p))
         .collect();
+    staged_rel.extend(lockfile);
 
     // version_files are repo-root-relative already; rewrite the shared old→new
     // and fold the changed paths into the same bump commit.
@@ -291,12 +288,13 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
     for crate_cfg in config.crate_universe() {
         let crate_dir = root.join(&crate_cfg.path);
         if let Some(inherited) = anodizer_core::config::inherited_package_version(&crate_dir) {
-            let shown =
-                anodizer_core::path_util::display_under_root(root, &crate_dir.join("Cargo.toml"));
             bail!(
                 "cannot {verb} crate '{}': {}",
                 crate_cfg.name,
-                anodizer_core::config::inherited_version_conflict(&shown, &inherited)
+                anodizer_core::config::inherited_version_conflict(
+                    &anodizer_core::config::InheritedManifests::of(&crate_dir),
+                    &inherited
+                )
             );
         }
     }

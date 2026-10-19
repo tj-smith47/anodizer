@@ -61,6 +61,61 @@ pub fn display_under_root(root: &Path, path: &Path) -> String {
     }
 }
 
+/// The directory the command was started from, recorded by
+/// [`absolute_from_caller`] the first time a path flag is read. A `-f` run
+/// moves into its config's directory afterwards, so this is the only record
+/// of where the operator typed the command.
+static CALLER_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Record the current directory as the one the command was started from.
+/// Called before a `-f` run moves into its config's directory; a later call
+/// changes nothing.
+pub fn record_caller_dir() {
+    let _ = caller_dir();
+}
+
+fn caller_dir() -> Option<&'static Path> {
+    CALLER_DIR
+        .get_or_init(|| std::env::current_dir().ok())
+        .as_deref()
+}
+
+/// A path given on the command line, made absolute against the directory
+/// the command was started from.
+///
+/// A flag's path is the operator's: `anodizer -f sub/.anodizer.yaml release
+/// --release-notes notes.md` reads `./notes.md` from where it was typed,
+/// while the paths written in the config are read against the config's own
+/// directory. An absolute path is returned unchanged.
+///
+/// ```
+/// let p = anodizer_core::path_util::absolute_from_caller(std::path::Path::new("notes.md"));
+/// assert!(p.is_absolute());
+/// assert_eq!(anodizer_core::path_util::display_as_typed(&p), "notes.md");
+/// ```
+pub fn absolute_from_caller(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    match caller_dir() {
+        Some(dir) => dir.join(path),
+        None => path.to_path_buf(),
+    }
+}
+
+/// A path made by [`absolute_from_caller`], printed as the operator typed it:
+/// relative to the directory the command was started from when it lies
+/// under it, whole otherwise.
+pub fn display_as_typed(path: &Path) -> String {
+    let typed = caller_dir()
+        .and_then(|dir| path.strip_prefix(dir).ok())
+        .filter(|rest| !rest.as_os_str().is_empty());
+    match typed {
+        Some(rest) => rest.display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
 /// `path` rendered with `/` between components on every platform: the
 /// spelling a config, a git pathspec and a log line share, so a message or a
 /// structural test compares the same text on Windows as on Unix.

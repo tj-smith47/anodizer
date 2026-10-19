@@ -66,8 +66,7 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     }
 
     let workspace_root =
-        crate::commands::helpers::discover_workspace_root(opts.config_override.as_deref())
-            .context("could not locate workspace root (no Cargo.toml found)")?;
+        crate::commands::helpers::project_root_for(opts.config_override.as_deref())?;
 
     // Dirty-tree guard, read in the workspace the bump rewrites.
     if !opts.allow_dirty && !opts.dry_run && anodizer_core::git::is_git_dirty_in(&workspace_root) {

@@ -453,6 +453,8 @@ mod tests {
         let msi_cfg = MsiConfig {
             wxs: Some(wxs_path.to_string_lossy().into_owned()),
             skip: Some(anodizer_core::config::StringOrBool::Bool(true)),
+            // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+            if_condition: Some("false".to_string()),
             ..Default::default()
         };
 

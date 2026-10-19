@@ -4681,7 +4681,10 @@ fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
         format!(
             "crate '{name}' is tagged on its own cadence: {}",
             anodizer_core::config::inherited_version_shared_conflict(
-                manifest,
+                &anodizer_core::config::InheritedManifests {
+                    member: manifest.into(),
+                    workspace: "Cargo.toml".into(),
+                },
                 "0.1.0",
                 &[sibling],
                 "list them in one `workspaces:` group",

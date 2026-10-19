@@ -258,9 +258,11 @@ impl Context {
     ///
     /// # Panics
     ///
-    /// When the context was built without a project root. Every command
-    /// builds its context with one; a test context without one reads the
-    /// test's working directory.
+    /// When the context was built without a project root, with
+    /// [`UNROOTED_CONTEXT`]. Every command of the `anodizer` binary builds its
+    /// context with one; a program that builds a `Context` itself sets
+    /// [`ContextOptions::project_root`] to the directory of its config. A
+    /// test context without one reads the test's working directory.
     pub fn project_dir(&self) -> std::path::PathBuf {
         match &self.options.project_root {
             Some(root) => root.clone(),
@@ -299,6 +301,11 @@ impl Context {
     }
 }
 
+/// The panic message of [`Context::project_dir`] on a context built without
+/// [`ContextOptions::project_root`].
+pub const UNROOTED_CONTEXT: &str = "a run context was built without ContextOptions::project_root; \
+     build it with the directory of the run's config";
+
 /// A test context built without a project root reads the test's working
 /// directory, which a test points at its own temporary directory.
 #[cfg(any(test, feature = "test-helpers"))]
@@ -308,8 +315,18 @@ fn unrooted_project_dir() -> std::path::PathBuf {
 
 #[cfg(not(any(test, feature = "test-helpers")))]
 fn unrooted_project_dir() -> std::path::PathBuf {
-    panic!(
-        "a run context was built without ContextOptions::project_root; \
-         build it with the directory of the run's config"
+    refuse_unrooted_context()
+}
+
+/// The shipped build's answer to a context with no project root, compiled in
+/// every build so a test holds the text the shipped binary panics with.
+#[cfg_attr(
+    all(not(test), feature = "test-helpers"),
+    expect(
+        dead_code,
+        reason = "the test-helpers build reads the working directory instead"
     )
+)]
+pub(crate) fn refuse_unrooted_context() -> ! {
+    panic!("{UNROOTED_CONTEXT}")
 }

@@ -60,21 +60,13 @@ fn clear_snapcraft_cache(xdg_cache_home: Option<&str>, home: Option<&str>, log: 
 
 // Icon copy helper
 
-/// Resolve a user-configured icon path against the project root.
+/// Resolve a user-configured icon path against the project directory
+/// (`Context::project_dir`).
 ///
-/// Absolute paths pass through unchanged. Relative paths are joined to
-/// `project_root` when set, otherwise to the process CWD (`.`). Used by
-/// both the early-validation site and the actual copy site so the two
-/// can't drift on resolution rules.
-pub(crate) fn resolve_icon_path(icon_src_str: &str, project_root: Option<&PathBuf>) -> PathBuf {
-    if std::path::Path::new(icon_src_str).is_absolute() {
-        PathBuf::from(icon_src_str)
-    } else {
-        project_root
-            .map(|p| p.as_path())
-            .unwrap_or(std::path::Path::new("."))
-            .join(icon_src_str)
-    }
+/// Absolute paths pass through unchanged. Used by both the early-validation
+/// site and the actual copy site so the two can't drift on resolution rules.
+pub(crate) fn resolve_icon_path(icon_src_str: &str, project_dir: &std::path::Path) -> PathBuf {
+    project_dir.join(icon_src_str)
 }
 
 /// Copy a snap icon source file into `<meta_dir>/gui/<snap_name>.<ext>`.

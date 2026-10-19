@@ -55,8 +55,8 @@ pub fn expected_sbom_assets(
 
     let mut expected: Vec<String> = Vec::new();
 
-    for cfg in &ctx.config.sboms {
-        let id = cfg.resolved_id();
+    for (index, cfg) in ctx.config.sboms.iter().enumerate() {
+        let label = anodizer_core::entry_gate::entry_key("sboms", index);
         let artifacts_type = cfg.resolved_artifacts();
         let documents = cfg.resolved_documents(artifacts_type);
         let use_builtin = cfg.cmd.is_none() && cfg.args.is_none();
@@ -68,7 +68,7 @@ pub fn expected_sbom_assets(
         // the release owner's for a whole-project document, the subject
         // crate's otherwise.
         if !anodizer_core::entry_gate::artifact_gate(ctx, crate_name, cfg.skip.as_ref(), None)
-            .with_context(|| format!("sbom[{id}]: evaluate skip expression"))?
+            .with_context(|| format!("{label}: evaluate skip expression"))?
             .is_active()
         {
             continue;
@@ -96,7 +96,7 @@ pub fn expected_sbom_assets(
                 for doc_tpl in &documents {
                     let rendered =
                         anodizer_core::template::render(doc_tpl, &vars).with_context(|| {
-                            format!("sbom[{id}]: failed to render document template '{doc_tpl}'")
+                            format!("{label}: failed to render document template '{doc_tpl}'")
                         })?;
                     push_predictable_basename(&mut expected, &rendered);
                 }
@@ -121,7 +121,7 @@ pub fn expected_sbom_assets(
                 .filter(|a| use_builtin || a.crate_name == crate_name)
                 .collect()
         } else {
-            let kind = typed_artifact_kind(artifacts_type, id)?;
+            let kind = typed_artifact_kind(artifacts_type, &label)?;
             // The stage skips a directory bundle (a macOS `.app`, registered
             // as an Installer that is never uploaded raw), so the gate must
             // not expect a document for it.
@@ -162,7 +162,7 @@ pub fn expected_sbom_assets(
             for doc_tpl in &documents {
                 let rendered =
                     anodizer_core::template::render(doc_tpl, &vars).with_context(|| {
-                        format!("sbom[{id}]: failed to render document template '{doc_tpl}'")
+                        format!("{label}: failed to render document template '{doc_tpl}'")
                     })?;
                 push_predictable_basename(&mut expected, &rendered);
             }

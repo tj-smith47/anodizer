@@ -556,8 +556,7 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(
         if same {
             continue;
         }
-        let manifest =
-            anodizer_core::path_util::display_under_root(&root, &crate_dir.join("Cargo.toml"));
+        let manifests = anodizer_core::config::InheritedManifests::of(&crate_dir);
         let siblings = crate::commands::tag::repo_shape::inheriting_crates_outside(
             &ctx.config,
             &root,
@@ -570,7 +569,7 @@ pub(super) fn refuse_a_tag_the_inherited_version_does_not_carry(
             tagged.version_string(),
             anodizer_core::config::inherited_tag_conflict(
                 &tag,
-                &manifest,
+                &manifests,
                 &inherited,
                 &tagged.version_string(),
                 &siblings,

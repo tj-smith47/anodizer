@@ -170,7 +170,7 @@ pub(crate) fn plan_next_version(
         config_override: config_override.map(Path::to_path_buf),
         ..Default::default()
     };
-    let root = crate::commands::helpers::discover_workspace_root(config_override)?;
+    let root = crate::commands::helpers::project_root_for(config_override)?;
     let config = load_config_at(&opts, &root)?;
     let workspace = load_workspace(&root)?;
     let mut cfg = ResolvedConfig::from_config(&config, &opts);

@@ -36,15 +36,31 @@ pub struct MemberInfo {
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceInfo {
+    /// The directory holding the root `Cargo.toml`, absolute.
+    pub root: PathBuf,
     pub members: Vec<MemberInfo>,
     pub workspace_package_version: Option<String>,
 }
 
-/// Read the workspace root `Cargo.toml` and every member manifest.
-/// Load the Cargo workspace graph rooted at `workspace_root`.
+/// The first directory at or above `dir` holding a `Cargo.toml`, absolute.
 ///
-/// Returns `Ok(None)` when there is genuinely no Cargo workspace — no root
-/// `Cargo.toml` at all (anodizer also releases non-Rust / prebuilt-artifact
+/// A config may sit below its Cargo workspace (`crates/.anodizer.yaml` beside
+/// `crates/x`, with the workspace manifest one level up), so its directory
+/// and the directory of the manifest the version writeback rewrites can
+/// differ.
+pub(crate) fn cargo_root(dir: &Path) -> Option<PathBuf> {
+    let dir = std::path::absolute(dir).ok()?;
+    dir.ancestors()
+        .find(|d| d.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Load the Cargo workspace graph whose root manifest is the first
+/// `Cargo.toml` at or above `dir` ([`cargo_root`]): the root manifest and
+/// every member manifest.
+///
+/// Returns `Ok(None)` when there is genuinely no Cargo workspace — no
+/// `Cargo.toml` at or above `dir` at all (anodizer also releases non-Rust / prebuilt-artifact
 /// projects, which legitimately have no manifest). That absent case is
 /// distinct from a `Cargo.toml` that EXISTS but fails to read or parse, or a
 /// member manifest / member glob that errors: those are real defects and
@@ -52,11 +68,12 @@ pub struct WorkspaceInfo {
 /// (the historical `.ok()` bug): doing so let a malformed manifest silently
 /// abandon the lockstep path and resolve the version off a wrong base, cutting
 /// the wrong tag while reporting success.
-pub fn load_workspace(workspace_root: &Path) -> Result<Option<WorkspaceInfo>> {
-    let root_manifest = workspace_root.join("Cargo.toml");
-    if !root_manifest.exists() {
+pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
+    let Some(workspace_root) = cargo_root(dir) else {
         return Ok(None);
-    }
+    };
+    let workspace_root = workspace_root.as_path();
+    let root_manifest = workspace_root.join("Cargo.toml");
     let root_text = std::fs::read_to_string(&root_manifest)
         .with_context(|| format!("failed to read {}", root_manifest.display()))?;
     let root_doc = root_text
@@ -81,12 +98,29 @@ pub fn load_workspace(workspace_root: &Path) -> Result<Option<WorkspaceInfo>> {
         })
         .unwrap_or_default();
 
+    let excluded: Vec<PathBuf> = root_doc
+        .get("workspace")
+        .and_then(|w| w.get("exclude"))
+        .and_then(|m| m.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| workspace_root.join(s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut members = Vec::new();
     for pattern in &member_globs {
         let abs_pattern = workspace_root.join(pattern);
         // Glob-expand the pattern so `crates/*` etc. resolve. Plain paths match
-        // themselves.
+        // themselves; a glob match under an `exclude` entry is no member, as
+        // cargo reads it.
         for entry_path in expand_member_glob(&abs_pattern)? {
+            if pattern.contains(['*', '?', '['])
+                && excluded.iter().any(|ex| entry_path.starts_with(ex))
+            {
+                continue;
+            }
             let manifest = entry_path.join("Cargo.toml");
             if !manifest.is_file() {
                 continue;
@@ -111,6 +145,7 @@ pub fn load_workspace(workspace_root: &Path) -> Result<Option<WorkspaceInfo>> {
     members.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(Some(WorkspaceInfo {
+        root: workspace_root.to_path_buf(),
         members,
         workspace_package_version,
     }))
@@ -209,6 +244,7 @@ pub fn apply_plan(
     // and member-rewrite (own version).
     let ws = load_workspace(workspace_root)?
         .with_context(|| format!("no Cargo workspace at {}", workspace_root.display()))?;
+    let workspace_root = ws.root.as_path();
     let member_index: BTreeMap<String, &MemberInfo> =
         ws.members.iter().map(|m| (m.name.clone(), m)).collect();
 
@@ -747,7 +783,7 @@ pub(crate) fn heal_dep_minimums(
         return Ok(Vec::new());
     }
 
-    let mut manifests: Vec<PathBuf> = vec![scope_root.join("Cargo.toml")];
+    let mut manifests: Vec<PathBuf> = vec![ws.root.join("Cargo.toml")];
     for m in &ws.members {
         if !manifests.contains(&m.manifest_path) {
             manifests.push(m.manifest_path.clone());

@@ -318,6 +318,11 @@ const GATE_SITES: &[(&str, &str, &str)] = &[
         "nfpm_config_if_proceeds",
         CRATE_SCOPE,
     ),
+    (
+        "stage-nfpm/src/run/eligibility.rs",
+        "should_skip_nfpm_config",
+        CRATE_SCOPE,
+    ),
     ("stage-notarize/src/lib.rs", "env_requirements", REQUIREMENT),
     (
         "stage-notarize/src/lib.rs",
@@ -404,6 +409,7 @@ const GATE_PRIMITIVES: &[&str] = &[
     "try_evaluates_to_true(",
     "evaluates_to_true(",
     "skip_with_log(",
+    "crate_entry_runs(",
 ];
 
 fn body_fn_name(body: &str) -> String {
@@ -782,86 +788,261 @@ fn an_if_that_turns_a_crate_off_is_reported_like_a_skip() {
     );
 }
 
-/// Each page that says a crate's `skip` (or `if`) is read per crate, with the
-/// config key its line names.
-const PER_CRATE_SKIP_PAGES: &[(&str, &str, &[GateVerdict])] = &[
-    ("more/changelog.md", "changelog", &[GateVerdict::Skip]),
-    ("packages/checksums.md", "checksum", &[GateVerdict::Skip]),
-    ("sign/attestations.md", "attest", &[GateVerdict::Skip]),
-    (
-        "sign/notarize.md",
-        "notarize.macos[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/source-sbom.md",
-        "sboms[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/makeself.md",
-        "makeselfs[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/appimage.md",
-        "appimages[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/app-bundles.md",
-        "app_bundles[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "publish/blob-storage.md",
-        "blobs[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/dmg.md",
-        "dmgs[<i>]",
-        &[GateVerdict::Skip, GateVerdict::IfFalsy],
-    ),
-    (
-        "packages/pkg.md",
-        "pkgs[<i>]",
-        &[GateVerdict::Skip, GateVerdict::IfFalsy],
-    ),
-    (
-        "packages/msi.md",
-        "msis[<i>]",
-        &[GateVerdict::Skip, GateVerdict::IfFalsy],
-    ),
-    ("packages/nsis.md", "nsis[<i>]", &[GateVerdict::Skip]),
-    ("packages/flatpak.md", "flatpaks[<i>]", &[GateVerdict::Skip]),
-    (
-        "packages/snapcraft.md",
-        "snapcrafts[<i>]",
-        &[GateVerdict::Skip],
-    ),
-    (
-        "packages/docker.md",
-        "dockers_v2[<i>]",
-        &[GateVerdict::Skip],
-    ),
+#[test]
+fn crate_entry_runs_reads_skip_before_if_and_reports_the_first_that_turns_the_entry_off() {
+    use crate::config::Config;
+    use crate::log::{LogLevel, StageLogger, Verbosity};
+    let render = |t: &str| Ok(t.to_string());
+    let cases: [(Option<StringOrBool>, Option<&str>, Option<&str>); 4] = [
+        (
+            Some(StringOrBool::Bool(true)),
+            Some("false"),
+            Some("skipped dmgs[0] for crate 'core' — `skip` condition evaluated truthy"),
+        ),
+        (
+            Some(StringOrBool::Bool(false)),
+            Some("false"),
+            Some("skipped dmgs[0] for crate 'core' — `if` condition evaluated falsy"),
+        ),
+        (
+            None,
+            Some("false"),
+            Some("skipped dmgs[0] for crate 'core' — `if` condition evaluated falsy"),
+        ),
+        (Some(StringOrBool::Bool(false)), Some("true"), None),
+    ];
+    for (skip, if_condition, line) in cases {
+        let ctx = Context::new(Config::default(), ContextOptions::default());
+        let (log, cap) = StageLogger::with_capture("dmg", Verbosity::Normal);
+        let runs = crate_entry_runs(
+            &ctx,
+            &log,
+            "dmg",
+            &entry_key("dmgs", 0),
+            "core",
+            skip.as_ref(),
+            if_condition,
+            render,
+        )
+        .unwrap();
+        assert_eq!(runs, line.is_none(), "skip {skip:?}, if {if_condition:?}");
+        let printed = cap.printed_messages(LogLevel::Status);
+        assert_eq!(
+            printed,
+            line.map(str::to_string).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ctx.skip_memento.snapshot().len(),
+            usize::from(line.is_some())
+        );
+    }
+}
+
+/// The page each stage's per-crate gate line is quoted on, and the label the
+/// line names there. Which verdicts a stage prints is read from its calls
+/// ([`reported_crate_gates`]), so a stage that starts reporting an `if` must
+/// quote that line too.
+const STAGE_GATE_PAGES: &[(&str, &str, &str)] = &[
+    ("changelog", "more/changelog.md", "changelog"),
+    ("checksum", "packages/checksums.md", "checksum"),
+    ("attest", "sign/attestations.md", "attest"),
+    ("notarize", "sign/notarize.md", "notarize.macos[<i>]"),
+    ("sbom", "packages/source-sbom.md", "sboms[<i>]"),
+    ("makeself", "packages/makeself.md", "makeselfs[<i>]"),
+    ("appimage", "packages/appimage.md", "appimages[<i>]"),
+    ("appbundle", "packages/app-bundles.md", "app_bundles[<i>]"),
+    ("blob", "publish/blob-storage.md", "blobs[<i>]"),
+    ("dmg", "packages/dmg.md", "dmgs[<i>]"),
+    ("pkg", "packages/pkg.md", "pkgs[<i>]"),
+    ("msi", "packages/msi.md", "msis[<i>]"),
+    ("nsis", "packages/nsis.md", "nsis[<i>]"),
+    ("flatpak", "packages/flatpak.md", "flatpaks[<i>]"),
+    ("snapcraft", "packages/snapcraft.md", "snapcrafts[<i>]"),
+    ("docker", "packages/docker.md", "dockers_v2[<i>]"),
+    ("archive", "packages/archives.md", "archives[<i>]"),
+    ("nfpm", "packages/nfpm.md", "nfpms[<i>]"),
+    ("upx", "builds/upx.md", "upx[<i>]"),
 ];
+
+/// The top-level arguments of the call whose `(` ends at byte `open` of `text`.
+fn call_arguments(text: &str, open: usize) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    for ch in text[open + 1..].chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => break,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(current.trim().to_string());
+                current.clear();
+                continue;
+            }
+            _ => {}
+        }
+        current.push(ch);
+    }
+    if !current.trim().is_empty() {
+        args.push(current.trim().to_string());
+    }
+    args
+}
+
+/// The verdicts a call of a crate-gate reporter prints, read from its
+/// arguments: `report_crate_skip` a skip, `report_crate_gate` the verdict it
+/// is handed, `crate_entry_runs` an `if` and, unless its skip is `None`, a
+/// skip. `None` when an argument cannot be read.
+fn reported_verdicts(callee: &str, args: &[String]) -> Option<Vec<GateVerdict>> {
+    match callee {
+        "report_crate_skip" => Some(vec![GateVerdict::Skip]),
+        "report_crate_gate" => {
+            let name = args.get(5)?.rsplit("::").next()?.trim();
+            Some(vec![match name {
+                "Skip" => GateVerdict::Skip,
+                "IfFalsy" => GateVerdict::IfFalsy,
+                "Disabled" => GateVerdict::Disabled,
+                _ => return None,
+            }])
+        }
+        "crate_entry_runs" => Some(if args.get(5)? == "None" {
+            vec![GateVerdict::IfFalsy]
+        } else {
+            vec![GateVerdict::Skip, GateVerdict::IfFalsy]
+        }),
+        _ => None,
+    }
+}
+
+/// Every stage a production body reports a per-crate gate for, with the
+/// verdicts its calls print, and each call whose stage or verdict cannot be
+/// read. A body that reports a gate and also reads an `if` itself is listed
+/// with the unreadable calls: the `if` it reads could be read before the
+/// `skip`.
+fn reported_crate_gates() -> (
+    std::collections::BTreeMap<String, Vec<GateVerdict>>,
+    Vec<String>,
+) {
+    use crate::test_helpers::test_sources::{cached_regex, production_corpus, without_comments};
+    let call =
+        cached_regex(r"(^|[^A-Za-z0-9_])(report_crate_skip|report_crate_gate|crate_entry_runs)\(");
+    let mut stages: std::collections::BTreeMap<String, Vec<GateVerdict>> = Default::default();
+    let mut unread = Vec::new();
+    for source in production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        if path.ends_with("core/src/entry_gate.rs") || path.contains("/test_helpers/") {
+            continue;
+        }
+        for body in &source.bodies {
+            let body = without_comments(body);
+            let mut reports = false;
+            for caps in call.captures_iter(&body) {
+                let callee = caps.get(2).unwrap();
+                let args = call_arguments(&body, callee.end());
+                let stage = args
+                    .get(2)
+                    .and_then(|s| s.strip_prefix('"')?.strip_suffix('"'));
+                match (stage, reported_verdicts(callee.as_str(), &args)) {
+                    (Some(stage), Some(verdicts)) => {
+                        reports = true;
+                        let known = stages.entry(stage.to_string()).or_default();
+                        for v in verdicts {
+                            if !known.contains(&v) {
+                                known.push(v);
+                            }
+                        }
+                    }
+                    _ => unread.push(format!("{path}: {}({})", callee.as_str(), args.join(", "))),
+                }
+            }
+            if reports && body.contains("evaluate_if_condition(") {
+                unread.push(format!(
+                    "{path}: reports a crate gate and reads an `if` itself"
+                ));
+            }
+        }
+    }
+    (stages, unread)
+}
 
 #[test]
 fn every_stage_page_quotes_the_per_crate_skip_line_the_stage_prints() {
+    let (stages, unread) = reported_crate_gates();
+    assert!(
+        unread.is_empty(),
+        "crate gate calls the scan cannot read: {unread:#?}"
+    );
+    assert!(stages.len() >= 19, "the scan found only {stages:?}");
     let mut missing = Vec::new();
-    for (page, label, verdicts) in PER_CRATE_SKIP_PAGES {
+    for (stage, verdicts) in &stages {
+        let Some((_, page, label)) = STAGE_GATE_PAGES.iter().find(|(s, ..)| s == stage) else {
+            missing.push(format!(
+                "stage '{stage}' reports a crate gate and has no page in STAGE_GATE_PAGES"
+            ));
+            continue;
+        };
         let text = crate::test_helpers::docs_pages::read_docs_page(page);
-        for verdict in *verdicts {
+        for verdict in verdicts {
             let quoted = format!("`` {} ``", verdict.skip_line(label, Some("<crate>")));
             if !text.contains(&quoted) {
                 missing.push(format!("{page}: {quoted}"));
             }
         }
     }
+    for (stage, page, _) in STAGE_GATE_PAGES {
+        if !stages.contains_key(*stage) {
+            missing.push(format!(
+                "{page}: stage '{stage}' reports no crate gate (stale entry)"
+            ));
+        }
+    }
+    let order = crate::test_helpers::docs_pages::read_docs_page("general/templates.md");
+    if !order.contains("An entry that sets both `skip:` and `if:` reads `skip:` first.") {
+        missing.push("general/templates.md: the skip-before-if order".to_string());
+    }
     assert!(
         missing.is_empty(),
         "pages missing the per-crate skip line: {missing:#?}"
+    );
+}
+
+#[test]
+fn the_crate_gate_scan_reads_each_reporter_call() {
+    let args = |s: &str| call_arguments(s, s.find('(').unwrap());
+    assert_eq!(
+        reported_verdicts(
+            "crate_entry_runs",
+            &args(r#"f(ctx, log, "nfpm", &k(a, b), c, None, x.as_deref(), |t| r(t))"#)
+        ),
+        Some(vec![GateVerdict::IfFalsy])
+    );
+    assert_eq!(
+        reported_verdicts(
+            "crate_entry_runs",
+            &args(r#"f(ctx, log, "dmg", &key, c, cfg.skip.as_ref(), i, |t| r(t))"#)
+        ),
+        Some(vec![GateVerdict::Skip, GateVerdict::IfFalsy])
+    );
+    assert_eq!(
+        reported_verdicts(
+            "report_crate_gate",
+            &args(r#"f(ctx, &log, "upx", &k("upx", i), c, GateVerdict::Disabled)"#)
+        ),
+        Some(vec![GateVerdict::Disabled])
+    );
+    assert_eq!(
+        reported_verdicts(
+            "report_crate_gate",
+            &args(r#"f(ctx, &log, "upx", &k, c, verdict)"#)
+        ),
+        None
+    );
+    assert_eq!(
+        reported_verdicts(
+            "report_crate_skip",
+            &args(r#"f(ctx, &log, "attest", "attest", c)"#)
+        ),
+        Some(vec![GateVerdict::Skip])
     );
 }
 
@@ -958,5 +1139,123 @@ fn the_crate_gate_line_scan_tells_a_hand_spelled_line_from_the_helper() {
         r#"fn f() { Some(format!("release skipped for crate '{c}'")) }"#,
     ] {
         assert!(!spells_a_crate_gate_line(clean), "{clean}");
+    }
+}
+
+/// Whether a name or an expression formatted into a label names an entry's
+/// `id:` instead of its index.
+fn names_an_id(expr: &str) -> bool {
+    let expr = expr.trim().trim_start_matches('&');
+    expr == "id"
+        || expr == "id_label"
+        || expr.ends_with("_id")
+        || expr.ends_with(".id")
+        || expr.contains("resolved_id()")
+        || expr.contains(".id.as_deref()")
+}
+
+/// The labels in `body` that name a config entry by its `id:` (`sbom[{id}]`,
+/// `upx[{}]` handed an id, `archives[default]`) where the label convention
+/// is the entry's key and index (`sboms[0]`, [`entry_key`]).
+fn id_keyed_labels(body: &str) -> Vec<String> {
+    use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
+    let body = without_comments(body);
+    let named = cached_regex(r"[A-Za-z_]\[\{([A-Za-z_][A-Za-z0-9_.]*)\}\]");
+    let default = cached_regex(r"[a-z_]\[default\]");
+    let placeholder = cached_regex(r"\{([^{}]*)\}");
+    let mut found = Vec::new();
+    for span in literal_spans(&body) {
+        let end = span.end;
+        let lit = &body[span];
+        for caps in named.captures_iter(lit) {
+            if names_an_id(&caps[1]) {
+                found.push(lit.to_string());
+            }
+        }
+        if default.is_match(lit) {
+            found.push(lit.to_string());
+        }
+        let text = lit.replace("{{", "  ").replace("}}", "  ");
+        let mut positional = 0usize;
+        let mut id_slots = Vec::new();
+        for m in placeholder.captures_iter(&text) {
+            let inner = &m[1];
+            if !(inner.is_empty() || inner.starts_with(':')) {
+                continue;
+            }
+            let whole = m.get(0).unwrap();
+            let bracketed = text[..whole.start()].ends_with('[')
+                && text[whole.end()..].starts_with(']')
+                && text[..whole.start() - 1]
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if bracketed {
+                id_slots.push(positional);
+            }
+            positional += 1;
+        }
+        if id_slots.is_empty() {
+            continue;
+        }
+        let rest = &body[end..];
+        let Some(comma) = rest.find(|c: char| !c.is_whitespace()) else {
+            continue;
+        };
+        if !rest[comma..].starts_with(',') {
+            continue;
+        }
+        let args = call_arguments(rest, comma);
+        for slot in id_slots {
+            if args.get(slot).is_some_and(|a| names_an_id(a)) {
+                found.push(lit.to_string());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn no_production_label_names_an_entry_by_its_id() {
+    let mut found = Vec::new();
+    let mut read = 0usize;
+    for source in crate::test_helpers::test_sources::production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        for body in &source.bodies {
+            read += 1;
+            for label in id_keyed_labels(body) {
+                found.push(format!("{path}: {label}"));
+            }
+        }
+    }
+    assert!(read > 1000, "the scan read only {read} bodies");
+    assert!(
+        found.is_empty(),
+        "these labels name an entry by its id; name it by its key and index through \
+         entry_key (`sboms[0]`): {found:#?}"
+    );
+}
+
+#[test]
+fn an_id_keyed_label_is_found_in_every_spelling() {
+    for body in [
+        r#"fn f() { format!("sbom[{id}]: failed") }"#,
+        r#"fn f() { format!("running {} (sbom[{}])", cmd, id) }"#,
+        r#"fn f() { format!("upx[{}]: none", id_label) }"#,
+        r#"fn f() { format!("archives[{archive_id}].files") }"#,
+        r#"fn f() { bail!("x[{}] {}", cfg.resolved_id(), y) }"#,
+        r#"fn f() { let s = "templated_files[default]"; }"#,
+    ] {
+        assert_eq!(id_keyed_labels(body).len(), 1, "{body}");
+    }
+    for body in [
+        r#"fn f() { format!("sboms[{index}]: failed") }"#,
+        r#"fn f() { format!("running {} ({})", cmd, label) }"#,
+        r#"fn f() { format!("upx[{}].timeout", index) }"#,
+        r#"fn f() { format!("{}[{}]", id, index) }"#,
+        r#"fn f() { format!("id '{}' in crates[{}]", id, name) }"#,
+        r#"fn f() { #[default] Foo }"#,
+    ] {
+        assert!(id_keyed_labels(body).is_empty(), "{body}");
     }
 }

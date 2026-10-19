@@ -5425,7 +5425,16 @@ fn nfpm_if_test_ctx(if_expr: Option<&str>) -> anodizer_core::context::Context {
 #[test]
 fn test_nfpm_if_false_skips_config() {
     let mut ctx = nfpm_if_test_ctx(Some("false"));
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
     NfpmStage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "nfpm",
+        "skipped nfpms[0] for crate 'myapp' — `if` condition evaluated falsy",
+        "nfpms[0] for crate 'myapp'",
+    );
     assert_eq!(
         ctx.artifacts.by_kind(ArtifactKind::LinuxPackage).len(),
         0,

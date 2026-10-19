@@ -6,17 +6,13 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // The changelog heading and the API tag's tagger date read the source
     // date, so a malformed value stops the run before any file is written.
     anodizer_core::sde::ambient_epoch_with_env(&anodizer_core::env_source::ProcessEnvSource)?;
-    // Discover the workspace root once, config-derived, so `tag` resolves the
-    // same root whether invoked from the repo root or a subdirectory (matching
-    // `bump` and `changelog`); every workspace-load / git-working-dir site below
-    // reuses this one value and does not re-read the cwd.
+    // The project root is the config's directory, as `release` reads it, so a
+    // crate `path:` names the same directory in every command.
     let workspace_root_path =
-        crate::commands::helpers::discover_workspace_root(resolve_config_path(&opts).as_deref())?;
+        crate::commands::helpers::project_root_for(resolve_config_path(&opts).as_deref())?;
     // Load the full config + Cargo workspace once so all downstream helpers
     // share the same parse (eliminates the previous triple workspace-file
-    // read on lockstep repos). Resolved at the discovered workspace root so a
-    // subdirectory invocation still finds the repo-root `.anodizer.yaml` and its
-    // `version_files` enrollment from any working directory.
+    // read on lockstep repos).
     let loaded_config: anodizer_core::config::Config = load_config_at(&opts, &workspace_root_path)?;
     let loaded_workspace: Option<WorkspaceInfo> = load_workspace(&workspace_root_path)?;
     refuse_a_workspace_version_above_the_root(
@@ -748,10 +744,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         anyhow::bail!(
             "cannot tag crate '{name}' at {new_version}: {}",
             anodizer_core::config::inherited_version_shared_conflict(
-                &anodizer_core::path_util::display_under_root(
-                    &workspace_root_path,
-                    &workspace_root_path.join(path).join("Cargo.toml"),
-                ),
+                &anodizer_core::config::InheritedManifests::of(&workspace_root_path.join(path)),
                 inherited,
                 siblings,
                 bump_together_remedy(&loaded_config, name, siblings),
@@ -805,132 +798,25 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     } else if let Some(ref path) = crate_path
         && version_sync_enabled
     {
-        let workspace_root = workspace_root_path.to_string_lossy().to_string();
-        let (crate_name, dep_modified) = sync_single_crate_manifests(
-            &workspace_root_path,
-            path,
-            &new_version,
-            opts.dry_run,
+        commit_single_crate_bump(
+            &SingleCrateBump {
+                root: &workspace_root_path,
+                path,
+                new_version: &new_version,
+                new_tag: &new_tag,
+                old_tag: old_tag_str,
+                owner: opts
+                    .crate_name
+                    .as_deref()
+                    .unwrap_or(&loaded_config.project_name),
+                config: &loaded_config,
+                version_files: &crate_version_files,
+                changelog_enabled,
+                dry_run: opts.dry_run,
+                skip_ci_suffix: skip_ci_suffix(cfg.skip_ci_on_bump),
+            },
             &log,
         )?;
-
-        // Rewrite enrolled version_files in the same bump commit so a Helm
-        // Chart.yaml / install doc / README badge never drifts from the manifest.
-        // Old version comes from the previous tag; absent a previous tag there
-        // is nothing to rewrite from. Runs in BOTH dry-run and real modes — the
-        // helper logs per-file replacement counts (and the zero-match warning)
-        // either way, and under dry-run writes/stages nothing — so the preview
-        // matches the lockstep and per-crate paths.
-        let vf_old = git::version_from_tag(old_tag_str);
-        let vf_changed = match vf_old {
-            Some(ref old) => {
-                let vf_owner = opts
-                    .crate_name
-                    .clone()
-                    .unwrap_or_else(|| loaded_config.project_name.clone());
-                let vf_plan =
-                    version_files_plan(&crate_version_files, old, &new_version, &vf_owner)?;
-                rewrite_and_stage_version_files(&workspace_root_path, &vf_plan, opts.dry_run, &log)?
-            }
-            None => Vec::new(),
-        };
-
-        // Refresh CHANGELOG.md alongside the version_files rewrites, on the same
-        // dry-run-preview / real-write-and-stage split. The previous tag bounds
-        // the rendered commit range (`old_tag_str` is empty on a first tag).
-        let ws_root = Path::new(&workspace_root);
-        let mut cl_markers: Vec<String> = Vec::new();
-        let cl_changed = if changelog_enabled {
-            let from_tag = (!old_tag_str.is_empty()).then(|| old_tag_str.to_string());
-            let targets = crate_name
-                .as_ref()
-                .map(|name| {
-                    vec![ChangelogTarget {
-                        crate_name: name.clone(),
-                        crate_dir: ws_root.join(path),
-                        from_tag,
-                        to_version: new_version.clone(),
-                        full_tag: new_tag.clone(),
-                    }]
-                })
-                .unwrap_or_default();
-            let cl_config = changelog_config_for(Some(&loaded_config));
-            let mut routing = ChangelogRouting::from_config(&cl_config);
-            // `--crate <name>` single-target on a PerCrate workspace: topology
-            // count is 1, so the renderer relies on the crate-name-aware
-            // fallback. Supply the FULL root-routed crate set so an existing
-            // `### <crate>` subsection is detected and a foreign heading is not.
-            routing.root_crate_names = crate::commands::changelog_sync::config_root_crate_names(
-                &loaded_config,
-                routing.root_crates,
-            );
-            let changed =
-                render_and_stage_changelogs(ws_root, &targets, &routing, opts.dry_run, &log)?;
-            // Provenance markers for the bump commit body, derived from the
-            // paths actually written: a crate earns a marker only when its
-            // OWN crate-root CHANGELOG.md was regenerated, so the publish
-            // guard never forgives drift in a file the tool did not touch.
-            let marker_crates: Vec<(String, PathBuf, String)> = targets
-                .iter()
-                .map(|t| {
-                    (
-                        t.crate_name.clone(),
-                        t.crate_dir.clone(),
-                        t.to_version.clone(),
-                    )
-                })
-                .collect();
-            cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
-                ws_root,
-                &marker_crates,
-                &changed,
-            );
-            changed
-        } else {
-            Vec::new()
-        };
-
-        if !opts.dry_run {
-            // Regenerate Cargo.lock to match the bumped Cargo.toml versions.
-            // Without this, the tagged commit has Cargo.toml at the new version
-            // but Cargo.lock at the old version, causing `cargo test` (from
-            // before hooks) to update Cargo.lock and dirty the tree.
-            let has_lockfile = refresh_cargo_lock(workspace_root_path.as_path(), &log);
-
-            let cargo_toml = format!("{}/Cargo.toml", path);
-            let mut files_to_stage: Vec<&str> = vec![&cargo_toml];
-            if has_lockfile {
-                files_to_stage.push("Cargo.lock");
-            }
-            for f in &dep_modified {
-                files_to_stage.push(f);
-            }
-            for f in &vf_changed {
-                files_to_stage.push(f);
-            }
-            for f in &cl_changed {
-                if !files_to_stage.contains(&f.as_str()) {
-                    files_to_stage.push(f);
-                }
-            }
-            // Propagate a commit failure (index lock, hook rejection, …)
-            // before any tag is created: tagging a commit whose Cargo.toml is
-            // NOT at `new_version` would ship a tag pointing at the wrong
-            // version. Staged from the discovered workspace root so the
-            // repo-relative paths resolve there even when the cwd is a
-            // subdirectory.
-            git::stage_and_commit_in(
-                &workspace_root_path,
-                &files_to_stage,
-                &crate::commands::changelog_sync::commit_message_with_markers(
-                    git::release_bump_subject(
-                        &format!("{} → {}", path, new_version),
-                        skip_ci_suffix(cfg.skip_ci_on_bump),
-                    ),
-                    &cl_markers,
-                ),
-            )?;
-        }
     } else if crate_path.is_none()
         && !crate_version_files.is_empty()
         && let Some(manifest_dir) = repo_level_manifest_dir(&loaded_config)

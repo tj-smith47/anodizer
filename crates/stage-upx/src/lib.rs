@@ -177,10 +177,14 @@ impl Stage for UpxStage {
                 .map(|a| (a.path.clone(), a.target.clone()))
                 .collect();
             for crate_name in &disabled_crates {
-                log.verbose(&format!(
-                    "upx[{}]: `enabled` evaluated falsy for crate '{crate_name}' — its binaries are not compressed",
-                    upx_cfg.id.as_deref().unwrap_or("default")
-                ));
+                anodizer_core::entry_gate::report_crate_gate(
+                    ctx,
+                    &log,
+                    "upx",
+                    &anodizer_core::entry_gate::entry_key("upx", index),
+                    crate_name,
+                    anodizer_core::entry_gate::GateVerdict::Disabled,
+                );
             }
             if matching_artifacts.is_empty() && !disabled_crates.is_empty() {
                 continue;
@@ -194,7 +198,7 @@ impl Stage for UpxStage {
             }
 
             if matching_artifacts.is_empty() {
-                let id_label = upx_cfg.id.as_deref().unwrap_or("default");
+                let id_label = anodizer_core::entry_gate::entry_key("upx", index);
                 // Binaries exist and the config's `ids:`/`targets:` chose none
                 // of them: that is the operator's selection at work (a shard
                 // building only targets the list excludes), not a defect.
@@ -202,14 +206,11 @@ impl Stage for UpxStage {
                 if binary_artifacts.is_empty() {
                     ctx.strict_guard(
                         &log,
-                        &format!(
-                            "no matching binary artifacts to compress (upx[{}])",
-                            id_label
-                        ),
+                        &format!("no matching binary artifacts to compress ({})", id_label),
                     )?;
                 } else {
                     log.verbose(&format!(
-                        "upx[{}]: no registered binary matches its ids/targets filters — nothing to compress",
+                        "{}: no registered binary matches its ids/targets filters — nothing to compress",
                         id_label
                     ));
                 }
@@ -220,7 +221,7 @@ impl Stage for UpxStage {
             if ctx.is_dry_run() {
                 for (artifact_path, _target) in &matching_artifacts {
                     let artifact_str = artifact_path.to_string_lossy();
-                    let id_label = upx_cfg.id.as_deref().unwrap_or("default");
+                    let id_label = anodizer_core::entry_gate::entry_key("upx", index);
                     let mut extra_flags = Vec::new();
                     if let Some(ref level) = upx_cfg.compress {
                         extra_flags.push(format!("-{}", level));
@@ -233,7 +234,7 @@ impl Stage for UpxStage {
                     }
                     extra_flags.extend(upx_cfg.args.iter().cloned());
                     log.status(&format!(
-                        "(dry-run) [{}] would run: {} --quiet {} {}",
+                        "(dry-run) {} would run: {} --quiet {} {}",
                         id_label,
                         binary,
                         extra_flags.join(" "),
@@ -259,11 +260,11 @@ impl Stage for UpxStage {
                 let (artifact_path, target) = job;
                 let thread_log = anodizer_core::log::StageLogger::new("upx", log.verbosity());
                 let artifact_str = artifact_path.to_string_lossy();
-                let id_label = upx_cfg.id.as_deref().unwrap_or("default");
+                let id_label = anodizer_core::entry_gate::entry_key("upx", index);
                 let target_label = target.as_deref().unwrap_or("unknown");
 
                 thread_log.status(&format!(
-                    "compressing {} (target: {}) (upx[{}])",
+                    "compressing {} (target: {}) ({})",
                     artifact_str, target_label, id_label,
                 ));
 
@@ -333,7 +334,7 @@ impl Stage for UpxStage {
 
                     if KNOWN_EXCEPTIONS.iter().any(|ex| combined.contains(ex)) {
                         thread_log.warn(&format!(
-                            "skipped {} (target: {}) (upx[{}]) — {}",
+                            "skipped {} (target: {}) ({}) — {}",
                             artifact_str,
                             target_label,
                             id_label,
@@ -1347,7 +1348,7 @@ crates: []
             UpxStage.run(&mut ctx).expect("no binaries is a warning");
             assert_eq!(
                 cap.warn_messages(),
-                vec!["no matching binary artifacts to compress (upx[default])".to_string()]
+                vec!["no matching binary artifacts to compress (upx[0])".to_string()]
             );
         }
 
@@ -1701,6 +1702,20 @@ crates: []
                 Vec::new()
             };
             assert_eq!(compressed, expected, "{mode}");
+            if mode == "per-crate" {
+                anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+                    &ctx,
+                    &cap,
+                    "upx",
+                    "skipped upx[0] for crate 'core' — `enabled` evaluated falsy",
+                    "upx[0] for crate 'core'",
+                );
+            } else {
+                assert!(
+                    ctx.skip_memento.snapshot().is_empty(),
+                    "{mode}: an entry off for the whole run is not a skip"
+                );
+            }
         }
     }
 

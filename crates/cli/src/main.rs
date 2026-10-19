@@ -1689,11 +1689,15 @@ mod tests {
         {
             assert_eq!(
                 release_header,
-                Some(std::path::PathBuf::from("/tmp/header.md"))
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("/tmp/header.md")
+                ))
             );
             assert_eq!(
                 release_footer,
-                Some(std::path::PathBuf::from("/tmp/footer.md"))
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("/tmp/footer.md")
+                ))
             );
         } else {
             panic!("expected Release command");
@@ -1864,11 +1868,78 @@ mod tests {
         {
             assert_eq!(
                 release_notes_tmpl,
-                Some(std::path::PathBuf::from("/tmp/notes.md.tmpl"))
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("/tmp/notes.md.tmpl")
+                ))
             );
         } else {
             panic!("expected Release command");
         }
+    }
+
+    /// Every `PathBuf` flag is parsed by `caller_path`, so a `-f` run, which
+    /// moves into its config's directory, still reads the path from where the
+    /// command was typed. `-f` itself is made absolute by `enter_config_root`.
+    #[test]
+    fn every_path_flag_is_read_from_the_directory_the_command_was_typed_in() {
+        fn walk(
+            cmd: &clap::Command,
+            path: &mut Vec<String>,
+            found: &mut Vec<(Vec<String>, clap::Arg)>,
+        ) {
+            for arg in cmd.get_arguments() {
+                if arg.get_value_parser().type_id()
+                    == clap::builder::ValueParser::path_buf().type_id()
+                    && arg.get_id() != "config"
+                {
+                    found.push((path.clone(), arg.clone()));
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                path.push(sub.get_name().to_string());
+                walk(sub, path, found);
+                path.pop();
+            }
+        }
+        let root = Cli::command();
+        let mut found = Vec::new();
+        walk(&root, &mut Vec::new(), &mut found);
+        let mut checked = Vec::new();
+        for (path, arg) in &found {
+            let long = arg.get_long().expect("a path flag has a long name");
+            let mut argv: Vec<String> = vec!["anodizer".into()];
+            argv.extend(path.iter().cloned());
+            argv.push(format!("--{long}"));
+            argv.push("rel/typed.txt".into());
+            let mut matches = root
+                .clone()
+                .try_get_matches_from(&argv)
+                .unwrap_or_else(|e| panic!("{argv:?} does not parse: {e}"));
+            for name in path {
+                matches = matches
+                    .subcommand_matches(name)
+                    .unwrap_or_else(|| panic!("{argv:?}: no {name} matches"))
+                    .clone();
+            }
+            let value = matches
+                .get_one::<std::path::PathBuf>(arg.get_id().as_str())
+                .unwrap_or_else(|| panic!("{argv:?}: --{long} holds no path"));
+            assert!(
+                value.is_absolute(),
+                "{} --{long} is read against the config's directory after -f moves there; give it value_parser = crate::caller_path",
+                path.join(" ")
+            );
+            assert_eq!(
+                anodizer_core::path_util::display_as_typed(value),
+                std::path::Path::new("rel/typed.txt").display().to_string(),
+                "--{long} prints as typed"
+            );
+            checked.push(format!("{} --{long}", path.join(" ")));
+        }
+        assert!(
+            checked.len() >= 13,
+            "the walk read too few path flags: {checked:#?}"
+        );
     }
 
     #[test]
@@ -1876,7 +1947,12 @@ mod tests {
         let cli = Cli::try_parse_from(["anodizer", "build", "-o", "./myapp"]);
         assert!(cli.is_ok(), "CLI should parse build -o: {:?}", cli.err());
         if let Some(Commands::Build { output, .. }) = cli.unwrap().command {
-            assert_eq!(output, Some(std::path::PathBuf::from("./myapp")));
+            assert_eq!(
+                output,
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("./myapp")
+                ))
+            );
         } else {
             panic!("expected Build command");
         }
@@ -1893,7 +1969,9 @@ mod tests {
         if let Some(Commands::Build { output, .. }) = cli.unwrap().command {
             assert_eq!(
                 output,
-                Some(std::path::PathBuf::from("/usr/local/bin/myapp"))
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("/usr/local/bin/myapp")
+                ))
             );
         } else {
             panic!("expected Build command");
@@ -2189,7 +2267,9 @@ mod tests {
         if let Some(Commands::Release { summary_json, .. }) = cli.command {
             assert_eq!(
                 summary_json,
-                Some(std::path::PathBuf::from("/tmp/summary.json"))
+                Some(anodizer_core::path_util::absolute_from_caller(
+                    std::path::Path::new("/tmp/summary.json")
+                ))
             );
         } else {
             panic!("expected Release command");

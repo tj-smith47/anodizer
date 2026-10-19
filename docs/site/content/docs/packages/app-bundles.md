@@ -97,6 +97,7 @@ it to Apple for notarization. See the
 | `mod_timestamp` | string | none | Override mtime for reproducible builds (template) |
 | `replace` | bool | `false` | Remove source archives, keeping only the app bundle |
 | `skip` | string/bool | none | Skip this config (bool or template). A crate whose entry it skips prints `` skipped app_bundles[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``. |
+| `if` | string | | Template-conditional: skip this config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped app_bundles[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
 
 ### `extra_files` shape
 

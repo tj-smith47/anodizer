@@ -366,49 +366,18 @@ impl Stage for AppBundleStage {
                 // resets per crate, so distinct crates are unaffected.
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, bundle_cfg) in bundle_configs.iter().enumerate() {
-                    let bundle_id_for_log =
-                        bundle_cfg.id.as_deref().unwrap_or("default").to_string();
-
-                    // `app_bundle.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail.
-                    let proceed = anodizer_core::config::evaluate_if_condition(
+                    let gate_label = anodizer_core::entry_gate::entry_key("app_bundles", entry);
+                    if !anodizer_core::entry_gate::crate_entry_runs(
+                        ctx,
+                        &log,
+                        "appbundle",
+                        &gate_label,
+                        &krate.name,
+                        bundle_cfg.skip.as_ref(),
                         bundle_cfg.if_condition.as_deref(),
-                        &format!(
-                            "appbundle config '{}' for crate '{}'",
-                            bundle_id_for_log, krate.name
-                        ),
                         |t| ctx.render_template(t),
-                    )?;
-                    let key = anodizer_core::entry_gate::entry_key("app_bundles", entry);
-                    if !proceed {
-                        anodizer_core::entry_gate::report_crate_gate(
-                            ctx,
-                            &log,
-                            "appbundle",
-                            &key,
-                            &krate.name,
-                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-                        );
+                    )? {
                         continue;
-                    }
-
-                    // Skip configs marked skip:
-                    if let Some(ref d) = bundle_cfg.skip {
-                        let off = d
-                            .try_evaluates_to_true(|s| ctx.render_template(s))
-                            .with_context(|| {
-                                format!("appbundle: render skip template for crate {}", krate.name)
-                            })?;
-                        if off {
-                            anodizer_core::entry_gate::report_crate_skip(
-                                ctx,
-                                &log,
-                                "appbundle",
-                                &key,
-                                &krate.name,
-                            );
-                            continue;
-                        }
                     }
 
                     // Filter by build IDs if specified
@@ -1817,6 +1786,8 @@ crates:
             name: Some("{{ ProjectName }}-disabled-{{ Arch }}.app".to_string()),
             bundle: Some("com.example.myapp.disabled".to_string()),
             skip: Some(anodizer_core::config::StringOrBool::Bool(true)),
+            // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+            if_condition: Some("false".to_string()),
             ..Default::default()
         };
 

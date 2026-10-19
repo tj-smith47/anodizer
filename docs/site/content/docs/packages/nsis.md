@@ -158,6 +158,7 @@ The certificate, timestamp server, signing tool and embedded name can each be se
 - `mod_timestamp` is applied to the staging directory and final output
 - Skippable with `--skip nsis`
 - `skip:` skips the config, and a crate whose entry it skips prints `` skipped nsis[<i>] for crate '<crate>' — `skip` condition evaluated truthy ``
+- `if:` skips the config when it renders `false`, `0`, `no` or empty, and a crate whose entry it turns off prints `` skipped nsis[<i>] for crate '<crate>' — `if` condition evaluated falsy ``
 
 ## Full example
 

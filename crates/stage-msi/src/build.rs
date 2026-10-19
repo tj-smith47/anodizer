@@ -366,32 +366,18 @@ fn should_skip_msi_config(
     dry_run: bool,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<bool> {
-    let proceed = anodizer_core::config::evaluate_if_condition(
+    let gate_label = anodizer_core::entry_gate::entry_key("msis", entry);
+    if !anodizer_core::entry_gate::crate_entry_runs(
+        ctx,
+        log,
+        "msi",
+        &gate_label,
+        crate_name,
+        msi_cfg.skip.as_ref(),
         msi_cfg.if_condition.as_deref(),
-        &format!("msi config '{msi_id_for_log}' for crate '{crate_name}'"),
         |t| ctx.render_template(t),
-    )?;
-    let key = anodizer_core::entry_gate::entry_key("msis", entry);
-    if !proceed {
-        anodizer_core::entry_gate::report_crate_gate(
-            ctx,
-            log,
-            "msi",
-            &key,
-            crate_name,
-            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-        );
+    )? {
         return Ok(true);
-    }
-
-    if let Some(ref d) = msi_cfg.skip {
-        let off = d
-            .try_evaluates_to_true(|s| ctx.render_template(s))
-            .with_context(|| format!("msi: render skip template for crate {}", crate_name))?;
-        if off {
-            anodizer_core::entry_gate::report_crate_skip(ctx, log, "msi", &key, crate_name);
-            return Ok(true);
-        }
     }
 
     run_msi_hook(

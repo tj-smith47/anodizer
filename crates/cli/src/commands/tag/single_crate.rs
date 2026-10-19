@@ -82,3 +82,131 @@ pub(crate) fn sync_single_crate_manifests(
 
     Ok((crate_name, dep_modified))
 }
+
+/// The inputs of a single-crate bump commit ([`commit_single_crate_bump`]).
+pub(crate) struct SingleCrateBump<'a> {
+    /// The project root, the config's directory.
+    pub root: &'a Path,
+    /// The crate's `path:`, relative to `root`.
+    pub path: &'a str,
+    pub new_version: &'a str,
+    pub new_tag: &'a str,
+    /// The previous tag; empty on a first tag.
+    pub old_tag: &'a str,
+    /// The name the `version_files` plan is reported under.
+    pub owner: &'a str,
+    pub config: &'a anodizer_core::config::Config,
+    pub version_files: &'a [anodizer_core::config::VersionFileEntry],
+    pub changelog_enabled: bool,
+    pub dry_run: bool,
+    pub skip_ci_suffix: &'a str,
+}
+
+/// Write one crate's version into its manifests, its enrolled
+/// `version_files` and its changelog, and commit them with the lockfile
+/// cargo refreshes, before the tag is cut. A dry run previews every write
+/// and commits nothing.
+pub(crate) fn commit_single_crate_bump(
+    bump: &SingleCrateBump<'_>,
+    log: &StageLogger,
+) -> Result<()> {
+    let SingleCrateBump {
+        root,
+        path,
+        new_version,
+        new_tag,
+        old_tag,
+        owner,
+        config,
+        version_files,
+        changelog_enabled,
+        dry_run,
+        skip_ci_suffix,
+    } = *bump;
+    let (crate_name, dep_modified) =
+        sync_single_crate_manifests(root, path, new_version, dry_run, log)?;
+
+    // The version_files rewrite runs in a dry run too, so the preview reports
+    // the per-file replacement counts the real run makes; with no previous tag
+    // there is no old version to rewrite from.
+    let vf_changed = match git::version_from_tag(old_tag) {
+        Some(ref old) => {
+            let vf_plan = version_files_plan(version_files, old, new_version, owner)?;
+            rewrite_and_stage_version_files(root, &vf_plan, dry_run, log)?
+        }
+        None => Vec::new(),
+    };
+
+    let mut cl_markers: Vec<String> = Vec::new();
+    let cl_changed = if changelog_enabled {
+        let from_tag = (!old_tag.is_empty()).then(|| old_tag.to_string());
+        let targets = crate_name
+            .as_ref()
+            .map(|name| {
+                vec![ChangelogTarget {
+                    crate_name: name.clone(),
+                    crate_dir: root.join(path),
+                    from_tag,
+                    to_version: new_version.to_string(),
+                    full_tag: new_tag.to_string(),
+                }]
+            })
+            .unwrap_or_default();
+        let cl_config = changelog_config_for(Some(config));
+        let mut routing = ChangelogRouting::from_config(&cl_config);
+        // `--crate <name>` on a per-crate workspace counts one crate, so the
+        // renderer needs the full root-routed crate set to tell an existing
+        // `### <crate>` subsection from a foreign heading.
+        routing.root_crate_names =
+            crate::commands::changelog_sync::config_root_crate_names(config, routing.root_crates);
+        let changed = render_and_stage_changelogs(root, &targets, &routing, dry_run, log)?;
+        // A crate earns a provenance marker only when its own CHANGELOG.md was
+        // regenerated, so the publish guard never forgives drift in a file the
+        // tool did not touch.
+        let marker_crates: Vec<(String, PathBuf, String)> = targets
+            .iter()
+            .map(|t| {
+                (
+                    t.crate_name.clone(),
+                    t.crate_dir.clone(),
+                    t.to_version.clone(),
+                )
+            })
+            .collect();
+        cl_markers = crate::commands::changelog_sync::changelog_provenance_markers(
+            root,
+            &marker_crates,
+            &changed,
+        );
+        changed
+    } else {
+        Vec::new()
+    };
+
+    if dry_run {
+        return Ok(());
+    }
+    // The lockfile is refreshed so the tagged commit's Cargo.lock matches its
+    // manifests; a stale one is rewritten by the first `cargo test` of a
+    // before hook and dirties the tree.
+    let lockfile = refresh_cargo_lock(root, log);
+    let cargo_toml = format!("{path}/Cargo.toml");
+    let mut files_to_stage: Vec<&str> = vec![&cargo_toml];
+    files_to_stage.extend(lockfile.as_deref());
+    for f in dep_modified.iter().chain(&vf_changed).chain(&cl_changed) {
+        if !files_to_stage.contains(&f.as_str()) {
+            files_to_stage.push(f);
+        }
+    }
+    // A failed commit stops the run before any tag exists: a tag on a commit
+    // whose manifest does not carry the new version ships the wrong version.
+    git::stage_and_commit_in(
+        root,
+        &files_to_stage,
+        &crate::commands::changelog_sync::commit_message_with_markers(
+            git::release_bump_subject(&format!("{path} → {new_version}"), skip_ci_suffix),
+            &cl_markers,
+        ),
+    )?;
+    Ok(())
+}

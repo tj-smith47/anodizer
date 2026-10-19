@@ -936,6 +936,7 @@ fn detect_repo_shape_per_crate_templates_beside_a_workspace_version_tag_separate
     // all inherit the shared version release in lockstep whatever their
     // templates.
     let ws = WorkspaceInfo {
+        root: std::path::PathBuf::new(),
         workspace_package_version: Some("0.1.0".to_string()),
         members: vec![],
     };
@@ -993,6 +994,7 @@ fn shared_root_aggregate_name_lockstep_is_project_name() {
         ..Default::default()
     };
     let ws = WorkspaceInfo {
+        root: std::path::PathBuf::new(),
         workspace_package_version: Some("0.1.0".to_string()),
         members: vec![],
     };
@@ -1187,6 +1189,7 @@ fn detect_repo_shape_workspaces_block_wins_over_workspace_package_version() {
         ..Default::default()
     };
     let ws = WorkspaceInfo {
+        root: std::path::PathBuf::new(),
         workspace_package_version: Some("0.2.0".to_string()),
         members: vec![],
     };
@@ -1223,6 +1226,7 @@ fn detect_repo_shape_single_flat_crate_returns_single() {
 /// explicitly so the result is hermetic regardless of the test's cwd.
 fn ws_no_lockstep() -> WorkspaceInfo {
     WorkspaceInfo {
+        root: std::path::PathBuf::new(),
         workspace_package_version: None,
         members: vec![],
     }
@@ -2806,7 +2810,7 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     std::fs::create_dir_all(bare.path().join("src")).unwrap();
     std::fs::write(bare.path().join("src/lib.rs"), "").unwrap();
     assert!(
-        !refresh_cargo_lock(bare.path(), &log),
+        refresh_cargo_lock(bare.path(), &log).is_none(),
         "a repo with no lockfile has none to stage"
     );
     assert!(
@@ -2828,7 +2832,7 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     )
     .unwrap();
     assert!(
-        refresh_cargo_lock(locked.path(), &log),
+        refresh_cargo_lock(locked.path(), &log).as_deref() == Some("Cargo.lock"),
         "a committed lockfile must be refreshed and staged"
     );
 }

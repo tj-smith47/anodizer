@@ -21,7 +21,7 @@ pub(crate) type SbomSubject = (
 /// Map a typed (non-`any`, non-`binary`) `artifacts:` filter value to the
 /// artifact kind it selects. Shared by both generation modes and the
 /// expected-asset derivation so the selection cannot drift between them.
-pub(crate) fn typed_artifact_kind(artifacts_type: &str, id: &str) -> Result<ArtifactKind> {
+pub(crate) fn typed_artifact_kind(artifacts_type: &str, label: &str) -> Result<ArtifactKind> {
     match artifacts_type {
         "source" => Ok(ArtifactKind::SourceArchive),
         "archive" => Ok(ArtifactKind::Archive),
@@ -29,9 +29,9 @@ pub(crate) fn typed_artifact_kind(artifacts_type: &str, id: &str) -> Result<Arti
         "diskimage" => Ok(ArtifactKind::DiskImage),
         "installer" => Ok(ArtifactKind::Installer),
         other => bail!(
-            "sbom[{}]: unknown artifacts type '{}'. Valid values are: \
+            "{}: unknown artifacts type '{}'. Valid values are: \
              source, archive, package, diskimage, installer, binary, any",
-            id,
+            label,
             other
         ),
     }
@@ -89,17 +89,17 @@ pub(crate) fn artifact_template_vars(
 /// nothing — a typo'd build id would otherwise silently no-op the config.
 pub(crate) fn warn_ids_eliminated_all(
     log: &anodizer_core::log::StageLogger,
-    id: &str,
+    label: &str,
     ids: Option<&[String]>,
     pre_filter: usize,
     post_filter: usize,
 ) {
     if anodizer_core::artifact::ids_filter_eliminated_all(ids, pre_filter, post_filter) {
         log.warn(&format!(
-            "filter{} on sbom[{}] matched no artifacts — this config will \
+            "filter{} on {} matched no artifacts — this config will \
              produce NO SBOMs",
             anodizer_core::target::ids_clause(ids),
-            id
+            label
         ));
     }
 }

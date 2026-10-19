@@ -30,7 +30,7 @@ supports the following fields:
 |-------|------|---------|-------------|
 | `id` | string | none | Unique identifier for this UPX config (used in log output) |
 | `ids` | list of strings | none | Only compress binaries whose build `id` (or binary name) is in this list. Omit to compress all binaries. |
-| `enabled` | bool or template string | none (treated as disabled) | Whether this config is active. Supports template strings for conditional evaluation (e.g., `"{{ IsRelease }}"`) |
+| `enabled` | bool or template string | none (treated as disabled) | Whether this config is active. Supports template strings for conditional evaluation (e.g., `"{{ IsRelease }}"`). When the crates tag separately a template is read under each binary's crate version, and a crate it turns off prints `` skipped upx[<i>] for crate '<crate>' — `enabled` evaluated falsy ``. |
 | `binary` | string | `"upx"` | Path or name of the UPX executable |
 | `compress` | string | none | Compression level: `"1"` through `"9"`, or `"best"` (maps to `--best`) |
 | `lzma` | bool | `false` | Enable LZMA compression (`--lzma` flag) |

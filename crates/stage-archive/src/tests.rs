@@ -7559,3 +7559,58 @@ fn two_amd64_variants_of_one_triple_produce_two_archives() {
         ]
     );
 }
+
+#[test]
+fn an_archive_whose_if_is_falsy_is_reported_for_its_crate_once() {
+    use anodizer_core::config::{ArchiveConfig, ArchivesConfig, CrateConfig};
+    use anodizer_core::test_helpers::TestContextBuilder;
+
+    let tmp = TempDir::new().unwrap();
+    let bin_path = tmp.path().join("myapp");
+    fs::write(&bin_path, b"fake binary").unwrap();
+    let mut ctx = TestContextBuilder::new()
+        .project_name("myapp")
+        .tag("v1.0.0")
+        .dist(tmp.path().join("dist"))
+        .crates(vec![CrateConfig {
+            name: "myapp".to_string(),
+            path: ".".to_string(),
+            tag_template: Some("v{{ .Version }}".to_string()),
+            archives: ArchivesConfig::Configs(vec![
+                ArchiveConfig {
+                    formats: Some(vec!["tar.gz".to_string()]),
+                    ..Default::default()
+                },
+                ArchiveConfig {
+                    id: Some("zipped".to_string()),
+                    formats: Some(vec!["zip".to_string()]),
+                    if_condition: Some("{{ eq .Version \"9.9.9\" }}".to_string()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        }])
+        .build();
+    ctx.artifacts.add(Artifact {
+        kind: ArtifactKind::Binary,
+        name: String::new(),
+        path: bin_path,
+        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        crate_name: "myapp".to_string(),
+        metadata: HashMap::from([("binary".to_string(), "myapp".to_string())]),
+        size: None,
+    });
+    let cap = anodizer_core::log::LogCapture::new();
+    ctx.with_log_capture(cap.clone());
+    ArchiveStage.run(&mut ctx).unwrap();
+    anodizer_core::test_helpers::crate_gate::assert_crate_gate_reported(
+        &ctx,
+        &cap,
+        "archive",
+        "skipped archives[1] for crate 'myapp' — `if` condition evaluated falsy",
+        "archives[1] for crate 'myapp'",
+    );
+    let archives = ctx.artifacts.by_kind(ArtifactKind::Archive);
+    assert_eq!(archives.len(), 1);
+    assert!(archives[0].path.to_string_lossy().ends_with(".tar.gz"));
+}

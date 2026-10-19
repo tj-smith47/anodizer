@@ -409,6 +409,8 @@ fn test_stage_skips_when_disabled() {
     let pkg_cfg = PkgConfig {
         identifier: Some("com.example.myapp".to_string()),
         skip: Some(StringOrBool::Bool(true)),
+        // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+        if_condition: Some("false".to_string()),
         ..Default::default()
     };
 

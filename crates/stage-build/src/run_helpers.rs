@@ -18,7 +18,7 @@ use crate::binstall;
 use crate::command::BuildCommand;
 use crate::universal::{build_universal_binary, project_universal_out_path};
 use crate::version_sync;
-use crate::workspace::{find_workspace_root, resolve_binary_path, resolve_copy_from};
+use crate::workspace::{resolve_binary_path, resolve_copy_from};
 use anodizer_core::elf::is_dynamically_linked;
 
 pub(crate) struct BuildJob {
@@ -405,7 +405,9 @@ pub(crate) fn run_dry_run(
 fn resolved_profile_dir(bin_path: &Path, crate_path: &str) -> Option<PathBuf> {
     let resolved = if bin_path.is_absolute() {
         bin_path.to_path_buf()
-    } else if let Some(ws_root) = find_workspace_root(crate_path) {
+    } else if let Some(ws_root) =
+        anodizer_core::config::cargo_workspace_root(std::path::Path::new(crate_path))
+    {
         ws_root.join(bin_path)
     } else {
         bin_path.to_path_buf()

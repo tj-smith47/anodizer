@@ -141,6 +141,7 @@ pub struct CheckDeterminismArgs {
     )]
     pub targets: Option<String>,
     #[arg(
+        value_parser = crate::caller_path,
         long,
         value_name = "path",
         help = "JSON report path; default dist/run-<id>/determinism.json"
@@ -166,6 +167,7 @@ pub struct CheckDeterminismArgs {
     )]
     pub inject_drift: Option<String>,
     #[arg(
+        value_parser = crate::caller_path,
         long = "preserve-dist",
         value_name = "path",
         help = "On a passing run, copy run-0's `<worktree>/dist/**` to <path> and emit `<path>/context.json` describing the artifact set. The release workflow's publish-only path consumes this to ship the determinism step's output directly (eliminates the redundant `build:` recompilation). Local operators can pass this too — useful for inspecting a hermetic dist tree without re-running the release pipeline."

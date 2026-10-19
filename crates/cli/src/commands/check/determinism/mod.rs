@@ -351,14 +351,18 @@ pub(crate) fn run(
     }
     let json =
         serde_json::to_string_pretty(&report).context("serializing determinism report to JSON")?;
-    std::fs::write(&report_path, json)
-        .with_context(|| format!("writing report to {}", report_path.display()))?;
+    std::fs::write(&report_path, json).with_context(|| {
+        format!(
+            "writing report to {}",
+            anodizer_core::path_util::display_as_typed(&report_path)
+        )
+    })?;
     if verbosity > Verbosity::Quiet {
         eprintln!(
             "{}",
             render_note(&format!(
                 "wrote determinism report to {}",
-                report_path.display()
+                anodizer_core::path_util::display_as_typed(&report_path)
             ))
         );
     }

@@ -1233,6 +1233,8 @@ fn test_stage_skips_when_disabled() {
     let snap_cfg = SnapcraftConfig {
         name: Some("mysnap".to_string()),
         skip: Some(StringOrBool::Bool(true)),
+        // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+        if_condition: Some("false".to_string()),
         summary: Some("Test snap".to_string()),
         description: Some("A test snap package".to_string()),
         ..Default::default()
@@ -3880,13 +3882,12 @@ fn test_absolute_icon_path_resolves_directly() {
 }
 
 #[test]
-fn test_icon_resolution_falls_back_to_cwd_when_project_root_unset() {
-    // resolve_icon_path's `unwrap_or(Path::new("."))` branch
-    // (build_stage.rs:49): when project_root is None AND the icon path
-    // is relative, validation looks under CWD. Mutating CWD safely from a
-    // test is impractical, so the assertion is the negative behaviour: a
-    // nonexistent relative icon with project_root unset fails validation
-    // with the "does not exist" error, proving the resolution branch ran.
+fn test_icon_resolution_reads_the_project_dir_when_project_root_unset() {
+    // A test context without project_root reads `Context::project_dir`'s
+    // test fallback, the working directory. Mutating CWD safely from a test
+    // is impractical, so the assertion is the negative behaviour: a
+    // nonexistent relative icon fails validation with the "does not exist"
+    // error, proving the resolution ran.
     let tmp = TempDir::new().unwrap();
     let snap_cfg = SnapcraftConfig {
         name: Some("mysnap".to_string()),

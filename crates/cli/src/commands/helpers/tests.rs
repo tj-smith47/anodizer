@@ -3242,22 +3242,19 @@ fn the_refusal_quoted_in_the_github_release_docs_is_what_the_inference_produces(
     });
 }
 
-/// With a `--config` override pointing at a file inside a dir that has a
-/// `Cargo.toml`, discovery searches upward from the config's parent and returns
-/// that dir (absolutized). Gated: asserts on an absolute unix path.
-#[cfg(unix)]
+/// The project root is the directory of the config `-f` names, made
+/// absolute, even when a `Cargo.toml` sits above it: a crate `path:` is read
+/// from the config's directory in every command.
 #[test]
-fn discover_workspace_root_override_finds_cargo_toml_ancestor() {
+fn the_project_root_is_the_config_directory_even_below_a_cargo_root() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    std::fs::write(root.join("Cargo.toml"), "[package]\nname=\"x\"\n").unwrap();
-    let cfg = root.join(".anodizer.yaml");
+    let root = std::path::absolute(tmp.path()).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    let sub = root.join("crates");
+    std::fs::create_dir_all(&sub).unwrap();
+    let cfg = sub.join(".anodizer.yaml");
     std::fs::write(&cfg, "project_name: x\n").unwrap();
-    let found = discover_workspace_root(Some(&cfg)).expect("must find Cargo.toml ancestor");
-    assert_eq!(
-        found, root,
-        "override discovery must return the absolute dir holding Cargo.toml"
-    );
+    assert_eq!(project_root_for(Some(&cfg)).unwrap(), sub);
 }
 
 fn scope_crate(name: &str) -> CrateConfig {
@@ -4469,7 +4466,9 @@ fn the_docs_state_that_a_config_run_reads_and_writes_in_its_directory() {
         .find(|l| l.starts_with("| `--config` | `-f` |"))
         .expect("the -f row of the CLI reference");
     assert!(
-        row.contains("the run reads and writes as if started in that file's directory"),
+        row.contains(
+            "the command moves into that file's directory before it runs, so the run reads and writes as if started there"
+        ),
         "{row}"
     );
     let page = read_docs_page("getting-started/how-it-works.md");
@@ -4479,5 +4478,23 @@ fn the_docs_state_that_a_config_run_reads_and_writes_in_its_directory() {
             "A run started with `-f <path>` behaves as if it were started in that file's directory"
         ),
         "how-it-works.md no longer states the project root of a -f run"
+    );
+    assert!(
+        prose.contains(
+            "A program that builds a `Context` itself through the `anodizer-core` crate gets no such move, so it sets `ContextOptions::project_root` to the directory of its config"
+        ),
+        "how-it-works.md no longer states that a library caller roots its context"
+    );
+    let quoted: Vec<&str> = page
+        .split("```text\n")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .map(str::trim)
+        .filter(|block| block.starts_with("a run context was built"))
+        .collect();
+    assert_eq!(
+        quoted,
+        [anodizer_core::context::UNROOTED_CONTEXT],
+        "how-it-works.md quotes the panic of a context with no project root"
     );
 }

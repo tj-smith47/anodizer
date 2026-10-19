@@ -69,7 +69,7 @@ pub struct Cli {
         long,
         short = 'f',
         global = true,
-        help = "Path to config file (overrides auto-detection); the run reads and writes as if started in that file's directory"
+        help = "Path to config file (overrides auto-detection); the command moves into that file's directory before it runs, so the run reads and writes as if started there"
     )]
     pub config: Option<PathBuf>,
     #[arg(long, global = true, help = "Enable verbose output")]
@@ -178,6 +178,7 @@ pub enum Commands {
         )]
         host_targets: bool,
         #[arg(
+            value_parser = crate::caller_path,
             long,
             help = "Path to a custom release notes file (overrides changelog)"
         )]
@@ -190,21 +191,24 @@ pub enum Commands {
         workspace: Option<String>,
         #[arg(long, help = "Set the release as a draft")]
         draft: bool,
-        #[arg(long, help = "Path to a file containing custom release header text")]
+        #[arg(value_parser = crate::caller_path, long, help = "Path to a file containing custom release header text")]
         release_header: Option<PathBuf>,
         #[arg(
+            value_parser = crate::caller_path,
             long,
             help = "Path to a template file for release header (rendered with template variables)"
         )]
         release_header_tmpl: Option<PathBuf>,
-        #[arg(long, help = "Path to a file containing custom release footer text")]
+        #[arg(value_parser = crate::caller_path, long, help = "Path to a file containing custom release footer text")]
         release_footer: Option<PathBuf>,
         #[arg(
+            value_parser = crate::caller_path,
             long,
             help = "Path to a template file for release footer (rendered with template variables)"
         )]
         release_footer_tmpl: Option<PathBuf>,
         #[arg(
+            value_parser = crate::caller_path,
             long,
             help = "Path to a template file for release notes (rendered with template variables, overrides --release-notes)"
         )]
@@ -239,6 +243,7 @@ pub enum Commands {
         )]
         allow_nondeterministic: Vec<String>,
         #[arg(
+            value_parser = crate::caller_path,
             long = "summary-json",
             value_name = "path",
             help = "Write the per-publisher run summary JSON to this path. Without it, real (non-snapshot, non-dry-run) releases write <dist>/run-<id>/summary.json — even when a stage fails — so recovery tooling always has machine-readable publish state."
@@ -371,6 +376,7 @@ pub enum Commands {
         )]
         workspace: Option<String>,
         #[arg(
+            value_parser = crate::caller_path,
             long,
             short = 'o',
             help = "Copy the built binary to this path (requires --single-target and single crate)"
@@ -633,7 +639,7 @@ pub enum Commands {
             help = "Merge artifacts from split build jobs and run post-build stages"
         )]
         merge: bool,
-        #[arg(long, help = "Custom dist directory (overrides config)")]
+        #[arg(value_parser = crate::caller_path, long, help = "Custom dist directory (overrides config)")]
         dist: Option<PathBuf>,
         #[arg(long, help = "Run full pipeline without side effects")]
         dry_run: bool,
@@ -673,7 +679,7 @@ pub enum Commands {
             help = TOKEN_HELP.as_str()
         )]
         token: Option<String>,
-        #[arg(long, help = "Custom dist directory (overrides config)")]
+        #[arg(value_parser = crate::caller_path, long, help = "Custom dist directory (overrides config)")]
         dist: Option<PathBuf>,
         #[arg(
             long,
@@ -827,7 +833,7 @@ pub enum Commands {
     Announce {
         #[arg(long, help = "Run full pipeline without side effects")]
         dry_run: bool,
-        #[arg(long, help = "Custom dist directory (overrides config)")]
+        #[arg(value_parser = crate::caller_path, long, help = "Custom dist directory (overrides config)")]
         dist: Option<PathBuf>,
         #[arg(
             long,
@@ -892,6 +898,21 @@ fn parse_run_id(s: &str) -> Result<String, String> {
     anodizer_stage_publish::rollback::validate_run_id(s)
         .map(|()| s.to_string())
         .map_err(|err| format!("{:#}", err))
+}
+
+/// `value_parser` for every path flag except `-f`: the path made absolute
+/// against the directory the command was typed in, before a `-f` run moves
+/// into its config's directory, so `--release-notes notes.md` reads the
+/// `notes.md` beside the operator and not one beside the config.
+/// `every_path_flag_is_read_from_the_directory_the_command_was_typed_in`
+/// holds every `PathBuf` flag to it.
+pub(crate) fn caller_path(s: &str) -> Result<PathBuf, String> {
+    if s.is_empty() {
+        return Err("a path cannot be empty".to_string());
+    }
+    Ok(anodizer_core::path_util::absolute_from_caller(
+        std::path::Path::new(s),
+    ))
 }
 
 /// Detect the host target triple by parsing `rustc -vV` output.

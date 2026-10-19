@@ -3674,7 +3674,10 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
             "cannot release crate 'core' at {tagged} from tag {tag}: {}",
             anodizer_core::config::inherited_tag_conflict(
                 &tag,
-                "core/Cargo.toml",
+                &anodizer_core::config::InheritedManifests {
+                    member: "core/Cargo.toml".into(),
+                    workspace: "Cargo.toml".into(),
+                },
                 "0.1.0",
                 tagged,
                 siblings,
@@ -3707,7 +3710,7 @@ fn a_tag_the_inherited_version_does_not_carry_is_refused_before_any_stage_in_eve
     assert_eq!(
         refused(&per_crate, false, &[("core-v{{ Version }}", "core-v0.1.1")]).unwrap(),
         "cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: tag core-v0.1.1 does not \
-         carry [workspace.package].version 0.1.0, which core/Cargo.toml builds through \
+         carry [workspace.package].version 0.1.0 in Cargo.toml, which core/Cargo.toml builds through \
          `version.workspace = true`; set [workspace.package].version to 0.1.1, or release the \
          tag carrying 0.1.0"
     );

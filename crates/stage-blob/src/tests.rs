@@ -1053,6 +1053,8 @@ fn test_blob_stage_skips_disabled_config() {
                 provider: "s3".to_string(),
                 bucket: "b".to_string(),
                 skip: Some(StringOrBool::Bool(true)),
+                // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+                if_condition: Some("false".to_string()),
                 ..Default::default()
             }]),
             ..Default::default()

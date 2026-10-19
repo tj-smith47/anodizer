@@ -99,6 +99,10 @@ fn dry_run(cwd: &Path, config: Option<&Path>) -> (bool, Vec<String>) {
         .env_remove("GITHUB_REF_NAME")
         .env_remove("ANODIZER_CURRENT_TAG")
         .env_remove("CI")
+        // An inherited target directory sends cargo's output outside the
+        // repository the config names; the build is read from that repository.
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
         .output()
         .unwrap();
     let printed = format!(
@@ -165,6 +169,10 @@ fn anodizer(cwd: &Path, args: &[&str]) -> (bool, String, String) {
         .env_remove("GITHUB_REF_NAME")
         .env_remove("ANODIZER_CURRENT_TAG")
         .env_remove("CI")
+        // An inherited target directory sends cargo's output outside the
+        // repository the config names; the build is read from that repository.
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
         .output()
         .unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\\', "/");
@@ -208,6 +216,10 @@ fn a_snapshot_named_by_its_config_builds_and_describes_that_repository_from_anot
     assert!(tool_on_path("git"), "this test runs git");
     let repo = TempDir::new().unwrap();
     bootstrap_minimal_cargo_repo(repo.path(), "rooted");
+    write(
+        &repo.path().join("src/main.rs"),
+        "fn main() { println!(\"alpha\"); }\n",
+    );
     let host = host_triple();
     write(
         &repo.path().join(".anodizer.yaml"),
@@ -249,6 +261,23 @@ fn a_snapshot_named_by_its_config_builds_and_describes_that_repository_from_anot
     let files = walk_files(&dist);
     let names: Vec<&str> = files.iter().map(|(rel, _)| rel.as_str()).collect();
     assert!(names.contains(&"rooted-archive.tar.gz"), "{names:#?}");
+    // The built binary is the config's crate: a build of the other repository
+    // prints nothing.
+    let artifacts: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dist.join("artifacts.json")).expect("dist/artifacts.json"),
+    )
+    .expect("artifacts.json is JSON");
+    let binary = artifacts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["kind"] == "binary")
+        .and_then(|a| a["path"].as_str())
+        .map(|p| repo.path().join(p))
+        .unwrap_or_else(|| panic!("a binary in {artifacts:#}"));
+    let ran = Command::new(&binary).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "alpha");
     assert!(
         repo.path().join("target").is_dir() && !other.path().join("target").exists(),
         "cargo built the config's crate in its own repository"
@@ -300,7 +329,8 @@ fn a_config_below_its_cargo_workspace_is_refused_alike_by_tag_and_release() {
     git(dir, &["commit", "-q", "-m", "fix: second"]);
     let config = dir.join("app/.anodizer.yaml");
     let config = config.to_str().unwrap();
-    let reason = "Cargo.toml takes its version from [workspace.package].version (1.2.0)";
+    let reason = "app/Cargo.toml takes its version from [workspace.package].version (1.2.0) \
+                  in Cargo.toml through `version.workspace = true`";
 
     let (ok, out, err) = anodizer(dir, &["-f", config, "tag", "--dry-run"]);
     assert!(!ok, "{out}{err}");
@@ -358,5 +388,48 @@ fn a_config_below_its_cargo_workspace_is_refused_alike_by_tag_and_release() {
     assert_eq!(
         String::from_utf8_lossy(&tags.stdout).trim(),
         "v1.2.0\nv1.3.0"
+    );
+}
+
+#[test]
+fn a_path_flag_is_read_from_where_the_command_was_typed_and_printed_as_typed() {
+    assert!(tool_on_path("git"), "this test runs git");
+    let repo = TempDir::new().unwrap();
+    tagged_repo(repo.path());
+    let caller = TempDir::new().unwrap();
+    write(&caller.path().join("notes.md"), "notes from the caller\n");
+    write(&caller.path().join("hdr.md"), "header from the caller\n");
+    let config = repo.path().join(".anodizer.yaml");
+    let config = config.to_str().unwrap();
+    let skip = "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release";
+    let base = ["-f", config, "release", "--dry-run", "--crate", "app", skip];
+
+    let mut args = base.to_vec();
+    args.extend([
+        "--release-notes",
+        "notes.md",
+        "--release-header",
+        "hdr.md",
+        "--summary-json",
+        "out/summary.json",
+    ]);
+    let (ok, out, err) = anodizer(caller.path(), &args);
+    assert!(ok, "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("using custom release notes from notes.md"),
+        "the notes are read beside the caller and named as typed: {out}{err}"
+    );
+    assert!(
+        !repo.path().join("out").exists(),
+        "a flag's path is never read against the config's directory"
+    );
+
+    let mut args = base.to_vec();
+    args.extend(["--release-header", "missing.md"]);
+    let (ok, out, err) = anodizer(caller.path(), &args);
+    assert!(!ok, "{out}{err}");
+    assert!(
+        err.contains("failed to read release header file: missing.md"),
+        "the missing path is named as typed: {err}"
     );
 }

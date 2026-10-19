@@ -21,33 +21,17 @@ pub(crate) fn snap_cfg_skipped(
     entry: usize,
     krate_name: &str,
 ) -> Result<bool> {
-    let key = anodizer_core::entry_gate::entry_key("snapcrafts", entry);
-    if let Some(ref d) = snap_cfg.skip {
-        let off = d
-            .try_evaluates_to_true(|tmpl| ctx.render_template(tmpl))
-            .with_context(|| format!("snapcraft: render skip template for crate {}", krate_name))?;
-        if off {
-            anodizer_core::entry_gate::report_crate_skip(ctx, log, "snapcraft", &key, krate_name);
-            return Ok(true);
-        }
-    }
-    let proceed = anodizer_core::config::evaluate_if_condition(
+    let gate_label = anodizer_core::entry_gate::entry_key("snapcrafts", entry);
+    Ok(!anodizer_core::entry_gate::crate_entry_runs(
+        ctx,
+        log,
+        "snapcraft",
+        &gate_label,
+        krate_name,
+        snap_cfg.skip.as_ref(),
         snap_cfg.if_condition.as_deref(),
-        &format!("snapcraft config for crate '{krate_name}'"),
         |t| ctx.render_template(t),
-    )?;
-    if !proceed {
-        anodizer_core::entry_gate::report_crate_gate(
-            ctx,
-            log,
-            "snapcraft",
-            &key,
-            krate_name,
-            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-        );
-        return Ok(true);
-    }
-    Ok(false)
+    )?)
 }
 
 /// Validate per-config fields and honour `skip:`. Returns `Ok(true)` when
@@ -129,7 +113,7 @@ pub(crate) fn validate_and_check_skip(
     // staging binaries. snapcraft pack silently rejects other formats
     // at pack time, after the operator already burned minutes on the run.
     if let Some(ref icon_src_str) = snap_cfg.icon {
-        let icon_src = resolve_icon_path(icon_src_str, ctx.options.project_root.as_ref());
+        let icon_src = resolve_icon_path(icon_src_str, &ctx.project_dir());
         let ext_lower = icon_src
             .extension()
             .and_then(|e| e.to_str())

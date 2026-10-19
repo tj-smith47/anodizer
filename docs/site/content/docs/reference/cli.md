@@ -13,7 +13,7 @@ Release Rust projects with ease
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--config` | `-f` | Path to config file (overrides auto-detection); the run reads and writes as if started in that file's directory |
+| `--config` | `-f` | Path to config file (overrides auto-detection); the command moves into that file's directory before it runs, so the run reads and writes as if started there |
 | `--verbose` | — | Enable verbose output |
 | `--debug` | — | Enable debug output |
 | `--quiet` | `-q` | Suppress non-error output |

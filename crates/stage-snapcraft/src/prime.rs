@@ -66,7 +66,7 @@ pub(crate) fn stage_prime_dir(
     // rejects snap.json with an `icon:` key, so the field is
     // intentionally omitted from snap.yaml (see generate_snap_yaml).
     if let Some(ref icon_src_str) = snap_cfg.icon {
-        let icon_src = resolve_icon_path(icon_src_str, ctx.options.project_root.as_ref());
+        let icon_src = resolve_icon_path(icon_src_str, &ctx.project_dir());
         let dest_rel = copy_snap_icon(&icon_src, &meta_dir, snap_name)?;
         log.status(&format!("wrote snap icon to {}", dest_rel));
     }
@@ -175,12 +175,7 @@ fn copy_completer_files(ctx: &Context, snap_cfg: &SnapcraftConfig, prime_dir: &P
                 completer_path,
             );
         }
-        let src = ctx
-            .options
-            .project_root
-            .as_deref()
-            .unwrap_or(Path::new("."))
-            .join(completer_path);
+        let src = ctx.project_dir().join(completer_path);
         let dest = prime_dir.join(completer_path);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).with_context(|| {

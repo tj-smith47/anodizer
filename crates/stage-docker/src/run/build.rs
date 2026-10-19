@@ -211,8 +211,8 @@ pub(crate) fn prepare_v2_config(
         hook_vars.set("Dockerfile", &rendered_dockerfile);
         hook_vars.set("ContextDir", &staging_str);
         let pre_label = format!(
-            "pre-dockers_v2[{}]",
-            v2_cfg.id.as_deref().unwrap_or(&idx.to_string())
+            "pre-{}",
+            anodizer_core::entry_gate::entry_key("dockers_v2", idx)
         );
         if let Err(e) = run_hooks(
             &pre_hooks,
@@ -263,8 +263,8 @@ pub(crate) fn prepare_v2_config(
         hook_vars.set("ContextDir", &staging_str);
         hook_vars.set("Digest", "");
         let post_label = format!(
-            "post-dockers_v2[{}]",
-            v2_cfg.id.as_deref().unwrap_or(&idx.to_string())
+            "post-{}",
+            anodizer_core::entry_gate::entry_key("dockers_v2", idx)
         );
         run_hooks(
             &post_hooks,
@@ -277,7 +277,6 @@ pub(crate) fn prepare_v2_config(
         config_post_hooks.push(PerConfigPostHook {
             idx,
             crate_name: krate.name.clone(),
-            id: v2_cfg.id.clone(),
             hooks: post_hooks,
             images_json: cfg_images_json,
             dockerfile_path: rendered_dockerfile.clone(),

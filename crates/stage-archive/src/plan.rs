@@ -40,9 +40,6 @@ pub(crate) struct ConfigPlan {
     /// Index into [`CratePlan::archive_cfgs`].
     pub index: usize,
     pub archive_id: String,
-    /// The default-visible line explaining why the entry produces nothing
-    /// (`if:` evaluated falsy); an entry with a note plans no targets.
-    pub skip: Option<String>,
     pub is_meta: bool,
     pub name_tmpl: String,
     pub binary_name_tmpl: String,
@@ -191,11 +188,18 @@ pub(crate) fn plan_crate(
     let mut configs = Vec::with_capacity(archive_cfgs.len());
     for (index, archive_cfg) in archive_cfgs.iter().enumerate() {
         let archive_id = archive_cfg.id.as_deref().unwrap_or("default").to_string();
-        let proceed = anodizer_core::config::evaluate_if_condition(
+        if !anodizer_core::entry_gate::crate_entry_runs(
+            ctx,
+            log,
+            "archive",
+            &anodizer_core::entry_gate::entry_key("archives", index),
+            crate_name,
+            None,
             archive_cfg.if_condition.as_deref(),
-            &format!("archive config '{archive_id}'"),
             |t| ctx.render_template(t),
-        )?;
+        )? {
+            continue;
+        }
         let is_meta = archive_cfg.meta.unwrap_or(false);
         let name_tmpl = archive_cfg.name_template.clone().unwrap_or_else(|| {
             if multi_crate {
@@ -216,22 +220,14 @@ pub(crate) fn plan_crate(
         let mut plan = ConfigPlan {
             index,
             archive_id: archive_id.clone(),
-            skip: None,
             is_meta,
             name_tmpl,
             binary_name_tmpl,
             targets: Vec::new(),
         };
-        if !proceed {
-            plan.skip = Some(format!(
-                "skipped archives[{archive_id}] — `if` condition evaluated falsy"
-            ));
-            configs.push(plan);
-            continue;
-        }
 
         let Some(by_target) =
-            group_binaries_by_target(ctx, log, run, archive_cfg, crate_name, all_binaries)?
+            group_binaries_by_target(ctx, log, run, archive_cfg, index, crate_name, all_binaries)?
         else {
             continue;
         };
@@ -385,10 +381,10 @@ fn group_binaries_by_target(
     log: &anodizer_core::log::StageLogger,
     run: &RunInputs<'_>,
     archive_cfg: &ArchiveConfig,
+    index: usize,
     crate_name: &str,
     all_binaries: &[Artifact],
 ) -> Result<Option<BTreeMap<TargetVariantKey, Vec<Artifact>>>> {
-    let archive_id = archive_cfg.id.as_deref().unwrap_or("default");
     let is_meta = archive_cfg.meta.unwrap_or(false);
     let binaries: Vec<Artifact> = if is_meta {
         Vec::new()
@@ -415,8 +411,9 @@ fn group_binaries_by_target(
         ctx.strict_guard(
             log,
             &format!(
-                "skipped archives[{archive_id}] — crate {crate_name} has no \
-             binaries{id_filter_desc} (set `meta: true` if this is intentional)"
+                "skipped {} — crate {crate_name} has no \
+             binaries{id_filter_desc} (set `meta: true` if this is intentional)",
+                anodizer_core::entry_gate::entry_key("archives", index)
             ),
         )?;
         return Ok(None);

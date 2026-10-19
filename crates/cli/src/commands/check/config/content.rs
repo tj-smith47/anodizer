@@ -742,6 +742,14 @@ pub(super) fn check_inherited_versions(
     if let Err(e) = guard_flat_aggregate_coherence(Some(config), workspace.as_ref(), base_dir) {
         warnings.push(format!("{e:#}"));
     }
+    if let Err(e) = crate::commands::tag::refuse_a_workspace_version_above_the_root(
+        base_dir,
+        Some(config),
+        workspace.as_ref(),
+        "tag or bump",
+    ) {
+        warnings.push(format!("{e:#}"));
+    }
     warnings.extend(crate::commands::tag::families_ahead_warnings(
         config, base_dir,
     ));
@@ -766,10 +774,7 @@ pub(super) fn check_inherited_versions(
                 "crate '{}' is tagged on its own cadence: {}",
                 c.name,
                 anodizer_core::config::inherited_version_shared_conflict(
-                    &anodizer_core::path_util::display_under_root(
-                        base_dir,
-                        &crate_dir.join("Cargo.toml"),
-                    ),
+                    &anodizer_core::config::InheritedManifests::of(&crate_dir),
                     &inherited,
                     &siblings,
                     "list them in one `workspaces:` group",

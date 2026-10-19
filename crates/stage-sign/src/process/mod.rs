@@ -74,8 +74,9 @@ struct SignJob {
     /// argv (`-pass`/`/p`) and never as an inherited env var a misbehaving
     /// tool could dump. Empty for every other job.
     env_remove: Vec<String>,
-    /// The entry's label for log messages: `sign[<id>]`, or `sign[<index>]`
-    /// for a config with no `id` (`helpers::entry_label`).
+    /// The entry's label for log messages: its config key with its index,
+    /// `signs[<i>]` or `binary_signs[<i>]`, whether or not it sets `id:`
+    /// (`helpers::entry_label`).
     entry_label: String,
     /// Display string for the artifact being signed (used in log messages).
     artifact_display: String,

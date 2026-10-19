@@ -229,6 +229,7 @@ pub(crate) fn render_archive_templated_files(
     ctx: &mut Context,
     entries: &[anodizer_core::config::TemplateFileConfig],
     archive_id: &str,
+    index: usize,
     target: &str,
     format: &str,
     dist: &Path,
@@ -256,9 +257,11 @@ pub(crate) fn render_archive_templated_files(
     }
 
     let mut out: Vec<ArchiveEntry> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let id = entry.id.as_deref().unwrap_or("default");
-        let label = format!("archives[{archive_id}].templated_files[{id}]");
+    for (file_index, entry) in entries.iter().enumerate() {
+        let label = format!(
+            "{}.templated_files[{file_index}]",
+            anodizer_core::entry_gate::entry_key("archives", index)
+        );
 
         let render = match render_templated_file_entry(ctx, entry, &label)? {
             Some(r) => r,

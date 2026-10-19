@@ -84,7 +84,7 @@ pub(crate) fn apply_release_meta_overrides(config: &mut Config, opts: &ReleaseOp
         let header_content = std::fs::read_to_string(header_path).with_context(|| {
             format!(
                 "failed to read release header file: {}",
-                header_path.display()
+                anodizer_core::path_util::display_as_typed(header_path)
             )
         })?;
         let release = config.release.get_or_insert_with(Default::default);
@@ -94,7 +94,7 @@ pub(crate) fn apply_release_meta_overrides(config: &mut Config, opts: &ReleaseOp
         let raw = std::fs::read_to_string(header_tmpl_path).with_context(|| {
             format!(
                 "failed to read release header template file: {}",
-                header_tmpl_path.display()
+                anodizer_core::path_util::display_as_typed(header_tmpl_path)
             )
         })?;
         let release = config.release.get_or_insert_with(Default::default);
@@ -104,7 +104,7 @@ pub(crate) fn apply_release_meta_overrides(config: &mut Config, opts: &ReleaseOp
         let footer_content = std::fs::read_to_string(footer_path).with_context(|| {
             format!(
                 "failed to read release footer file: {}",
-                footer_path.display()
+                anodizer_core::path_util::display_as_typed(footer_path)
             )
         })?;
         let release = config.release.get_or_insert_with(Default::default);
@@ -114,7 +114,7 @@ pub(crate) fn apply_release_meta_overrides(config: &mut Config, opts: &ReleaseOp
         let raw = std::fs::read_to_string(footer_tmpl_path).with_context(|| {
             format!(
                 "failed to read release footer template file: {}",
-                footer_tmpl_path.display()
+                anodizer_core::path_util::display_as_typed(footer_tmpl_path)
             )
         })?;
         let release = config.release.get_or_insert_with(Default::default);
@@ -337,7 +337,7 @@ pub(crate) fn read_release_notes_template(opts: &ReleaseOpts) -> Result<Option<(
         let content = std::fs::read_to_string(tmpl_path).with_context(|| {
             format!(
                 "failed to read release notes template: {}",
-                tmpl_path.display()
+                anodizer_core::path_util::display_as_typed(tmpl_path)
             )
         })?;
         Ok(Some((tmpl_path.clone(), content)))

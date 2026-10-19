@@ -312,10 +312,9 @@ fn workspace_mode_skips_when_already_at_target() {
 // Subdirectory invocation: `tag --dry-run` must resolve the workspace root
 // from the config (not the cwd), so a run from `crates/<x>` previews the same
 // tag as a run from the repo root — across single, lockstep, and per-crate
-// modes. Regression guard for the cwd-as-root bug (known-bugs #4): before the
-// fix, `discover_workspace_root` fell back to the cwd ancestor, so from a
-// member directory it resolved the member's own `Cargo.toml` as the root and
-// mis-detected the repo shape.
+// modes. A root read from the cwd's nearest `Cargo.toml` resolved a member's
+// own manifest as the root from a member directory and mis-detected the repo
+// shape.
 
 struct DryRunResult {
     stdout: String,
@@ -1793,7 +1792,10 @@ fn a_crate_tagged_on_its_own_cadence_that_inherits_the_workspace_version_is_refu
         assert_eq!(refused(true, args), [quoted[0].clone()], "{args:?}");
     }
     let flat = anodizer_core::config::inherited_version_shared_conflict(
-        "core/Cargo.toml",
+        &anodizer_core::config::InheritedManifests {
+            member: "core/Cargo.toml".into(),
+            workspace: "Cargo.toml".into(),
+        },
         "0.1.0",
         &["app"],
         "run `anodizer tag` without --crate",
@@ -2062,7 +2064,10 @@ fn a_crate_tagged_alone_beside_another_crate_taking_the_shared_version_is_refuse
     );
     let root = tmp.path();
     let shared = anodizer_core::config::inherited_version_shared_conflict(
-        "core/Cargo.toml",
+        &anodizer_core::config::InheritedManifests {
+            member: "core/Cargo.toml".into(),
+            workspace: "Cargo.toml".into(),
+        },
         "0.1.0",
         &["cli"],
         "list them in one `workspaces:` group",
@@ -2426,7 +2431,7 @@ fn a_hand_made_tag_the_shared_version_does_not_carry_is_refused_by_release() {
     let line = |tag: &str, tagged: &str, moves: &str| {
         format!(
             "cannot release crate 'core' at {tagged} from tag {tag}: tag {tag} does not carry \
-             [workspace.package].version 0.1.0, which core/Cargo.toml builds through \
+             [workspace.package].version 0.1.0 in Cargo.toml, which core/Cargo.toml builds through \
              `version.workspace = true`; set [workspace.package].version to {tagged}{moves}, or \
              release the tag carrying 0.1.0"
         )

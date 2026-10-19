@@ -160,19 +160,19 @@ pub(crate) fn handle_release_notes_override(ctx: &mut Context, log: &StageLogger
         _ => std::fs::read_to_string(&notes_path).with_context(|| {
             format!(
                 "changelog: failed to read release notes file: {}",
-                notes_path.display()
+                anodizer_core::path_util::display_as_typed(&notes_path)
             )
         })?,
     };
     if content.trim().is_empty() {
         log.warn(&format!(
             "release notes file {} is empty; release body will be blank",
-            notes_path.display()
+            anodizer_core::path_util::display_as_typed(&notes_path)
         ));
     }
     log.status(&format!(
         "using custom release notes from {}",
-        notes_path.display()
+        anodizer_core::path_util::display_as_typed(&notes_path)
     ));
 
     let selected = ctx.options.selected_crates.clone();

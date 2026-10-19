@@ -217,16 +217,21 @@ pub(crate) fn validate_unique_config_ids(
 pub(crate) fn should_skip_nfpm_config(
     ctx: &mut Context,
     nfpm_cfg: &anodizer_core::config::NfpmConfig,
+    entry: usize,
+    crate_name: &str,
     nfpm_id_for_log: &str,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<bool> {
-    if !nfpm_config_if_proceeds(ctx, nfpm_cfg, nfpm_id_for_log)? {
-        let reason = "`if` condition evaluated falsy".to_string();
-        log.verbose(&format!(
-            "skipped nfpm config '{}' — {}",
-            nfpm_id_for_log, reason
-        ));
-        ctx.remember_skip("nfpm", nfpm_id_for_log, &reason);
+    if !anodizer_core::entry_gate::crate_entry_runs(
+        ctx,
+        log,
+        "nfpm",
+        &anodizer_core::entry_gate::entry_key("nfpms", entry),
+        crate_name,
+        None,
+        nfpm_cfg.if_condition.as_deref(),
+        |t| ctx.render_template(t),
+    )? {
         return Ok(true);
     }
 
@@ -386,9 +391,9 @@ pub(crate) fn require_deb_apk_maintainer(
 /// Evaluate one nfpm config's `if:` gate against the current template vars.
 ///
 /// `Ok(true)` means the config proceeds; `Ok(false)` means a falsy `if:`
-/// suppresses it (the build skips it, and the offline renderer emits no
-/// YAML for it). Shared by the build's `should_skip_nfpm_config` and the
-/// offline `nfpm_yaml_configs_for_crate` so a single render decides both.
+/// suppresses it, so the offline `nfpm_yaml_configs_for_crate` emits no YAML
+/// for it. The build reads the same gate in the same scope through
+/// `crate_entry_runs` in `should_skip_nfpm_config`, which also reports it.
 pub(crate) fn nfpm_config_if_proceeds(
     ctx: &Context,
     nfpm_cfg: &anodizer_core::config::NfpmConfig,

@@ -288,10 +288,7 @@ pub(crate) fn plan_workspace_version_bumps(
                 anyhow::bail!(
                     "cannot tag crate '{name}' at {version}: {}",
                     anodizer_core::config::inherited_version_shared_conflict(
-                        &anodizer_core::path_util::display_under_root(
-                            workspace_root,
-                            &crate_dir.join("Cargo.toml"),
-                        ),
+                        &anodizer_core::config::InheritedManifests::of(&crate_dir),
                         &inherited,
                         &siblings,
                         "list them in one `workspaces:` group",
@@ -549,7 +546,7 @@ pub(crate) fn run_per_crate_tag(
         }
 
         // Update Cargo.lock to match bumped manifests.
-        let has_lockfile = super::refresh_cargo_lock(workspace_root.as_path(), log);
+        let lockfile = super::refresh_cargo_lock(workspace_root.as_path(), log);
 
         // Stage all bumped Cargo.toml files + intra-workspace dep rewrites +
         // Cargo.lock.
@@ -589,8 +586,10 @@ pub(crate) fn run_per_crate_tag(
             }
         }
 
-        if has_lockfile {
-            files_to_stage.push("Cargo.lock".to_string());
+        if let Some(lockfile) = lockfile
+            && !files_to_stage.contains(&lockfile)
+        {
+            files_to_stage.push(lockfile);
         }
         let staged_refs: Vec<&str> = files_to_stage.iter().map(|s| s.as_str()).collect();
 

@@ -123,19 +123,28 @@ fn guard_preserve_dest(dest: &Path) -> Result<()> {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("inspecting preserve-dist dest {}", dest.display()));
+            return Err(e).with_context(|| {
+                format!(
+                    "inspecting preserve-dist dest {}",
+                    anodizer_core::path_util::display_as_typed(dest)
+                )
+            });
         }
     };
     if !meta.is_dir() {
         anyhow::bail!(
             "refusing to overwrite --preserve-dist target {}: it exists and is not a directory. \
              Point --preserve-dist at an empty or non-existent directory.",
-            dest.display()
+            anodizer_core::path_util::display_as_typed(dest)
         );
     }
     let mut entries = std::fs::read_dir(dest)
-        .with_context(|| format!("reading preserve-dist dest {}", dest.display()))?
+        .with_context(|| {
+            format!(
+                "reading preserve-dist dest {}",
+                anodizer_core::path_util::display_as_typed(dest)
+            )
+        })?
         .peekable();
     if entries.peek().is_none() {
         return Ok(()); // empty dir — safe
@@ -150,7 +159,7 @@ fn guard_preserve_dest(dest: &Path) -> Result<()> {
         "refusing to wipe --preserve-dist target {}: directory is non-empty and does not look like \
          a preserved-dist tree (no context.json / artifacts.json). Point --preserve-dist at an empty \
          or non-existent directory to avoid accidental data loss.",
-        dest.display()
+        anodizer_core::path_util::display_as_typed(dest)
     )
 }
 
@@ -181,12 +190,20 @@ pub(super) fn preserve_dist_tree(worktree_path: &Path, dest: &Path) -> Result<()
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("clearing stale preserved-dist at {}", dest.display()));
+            return Err(e).with_context(|| {
+                format!(
+                    "clearing stale preserved-dist at {}",
+                    anodizer_core::path_util::display_as_typed(dest)
+                )
+            });
         }
     }
-    std::fs::create_dir_all(dest)
-        .with_context(|| format!("creating preserved-dist root at {}", dest.display()))?;
+    std::fs::create_dir_all(dest).with_context(|| {
+        format!(
+            "creating preserved-dist root at {}",
+            anodizer_core::path_util::display_as_typed(dest)
+        )
+    })?;
     // src may be absent: the harness ran a build that produced
     // nothing under dist/ (e.g. only `target/...` raw binaries). Keep
     // the dest dir so context.json can still be written — caller writes it
@@ -734,7 +751,7 @@ pub(super) fn remove_preserved_on_drift(dest: &Path, log: &StageLogger) {
         Err(e) => {
             log.warn(&format!(
                 "failed to remove preserved-dist `{}` after drift detection: {}",
-                dest.display(),
+                anodizer_core::path_util::display_as_typed(dest),
                 e
             ));
         }

@@ -62,6 +62,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 | `files` | list | none | Extra files to include (e.g., `LICENSE`, `README.md`) |
 | `binaries` | list | all | Specific binaries to include (default: all from builds) |
 | `wrap_in_directory` | bool \| string | none | Wrap contents in a subdirectory. `true` (or an unquoted `1`) names it after the archive, `false` (or an unquoted `0`) or `""` leaves the archive flat, and a string is a directory name template. A string is always a name and is not read as a bool: a quoted `"1"` is a directory named `1`, and a quoted `"true"` one named `true`. Any other number is refused when the config loads. |
+| `if` | string | | Template-conditional: skip this archive config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped archives[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
 
 ```yaml
 crates:

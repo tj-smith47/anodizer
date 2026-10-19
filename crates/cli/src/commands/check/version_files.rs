@@ -31,19 +31,11 @@ pub(crate) fn run(
 ) -> Result<()> {
     let log = StageLogger::new("check", Verbosity::from_flags(quiet, verbose, debug));
 
-    // Resolve enrolled (repo-root-relative) paths against the discovered
-    // workspace root, not the process cwd, so the guard inspects the same files
-    // `tag`'s rewrite touches even when run from a subdirectory. A rootless
-    // layout (no Cargo.toml in the chain) has no workspace root to discover, so
-    // fall back to the process cwd — the crate is then its own root.
-    let repo_root = match crate::commands::helpers::discover_workspace_root(config_override) {
-        Ok(root) => root,
-        Err(_) => std::env::current_dir().context("resolving repo root")?,
-    };
+    // Enrolled paths join to the config's directory, so the guard inspects
+    // the same files `tag`'s rewrite touches from any working directory.
+    let repo_root = crate::commands::helpers::project_root_for(config_override)?;
 
-    // Load the config at that root (an explicit `--config` override still wins)
-    // so a subdirectory invocation finds the repo-root `.anodizer.yaml` and its
-    // `version_files` enrollment rather than whatever sits in the cwd.
+    // The config is the one `-f` names, else the one found at that root.
     let config = match config_override {
         Some(p) => {
             log.verbose(&format!("loading config from {}", p.display()));

@@ -10,7 +10,6 @@ fn post_hook(crate_name: &str, idx: usize, hooks: Vec<HookEntry>) -> PerConfigPo
     PerConfigPostHook {
         idx,
         crate_name: crate_name.to_string(),
-        id: None,
         hooks,
         images_json: serde_json::json!([]),
         dockerfile_path: "Dockerfile".to_string(),

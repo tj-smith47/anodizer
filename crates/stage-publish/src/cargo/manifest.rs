@@ -114,36 +114,10 @@ pub(crate) fn strip_key_prefix<'a>(line: &'a str, key: &str) -> Option<&'a str> 
     }
 }
 
-/// Search parent directories from `start` looking for a Cargo.toml that
-/// contains a real `[workspace]` (or exactly `[workspace.package]`)
-/// section header. Returns the path to that workspace root manifest.
-/// Searches at most 12 levels to bound runtime.
-///
-/// The header check is anchored to the exact strings — `starts_with`
-/// would falsely accept a leaf-crate manifest that contains only a
-/// sub-table like `[workspace.package.metadata.docs.rs]` (some crates
-/// declare these for workspace-inherited metadata without being a
-/// workspace root themselves).
+/// The manifest of the Cargo workspace the package at `start` belongs to,
+/// found the way cargo finds it ([`anodizer_core::config::cargo_workspace_root`]).
 pub(crate) fn find_workspace_root_manifest(start: &std::path::Path) -> Option<std::path::PathBuf> {
-    let start_abs = std::fs::canonicalize(start).ok().unwrap_or(start.into());
-    let mut dir: &std::path::Path = start_abs.as_ref();
-    for _ in 0..12 {
-        let candidate = dir.join("Cargo.toml");
-        if candidate.is_file()
-            && let Ok(content) = std::fs::read_to_string(&candidate)
-            && content.lines().any(|l| {
-                let t = l.trim();
-                t == "[workspace]" || t == "[workspace.package]"
-            })
-        {
-            return Some(candidate);
-        }
-        dir = match dir.parent() {
-            Some(p) => p,
-            None => break,
-        };
-    }
-    None
+    anodizer_core::config::cargo_workspace_root(start).map(|root| root.join("Cargo.toml"))
 }
 
 /// Read the published version for a crate at `crate_path`.

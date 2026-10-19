@@ -112,6 +112,7 @@ Not applicable — this is a local packaging stage with no remote to publish to.
 |-------|------|---------|-------------|
 | `package_name` | string (template) | project name; crate name when the crates tag separately | Package name |
 | `formats` | list | **required** | Package formats: `deb`, `rpm`, `apk`, `archlinux`, `termux.deb`, `ipk`, `msix`. At least one entry is required — a config with no `formats` produces no package. |
+| `if` | string | | Template-conditional: skip this nFPM config when the rendered value is `false`, `0`, `no` or empty, in any letter case. An absent, empty or blank `if:` imposes no gate and always runs; the falsy test applies to what a non-blank gate renders. A crate whose entry it turns off prints `` skipped nfpms[<i>] for crate '<crate>' — `if` condition evaluated falsy ``. |
 | `vendor` | string | Cargo first author | Distributing entity recorded in the rpm/deb `Vendor` field. Auto-derives from the crate's first `Cargo.toml` author (with any `<email>` suffix stripped); set to override. See [Vendor](#vendor). |
 | `homepage` | string | none | Homepage URL |
 | `maintainer` | string | none | Maintainer email |

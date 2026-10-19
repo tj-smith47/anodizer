@@ -37,7 +37,7 @@ pub struct TemplatedFileRender {
 ///
 /// `label_prefix` is the error-context prefix the caller wants on every
 /// rendered error (e.g. `"templatefiles: id 'greeting'"` or
-/// `"archives[default].templated_files[default]"`). It is woven into the
+/// `"archives[0].templated_files[1]"`). It is woven into the
 /// `with_context` chain so users see which entry blew up.
 pub fn render_templated_file_entry(
     ctx: &Context,

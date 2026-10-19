@@ -350,7 +350,7 @@ fn external_installer_excludes_appbundle_directory() {
 }
 
 /// Tool exits non-zero → the stage bails and the error chain carries the
-/// tool's trimmed stderr plus the `sbom[<id>]` prefix.
+/// tool's trimmed stderr plus the `sboms[<i>]` prefix.
 #[cfg(unix)]
 #[test]
 fn external_cmd_nonzero_exit_bails_with_stderr() {
@@ -377,7 +377,7 @@ fn external_cmd_nonzero_exit_bails_with_stderr() {
         .run(&mut ctx)
         .expect_err("non-zero exit must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[failer]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("failed"), "got: {chain}");
     assert!(chain.contains("catalog failed: boom"), "got: {chain}");
     // No artifact registered on failure.
@@ -412,7 +412,7 @@ fn external_cmd_empty_output_file_bails() {
 
     let err = SbomStage.run(&mut ctx).expect_err("empty output must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[empty]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("empty output file"), "got: {chain}");
 }
 
@@ -441,7 +441,7 @@ fn external_cmd_no_output_files_bails() {
         .run(&mut ctx)
         .expect_err("missing output must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[noout]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("no output files"), "got: {chain}");
     assert!(chain.contains("bom.spdx.json"), "got: {chain}");
     // The tool was actually run (this is the post-success check; no
@@ -474,7 +474,7 @@ fn external_cmd_absolute_document_path_bails() {
         .run(&mut ctx)
         .expect_err("absolute document path must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[abs]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("is absolute"), "got: {chain}");
     assert!(
         !tools.was_called("syft"),
@@ -507,7 +507,7 @@ fn external_cmd_multiple_documents_with_typed_artifacts_bails() {
         .run(&mut ctx)
         .expect_err("multi-document + typed artifacts must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[multi]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("multiple SBOM outputs"), "got: {chain}");
     assert!(chain.contains("binary"), "got: {chain}");
     assert!(!tools.was_called("syft"));
@@ -1100,7 +1100,7 @@ fn external_cmd_unknown_artifacts_type_bails() {
         .run(&mut ctx)
         .expect_err("unknown artifacts type must bail");
     let chain = format!("{err:#}");
-    assert!(chain.contains("sbom[bogus]"), "got: {chain}");
+    assert!(chain.contains("sboms[0]"), "got: {chain}");
     assert!(chain.contains("unknown artifacts type"), "got: {chain}");
     assert!(chain.contains("nonsense"), "got: {chain}");
     assert!(!tools.was_called("syft"));

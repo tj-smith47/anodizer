@@ -2852,7 +2852,7 @@ fn scan_section_version_skips_comment_lines() {
     );
 }
 
-// find_workspace_root_manifest — anchored [workspace] header search.
+// find_workspace_root_manifest — the workspace root cargo finds.
 
 /// Searches upward from a leaf crate dir to the manifest carrying `[workspace]`.
 #[test]
@@ -2877,19 +2877,20 @@ fn find_workspace_root_manifest_walks_up_to_workspace() {
     );
 }
 
-/// A bare `[workspace.package.metadata.docs.rs]` sub-table in a leaf
-/// manifest must NOT be mistaken for a workspace root (anchored exact
-/// header match, not `starts_with`).
+/// A `[workspace.package.metadata.docs.rs]` sub-table makes the manifest
+/// its own workspace root, as `cargo metadata` reads it.
 #[test]
-fn find_workspace_root_manifest_ignores_metadata_subtable() {
+fn a_workspace_sub_table_makes_the_manifest_its_own_root() {
     let root = tempfile::tempdir().expect("tempdir");
-    // Leaf-only manifest with a metadata sub-table but no real [workspace].
     std::fs::write(
         root.path().join("Cargo.toml"),
         "[package]\nname = \"solo\"\n[workspace.package.metadata.docs.rs]\nall-features = true\n",
     )
     .unwrap();
-    assert_eq!(find_workspace_root_manifest(root.path()), None);
+    assert_eq!(
+        find_workspace_root_manifest(root.path()).map(|m| std::fs::canonicalize(m).unwrap()),
+        Some(std::fs::canonicalize(root.path().join("Cargo.toml")).unwrap())
+    );
 }
 
 // publish_to_cargo — end-to-end orchestration in dry-run mode.

@@ -8543,6 +8543,10 @@ mod git_reads_take_the_root {
         &text[open + 1..]
     }
 
+    /// A path built from the process working directory: `Path::new(".")`,
+    /// `PathBuf::from(".")`, with or without a `std::path::` in front.
+    const CWD_PATH_SPELLINGS: &[&str] = &["Path::new(\".\")", "PathBuf::from(\".\")"];
+
     /// The calls in `body` of a reader in `names` handed the process cwd as
     /// a root: `std::env::current_dir()`, `Path::new(".")`,
     /// `PathBuf::from(".")` or a bare `"."`.
@@ -8563,8 +8567,9 @@ mod git_reads_take_the_root {
                 }
                 let args = call_arguments(&text, start + name.len());
                 let cwd = args.contains("current_dir(")
-                    || args.contains("Path::new(\".\")")
-                    || args.contains("PathBuf::from(\".\")")
+                    || CWD_PATH_SPELLINGS
+                        .iter()
+                        .any(|spelling| args.contains(spelling))
                     || args
                         .split(',')
                         .any(|a| a.trim().trim_start_matches('&').starts_with("\".\""));
@@ -8759,29 +8764,71 @@ mod git_reads_take_the_root {
     }
 
     /// The production reads of the process working directory, each by file
-    /// with its count and why it is the right directory. A run started with
-    /// `-f` enters the config's directory before any of them runs, so each
-    /// reads the project root.
+    /// with its count and why it is the right directory. `main` calls
+    /// `enter_config_root` before any command runs, so a run started with
+    /// `-f <repo>/.anodizer.yaml` from another directory is in the config's
+    /// directory by the time any of these reads it, and each reason holds
+    /// because of that move. A library caller that skips it builds its
+    /// context with `ContextOptions::project_root` set (`Context::project_dir`).
     const CWD_READS: &[(&str, usize, &str)] = &[
         (
             "crates/cli/src/pipeline/config_loader.rs",
-            1,
-            "anchors a config the search found in the current directory",
+            4,
+            "anchors a config the search found in the current directory, and reads an include \
+             or a config named by a bare file name from the directory it is found in, which \
+             enter_config_root made the config's directory",
         ),
         (
             "crates/cli/src/commands/check/determinism/mod.rs",
             1,
-            "where the search for the config starts",
+            "where the search for the config starts, the config's directory after enter_config_root",
         ),
         (
-            "crates/cli/src/commands/check/version_files.rs",
+            "crates/cli/src/commands/helpers/context_setup.rs",
+            2,
+            "a bare config file name is in the current directory, the config's directory after \
+             enter_config_root; with no config found the command fails on it with its own message",
+        ),
+        (
+            "crates/cli/src/commands/release/context_setup.rs",
             1,
-            "a layout with no Cargo workspace is its own root, the directory the config was found in",
+            "a bare config file name is in the current directory, the config's directory after \
+             enter_config_root",
+        ),
+        (
+            "crates/cli/src/commands/release/run.rs",
+            1,
+            "the project root when the config's directory cannot be made absolute, the current \
+             directory, which enter_config_root made the config's directory",
+        ),
+        (
+            "crates/cli/src/commands/bump/cargo_edit.rs",
+            1,
+            "the directory of a manifest named by a bare file name, read from the current \
+             directory, the config's directory after enter_config_root",
         ),
         (
             "crates/cli/src/commands/tag/rollback/run.rs",
             1,
-            "where the search for the config starts",
+            "where the search for the config starts, the config's directory after enter_config_root",
+        ),
+        (
+            "crates/core/src/path_util.rs",
+            1,
+            "records the directory the command was typed in, read by enter_config_root before it \
+             moves, so a path flag still names the file the operator meant",
+        ),
+        (
+            "crates/core/src/context/state.rs",
+            1,
+            "the test-helpers build of project_dir for a context built without a root; the \
+             shipped binary panics there instead",
+        ),
+        (
+            "crates/core/src/fs_atomic.rs",
+            1,
+            "the directory of a file named by a bare file name, the directory the write was \
+             handed it relative to",
         ),
         (
             "crates/core/src/tool_detect.rs",
@@ -8791,42 +8838,65 @@ mod git_reads_take_the_root {
         (
             "crates/core/src/artifact/registry.rs",
             1,
-            "a registered path is kept relative to the directory the run writes from",
+            "a registered path is kept relative to the directory the run writes from, the \
+             config's directory after enter_config_root",
         ),
         (
             "crates/core/src/template/base_tera/path.rs",
             2,
-            "the abs template function names a path against the directory the run writes from",
+            "the abs template function names a path against the directory the run writes from, \
+             the config's directory after enter_config_root",
         ),
         (
             "crates/stage-msi/src/template.rs",
             1,
-            "an output path the run wrote relative to its own directory",
+            "an output path the run wrote relative to its own directory, the config's directory \
+             after enter_config_root",
         ),
         (
             "crates/stage-pkg/src/build.rs",
             1,
-            "an output path the run wrote relative to its own directory",
+            "an output path the run wrote relative to its own directory, the config's directory \
+             after enter_config_root",
         ),
         (
             "crates/stage-nsis/src/lib.rs",
             1,
-            "an output path the run wrote relative to its own directory",
+            "an output path the run wrote relative to its own directory, the config's directory \
+             after enter_config_root",
+        ),
+        (
+            "crates/stage-publish/src/cargo/manifest.rs",
+            1,
+            "the directory of a manifest named by a bare file name, the directory it was read from",
+        ),
+        (
+            "crates/stage-publish/src/cargo/workspace_deps.rs",
+            1,
+            "the directory of a manifest named by a bare file name, the directory it was read from",
         ),
     ];
 
     /// The number of reads of the process working directory in `text`:
-    /// `current_dir()` with no argument, not a `Command`'s `get_current_dir()`.
+    /// `current_dir()` with no argument (not a `Command`'s
+    /// `get_current_dir()`), and a path built from `"."` in a spelling
+    /// [`CWD_PATH_SPELLINGS`] names, which the git reader scan refuses too.
     fn cwd_reads(text: &str) -> usize {
         let text = without_comments(text);
-        text.match_indices("current_dir()")
+        let calls = text
+            .match_indices("current_dir()")
             .filter(|(at, _)| {
                 !text[..*at]
                     .chars()
                     .next_back()
                     .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             })
-            .count()
+            .count();
+        let paths: usize = CWD_PATH_SPELLINGS
+            .iter()
+            .map(|spelling| text.matches(spelling).count())
+            .sum();
+        calls + paths
     }
 
     /// A production body reads the source tree from `Context::project_dir`
@@ -8879,5 +8949,13 @@ mod git_reads_take_the_root {
             0
         );
         assert_eq!(cwd_reads("fn f() { // std::env::current_dir()\n }"), 0);
+        assert_eq!(
+            cwd_reads("fn f(p: &Path) { p.parent().unwrap_or(Path::new(\".\")); }"),
+            1
+        );
+        assert_eq!(
+            cwd_reads("fn f() { std::path::PathBuf::from(\".\"); Path::new(\"./x\"); }"),
+            1
+        );
     }
 }

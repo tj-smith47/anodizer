@@ -5705,8 +5705,8 @@ fn docker_v2_pre_hook_failure_aborts_build_without_docker_spawn() {
     let res = DockerStage::new().run(&mut ctx);
     let err = res.expect_err("pre-hook failure must be reported as a stage error");
     let msg = format!("{:#}", err);
-    // The hook runner labels failures `pre-dockers_v2[<id>] hook: ...` (see
-    // `crates/stage-docker/src/run.rs`'s `pre_label`). Checking the prefix
+    // The hook runner labels failures `pre-dockers_v2[<i>] hook: ...` (see
+    // `crates/stage-docker/src/run/build.rs`'s `pre_label`). Checking the prefix
     // ensures a regression that bypassed the early return and tripped a
     // docker-spawn error instead would fail the assertion.
     assert!(
@@ -5775,12 +5775,12 @@ fn every_failed_pre_hook_prints_its_cause_once() {
         .expect_err("a failed pre-hook fails the stage");
     let mut printed = capture.printed_messages(LogLevel::Warn);
     printed.push(format!("{err:#}"));
-    for id in ["one", "two"] {
-        let cause = format!("pre-dockers_v2[{id}] hook");
+    for (id, index) in [("one", 0), ("two", 1)] {
+        let cause = format!("pre-dockers_v2[{index}] hook");
         let count = printed.iter().filter(|m| m.contains(&cause)).count();
         assert_eq!(count, 1, "{cause} printed {count} times: {printed:#?}");
         let skip = format!(
-            "skipped this config's build — pre-hook pre-dockers_v2[{id}] failed (other configs continue)"
+            "skipped this config's build — pre-hook pre-dockers_v2[{index}] failed (other configs continue)"
         );
         assert!(
             printed.contains(&skip),

@@ -408,47 +408,18 @@ impl Stage for DmgStage {
                 // first; it resets per crate, so distinct crates are unaffected.
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, dmg_cfg) in dmgs.iter().enumerate() {
-                    let dmg_id_for_log = dmg_cfg.id.as_deref().unwrap_or("default").to_string();
-
-                    // `dmg.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail: a typo in the condition is
-                    // reported, since a silent skip would ship a release
-                    // without the DMG the user asked for.
-                    let proceed = anodizer_core::config::evaluate_if_condition(
+                    let gate_label = anodizer_core::entry_gate::entry_key("dmgs", entry);
+                    if !anodizer_core::entry_gate::crate_entry_runs(
+                        ctx,
+                        &log,
+                        "dmg",
+                        &gate_label,
+                        &krate.name,
+                        dmg_cfg.skip.as_ref(),
                         dmg_cfg.if_condition.as_deref(),
-                        &format!("dmg config '{}' for crate '{}'", dmg_id_for_log, krate.name),
                         |t| ctx.render_template(t),
-                    )?;
-                    let key = anodizer_core::entry_gate::entry_key("dmgs", entry);
-                    if !proceed {
-                        anodizer_core::entry_gate::report_crate_gate(
-                            ctx,
-                            &log,
-                            "dmg",
-                            &key,
-                            &krate.name,
-                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-                        );
+                    )? {
                         continue;
-                    }
-
-                    // Skip configs marked skip:
-                    if let Some(ref d) = dmg_cfg.skip {
-                        let off = d
-                            .try_evaluates_to_true(|s| ctx.render_template(s))
-                            .with_context(|| {
-                                format!("dmg: render skip template for crate {}", krate.name)
-                            })?;
-                        if off {
-                            anodizer_core::entry_gate::report_crate_skip(
-                                ctx,
-                                &log,
-                                "dmg",
-                                &key,
-                                &krate.name,
-                            );
-                            continue;
-                        }
                     }
 
                     // Validate `use` field
@@ -1088,6 +1059,8 @@ mod tests {
 
         let dmg_cfg = DmgConfig {
             skip: Some(StringOrBool::Bool(true)),
+            // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+            if_condition: Some("false".to_string()),
             ..Default::default()
         };
 

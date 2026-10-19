@@ -532,8 +532,12 @@ pub fn write_summary_json(summary: &RunSummary, path: &Path) -> Result<bool> {
         })?;
     }
     let text = serde_json::to_string_pretty(summary).context("serialize run summary")?;
-    anodizer_core::fs_atomic::atomic_write_str(path, &text)
-        .with_context(|| format!("write run summary to {}", path.display()))?;
+    anodizer_core::fs_atomic::atomic_write_str(path, &text).with_context(|| {
+        format!(
+            "write run summary to {}",
+            anodizer_core::path_util::display_as_typed(path)
+        )
+    })?;
     Ok(true)
 }
 
@@ -604,7 +608,7 @@ pub(crate) fn mark_withdrawn_in_summary(
     let Some(mut summary) = parse_run_summary_lenient(&text) else {
         log.warn(&format!(
             "left {} as it was — it could not be parsed to record the withdrawal",
-            path.display()
+            anodizer_core::path_util::display_as_typed(path)
         ));
         return;
     };
@@ -641,7 +645,7 @@ pub(crate) fn mark_withdrawn_in_summary(
     if let Err(e) = write_summary_json(&summary, path) {
         log.warn(&format!(
             "failed to record the withdrawal in {}: {e:#}",
-            path.display()
+            anodizer_core::path_util::display_as_typed(path)
         ));
     }
 }

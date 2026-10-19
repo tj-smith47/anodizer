@@ -199,45 +199,19 @@ impl Stage for PkgStage {
                 // unaffected.
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, pkg_cfg) in pkg_configs.iter().enumerate() {
-                    let pkg_id_for_log = pkg_cfg.id.as_deref().unwrap_or("default").to_string();
-                    let key = anodizer_core::entry_gate::entry_key("pkgs", entry);
+                    let gate_label = anodizer_core::entry_gate::entry_key("pkgs", entry);
 
-                    // `pkg.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail.
-                    let proceed = anodizer_core::config::evaluate_if_condition(
+                    if !anodizer_core::entry_gate::crate_entry_runs(
+                        ctx,
+                        &log,
+                        "pkg",
+                        &gate_label,
+                        &krate.name,
+                        pkg_cfg.skip.as_ref(),
                         pkg_cfg.if_condition.as_deref(),
-                        &format!("pkg config '{}' for crate '{}'", pkg_id_for_log, krate.name),
                         |t| ctx.render_template(t),
-                    )?;
-                    if !proceed {
-                        anodizer_core::entry_gate::report_crate_gate(
-                            ctx,
-                            &log,
-                            "pkg",
-                            &key,
-                            &krate.name,
-                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-                        );
+                    )? {
                         continue;
-                    }
-
-                    // Skip configs marked skip:
-                    if let Some(ref d) = pkg_cfg.skip {
-                        let off = d
-                            .try_evaluates_to_true(|s| ctx.render_template(s))
-                            .with_context(|| {
-                                format!("pkg: render skip template for crate {}", krate.name)
-                            })?;
-                        if off {
-                            anodizer_core::entry_gate::report_crate_skip(
-                                ctx,
-                                &log,
-                                "pkg",
-                                &key,
-                                &krate.name,
-                            );
-                            continue;
-                        }
                     }
 
                     // Validate `use` field

@@ -215,7 +215,7 @@ pub fn build_plan(
         }
         if row.inherits_workspace_version {
             // Root Cargo.toml is edited via [workspace.package].
-            row.edited_files.push(workspace_root.join("Cargo.toml"));
+            row.edited_files.push(ws.root.join("Cargo.toml"));
         } else {
             row.edited_files.push(row.manifest.clone());
         }

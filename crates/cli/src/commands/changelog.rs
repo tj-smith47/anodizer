@@ -96,8 +96,7 @@ pub(crate) fn run(opts: ChangelogOpts) -> Result<()> {
     let path = pipeline::find_config_with_logger(config_override.as_deref(), Some(&log))?;
     let config = pipeline::load_config_logged(&path, &log)?;
 
-    let workspace_root =
-        crate::commands::helpers::discover_workspace_root(config_override.as_deref())?;
+    let workspace_root = crate::commands::helpers::project_root_for(config_override.as_deref())?;
 
     // Reject an incoherent flat-aggregate config (members sharing one tag prefix
     // but disagreeing on `[package].version`) before any work, identically to
@@ -1046,6 +1045,7 @@ mod tests {
     /// axis (not the Cargo signal) decides the shape regardless of cwd.
     fn ws_no_lockstep() -> WorkspaceInfo {
         WorkspaceInfo {
+            root: std::path::PathBuf::new(),
             workspace_package_version: None,
             members: vec![],
         }

@@ -46,8 +46,25 @@ refusal names the remedy:
 ```text
 $ anodizer tag
    • running auto-tag (per-crate)
-       Error cannot tag crate 'core' at 0.1.1: core/Cargo.toml takes its version from [workspace.package].version (0.1.0) through `version.workspace = true`, and so does crate 'app', so a tag of this crate alone would move crate 'app''s version with no tag of its own; list them in one `workspaces:` group to tag them together, or write the crate's own `version = "0.1.0"` in core/Cargo.toml
+       Error cannot tag crate 'core' at 0.1.1: core/Cargo.toml takes its version from [workspace.package].version (0.1.0) in Cargo.toml through `version.workspace = true`, and so does crate 'app', so a tag of this crate alone would move crate 'app''s version with no tag of its own; list them in one `workspaces:` group to tag them together, or write the crate's own `version = "0.1.0"` in core/Cargo.toml
 ```
+
+A config in a crate's own directory whose `Cargo.toml` takes
+`[workspace.package].version` from a Cargo workspace root above it cannot
+move that version: the writeback reads the manifests under the config's
+directory, and the shared field lives above it. `anodizer tag` and
+`anodizer bump` refuse the crate before anything is written, and `anodizer
+check config` warns with the same text, naming both manifests by their path
+from the workspace root:
+
+```text
+$ anodizer check config
+   • validating configuration
+     Warning cannot tag or bump crate 'x': crates/x/Cargo.toml takes its version from [workspace.package].version (1.0.0) in Cargo.toml through `version.workspace = true`, so a bump of this crate alone cannot change the version cargo builds; write the crate's own `version = "1.0.0"` in crates/x/Cargo.toml
+```
+
+Move the config to the workspace root, with each crate's `path:` relative to
+it, to release the crates from the shared version.
 
 A lockstep bump plans the shared version from the first family's tags and
 cuts every other family at it. When another family already holds that
@@ -87,7 +104,7 @@ name the same crates:
 
 ```text
 $ anodizer release --crate core --dry-run
-       Error cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: tag core-v0.1.1 does not carry [workspace.package].version 0.1.0, which core/Cargo.toml builds through `version.workspace = true`; set [workspace.package].version to 0.1.1 (it moves crate 'app''s version too), or release the tag carrying 0.1.0
+       Error cannot release crate 'core' at 0.1.1 from tag core-v0.1.1: tag core-v0.1.1 does not carry [workspace.package].version 0.1.0 in Cargo.toml, which core/Cargo.toml builds through `version.workspace = true`; set [workspace.package].version to 0.1.1 (it moves crate 'app''s version too), or release the tag carrying 0.1.0
 ```
 
 See

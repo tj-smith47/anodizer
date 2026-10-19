@@ -46,7 +46,10 @@ pub fn sync_version(
         {
             anyhow::bail!(
                 "cannot set the version to {version}: {}",
-                anodizer_core::config::inherited_version_conflict(&shown, &inherited)
+                anodizer_core::config::inherited_version_conflict(
+                    &anodizer_core::config::InheritedManifests::of(&root.join(crate_path)),
+                    &inherited
+                )
             );
         }
         log.verbose(&format!(
@@ -190,11 +193,11 @@ fn dir_is_workspace_root(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolve the Cargo workspace root that owns `crate_dir`: the nearest ancestor
-/// (including `crate_dir` itself) whose `Cargo.toml` declares a `[workspace]`
-/// table, bounded above by `repo_root`. Falls back to `repo_root` when no such
-/// ancestor exists (e.g. a flat single-crate repo whose root manifest is a
-/// plain `[package]`).
+/// Resolve the Cargo workspace root that owns `crate_dir`, found the way cargo
+/// finds it ([`anodizer_core::config::cargo_workspace_root`]), when it lies
+/// inside `repo_root` or holds it (a config below its workspace, in
+/// `crates/.anodizer.yaml`). Falls back to `repo_root` when there is none
+/// (e.g. a flat single-crate repo whose root manifest is a plain `[package]`).
 ///
 /// This is the scoping unit for intra-workspace dependency-pin propagation:
 /// path-dep `version` pins are Cargo-workspace-local, so a crate bump may only
@@ -203,23 +206,9 @@ fn dir_is_workspace_root(dir: &Path) -> bool {
 pub fn cargo_workspace_root_for(repo_root: &Path, crate_dir: &Path) -> PathBuf {
     let repo_root_canon =
         std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let mut cur = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
-
-    loop {
-        if dir_is_workspace_root(&cur) {
-            return cur;
-        }
-        if cur == repo_root_canon {
-            break;
-        }
-        match cur.parent() {
-            Some(parent) if parent.starts_with(&repo_root_canon) || parent == repo_root_canon => {
-                cur = parent.to_path_buf();
-            }
-            _ => break,
-        }
-    }
-    repo_root_canon
+    anodizer_core::config::cargo_workspace_root(crate_dir)
+        .filter(|root| root.starts_with(&repo_root_canon) || repo_root_canon.starts_with(root))
+        .unwrap_or(repo_root_canon)
 }
 
 /// Update intra-workspace dependency version specs for a given crate name.
@@ -419,9 +408,10 @@ mod tests {
                 assert_eq!(
                     format!("{err:#}"),
                     "cannot set the version to 0.1.1: core/Cargo.toml takes its version from \
-                     [workspace.package].version (0.1.0) through `version.workspace = true`, so \
-                     a bump of this crate alone cannot change the version cargo builds; write \
-                     the crate's own `version = \"0.1.0\"` in core/Cargo.toml",
+                     [workspace.package].version (0.1.0) in Cargo.toml through \
+                     `version.workspace = true`, so a bump of this crate alone cannot change the \
+                     version cargo builds; write the crate's own `version = \"0.1.0\"` in \
+                     core/Cargo.toml",
                     "{form}, dry_run={dry_run}"
                 );
                 assert_eq!(

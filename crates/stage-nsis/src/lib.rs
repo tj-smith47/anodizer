@@ -209,48 +209,19 @@ impl Stage for NsisStage {
                 // unaffected.
                 let mut arch_guard = ArchPathGuard::new();
                 for (entry, nsis_cfg) in nsis_configs.iter().enumerate() {
-                    let nsis_id_for_log = nsis_cfg.id.as_deref().unwrap_or("default").to_string();
-                    let key = anodizer_core::entry_gate::entry_key("nsis", entry);
+                    let gate_label = anodizer_core::entry_gate::entry_key("nsis", entry);
 
-                    // `nsis.if`: template-conditional skip (opt-in).
-                    // Render error => hard bail.
-                    let proceed = anodizer_core::config::evaluate_if_condition(
+                    if !anodizer_core::entry_gate::crate_entry_runs(
+                        ctx,
+                        &log,
+                        "nsis",
+                        &gate_label,
+                        &krate.name,
+                        nsis_cfg.skip.as_ref(),
                         nsis_cfg.if_condition.as_deref(),
-                        &format!(
-                            "nsis config '{}' for crate '{}'",
-                            nsis_id_for_log, krate.name
-                        ),
                         |t| ctx.render_template(t),
-                    )?;
-                    if !proceed {
-                        anodizer_core::entry_gate::report_crate_gate(
-                            ctx,
-                            &log,
-                            "nsis",
-                            &key,
-                            &krate.name,
-                            anodizer_core::entry_gate::GateVerdict::IfFalsy,
-                        );
+                    )? {
                         continue;
-                    }
-
-                    // Skip configs marked skip:
-                    if let Some(ref d) = nsis_cfg.skip {
-                        let off = d
-                            .try_evaluates_to_true(|s| ctx.render_template(s))
-                            .with_context(|| {
-                                format!("nsis: render skip template for crate {}", krate.name)
-                            })?;
-                        if off {
-                            anodizer_core::entry_gate::report_crate_skip(
-                                ctx,
-                                &log,
-                                "nsis",
-                                &key,
-                                &krate.name,
-                            );
-                            continue;
-                        }
                     }
 
                     // Filter by build IDs if specified
@@ -1030,6 +1001,8 @@ mod tests {
 
         let nsis_cfg = NsisConfig {
             skip: Some(StringOrBool::Bool(true)),
+            // A falsy `if` beside a truthy `skip`: the skip is read first and is the reason reported.
+            if_condition: Some("false".to_string()),
             ..Default::default()
         };
 

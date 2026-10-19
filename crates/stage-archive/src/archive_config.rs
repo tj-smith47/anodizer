@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use anodizer_core::artifact::{Artifact, ArtifactKind, FORMAT_BINARY};
 use anodizer_core::config::ArchiveFileSpec;
 use anodizer_core::context::Context;
+use anodizer_core::entry_gate::entry_key;
 use anodizer_core::hooks::{HookRunContext, run_hooks};
 use anyhow::{Context as _, Result, bail};
 
@@ -40,10 +41,6 @@ pub(crate) fn write_crate_archives(
     let crate_name = plan.crate_name.as_str();
     let crate_dir = plan.crate_dir.as_path();
     for cfg_plan in &plan.configs {
-        if let Some(note) = &cfg_plan.skip {
-            log.status(note);
-            continue;
-        }
         let archive_cfg = &plan.archive_cfgs[cfg_plan.index];
         let archive_id = cfg_plan.archive_id.as_str();
         let is_meta = cfg_plan.is_meta;
@@ -82,8 +79,8 @@ pub(crate) fn write_crate_archives(
         // multiple formats are set, hooks will be executed for each
         // format" and "Extra template fields
         // available: `.Format`".
-        let pre_label = format!("pre-archive[{archive_id}]");
-        let post_label = format!("post-archive[{archive_id}]");
+        let pre_label = format!("pre-{}", entry_key("archives", cfg_plan.index));
+        let post_label = format!("post-{}", entry_key("archives", cfg_plan.index));
 
         for target_plan in &cfg_plan.targets {
             let target = target_plan.target.as_str();
@@ -389,6 +386,7 @@ pub(crate) fn write_crate_archives(
                         ctx,
                         archive_cfg.templated_files.as_deref().unwrap_or(&[]),
                         archive_id,
+                        cfg_plan.index,
                         target,
                         format,
                         dist,

@@ -49,30 +49,6 @@ pub(crate) fn check_workspace_package(crate_path: &str, flags: &[String]) -> Res
     Ok(())
 }
 
-// find_workspace_root : search upward from the crate path to find workspace Cargo.toml
-
-/// Search upward from `crate_path` looking for a `Cargo.toml` that contains a
-/// `[workspace]` section.  Returns the directory containing the workspace
-/// root `Cargo.toml`, or `None` if no workspace root is found.
-pub(crate) fn find_workspace_root(crate_path: &str) -> Option<PathBuf> {
-    let mut dir = std::fs::canonicalize(crate_path).ok()?;
-    // Search upward from the crate directory
-    loop {
-        let cargo_toml = dir.join("Cargo.toml");
-        if cargo_toml.exists()
-            && let Ok(content) = std::fs::read_to_string(&cargo_toml)
-            && let Ok(doc) = content.parse::<toml_edit::DocumentMut>()
-            && doc.get("workspace").is_some()
-        {
-            return Some(dir);
-        }
-        if !dir.pop() {
-            break;
-        }
-    }
-    None
-}
-
 // resolve_binary_path — check both relative target/ and workspace root target/
 
 /// Resolve the actual binary path after a build.
@@ -85,7 +61,7 @@ pub(crate) fn resolve_binary_path(expected: &Path, crate_path: &str) -> PathBuf 
         return expected.to_path_buf();
     }
     // Try workspace root target directory
-    if let Some(ws_root) = find_workspace_root(crate_path) {
+    if let Some(ws_root) = anodizer_core::config::cargo_workspace_root(Path::new(crate_path)) {
         let ws_path = ws_root.join(expected);
         if ws_path.exists() {
             return ws_path;
@@ -227,12 +203,10 @@ pub(crate) fn ensure_targets_installed(
             }
             continue;
         }
-        // An empty `crate_path` names the repository root.
-        let dir: &Path = if prep.dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            &prep.dir
-        };
+        // An empty `crate_path` names the repository root; a relative one is
+        // read against it.
+        let dir = ctx.project_dir().join(&prep.dir);
+        let dir: &Path = &dir;
         let mut command = Command::new("rustup");
         command
             .args(["target", "add", rustup_target])

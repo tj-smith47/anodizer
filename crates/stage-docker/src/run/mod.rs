@@ -31,7 +31,6 @@ const DOCKER_MANIFEST_CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) struct PerConfigPostHook {
     idx: usize,
     crate_name: String,
-    id: Option<String>,
     hooks: Vec<HookEntry>,
     images_json: serde_json::Value,
     dockerfile_path: String,
@@ -307,7 +306,7 @@ fn run_docker_post_hooks(
                  `containerimage.digest` to its metadata file and podman's push \
                  writes no digestfile) — remove the post-hook, or export the \
                  image with `push:` or a snapshot `--load` build",
-                    cph.id.as_deref().unwrap_or(&cph.idx.to_string())
+                    cph.idx
                 )
             })?;
         let mut hook_vars = anodizer_core::crate_scope::crate_scoped_vars(ctx, &cph.crate_name)?;
@@ -318,8 +317,8 @@ fn run_docker_post_hooks(
         hook_vars.set("BaseImage", &cph.base_image_name);
         hook_vars.set("BaseImageDigest", &cph.base_image_digest);
         let post_label = format!(
-            "post-dockers_v2[{}]",
-            cph.id.as_deref().unwrap_or(&cph.idx.to_string())
+            "post-{}",
+            anodizer_core::entry_gate::entry_key("dockers_v2", cph.idx)
         );
         run_hooks(
             &cph.hooks,

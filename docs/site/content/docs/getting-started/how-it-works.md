@@ -90,3 +90,31 @@ The directory holding the config file is the project root. A run started with
 (tags, the remote, the commit at HEAD), the cargo build, `dist`, extra-file
 globs and changelog files all come from the repository the config belongs to,
 whichever directory the command was started from.
+
+A path written in the config is read against the config's directory. A path
+given on the command line is read against the directory you ran the command
+from, and messages print it as you typed it:
+
+```bash
+$ cd ~/work
+$ anodizer -f repo/.anodizer.yaml release --release-notes notes.md --summary-json out/summary.json
+# reads ~/work/notes.md, writes ~/work/out/summary.json,
+# builds into the dist: the config names, under ~/work/repo
+```
+
+The flags this covers are `--release-notes`, `--release-notes-tmpl`,
+`--release-header`, `--release-header-tmpl`, `--release-footer`,
+`--release-footer-tmpl`, `--summary-json`, `build --output`, the `--dist` of
+`continue`, `publish` and `announce`, and `check determinism --report` and
+`--preserve-dist`.
+
+The `anodizer` binary moves into the config's directory before any command
+runs. A program that builds a `Context` itself through the `anodizer-core`
+crate gets no such move, so it sets `ContextOptions::project_root` to the
+directory of its config: every git read, the cargo build and every source
+glob read `Context::project_dir`, and a context built without a root stops
+there with:
+
+```text
+a run context was built without ContextOptions::project_root; build it with the directory of the run's config
+```

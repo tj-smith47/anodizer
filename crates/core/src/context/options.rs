@@ -50,8 +50,12 @@ pub struct ContextOptions {
     /// Without this deferral, `setup_env`'s token check would fire FIRST
     /// and pre-empt that richer, per-publisher preflight.
     pub publish_only: bool,
-    /// Explicit project root directory. When set, stages use this instead of
-    /// discovering the repo root via `git rev-parse --show-toplevel`.
+    /// The directory the run reads its repository from and writes under
+    /// ([`Context::project_dir`](super::Context::project_dir)): the
+    /// directory of the run's config. Every command of the `anodizer` binary
+    /// sets it; a program that builds a `Context` itself must set it, since
+    /// `project_dir` panics with [`UNROOTED_CONTEXT`](super::UNROOTED_CONTEXT)
+    /// without it.
     pub project_root: Option<PathBuf>,
     /// Strict mode: configured features that would silently skip become errors.
     pub strict: bool,

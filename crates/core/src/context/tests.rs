@@ -2877,3 +2877,23 @@ fn a_skip_line_two_steps_reach_prints_once() {
     lines.extend(announce_cap.printed_messages(LogLevel::Status));
     assert_eq!(lines, vec![core.to_string(), app.to_string()]);
 }
+
+/// The shipped build panics with [`UNROOTED_CONTEXT`] on a context with no
+/// project root; the test build reads the working directory instead, so the
+/// shipped answer is called directly.
+#[test]
+fn a_context_without_a_project_root_is_refused_with_the_documented_text() {
+    let panic = std::panic::catch_unwind(|| super::state::refuse_unrooted_context())
+        .expect_err("the shipped answer panics");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .expect("a text panic");
+    assert_eq!(message, super::UNROOTED_CONTEXT);
+    assert_eq!(
+        super::UNROOTED_CONTEXT,
+        "a run context was built without ContextOptions::project_root; \
+         build it with the directory of the run's config"
+    );
+}
