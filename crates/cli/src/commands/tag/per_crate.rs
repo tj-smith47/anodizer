@@ -545,8 +545,20 @@ pub(crate) fn run_per_crate_tag(
             }
         }
 
-        // Update Cargo.lock to match bumped manifests.
-        let lockfile = super::refresh_cargo_lock(workspace_root.as_path(), log);
+        // Update each Cargo.lock the bumped manifests resolve to: one per Cargo
+        // workspace, and its own for a crate that belongs to none.
+        let mut lock_dirs: Vec<std::path::PathBuf> = all_version_updates
+            .iter()
+            .filter_map(|(path, _)| {
+                anodizer_core::config::cargo_lock_root(&workspace_root.join(path))
+            })
+            .collect();
+        lock_dirs.sort();
+        lock_dirs.dedup();
+        let lockfiles: Vec<String> = lock_dirs
+            .iter()
+            .filter_map(|dir| super::refresh_cargo_lock(workspace_root.as_path(), dir, log))
+            .collect();
 
         // Stage all bumped Cargo.toml files + intra-workspace dep rewrites +
         // Cargo.lock.
@@ -586,10 +598,10 @@ pub(crate) fn run_per_crate_tag(
             }
         }
 
-        if let Some(lockfile) = lockfile
-            && !files_to_stage.contains(&lockfile)
-        {
-            files_to_stage.push(lockfile);
+        for lockfile in lockfiles {
+            if !files_to_stage.contains(&lockfile) {
+                files_to_stage.push(lockfile);
+            }
         }
         let staged_refs: Vec<&str> = files_to_stage.iter().map(|s| s.as_str()).collect();
 
@@ -598,15 +610,8 @@ pub(crate) fn run_per_crate_tag(
         // using a single version that may only be correct for one group.
         let version_arrows: Vec<String> = tag_results
             .iter()
-            .flat_map(|r| r.version_updates.iter())
-            .map(|(path, ver)| {
-                // Use the last path component as a short label.
-                let label = std::path::Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(path.as_str());
-                format!("{}→{}", label, ver)
-            })
+            .flat_map(|r| r.crate_names.iter().zip(r.version_updates.iter()))
+            .map(|(name, (_, ver))| format!("{name}→{ver}"))
             .collect();
         let bump_summary = if version_arrows.is_empty() {
             all_tagged_crates.join(", ")

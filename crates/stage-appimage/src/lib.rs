@@ -510,7 +510,7 @@ fn collect_config_jobs(
         if dry_run {
             log.status(&format!(
                 "(dry-run) would harvest AppImage runtime via `{cmd}` → {}",
-                harvest_dir.display()
+                anodizer_core::path_util::display_path(&harvest_dir)
             ));
         } else {
             run_harvest(&cmd, &harvest_dir, log)?;

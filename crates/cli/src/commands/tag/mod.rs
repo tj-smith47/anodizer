@@ -223,25 +223,42 @@ fn warn_cargo_lock_stale(log: &StageLogger, cause: &str) {
 }
 
 /// Refresh `Cargo.lock` after a version writeback and return the lockfile to
-/// stage, as `root`-relative text (absolute when it sits above `root`).
+/// stage, as `root`-relative text.
 ///
-/// The lockfile is the one cargo writes: beside the root manifest of the Cargo
-/// workspace `root` belongs to ([`anodizer_core::config::cargo_workspace_root`]),
-/// else beside the first `Cargo.toml` at or above `root`. A config below its
-/// workspace (`crates/.anodizer.yaml`) still refreshes the workspace's lockfile.
+/// The lockfile is the one cargo writes for the bumped manifest's directory
+/// `dir` ([`anodizer_core::config::cargo_lock_root`]): beside the root
+/// manifest of the Cargo workspace `dir` belongs to, else beside the nearest
+/// `Cargo.toml` at or above `dir` inside its checkout, so a crate that is no
+/// workspace member refreshes its own lockfile. A config below its
+/// workspace (`crates/.anodizer.yaml`) still refreshes the workspace's
+/// lockfile, and a crate below a manifest that does not list it refreshes its
+/// own.
 ///
 /// The gate is that lockfile exists: a repo that commits no lockfile has
 /// nothing to go stale, and `cargo update --workspace` there would CREATE a
 /// lockfile the release never asked for and the bump commit would then carry.
 /// Every bump path uses that one gate.
 ///
+/// A lockfile outside the checkout holding `root` (a `package.workspace` key
+/// naming a workspace above the repository) is neither refreshed nor staged:
+/// the bump commit cannot carry it, and `cargo update` would rewrite a file
+/// the repository does not own. The run warns naming it.
+///
 /// Failure is warn-and-continue by design: a missing or broken `cargo` on PATH
 /// must not block tagging, and [`warn_cargo_lock_stale`] names the consequence.
-pub(crate) fn refresh_cargo_lock(root: &Path, log: &StageLogger) -> Option<String> {
-    let lock_dir = anodizer_core::config::cargo_workspace_root(root)
-        .or_else(|| crate::commands::bump::cargo_edit::cargo_root(root))?;
+pub(crate) fn refresh_cargo_lock(root: &Path, dir: &Path, log: &StageLogger) -> Option<String> {
+    let lock_dir = anodizer_core::config::cargo_lock_root(dir)?;
     let lockfile = lock_dir.join("Cargo.lock");
     if !lockfile.is_file() {
+        return None;
+    }
+    let checkout = anodizer_core::config::cargo_search_bound(root);
+    if !lock_dir.starts_with(&checkout) {
+        log.warn(&format!(
+            "Cargo.lock at {} is outside the repository at {}; it is not refreshed or staged",
+            lockfile.display(),
+            checkout.display()
+        ));
         return None;
     }
     match anodizer_core::cargo_lock::cargo_update_workspace(Some(&lock_dir)) {

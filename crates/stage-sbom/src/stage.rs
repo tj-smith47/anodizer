@@ -27,8 +27,12 @@ impl Stage for SbomStage {
 
         let dist = ctx.config.dist.clone();
         if !ctx.is_dry_run() {
-            std::fs::create_dir_all(&dist)
-                .with_context(|| format!("sbom: failed to create dist dir: {}", dist.display()))?;
+            std::fs::create_dir_all(&dist).with_context(|| {
+                format!(
+                    "sbom: failed to create dist dir: {}",
+                    anodizer_core::path_util::display_path(&dist)
+                )
+            })?;
         }
 
         // Validate ID uniqueness
@@ -690,8 +694,12 @@ pub(crate) fn run_sbom_builtin(
     let filename = format!("{}-{}.{}", project_name, version, extension);
     let output_path = dist.join(filename);
 
-    std::fs::write(&output_path, &json_string)
-        .with_context(|| format!("sbom: failed to write {}", output_path.display()))?;
+    std::fs::write(&output_path, &json_string).with_context(|| {
+        format!(
+            "sbom: failed to write {}",
+            anodizer_core::path_util::display_path(&output_path)
+        )
+    })?;
 
     let name = output_path
         .file_name()

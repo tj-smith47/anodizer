@@ -185,12 +185,7 @@ fn find_cargo_tomls(
 /// Returns true when `dir/Cargo.toml` declares a `[workspace]` table, marking
 /// `dir` as an independent Cargo workspace root.
 fn dir_is_workspace_root(dir: &Path) -> bool {
-    let manifest = dir.join("Cargo.toml");
-    std::fs::read_to_string(&manifest)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .map(|doc| doc.get("workspace").is_some())
-        .unwrap_or(false)
+    anodizer_core::config::workspace_table(dir).is_some()
 }
 
 /// Resolve the Cargo workspace root that owns `crate_dir`, found the way cargo

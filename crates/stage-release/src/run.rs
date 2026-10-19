@@ -614,13 +614,13 @@ pub(crate) fn assemble_artifact_entries(
             anyhow::bail!(
                 "include_meta: {} not found at {} (strict mode)",
                 meta_name,
-                meta_path.display()
+                anodizer_core::path_util::display_path(&meta_path)
             );
         } else {
             log.warn(&format!(
                 "include_meta file {} not found at {}",
                 meta_name,
-                meta_path.display()
+                anodizer_core::path_util::display_path(&meta_path)
             ));
         }
     }

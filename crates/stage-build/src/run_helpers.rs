@@ -108,7 +108,7 @@ pub(crate) fn add_artifact(
                     format!(
                         "no_unique_dist_dir: failed to copy {} → {}",
                         job_bin_path.display(),
-                        flat_path.display()
+                        anodizer_core::path_util::display_path(&flat_path)
                     )
                 })?;
             }
@@ -118,8 +118,12 @@ pub(crate) fn add_artifact(
         job_bin_path.to_path_buf()
     };
     if artifact_path.exists()
-        && is_dynamically_linked(&artifact_path)
-            .with_context(|| format!("inspect ELF linkage of {}", artifact_path.display()))?
+        && is_dynamically_linked(&artifact_path).with_context(|| {
+            format!(
+                "inspect ELF linkage of {}",
+                anodizer_core::path_util::display_path(&artifact_path)
+            )
+        })?
     {
         meta.insert("DynamicallyLinked".to_string(), "true".to_string());
     }

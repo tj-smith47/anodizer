@@ -50,8 +50,13 @@ pub(super) fn publish_aur_source_entry(
     // Write files to dist
     let dist = ctx.config.dist.clone();
     let aur_dir = dist.join("aur_source").join(&pkg_name);
-    std::fs::create_dir_all(&aur_dir)
-        .with_context(|| format!("{}: create dir {}", label, aur_dir.display()))?;
+    std::fs::create_dir_all(&aur_dir).with_context(|| {
+        format!(
+            "{}: create dir {}",
+            label,
+            anodizer_core::path_util::display_path(&aur_dir)
+        )
+    })?;
 
     write_aur_source_files(
         &aur_dir,

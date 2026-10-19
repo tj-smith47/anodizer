@@ -335,10 +335,9 @@ pub(crate) fn propagate_dependents(crates: &[CrateConfig], changed: Vec<String>)
 /// the process CWD, so a `release --all` from a subdirectory inspects the root
 /// manifests rather than the subdir's own `Cargo.toml`/`Cargo.lock`.
 pub(crate) fn check_workspace_files_changed(workspace_root: &Path, tag: &str) -> Result<bool> {
-    // The workspace manifest and lockfile sit beside the first `Cargo.toml` at
-    // or above the config's directory, which is above it for a config in
-    // `crates/.anodizer.yaml`.
-    let cargo_dir = crate::commands::bump::cargo_edit::cargo_root(workspace_root)
+    // The workspace manifest and lockfile sit beside the workspace root, which
+    // is above the config's directory for a config in `crates/.anodizer.yaml`.
+    let cargo_dir = anodizer_core::config::cargo_lock_root(workspace_root)
         .unwrap_or_else(|| workspace_root.to_path_buf());
     let files: Vec<String> = ["Cargo.toml", "Cargo.lock"]
         .iter()

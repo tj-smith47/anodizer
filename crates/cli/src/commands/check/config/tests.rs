@@ -423,7 +423,7 @@ fn check_workspace_membership_discriminates_distinct_cargo_workspace_roots() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();
     // Two SEPARATE physical Cargo workspaces, each rooted below `root`.
-    // `root` holds no Cargo.toml, so this proves `find_cargo_workspace_root`
+    // `root` holds no Cargo.toml, so this proves `cargo_lock_root`
     // climbs from each crate to its own workspace root and stops there, and
     // that `member_cache` keys on the resolved root without
     // cross-contaminating the two workspaces' member sets.

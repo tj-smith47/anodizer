@@ -739,11 +739,17 @@ pub use upx::*;
 mod snapshot_nightly;
 pub use snapshot_nightly::*;
 
+mod cargo_workspace;
+pub use cargo_workspace::{
+    WorkspaceTable, cargo_lock_root, cargo_manifest_dir, cargo_search_bound,
+    cargo_workspace_members, cargo_workspace_root, workspace_table,
+};
+
 mod cargo_metadata;
 pub use cargo_metadata::{
-    InheritedManifests, cargo_workspace_root, derive_metadata_from_cargo_toml,
-    inherited_package_version, inherited_tag_conflict, inherited_version_conflict,
-    inherited_version_shared_conflict, package_version, workspace_package_version,
+    InheritedManifests, derive_metadata_from_cargo_toml, inherited_package_version,
+    inherited_tag_conflict, inherited_version_conflict, inherited_version_shared_conflict,
+    package_version, workspace_package_version,
 };
 
 mod workspace_deps;

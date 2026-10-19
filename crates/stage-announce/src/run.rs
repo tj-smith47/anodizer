@@ -446,12 +446,18 @@ pub fn emit_summary(ctx: &mut Context) {
         // left of every section's body bullets.
         let _indent = anodizer_core::log::indent_one_level();
         match anodizer_stage_publish::run_summary::write_summary_json(&summary, &path) {
-            Ok(true) => log.status(&format!("wrote {}", path.display())),
+            Ok(true) => log.status(&format!(
+                "wrote {}",
+                anodizer_core::path_util::display_path(&path)
+            )),
             Ok(false) => log.status(&format!(
                 "preserved existing {} (this run carries no publisher results)",
-                path.display()
+                anodizer_core::path_util::display_path(&path)
             )),
-            Err(err) => log.warn(&format!("failed to write {}: {err:#}", path.display())),
+            Err(err) => log.warn(&format!(
+                "failed to write {}: {err:#}",
+                anodizer_core::path_util::display_path(&path)
+            )),
         }
         // The blob, snapcraft-publish and release stages record rows whether
         // or not the publish stage runs, and `anodizer tag rollback` reads

@@ -167,13 +167,17 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
         } else {
             format!("--prefix={} ", prefix)
         },
-        initial_path.display(),
+        anodizer_core::path_util::display_path(&initial_path),
         commit,
     ));
     let output = limit.capture(
         &mut cmd,
         log,
-        &format!("archiving {} as {}", commit, initial_path.display()),
+        &format!(
+            "archiving {} as {}",
+            commit,
+            anodizer_core::path_util::display_path(&initial_path)
+        ),
     )?;
 
     if !output.status.success() {

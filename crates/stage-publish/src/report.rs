@@ -123,14 +123,14 @@ pub fn load_prior_report(
              flow consumes a `report.json` written by a successful prior \
              release run; re-run `anodizer release` end-to-end first so the \
              run dir exists.",
-            path.display(),
+            anodizer_core::path_util::display_path(&path),
             run_id,
         )
     })?;
     serde_json::from_str(&raw).with_context(|| {
         format!(
             "failed to parse prior report at {} (run_id={})",
-            path.display(),
+            anodizer_core::path_util::display_path(&path),
             run_id,
         )
     })
@@ -352,7 +352,7 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log.warn(&format!(
             "failed to create run-report dir {}: {}",
-            dir.display(),
+            anodizer_core::path_util::display_path(&dir),
             e,
         ));
         return;
@@ -397,7 +397,7 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
         Err(e) => {
             log.warn(&format!(
                 "failed to serialize run-report for {}: {}",
-                path.display(),
+                anodizer_core::path_util::display_path(&path),
                 e,
             ));
             return;
@@ -415,7 +415,7 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     if let Err(e) = anodizer_core::fs_atomic::atomic_write_str(&path, &text) {
         log.warn(&format!(
             "failed to write run-report to {}: {}",
-            path.display(),
+            anodizer_core::path_util::display_path(&path),
             e,
         ));
         return;
@@ -432,12 +432,15 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
         log.warn(&format!(
             "failed to remove superseded rollback state {}: {}; delete it before the next \
              `anodizer tag rollback`",
-            stale.display(),
+            anodizer_core::path_util::display_path(&stale),
             e,
         ));
     }
 
-    log.status(&format!("wrote run-report to {}", path.display()));
+    log.status(&format!(
+        "wrote run-report to {}",
+        anodizer_core::path_util::display_path(&path)
+    ));
 }
 
 #[cfg(test)]

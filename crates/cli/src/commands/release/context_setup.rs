@@ -260,7 +260,7 @@ pub(crate) fn enforce_dist_state(
         if let Some(populated) = dist_population(dist) {
             return Err(anodizer_core::error_class::deterministic_msg(format!(
                 "dist directory '{}' is not empty (holds '{populated}'); use --clean to remove it first",
-                dist.display()
+                anodizer_core::path_util::display_path(dist)
             )));
         }
         clear_stale_bookkeeping(dist, opts.dry_run, log)?;
@@ -279,8 +279,12 @@ fn clear_stale_bookkeeping(dist: &Path, dry_run: bool, log: &StageLogger) -> Res
         if dry_run {
             log.status(&format!("(dry-run) would remove stale {name}"));
         } else {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("remove stale {}", path.display()))?;
+            std::fs::remove_file(&path).with_context(|| {
+                format!(
+                    "remove stale {}",
+                    anodizer_core::path_util::display_path(&path)
+                )
+            })?;
         }
     }
     Ok(())
@@ -344,6 +348,25 @@ pub(crate) fn read_release_notes_template(opts: &ReleaseOpts) -> Result<Option<(
     } else {
         Ok(None)
     }
+}
+
+/// Refuse a `--release-notes` file that cannot be read before any stage
+/// runs, so a snapshot, a dry run and a real run stop alike on it, the path
+/// named as typed. A `--release-notes-tmpl` takes its place and is read by
+/// [`read_release_notes_template`].
+pub(crate) fn check_release_notes_file(opts: &ReleaseOpts) -> Result<()> {
+    if opts.release_notes_tmpl.is_some() {
+        return Ok(());
+    }
+    if let Some(path) = &opts.release_notes {
+        std::fs::File::open(path).with_context(|| {
+            format!(
+                "failed to read release notes file: {}",
+                anodizer_core::path_util::display_as_typed(path)
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Resolve the `--simulate-failure` list. The flag is test-only and gated by

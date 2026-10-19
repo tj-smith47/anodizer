@@ -25,6 +25,7 @@ use std::path::Path;
 use toml::Value;
 
 use super::MetadataConfig;
+use super::cargo_workspace::cargo_workspace_root;
 
 /// Derive a [`MetadataConfig`] from the `Cargo.toml [package]` table at
 /// `crate_dir/Cargo.toml`.
@@ -309,71 +310,6 @@ fn moved_versions_phrase<S: AsRef<str>>(names: &[S]) -> String {
     } else {
         format!("{}'s version", crates_phrase(names))
     }
-}
-
-/// The directory of the Cargo workspace the package at `crate_dir` belongs
-/// to, found the way cargo finds it, or `None` when there is none.
-///
-/// - A `package.workspace = "<path>"` key names the root, relative to the
-///   package.
-/// - A manifest that declares `[workspace]` itself is its own root.
-/// - Otherwise the nearest ancestor whose manifest declares `[workspace]`,
-///   passing over one whose `exclude` list holds the package unless its
-///   `members` list names it too.
-///
-/// The one reader of a workspace root: the release, `tag`, `bump`, the build
-/// stage and the cargo publisher all ask it, so they agree with
-/// `cargo metadata` on which `[workspace.package]` a crate inherits.
-///
-/// ```
-/// # let tmp = tempfile::tempdir().unwrap();
-/// # let root = tmp.path();
-/// std::fs::create_dir_all(root.join("mid/c")).unwrap();
-/// std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"mid/c\"]\n").unwrap();
-/// std::fs::write(root.join("mid/Cargo.toml"), "[workspace]\nexclude = [\"c\"]\n").unwrap();
-/// std::fs::write(root.join("mid/c/Cargo.toml"), "[package]\nname = \"c\"\n").unwrap();
-/// let found = anodizer_core::config::cargo_workspace_root(&root.join("mid/c")).unwrap();
-/// assert_eq!(found, std::fs::canonicalize(root).unwrap());
-/// ```
-pub fn cargo_workspace_root(crate_dir: &Path) -> Option<std::path::PathBuf> {
-    let dir = std::fs::canonicalize(crate_dir)
-        .or_else(|_| std::path::absolute(crate_dir))
-        .ok()?;
-    if let Some(own) = read_manifest(&dir) {
-        if own.get("workspace").is_some_and(Value::is_table) {
-            return Some(dir);
-        }
-        if let Some(named) = own
-            .get("package")
-            .and_then(|p| p.get("workspace"))
-            .and_then(Value::as_str)
-        {
-            let root = dir.join(named);
-            return Some(std::fs::canonicalize(&root).unwrap_or(root));
-        }
-    }
-    let manifest = dir.join("Cargo.toml");
-    dir.ancestors().skip(1).find_map(|ancestor| {
-        let doc = read_manifest(ancestor)?;
-        let ws = doc.get("workspace")?.as_table()?;
-        (!excludes(ancestor, ws, &manifest)).then(|| ancestor.to_path_buf())
-    })
-}
-
-/// cargo's `WorkspaceRootConfig::is_excluded`: an `exclude` entry holds the
-/// manifest and no `members` entry does.
-fn excludes(root: &Path, ws: &Table, manifest: &Path) -> bool {
-    let holds = |key: &str| {
-        ws.get(key)
-            .and_then(Value::as_array)
-            .is_some_and(|entries| {
-                entries
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|entry| manifest.starts_with(root.join(entry)))
-            })
-    };
-    holds("exclude") && !holds("members")
 }
 
 fn read_manifest(dir: &Path) -> Option<Value> {

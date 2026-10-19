@@ -75,7 +75,7 @@ pub(super) fn unwind_published_state(
              published state from a prior run will be left in place. Roll back from the \
              checkout that ran the release (the one whose dist/ holds run-<tag>/), or accept \
              that this is a tag-only rollback.",
-            dist_root.display(),
+            anodizer_core::path_util::display_path(&dist_root),
             tags.join(", ")
         ));
         return Ok(());
@@ -100,7 +100,7 @@ pub(super) fn unwind_published_state(
             log.warn(&format!(
                 "no publisher report under {} — skipping the publisher unwind for {} \
                  (the release run that wrote this directory recorded no per-publisher state)",
-                target.dist.display(),
+                anodizer_core::path_util::display_path(&target.dist),
                 target.tag
             ));
             continue;
@@ -186,7 +186,7 @@ pub(super) fn unwind_published_state(
                          tag now would orphan whatever that run published. Fix or delete the \
                          file, or re-run with --force to withdraw the tag anyway.",
                         target.tag,
-                        target.dist.display()
+                        anodizer_core::path_util::display_path(&target.dist)
                     )
                 });
             }
@@ -372,7 +372,7 @@ fn unwind_scope(
              --all-tags` withdraws them and deletes {kept} with them: an npm unpublish and a \
              cargo yank cannot be undone, so {kept} can then never be released again at that \
              number — --force",
-            run_dir.display(),
+            anodizer_core::path_util::display_path(&run_dir),
             crates.join(", ")
         ));
         return Ok(Some(crates));
@@ -383,7 +383,7 @@ fn unwind_scope(
          work cannot be told from another's. Roll back every tag of that run with \
          `anodizer tag rollback --all-tags`, or keep {kept} and leave {unnamed} in place with \
          `anodizer tag rollback --force`, which unwinds only the rows that name {}.",
-        run_dir.display(),
+        anodizer_core::path_util::display_path(&run_dir),
         crates.join(", ")
     )
 }

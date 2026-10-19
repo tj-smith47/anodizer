@@ -156,7 +156,7 @@ pub(super) fn run_cargo_publish_simulation_with(
     // for the missing-from-set failure that burned the 0.6.0/0.7.0 CLI
     // publish. Reuses the injected `index_query` so tests drive it without a
     // network round-trip; an inconclusive probe never blocks.
-    if check_publish_set_completeness(&plan, index_query, log, report) {
+    if check_publish_set_completeness(&ctx.project_dir(), &plan, index_query, log, report) {
         return;
     }
 
@@ -172,6 +172,7 @@ pub(super) fn run_cargo_publish_simulation_with(
 /// partial-publish and dry-run checks) instead of bubbling an `Err`. Returns
 /// `true` when a blocker was pushed and the caller should stop.
 fn check_publish_set_completeness(
+    root: &std::path::Path,
     plan: &crate::cargo::CargoPublishPlan,
     index_query: &IndexQuery<'_>,
     log: &StageLogger,
@@ -188,6 +189,7 @@ fn check_publish_set_completeness(
     };
 
     match crate::cargo::check_publish_set_completeness(
+        root,
         &plan.order,
         &plan.all_crates,
         &plan.versions,

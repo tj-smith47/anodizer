@@ -78,8 +78,12 @@ pub(crate) fn prepare_v2_config(
         .join(idx.to_string());
 
     if !dry_run {
-        fs::create_dir_all(&staging_dir)
-            .with_context(|| format!("dockers_v2: create staging dir {}", staging_dir.display()))?;
+        fs::create_dir_all(&staging_dir).with_context(|| {
+            format!(
+                "dockers_v2: create staging dir {}",
+                anodizer_core::path_util::display_path(&staging_dir)
+            )
+        })?;
     }
 
     // Stage artifacts using V2 layout (os/arch/name, multiple artifact types).

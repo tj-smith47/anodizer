@@ -2810,7 +2810,7 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     std::fs::create_dir_all(bare.path().join("src")).unwrap();
     std::fs::write(bare.path().join("src/lib.rs"), "").unwrap();
     assert!(
-        refresh_cargo_lock(bare.path(), &log).is_none(),
+        refresh_cargo_lock(bare.path(), bare.path(), &log).is_none(),
         "a repo with no lockfile has none to stage"
     );
     assert!(
@@ -2832,8 +2832,36 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     )
     .unwrap();
     assert!(
-        refresh_cargo_lock(locked.path(), &log).as_deref() == Some("Cargo.lock"),
+        refresh_cargo_lock(locked.path(), locked.path(), &log).as_deref() == Some("Cargo.lock"),
         "a committed lockfile must be refreshed and staged"
+    );
+
+    // A crate that belongs to no Cargo workspace refreshes the lockfile
+    // beside its own manifest, named under the project root.
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join(".git")).unwrap();
+    let a = repo.path().join("a");
+    std::fs::create_dir_all(a.join("src")).unwrap();
+    std::fs::write(
+        a.join("Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"1.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(a.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        a.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        refresh_cargo_lock(repo.path(), &a, &log).as_deref(),
+        Some("a/Cargo.lock")
+    );
+    assert!(
+        std::fs::read_to_string(a.join("Cargo.lock"))
+            .unwrap()
+            .contains("name = \"a\"\nversion = \"1.1.0\""),
+        "the crate's own lockfile carries the bumped version"
     );
 }
 

@@ -258,11 +258,10 @@ impl Harness {
                 // shared cache plus the offline seal removes that live-crates.io
                 // dependency from the gate entirely.
                 log.verbose("prefetching dependencies into shared cargo home (online, retried)");
-                anodizer_core::determinism_runner::prefetch_deps(
-                    worktree.path(),
-                    &shared_cargo_home,
-                )
-                .context("prefetching dependencies for the determinism harness")?;
+                for root in prefetch_roots(worktree.path(), &self.crate_dirs) {
+                    anodizer_core::determinism_runner::prefetch_deps(&root, &shared_cargo_home)
+                        .context("prefetching dependencies for the determinism harness")?;
+                }
             }
             let env =
                 self.build_isolated_env(&worktree, &shared_cargo_home, signing_keys.as_ref())?;
@@ -653,8 +652,12 @@ impl Harness {
             .join("target")
             .join("package");
         let dest = worktree_path.join("dist").join("cargo-package");
-        std::fs::create_dir_all(&dest)
-            .with_context(|| format!("creating dest dir {}", dest.display()))?;
+        std::fs::create_dir_all(&dest).with_context(|| {
+            format!(
+                "creating dest dir {}",
+                anodizer_core::path_util::display_path(&dest)
+            )
+        })?;
         if !source.exists() {
             // No `.crate` files emitted (e.g. workspace virtual manifest
             // with no `[package]` member). Treat as a no-op so the harness
@@ -681,4 +684,25 @@ impl Harness {
         }
         Ok(())
     }
+}
+
+/// The distinct Cargo lock roots the prefetch warms inside `worktree`: the
+/// root of each configured crate's `path`, or the worktree itself when no
+/// crate is configured and it holds a `Cargo.toml`. A crate whose directory
+/// holds no package contributes nothing.
+pub(super) fn prefetch_roots(worktree: &Path, crate_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    if crate_dirs.is_empty() {
+        return if worktree.join("Cargo.toml").is_file() {
+            vec![worktree.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut roots: Vec<PathBuf> = crate_dirs
+        .iter()
+        .filter_map(|dir| anodizer_core::config::cargo_lock_root(&worktree.join(dir)))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    roots
 }

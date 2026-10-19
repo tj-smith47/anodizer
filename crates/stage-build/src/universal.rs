@@ -255,7 +255,7 @@ pub(crate) fn build_universal_binary(
         std::fs::create_dir_all(&ub_dir).with_context(|| {
             format!(
                 "failed to create universal binary output dir: {}",
-                ub_dir.display()
+                anodizer_core::path_util::display_path(&ub_dir)
             )
         })?;
 

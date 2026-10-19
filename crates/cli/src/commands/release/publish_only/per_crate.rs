@@ -478,7 +478,7 @@ pub(super) fn run_one_crate_dist(
                  flow normally copies these from the harness's worktree post-pipeline; \
                  if any is missing the preserved dist is incomplete.",
                 manifest_path.display(),
-                dist.display()
+                anodizer_core::path_util::display_path(&dist)
             )
         })?;
     }

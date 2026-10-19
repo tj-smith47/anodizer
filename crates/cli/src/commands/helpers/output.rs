@@ -20,18 +20,26 @@ use anyhow::{Context as _, Result};
 /// attribute.
 pub fn write_effective_config(config: &Config, log: &StageLogger) -> Result<()> {
     let dist = &config.dist;
-    std::fs::create_dir_all(dist)
-        .with_context(|| format!("failed to create dist directory: {}", dist.display()))?;
+    std::fs::create_dir_all(dist).with_context(|| {
+        format!(
+            "failed to create dist directory: {}",
+            anodizer_core::path_util::display_path(dist)
+        )
+    })?;
     let effective_path = dist.join(anodizer_core::dist::CONFIG_YAML);
     let mut value: serde_yaml_ng::Value =
         serde_yaml_ng::to_value(config).context("failed to serialize effective config")?;
     sort_yaml_mapping(&mut value);
     let yaml = serde_yaml_ng::to_string(&value).context("failed to serialize effective config")?;
-    std::fs::write(&effective_path, &yaml)
-        .with_context(|| format!("failed to write {}", effective_path.display()))?;
+    std::fs::write(&effective_path, &yaml).with_context(|| {
+        format!(
+            "failed to write {}",
+            anodizer_core::path_util::display_path(&effective_path)
+        )
+    })?;
     log.verbose(&format!(
         "wrote effective config to {}",
-        effective_path.display()
+        anodizer_core::path_util::display_path(&effective_path)
     ));
     Ok(())
 }
@@ -115,12 +123,16 @@ pub fn write_metadata_json(
     if ctx.is_dry_run() {
         log.status(&format!(
             "(dry-run) would write {}",
-            metadata_path.display()
+            anodizer_core::path_util::display_path(&metadata_path)
         ));
         return Ok(metadata_path);
     }
-    std::fs::create_dir_all(dist)
-        .with_context(|| format!("failed to create dist directory: {}", dist.display()))?;
+    std::fs::create_dir_all(dist).with_context(|| {
+        format!(
+            "failed to create dist directory: {}",
+            anodizer_core::path_util::display_path(dist)
+        )
+    })?;
 
     let goos = anodizer_core::context::map_os_to_goos(std::env::consts::OS);
     let goarch = anodizer_core::context::map_arch_to_goarch(std::env::consts::ARCH);
@@ -164,9 +176,16 @@ pub fn write_metadata_json(
 
     let json_str = serde_json::to_string_pretty(&project_metadata)
         .context("failed to serialize project metadata JSON")?;
-    std::fs::write(&metadata_path, &json_str)
-        .with_context(|| format!("failed to write {}", metadata_path.display()))?;
-    log.status(&format!("wrote {}", metadata_path.display()));
+    std::fs::write(&metadata_path, &json_str).with_context(|| {
+        format!(
+            "failed to write {}",
+            anodizer_core::path_util::display_path(&metadata_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote {}",
+        anodizer_core::path_util::display_path(&metadata_path)
+    ));
 
     Ok(metadata_path)
 }
@@ -209,7 +228,7 @@ pub fn write_metadata_and_artifacts(
     if ctx.is_dry_run() {
         log.status(&format!(
             "(dry-run) would write {}",
-            artifacts_path.display()
+            anodizer_core::path_util::display_path(&artifacts_path)
         ));
         return Ok(());
     }
@@ -219,9 +238,16 @@ pub fn write_metadata_and_artifacts(
         .context("failed to serialize artifact list")?;
     let json_str = serde_json::to_string_pretty(&artifacts_json)
         .context("failed to serialize artifacts JSON")?;
-    std::fs::write(&artifacts_path, &json_str)
-        .with_context(|| format!("failed to write {}", artifacts_path.display()))?;
-    log.status(&format!("wrote {}", artifacts_path.display()));
+    std::fs::write(&artifacts_path, &json_str).with_context(|| {
+        format!(
+            "failed to write {}",
+            anodizer_core::path_util::display_path(&artifacts_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote {}",
+        anodizer_core::path_util::display_path(&artifacts_path)
+    ));
 
     if let Some(ref meta) = config.metadata
         && let Some(ref ts_tmpl) = meta.mod_timestamp

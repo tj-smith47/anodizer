@@ -49,7 +49,7 @@ impl Stage for TemplateFilesStage {
             std::fs::create_dir_all(&dist).with_context(|| {
                 format!(
                     "templatefiles: failed to create dist dir: {}",
-                    dist.display()
+                    anodizer_core::path_util::display_path(&dist)
                 )
             })?;
         }
@@ -97,14 +97,14 @@ impl Stage for TemplateFilesStage {
                 log.status(&format!(
                     "(dry-run) would render '{}' → '{}'",
                     entry.src,
-                    output_path.display()
+                    anodizer_core::path_util::display_path(&output_path)
                 ));
             } else {
                 write_rendered(&output_path, &render.rendered_contents, mode)?;
                 log.status(&format!(
                     "rendered '{}' → '{}'",
                     entry.src,
-                    output_path.display()
+                    anodizer_core::path_util::display_path(&output_path)
                 ));
             }
 
@@ -129,12 +129,16 @@ fn write_rendered(output_path: &std::path::Path, contents: &str, mode: u32) -> R
         std::fs::create_dir_all(parent).with_context(|| {
             format!(
                 "templatefiles: failed to create parent dir for '{}'",
-                output_path.display()
+                anodizer_core::path_util::display_path(output_path)
             )
         })?;
     }
-    std::fs::write(output_path, contents)
-        .with_context(|| format!("templatefiles: failed to write '{}'", output_path.display()))?;
+    std::fs::write(output_path, contents).with_context(|| {
+        format!(
+            "templatefiles: failed to write '{}'",
+            anodizer_core::path_util::display_path(output_path)
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -142,7 +146,7 @@ fn write_rendered(output_path: &std::path::Path, contents: &str, mode: u32) -> R
             || {
                 format!(
                     "templatefiles: failed to set permissions on '{}'",
-                    output_path.display()
+                    anodizer_core::path_util::display_path(output_path)
                 )
             },
         )?;

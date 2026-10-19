@@ -35,8 +35,12 @@ impl Stage for ArchiveStage {
         validate_archive_configs(&work, &log)?;
 
         if !dry_run {
-            fs::create_dir_all(&dist)
-                .with_context(|| format!("create dist dir: {}", dist.display()))?;
+            fs::create_dir_all(&dist).with_context(|| {
+                format!(
+                    "create dist dir: {}",
+                    anodizer_core::path_util::display_path(&dist)
+                )
+            })?;
         }
 
         let mut new_artifacts: Vec<Artifact> = Vec::new();
@@ -134,7 +138,7 @@ impl Stage for ArchiveStage {
         {
             log.verbose(&format!(
                 "could not remove templated_files staging dir '{}': {e}",
-                staging_root.display()
+                anodizer_core::path_util::display_path(&staging_root)
             ));
         }
 

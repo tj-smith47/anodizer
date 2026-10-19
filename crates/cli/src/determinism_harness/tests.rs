@@ -79,6 +79,7 @@ fn empty_harness() -> Harness {
         docker_configs: Vec::new(),
         docker_declared: false,
         crate_name: None,
+        crate_dirs: Vec::new(),
         verbosity: Verbosity::Normal,
         config_tools: BTreeMap::new(),
         disk_abs_min_free_bytes: anodizer_core::disk::DEFAULT_ABS_MIN_FREE_BYTES,
@@ -1554,4 +1555,43 @@ fn a_blank_production_key_keeps_the_sign_stage_on_a_preserve_run() {
         false,
         &keys("cosign-key")
     ));
+}
+
+#[test]
+fn the_prefetch_warms_the_cargo_lock_root_of_each_configured_crate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    for (dir, manifest) in [
+        ("a", "[package]\nname = \"a\"\n"),
+        ("b", "[package]\nname = \"b\"\n"),
+        ("ws", "[workspace]\nmembers = [\"c\", \"d\"]\n"),
+        ("ws/c", "[package]\nname = \"c\"\n"),
+        ("ws/d", "[package]\nname = \"d\"\n"),
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
+    }
+    std::fs::create_dir(root.join("docs")).unwrap();
+    let canon = |p: &str| std::fs::canonicalize(root.join(p)).unwrap();
+
+    let dirs: Vec<PathBuf> = ["a", "b", "ws/c", "ws/d", "docs"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(
+        super::run::prefetch_roots(root, &dirs),
+        vec![canon("a"), canon("b"), canon("ws")]
+    );
+
+    assert!(super::run::prefetch_roots(root, &[]).is_empty());
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n").unwrap();
+    assert_eq!(
+        super::run::prefetch_roots(root, &[]),
+        vec![root.to_path_buf()]
+    );
+    assert_eq!(
+        super::run::prefetch_roots(root, &[PathBuf::from(".")]),
+        vec![canon(".")]
+    );
 }

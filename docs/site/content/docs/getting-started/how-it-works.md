@@ -108,6 +108,20 @@ The flags this covers are `--release-notes`, `--release-notes-tmpl`,
 `continue`, `publish` and `announce`, and `check determinism --report` and
 `--preserve-dist`.
 
+A message that names a path the config wrote (`dist`, a run record, a
+changelog file) prints it as the config wrote it when the command was started
+in the config's directory, and as the absolute path when `-f` names the
+config from another directory:
+
+```text
+$ cd ~/work/repo && anodizer release --snapshot
+  Finalizing
+     • wrote ./dist/metadata.json
+$ cd ~/work && anodizer -f repo/.anodizer.yaml release --snapshot
+  Finalizing
+     • wrote /home/me/work/repo/dist/metadata.json
+```
+
 The `anodizer` binary moves into the config's directory before any command
 runs. A program that builds a `Context` itself through the `anodizer-core`
 crate gets no such move, so it sets `ContextOptions::project_root` to the

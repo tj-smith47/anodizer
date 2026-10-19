@@ -272,10 +272,18 @@ impl Stage for SrpmStage {
 
         // Write spec file
         let spec_path = dist.join(format!("{}.srpms.spec", package_name));
-        fs::create_dir_all(&dist)
-            .with_context(|| format!("srpm: create dist dir {}", dist.display()))?;
-        fs::write(&spec_path, &spec_contents)
-            .with_context(|| format!("srpm: write spec file {}", spec_path.display()))?;
+        fs::create_dir_all(&dist).with_context(|| {
+            format!(
+                "srpm: create dist dir {}",
+                anodizer_core::path_util::display_path(&dist)
+            )
+        })?;
+        fs::write(&spec_path, &spec_contents).with_context(|| {
+            format!(
+                "srpm: write spec file {}",
+                anodizer_core::path_util::display_path(&spec_path)
+            )
+        })?;
 
         log.status(&log.redact(&format!("creating source RPM {}", package_filename)));
 
@@ -314,10 +322,10 @@ impl Stage for SrpmStage {
 
         // Run rpmbuild
         let mut rpmbuild_cmd = Command::new("rpmbuild");
-        rpmbuild_cmd
-            .arg("-bs")
-            .arg("--define")
-            .arg(format!("_topdir {}", rpmbuild_dir.display()));
+        rpmbuild_cmd.arg("-bs").arg("--define").arg(format!(
+            "_topdir {}",
+            anodizer_core::path_util::display_path(&rpmbuild_dir)
+        ));
 
         // Fix BUILDTIME + every packaged file's mtime to SOURCE_DATE_EPOCH so
         // two builds of the same commit emit a byte-identical .src.rpm. Modern
@@ -373,7 +381,10 @@ impl Stage for SrpmStage {
         limit.checked(
             &mut rpmbuild_cmd,
             &child_log,
-            &child_log.redact(&format!("building {}", srpm_path.display())),
+            &child_log.redact(&format!(
+                "building {}",
+                anodizer_core::path_util::display_path(&srpm_path)
+            )),
         )?;
 
         // Find the generated SRPM in SRPMS/
@@ -391,7 +402,7 @@ impl Stage for SrpmStage {
             format!(
                 "srpm: copy {} → {}",
                 generated_path.display(),
-                srpm_path.display()
+                anodizer_core::path_util::display_path(&srpm_path)
             )
         })?;
 

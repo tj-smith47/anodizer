@@ -42,37 +42,30 @@ pub struct WorkspaceInfo {
     pub workspace_package_version: Option<String>,
 }
 
-/// The first directory at or above `dir` holding a `Cargo.toml`, absolute.
-///
-/// A config may sit below its Cargo workspace (`crates/.anodizer.yaml` beside
-/// `crates/x`, with the workspace manifest one level up), so its directory
-/// and the directory of the manifest the version writeback rewrites can
-/// differ.
-pub(crate) fn cargo_root(dir: &Path) -> Option<PathBuf> {
-    let dir = std::path::absolute(dir).ok()?;
-    dir.ancestors()
-        .find(|d| d.join("Cargo.toml").is_file())
-        .map(Path::to_path_buf)
-}
-
-/// Load the Cargo workspace graph whose root manifest is the first
-/// `Cargo.toml` at or above `dir` ([`cargo_root`]): the root manifest and
-/// every member manifest.
+/// Load the Cargo workspace graph the package or config directory at `dir`
+/// belongs to: the root manifest cargo writes the lockfile beside
+/// ([`anodizer_core::config::cargo_lock_root`]) and every member manifest
+/// cargo lists for it ([`anodizer_core::config::cargo_workspace_members`]).
 ///
 /// Returns `Ok(None)` when there is genuinely no Cargo workspace — no
-/// `Cargo.toml` at or above `dir` at all (anodizer also releases non-Rust / prebuilt-artifact
-/// projects, which legitimately have no manifest). That absent case is
-/// distinct from a `Cargo.toml` that EXISTS but fails to read or parse, or a
-/// member manifest / member glob that errors: those are real defects and
-/// are returned as `Err`. Callers must NOT flatten the `Err` into "no workspace"
-/// (the historical `.ok()` bug): doing so let a malformed manifest silently
-/// abandon the lockstep path and resolve the version off a wrong base, cutting
-/// the wrong tag while reporting success.
+/// `Cargo.toml` at or above `dir` inside its checkout (anodizer also releases
+/// non-Rust / prebuilt-artifact projects, which legitimately have no
+/// manifest). That absent case is distinct from a `Cargo.toml` that EXISTS
+/// but fails to read or parse, or a member manifest / member glob that
+/// errors: those are real defects and are returned as `Err`. Callers must
+/// NOT flatten the `Err` into "no workspace" (the historical `.ok()` bug):
+/// doing so let a malformed manifest silently abandon the lockstep path and
+/// resolve the version off a wrong base, cutting the wrong tag while
+/// reporting success.
+///
+/// Every path is spelled under `dir` as the caller wrote it, so a symlinked
+/// directory (macOS `$TMPDIR`) still strips against the caller's root.
 pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
-    let Some(workspace_root) = cargo_root(dir) else {
+    let Some(found_root) = anodizer_core::config::cargo_lock_root(dir) else {
         return Ok(None);
     };
-    let workspace_root = workspace_root.as_path();
+    let base = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let workspace_root = respelled_under(&base, &found_root);
     let root_manifest = workspace_root.join("Cargo.toml");
     let root_text = std::fs::read_to_string(&root_manifest)
         .with_context(|| format!("failed to read {}", root_manifest.display()))?;
@@ -87,56 +80,10 @@ pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let member_globs = root_doc
-        .get("workspace")
-        .and_then(|w| w.get("members"))
-        .and_then(|m| m.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let excluded: Vec<PathBuf> = root_doc
-        .get("workspace")
-        .and_then(|w| w.get("exclude"))
-        .and_then(|m| m.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(|s| workspace_root.join(s)))
-                .collect()
-        })
-        .unwrap_or_default();
-
     let mut members = Vec::new();
-    for pattern in &member_globs {
-        let abs_pattern = workspace_root.join(pattern);
-        // Glob-expand the pattern so `crates/*` etc. resolve. Plain paths match
-        // themselves; a glob match under an `exclude` entry is no member, as
-        // cargo reads it.
-        for entry_path in expand_member_glob(&abs_pattern)? {
-            if pattern.contains(['*', '?', '['])
-                && excluded.iter().any(|ex| entry_path.starts_with(ex))
-            {
-                continue;
-            }
-            let manifest = entry_path.join("Cargo.toml");
-            if !manifest.is_file() {
-                continue;
-            }
-            if let Some(info) = parse_member_manifest(&manifest)? {
-                members.push(info);
-            }
-        }
-    }
-
-    // Cargo treats a root manifest with `[package]` as a single-member workspace
-    // that contains the package itself, unless an explicit `[workspace]` excludes
-    // it. Include the root package if no explicit member already covers it.
-    if root_doc.get("package").is_some() {
-        let root_has_own_member = members.iter().any(|m| m.manifest_path == root_manifest);
-        if !root_has_own_member && let Some(info) = parse_member_manifest(&root_manifest)? {
+    for member_dir in anodizer_core::config::cargo_workspace_members(&found_root)? {
+        let manifest = respelled_under(&base, &member_dir).join("Cargo.toml");
+        if let Some(info) = parse_member_manifest(&manifest)? {
             members.push(info);
         }
     }
@@ -145,27 +92,26 @@ pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
     members.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(Some(WorkspaceInfo {
-        root: workspace_root.to_path_buf(),
+        root: workspace_root,
         members,
         workspace_package_version,
     }))
 }
 
-fn expand_member_glob(pattern: &Path) -> Result<Vec<PathBuf>> {
-    let pattern_str = pattern.to_string_lossy();
-    if !pattern_str.contains('*') && !pattern_str.contains('?') && !pattern_str.contains('[') {
-        return Ok(vec![pattern.to_path_buf()]);
-    }
-    let mut out = Vec::new();
-    for entry in glob::glob(&pattern_str)
-        .with_context(|| format!("invalid glob in workspace.members: {}", pattern_str))?
-    {
-        match entry {
-            Ok(p) if p.is_dir() => out.push(p),
-            _ => {}
-        }
-    }
-    Ok(out)
+/// `path` (as the resolver found it, through the filesystem) spelled under
+/// the deepest directory at or above `base` that holds it.
+fn respelled_under(base: &Path, path: &Path) -> PathBuf {
+    base.ancestors()
+        .find_map(|spelled| {
+            let real = std::fs::canonicalize(spelled).ok()?;
+            let rest = path.strip_prefix(&real).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                spelled.to_path_buf()
+            } else {
+                spelled.join(rest)
+            })
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// The `[package]` facts one workspace member's manifest declares, or `None`

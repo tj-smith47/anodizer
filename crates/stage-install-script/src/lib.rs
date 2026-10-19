@@ -199,8 +199,12 @@ impl Stage for InstallScriptStage {
             }
 
             let output_path = dist.join(&filename);
-            fs::write(&output_path, script.as_bytes())
-                .with_context(|| format!("install-script: write {}", output_path.display()))?;
+            fs::write(&output_path, script.as_bytes()).with_context(|| {
+                format!(
+                    "install-script: write {}",
+                    anodizer_core::path_util::display_path(&output_path)
+                )
+            })?;
 
             ctx.logger("install-script")
                 .status(&format!("built install script {filename}"));

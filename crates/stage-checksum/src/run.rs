@@ -223,8 +223,12 @@ impl Stage for ChecksumStage {
         // last of them is hashed, so each is written once, here.
         for (path, shared) in &combined_files {
             if !dry_run {
-                std::fs::create_dir_all(&dist)
-                    .with_context(|| format!("checksum: create dist dir {}", dist.display()))?;
+                std::fs::create_dir_all(&dist).with_context(|| {
+                    format!(
+                        "checksum: create dist dir {}",
+                        anodizer_core::path_util::display_path(&dist)
+                    )
+                })?;
                 std::fs::write(path, shared.content())
                     .with_context(|| format!("checksum: write combined file {}", path.display()))?;
             }
@@ -620,7 +624,10 @@ fn hash_and_emit_sidecars(
             // `<hash>  <filename>\n` so the sidecar verifies with `shasum -c`.
             if !dry_run {
                 let mut sidecar_file = File::create(&sidecar_path).with_context(|| {
-                    format!("checksum: create sidecar {}", sidecar_path.display())
+                    format!(
+                        "checksum: create sidecar {}",
+                        anodizer_core::path_util::display_path(&sidecar_path)
+                    )
                 })?;
                 match resolved.split_format {
                     ChecksumSplitFormat::Bare => write!(sidecar_file, "{}", hash),
@@ -632,14 +639,19 @@ fn hash_and_emit_sidecars(
                         )
                     }
                 }
-                .with_context(|| format!("checksum: write sidecar {}", sidecar_path.display()))?;
+                .with_context(|| {
+                    format!(
+                        "checksum: write sidecar {}",
+                        anodizer_core::path_util::display_path(&sidecar_path)
+                    )
+                })?;
             }
 
             log.verbose(&format!(
                 "{}{} → {} ({})",
                 if dry_run { "(dry-run) " } else { "" },
                 artifact.path.display(),
-                sidecar_path.display(),
+                anodizer_core::path_util::display_path(&sidecar_path),
                 resolved.algorithm
             ));
 

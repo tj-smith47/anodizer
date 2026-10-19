@@ -62,6 +62,7 @@ pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<st
         .with_context(|| format!("resolve the config path {}", path.display()))?;
     if let Some(dir) = absolute.parent() {
         anodizer_core::path_util::record_caller_dir();
+        anodizer_core::path_util::record_entered_dir(dir);
         std::env::set_current_dir(dir)
             .with_context(|| format!("enter the config's directory {}", dir.display()))?;
     }

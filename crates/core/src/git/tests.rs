@@ -8544,8 +8544,39 @@ mod git_reads_take_the_root {
     }
 
     /// A path built from the process working directory: `Path::new(".")`,
-    /// `PathBuf::from(".")`, with or without a `std::path::` in front.
-    const CWD_PATH_SPELLINGS: &[&str] = &["Path::new(\".\")", "PathBuf::from(\".\")"];
+    /// `PathBuf::from(".")`, with or without a `std::path::` in front, and a
+    /// bare `"."` (`unwrap_or(".")`, a `"."` handed to a function as its
+    /// directory), which [`cwd_reads`] counts once wherever it stands.
+    const CWD_PATH_SPELLINGS: &[&str] = &["Path::new(\".\")", "PathBuf::from(\".\")", BARE_DOT];
+
+    /// The bare `"."` literal.
+    const BARE_DOT: &str = "\".\"";
+
+    /// The string methods a `"."` is a separator or a pattern for, never a
+    /// directory: `parts.join(".")`, `v.split(".")`.
+    const DOT_AS_TEXT: &[&str] = &[
+        "join(",
+        "split(",
+        "rsplit(",
+        "splitn(",
+        "rsplitn(",
+        "split_once(",
+        "rsplit_once(",
+        "contains(",
+        "starts_with(",
+        "ends_with(",
+        "strip_prefix(",
+        "strip_suffix(",
+        "find(",
+        "rfind(",
+        "replace(",
+        "trim_start_matches(",
+        "trim_end_matches(",
+        "trim_matches(",
+        "matches(",
+        "push_str(",
+        "eq(",
+    ];
 
     /// The calls in `body` of a reader in `names` handed the process cwd as
     /// a root: `std::env::current_dir()`, `Path::new(".")`,
@@ -8814,9 +8845,10 @@ mod git_reads_take_the_root {
         ),
         (
             "crates/core/src/path_util.rs",
-            1,
+            2,
             "records the directory the command was typed in, read by enter_config_root before it \
-             moves, so a path flag still names the file the operator meant",
+             moves, so a path flag still names the file the operator meant; and the label of \
+             a path equal to the root it is shown under",
         ),
         (
             "crates/core/src/context/state.rs",
@@ -8843,9 +8875,10 @@ mod git_reads_take_the_root {
         ),
         (
             "crates/core/src/template/base_tera/path.rs",
-            2,
+            3,
             "the abs template function names a path against the directory the run writes from, \
-             the config's directory after enter_config_root",
+             the config's directory after enter_config_root, and a relative path that normalizes \
+             to nothing is that directory",
         ),
         (
             "crates/stage-msi/src/template.rs",
@@ -8855,9 +8888,10 @@ mod git_reads_take_the_root {
         ),
         (
             "crates/stage-pkg/src/build.rs",
-            1,
+            3,
             "an output path the run wrote relative to its own directory, the config's directory \
-             after enter_config_root",
+             after enter_config_root; the other two name the payload root in the listing the \
+             walk builds relative to the root it was handed",
         ),
         (
             "crates/stage-nsis/src/lib.rs",
@@ -8871,9 +8905,80 @@ mod git_reads_take_the_root {
             "the directory of a manifest named by a bare file name, the directory it was read from",
         ),
         (
-            "crates/stage-publish/src/cargo/workspace_deps.rs",
+            "crates/cli/src/commands/bump/inference.rs",
             1,
-            "the directory of a manifest named by a bare file name, the directory it was read from",
+            "the git pathspec of a crate at the workspace root, read by a git spawn rooted at \
+             that workspace",
+        ),
+        (
+            "crates/cli/src/commands/init.rs",
+            4,
+            "init writes its config into the directory it was started in, before any config \
+             exists; the other three are a crate path at the repository root written into the \
+             generated config, and a manifest read relative to the root it was handed",
+        ),
+        (
+            "crates/cli/src/commands/tag/version_plan.rs",
+            1,
+            "the repository-level manifest directory, written relative to the project root \
+             its callers join it to",
+        ),
+        (
+            "crates/cli/src/commands/version_files_resolve.rs",
+            1,
+            "the crate path of a repository with no declared crate, joined to the project root",
+        ),
+        (
+            "crates/core/src/template_preprocess/go_blocks.rs",
+            1,
+            "the Go template's dot, the innermost block's context in template text",
+        ),
+        (
+            "crates/stage-makeself/src/lib.rs",
+            1,
+            "makeself's archive directory, read by a spawn whose current directory is the \
+             staging directory",
+        ),
+        (
+            "crates/stage-publish/src/aur/git_ops.rs",
+            1,
+            "a git add pathspec in the cloned repository the spawn is rooted at",
+        ),
+        (
+            "crates/stage-publish/src/aur_source/publish.rs",
+            1,
+            "a git add pathspec in the cloned repository the spawn is rooted at",
+        ),
+        (
+            "crates/stage-publish/src/krew/publish.rs",
+            1,
+            "a git add pathspec in the cloned repository the spawn is rooted at",
+        ),
+        (
+            "crates/stage-publish/src/schemastore/publish/execute.rs",
+            1,
+            "a git add pathspec in the cloned repository the spawn is rooted at",
+        ),
+        (
+            "crates/stage-publish/src/winget/publish.rs",
+            1,
+            "a git add pathspec in the cloned repository the spawn is rooted at",
+        ),
+        (
+            "crates/stage-publish/src/krew/artifacts.rs",
+            3,
+            "krew's `files` source and destination inside the extracted archive, written into \
+             the plugin manifest",
+        ),
+        (
+            "crates/stage-publish/src/nix/publish/build.rs",
+            2,
+            "the archive root of an archive that wraps nothing, written into the derivation",
+        ),
+        (
+            "crates/stage-publish/src/schema_validation/acceptance.rs",
+            1,
+            "the crate path of a fixture config validated in memory",
         ),
     ];
 
@@ -8892,10 +8997,23 @@ mod git_reads_take_the_root {
                     .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
             })
             .count();
-        let paths: usize = CWD_PATH_SPELLINGS
-            .iter()
-            .map(|spelling| text.matches(spelling).count())
-            .sum();
+        // Every spelling holds a `"."`, so the literal is counted once
+        // wherever it stands, unless a string method reads it as text.
+        let paths = text
+            .match_indices(BARE_DOT)
+            .filter(|(at, _)| {
+                let before = text[..*at].trim_end();
+                !before.ends_with('\\')
+                    && !DOT_AS_TEXT.iter().any(|method| before.ends_with(method))
+                    && !before.ends_with("==")
+                    && !before.ends_with("!=")
+                    && !text[*at + BARE_DOT.len()..].trim_start().starts_with("==")
+                    && !text[*at + BARE_DOT.len()..].trim_start().starts_with("=>")
+                    // a `"." | "$"` alternation in a match pattern
+                    && !text[*at + BARE_DOT.len()..].trim_start().starts_with('|')
+                    && (!before.ends_with('|') || before.ends_with("||"))
+            })
+            .count();
         calls + paths
     }
 
@@ -8956,6 +9074,25 @@ mod git_reads_take_the_root {
         assert_eq!(
             cwd_reads("fn f() { std::path::PathBuf::from(\".\"); Path::new(\"./x\"); }"),
             1
+        );
+        assert_eq!(
+            cwd_reads(
+                "fn f(m: &Map) { root.join(m.get(\"a\").copied().unwrap_or(\".\")); scan(\".\", 1); }"
+            ),
+            2
+        );
+        assert_eq!(
+            cwd_reads(
+                "fn f(v: &[&str], s: &str) { v.join(\".\"); s.split(\".\"); s == \".\"; \
+                 match s { \".\" => 1, _ => 2 }; \"a\\\".\"; \
+                 match s { \".\" | \"$\" => 1, \"\" | \".\" => 2, _ => 3 }; }"
+            ),
+            0
+        );
+        assert_eq!(
+            cwd_reads("fn f(o: Option<String>) { o.unwrap_or_else(|| \".\".to_string()); }"),
+            1,
+            "a closure's `||` is no alternation"
         );
     }
 }

@@ -14,7 +14,6 @@ struct CargoToml {
 
 #[derive(Debug, serde::Deserialize)]
 struct CargoWorkspace {
-    members: Option<Vec<String>>,
     package: Option<CargoPackage>,
 }
 
@@ -109,9 +108,8 @@ pub fn generate_config(root: &str) -> Result<String> {
     let root_cargo: CargoToml = toml::from_str(&cargo_content)
         .with_context(|| format!("cannot parse {}", cargo_path.display()))?;
 
-    let crates = if let Some(ws) = &root_cargo.workspace {
-        // Workspace project
-        discover_workspace_crates(root, ws)?
+    let crates = if root_cargo.workspace.is_some() {
+        discover_workspace_crates(root)?
     } else {
         // Single-crate project
         let name = root_cargo
@@ -166,79 +164,47 @@ pub fn generate_config(root: &str) -> Result<String> {
     render_yaml(&project_name, &sorted)
 }
 
-fn discover_workspace_crates(root: &str, ws: &CargoWorkspace) -> Result<Vec<CrateInfo>> {
+/// Every member of the Cargo workspace rooted at `root`, as cargo lists them
+/// ([`anodizer_core::config::cargo_workspace_members`]: globs, `exclude`, the
+/// root package and path dependencies inside the root).
+fn discover_workspace_crates(root: &str) -> Result<Vec<CrateInfo>> {
     let root_path = Path::new(root);
-    let members = ws.members.as_deref().unwrap_or(&[]);
-
-    // Collect all member names first for dep-graph resolution
-    let mut member_names: HashSet<String> = HashSet::new();
-
-    for glob_pattern in members {
-        for member_path in expand_glob(root, glob_pattern) {
-            let cargo_path = root_path.join(&member_path).join("Cargo.toml");
-            if let Ok(content) = std::fs::read_to_string(&cargo_path)
-                && let Ok(cargo) = toml::from_str::<CargoToml>(&content)
-                && let Some(name) = cargo.package.as_ref().and_then(|p| p.name.as_deref())
-            {
-                member_names.insert(name.to_string());
-            }
-        }
+    let canonical_root = std::fs::canonicalize(root_path)
+        .with_context(|| format!("cannot resolve {}", root_path.display()))?;
+    let mut members = Vec::new();
+    for dir in anodizer_core::config::cargo_workspace_members(root_path)? {
+        let cargo_path = dir.join("Cargo.toml");
+        let content = std::fs::read_to_string(&cargo_path)
+            .with_context(|| format!("cannot read {}", cargo_path.display()))?;
+        let cargo: CargoToml = toml::from_str(&content)
+            .with_context(|| format!("cannot parse {}", cargo_path.display()))?;
+        let Some(name) = cargo.package.as_ref().and_then(|p| p.name.clone()) else {
+            continue;
+        };
+        let relative = dir.strip_prefix(&canonical_root).unwrap_or(&dir);
+        let path = if relative.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            relative.to_string_lossy().replace('\\', "/")
+        };
+        let is_binary =
+            cargo.bin.as_ref().is_some_and(|b| !b.is_empty()) || dir.join("src/main.rs").exists();
+        members.push((name, path, is_binary, dir));
     }
 
-    let mut crates = vec![];
-    for glob_pattern in members {
-        for member_path in expand_glob(root, glob_pattern) {
-            let cargo_path = root_path.join(&member_path).join("Cargo.toml");
-            if let Ok(content) = std::fs::read_to_string(&cargo_path)
-                && let Ok(cargo) = toml::from_str::<CargoToml>(&content)
-            {
-                let name = match cargo.package.as_ref().and_then(|p| p.name.as_deref()) {
-                    Some(n) => n.to_string(),
-                    None => continue,
-                };
-                let is_binary = cargo.bin.as_ref().map(|b| !b.is_empty()).unwrap_or(false)
-                    || root_path.join(&member_path).join("src/main.rs").exists();
-
-                let depends_on = anodizer_core::config::derive_depends_on_from_cargo_toml(
-                    &root_path.join(&member_path),
-                    &member_names,
-                );
-
-                crates.push(CrateInfo {
-                    name,
-                    path: member_path,
-                    is_binary,
-                    depends_on,
-                });
-            }
-        }
-    }
-    Ok(crates)
-}
-
-/// Expand a glob pattern relative to root (only handles trailing `*` patterns).
-fn expand_glob(root: &str, pattern: &str) -> Vec<String> {
-    let root_path = Path::new(root);
-    if pattern.contains('*') {
-        // e.g. "crates/*"
-        let prefix = pattern.trim_end_matches('*').trim_end_matches('/');
-        let dir = root_path.join(prefix);
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            return entries
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| {
-                    e.path()
-                        .strip_prefix(root_path)
-                        .ok()
-                        .map(|p| p.to_string_lossy().to_string())
-                })
-                .collect();
-        }
-        vec![]
-    } else {
-        vec![pattern.to_string()]
-    }
+    let member_names: HashSet<String> = members.iter().map(|m| m.0.clone()).collect();
+    Ok(members
+        .into_iter()
+        .map(|(name, path, is_binary, dir)| CrateInfo {
+            depends_on: anodizer_core::config::derive_depends_on_from_cargo_toml(
+                &dir,
+                &member_names,
+            ),
+            name,
+            path,
+            is_binary,
+        })
+        .collect())
 }
 
 // Topological sort (Kahn's algorithm)

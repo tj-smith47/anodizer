@@ -248,7 +248,7 @@ fn persist_update(
                     "(dry-run) would write changelog section for {} → {} in {}",
                     t.crate_name,
                     t.to_version,
-                    update.file_path.display()
+                    anodizer_core::path_util::display_path(&update.file_path)
                 ));
                 return Ok(());
             }
@@ -259,7 +259,7 @@ fn persist_update(
             std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
                 format!(
                     "failed to write changelog at {}",
-                    update.file_path.display()
+                    anodizer_core::path_util::display_path(&update.file_path)
                 )
             })?;
         }
@@ -393,7 +393,7 @@ fn collect_refresh(
         std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
             format!(
                 "failed to write changelog at {}",
-                update.file_path.display()
+                anodizer_core::path_util::display_path(&update.file_path)
             )
         })?;
         log.status(&format!("refreshed {}", rel));

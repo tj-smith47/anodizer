@@ -52,12 +52,19 @@ pub fn generate_binstall_metadata(
     dry_run: bool,
 ) -> Result<()> {
     let cargo_toml_path = Path::new(&crate_cfg.path).join("Cargo.toml");
-    let content = std::fs::read_to_string(&cargo_toml_path)
-        .with_context(|| format!("failed to read {}", cargo_toml_path.display()))?;
+    let content = std::fs::read_to_string(&cargo_toml_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            crate::path_util::display_path(&cargo_toml_path)
+        )
+    })?;
 
-    let mut doc = content
-        .parse::<toml_edit::DocumentMut>()
-        .with_context(|| format!("failed to parse {}", cargo_toml_path.display()))?;
+    let mut doc = content.parse::<toml_edit::DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            crate::path_util::display_path(&cargo_toml_path)
+        )
+    })?;
 
     // Render the anodizer-owned values up front so a template error aborts
     // before any mutation (and before the dry-run short-circuit reports
@@ -90,7 +97,7 @@ pub fn generate_binstall_metadata(
     if dry_run {
         log.status(&format!(
             "(dry-run) would update [package.metadata.binstall] in {}",
-            cargo_toml_path.display()
+            crate::path_util::display_path(&cargo_toml_path)
         ));
         return Ok(());
     }
@@ -99,7 +106,12 @@ pub fn generate_binstall_metadata(
     let package = doc
         .get_mut("package")
         .and_then(|p| p.as_table_mut())
-        .with_context(|| format!("no [package] table in {}", cargo_toml_path.display()))?;
+        .with_context(|| {
+            format!(
+                "no [package] table in {}",
+                crate::path_util::display_path(&cargo_toml_path)
+            )
+        })?;
 
     if !package.contains_key("metadata") {
         package.insert("metadata", toml_edit::Item::Table(toml_edit::Table::new()));
@@ -111,14 +123,14 @@ pub fn generate_binstall_metadata(
         .with_context(|| {
             format!(
                 "[package].metadata is not a table in {}",
-                cargo_toml_path.display()
+                crate::path_util::display_path(&cargo_toml_path)
             )
         })?;
 
     normalize_binstall_to_table(metadata).with_context(|| {
         format!(
             "[package.metadata.binstall] is neither a table nor an inline table in {}",
-            cargo_toml_path.display()
+            crate::path_util::display_path(&cargo_toml_path)
         )
     })?;
 
@@ -130,7 +142,7 @@ pub fn generate_binstall_metadata(
         .with_context(|| {
             format!(
                 "[package.metadata.binstall] is not a table in {}",
-                cargo_toml_path.display()
+                crate::path_util::display_path(&cargo_toml_path)
             )
         })?;
 
@@ -147,8 +159,12 @@ pub fn generate_binstall_metadata(
         }
     }
 
-    std::fs::write(&cargo_toml_path, doc.to_string())
-        .with_context(|| format!("failed to write {}", cargo_toml_path.display()))?;
+    std::fs::write(&cargo_toml_path, doc.to_string()).with_context(|| {
+        format!(
+            "failed to write {}",
+            crate::path_util::display_path(&cargo_toml_path)
+        )
+    })?;
     // Register the write as anodizer's own expected working-tree residue so
     // the publish clean-tree guard doesn't flag it as operator drift when a
     // sibling crate publishes later in the same run. Repo-relative,
@@ -166,7 +182,7 @@ pub fn generate_binstall_metadata(
 
     log.status(&format!(
         "updated [package.metadata.binstall] in {}",
-        cargo_toml_path.display()
+        crate::path_util::display_path(&cargo_toml_path)
     ));
 
     Ok(())

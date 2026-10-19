@@ -394,11 +394,7 @@ fn collect_workspace_dep_entries(
     let mut crate_root: Option<Option<std::path::PathBuf>> = None;
     let mut resolve_ws_entry = |dep: &str| -> Option<RootDepPin> {
         let root = crate_root
-            .get_or_insert_with(|| {
-                find_workspace_root_manifest(
-                    manifest_path.parent().unwrap_or(std::path::Path::new(".")),
-                )
-            })
+            .get_or_insert_with(|| find_workspace_root_manifest(manifest_path.parent()?))
             .clone()?;
         let map = root_cache
             .entry(root)
@@ -517,6 +513,7 @@ fn collect_workspace_dep_entries(
 /// workspace per-crate), and `all_crates` spans the full universe so the
 /// workspace-internal name set is mode-independent.
 pub(crate) fn check_publish_set_completeness(
+    root: &std::path::Path,
     order: &[String],
     all_crates: &[CrateConfig],
     versions: &HashMap<String, String>,
@@ -534,8 +531,8 @@ pub(crate) fn check_publish_set_completeness(
 
     let mut root_cache = RootDepCache::new();
     for publishing in order {
-        let path = crate_paths.get(publishing.as_str()).copied().unwrap_or(".");
-        let manifest_path = std::path::Path::new(path).join("Cargo.toml");
+        let path = crate_paths.get(publishing.as_str()).copied().unwrap_or("");
+        let manifest_path = root.join(path).join("Cargo.toml");
         let deps =
             publish_required_workspace_deps(&manifest_path, &workspace_names, &mut root_cache);
 

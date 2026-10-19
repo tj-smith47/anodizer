@@ -56,7 +56,7 @@ pub(super) fn discover_sharded_manifests(dist: &Path, base: &str) -> Result<Vec<
     let entries = std::fs::read_dir(dist).with_context(|| {
         format!(
             "publish-only: reading dist directory {} to discover {} manifests",
-            dist.display(),
+            anodizer_core::path_util::display_path(dist),
             base,
         )
     })?;
@@ -70,7 +70,7 @@ pub(super) fn discover_sharded_manifests(dist: &Path, base: &str) -> Result<Vec<
         let entry = entry.with_context(|| {
             format!(
                 "publish-only: reading directory entry under {}",
-                dist.display()
+                anodizer_core::path_util::display_path(dist)
             )
         })?;
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -111,7 +111,7 @@ pub(super) fn discover_preserved_contexts(
              Run `anodizer check determinism --preserve-dist=<dist-dir>` on a \
              determinism check that passed first, or use `anodizer publish` (no sign step) if \
              you only need the publisher pass.",
-            dist.display()
+            anodizer_core::path_util::display_path(dist)
         );
     }
     let mut out: Vec<(PathBuf, PreservedDistContext)> = Vec::with_capacity(found.len());
@@ -148,7 +148,7 @@ pub(super) fn check_no_unsuffixed_suffixed_collision(dist: &Path, base: &str) ->
     let entries = std::fs::read_dir(dist).with_context(|| {
         format!(
             "publish-only: scanning {} for sharded {} manifests",
-            dist.display(),
+            anodizer_core::path_util::display_path(dist),
             base,
         )
     })?;
@@ -195,7 +195,7 @@ pub(super) fn check_no_unsuffixed_suffixed_collision(dist: &Path, base: &str) ->
              authoritative) or delete the sharded files (legacy single-shard mode).",
             base = base,
             sharded_display = sharded_display,
-            dist = dist.display(),
+            dist = anodizer_core::path_util::display_path(dist),
         );
     }
     Ok(())
@@ -380,7 +380,7 @@ pub(super) fn hash_verify_preserved_dist(
         let actual_hex = anodizer_core::hashing::sha256_file(&path).with_context(|| {
             format!(
                 "publish-only hash-verify: hashing preserved artifact {}",
-                path.display(),
+                anodizer_core::path_util::display_path(&path),
             )
         })?;
         let actual = format!("sha256:{actual_hex}");
@@ -418,7 +418,7 @@ pub(super) fn hash_verify_preserved_dist(
                  The dist tree was modified between determinism check and publish, OR no \
                  shard's preserved bytes survived `download-artifact merge-multiple` — \
                  refusing to ship.",
-                path.display(),
+                anodizer_core::path_util::display_path(&path),
                 anodizer_core::text::count_noun(expected_normalized.len(), "shard", "shards"),
                 expected_list,
                 actual,
@@ -462,7 +462,7 @@ pub(super) fn cleanup_shard_manifests(dist: &Path, log: &StageLogger) {
             log.warn(&format!(
                 "failed to read {} for shard-manifest cleanup: {} \
                  (a retry may trip the unsuffixed-vs-suffixed collision check)",
-                dist.display(),
+                anodizer_core::path_util::display_path(dist),
                 e,
             ));
             return;

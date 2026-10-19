@@ -337,6 +337,15 @@ pub(crate) fn run(
         docker_configs,
         docker_declared,
         crate_name: args.crate_name.clone(),
+        crate_dirs: repo_config
+            .as_ref()
+            .map(|c| {
+                c.crate_universe()
+                    .into_iter()
+                    .map(|c| std::path::PathBuf::from(&c.path))
+                    .collect()
+            })
+            .unwrap_or_default(),
         verbosity,
         config_tools,
         disk_abs_min_free_bytes: anodizer_core::disk::abs_min_free_bytes_from_env(),

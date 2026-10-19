@@ -175,43 +175,6 @@ pub(super) fn crate_has_active_cargo_publisher(c: &CrateConfig) -> bool {
         .is_some_and(|cargo| !cargo.skip.as_ref().is_some_and(|s| s.as_bool()))
 }
 
-/// Climb from `start_dir` to find the nearest ancestor whose `Cargo.toml`
-/// declares a `[workspace]` table — the same directory-climbing resolution
-/// `cargo` itself uses to locate a member's workspace root. Falls back to
-/// `start_dir` when no ancestor `Cargo.toml` declares one (e.g. the crate is
-/// a standalone package, or `start_dir` doesn't exist).
-///
-/// Deliberately unbounded, mirroring cargo: cargo's own workspace-root
-/// resolution climbs to the filesystem root with no depth limit, and a
-/// nested workspace (a sub-crate's ancestor Cargo.toml declaring its OWN
-/// `[workspace]` closer than the outer one) is a real, supported layout —
-/// capping the climb here would find the wrong root and silently diverge
-/// from what `cargo publish` itself would resolve. Every `read_to_string` /
-/// `toml::from_str` failure along the way is `.ok()`-swallowed rather than
-/// reported: this function only READS candidate `Cargo.toml`s to test for a
-/// `[workspace]` table, so a missing or malformed file at any ancestor is
-/// just "not a workspace root here" — never a mutation, never unsafe to
-/// ignore.
-pub(super) fn find_cargo_workspace_root(start_dir: &Path) -> PathBuf {
-    let mut dir = start_dir;
-    loop {
-        let content = std::fs::read_to_string(dir.join("Cargo.toml")).ok();
-        let parsed = content.and_then(|s| toml::from_str::<toml::Value>(&s).ok());
-        let has_workspace_table = parsed.is_some_and(|doc| {
-            doc.get("workspace")
-                .and_then(toml::Value::as_table)
-                .is_some()
-        });
-        if has_workspace_table {
-            return dir.to_path_buf();
-        }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => return start_dir.to_path_buf(),
-        }
-    }
-}
-
 /// FAILS when a real on-disk Cargo workspace member is an intra-workspace
 /// dependency (per its `Cargo.toml [dependencies]`) of a crate in `crates:`,
 /// but is itself absent from `crates:` — the exact v0.19.0 class of failure
@@ -227,7 +190,7 @@ pub(super) fn find_cargo_workspace_root(start_dir: &Path) -> PathBuf {
 /// workspace dependency, so it must not raise a false-positive error.
 ///
 /// Each crate's own on-disk Cargo workspace root is resolved independently
-/// (directory-climbing from the crate's path, cached per root) rather than
+/// (through `anodizer_core::config::cargo_lock_root`, cached per root) rather than
 /// assumed to be `base_dir` — a `workspaces:` (multi-cargo-workspace) config
 /// commonly spans several distinct physical Cargo workspaces below the
 /// anodizer config root, and reading only `base_dir`'s `Cargo.toml` would
@@ -246,7 +209,8 @@ pub(super) fn check_workspace_membership(
             continue;
         }
         let crate_dir = base_dir.join(&c.path);
-        let root = find_cargo_workspace_root(&crate_dir);
+        let root =
+            anodizer_core::config::cargo_lock_root(&crate_dir).unwrap_or_else(|| crate_dir.clone());
         let member_names = member_cache
             .entry(root.clone())
             .or_insert_with(|| anodizer_core::config::discover_cargo_workspace_member_names(&root));

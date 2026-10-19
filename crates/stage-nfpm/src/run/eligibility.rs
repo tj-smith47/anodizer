@@ -78,8 +78,12 @@ pub(crate) fn setup_lintian_overrides(
     let pkg_dir = dist.join(format).join(format!("{pkg_name}_{arch}"));
     let lintian_path = pkg_dir.join("lintian");
     if !dry_run {
-        fs::create_dir_all(&pkg_dir)
-            .with_context(|| format!("nfpm lintian: create dir {}", pkg_dir.display()))?;
+        fs::create_dir_all(&pkg_dir).with_context(|| {
+            format!(
+                "nfpm lintian: create dir {}",
+                anodizer_core::path_util::display_path(&pkg_dir)
+            )
+        })?;
         let body: String = overrides
             .iter()
             .map(|ov| format!("{pkg_name}: {ov}"))

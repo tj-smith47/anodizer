@@ -433,7 +433,7 @@ fn process_templated_contents(
         fs::create_dir_all(&tmpl_dir).with_context(|| {
             format!(
                 "nfpm: create templated-contents dir: {}",
-                tmpl_dir.display()
+                anodizer_core::path_util::display_path(&tmpl_dir)
             )
         })?;
     }
@@ -521,7 +521,10 @@ pub(crate) fn pin_nfpm_script_mtimes(
         };
         if !dir_ready {
             fs::create_dir_all(&staged_dir).with_context(|| {
-                format!("nfpm: create script staging dir: {}", staged_dir.display())
+                format!(
+                    "nfpm: create script staging dir: {}",
+                    anodizer_core::path_util::display_path(&staged_dir)
+                )
             })?;
             dir_ready = true;
         }
@@ -576,7 +579,10 @@ fn process_templated_scripts(
     let tmpl_dir = nfpm_tmp_dir(dist, crate_name, nfpm_cfg);
     if !dry_run {
         fs::create_dir_all(&tmpl_dir).with_context(|| {
-            format!("nfpm: create templated-scripts dir: {}", tmpl_dir.display())
+            format!(
+                "nfpm: create templated-scripts dir: {}",
+                anodizer_core::path_util::display_path(&tmpl_dir)
+            )
         })?;
     }
     let scripts_out = rendered_cfg

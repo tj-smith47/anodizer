@@ -211,7 +211,12 @@ pub(super) fn preserve_dist_tree(worktree_path: &Path, dest: &Path) -> Result<()
     match std::fs::read_dir(&src) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.with_context(|| format!("reading entry in {}", src.display()))?;
+                let entry = entry.with_context(|| {
+                    format!(
+                        "reading entry in {}",
+                        anodizer_core::path_util::display_path(&src)
+                    )
+                })?;
                 let name = entry.file_name();
                 let src_path = entry.path();
                 let dst_path = dest.join(&name);
@@ -231,7 +236,12 @@ pub(super) fn preserve_dist_tree(worktree_path: &Path, dest: &Path) -> Result<()
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
-            return Err(e).with_context(|| format!("reading source dir {}", src.display()));
+            return Err(e).with_context(|| {
+                format!(
+                    "reading source dir {}",
+                    anodizer_core::path_util::display_path(&src)
+                )
+            });
         }
     }
     Ok(())
@@ -308,7 +318,7 @@ pub(super) fn preserve_raw_binaries(
             return Err(e).with_context(|| {
                 format!(
                     "reading {} for raw-binary preservation",
-                    manifest_path.display()
+                    anodizer_core::path_util::display_path(&manifest_path)
                 )
             });
         }
@@ -318,7 +328,7 @@ pub(super) fn preserve_raw_binaries(
         Err(e) => {
             log.warn(&format!(
                 "skipped raw-binary preservation — preserved-dist {} present but malformed ({})",
-                manifest_path.display(),
+                anodizer_core::path_util::display_path(&manifest_path),
                 e
             ));
             return Ok(());
@@ -408,7 +418,7 @@ pub(super) fn preserve_raw_binaries(
         format!(
             "atomically renaming {} → {}",
             tmp_path.display(),
-            manifest_path.display()
+            anodizer_core::path_util::display_path(&manifest_path)
         )
     })?;
     Ok(())
@@ -596,7 +606,7 @@ pub(super) fn write_preserved_dist_context(
         format!(
             "atomically renaming {} → {}",
             tmp_path.display(),
-            ctx_path.display()
+            anodizer_core::path_util::display_path(&ctx_path)
         )
     })?;
     Ok(())

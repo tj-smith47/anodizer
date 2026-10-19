@@ -532,14 +532,28 @@ pub(crate) fn write_changelog_dist(
 ) -> Result<()> {
     let notes_path = dist.join("CHANGELOG.md");
     if dry_run {
-        log.status(&format!("(dry-run) would write {}", notes_path.display()));
+        log.status(&format!(
+            "(dry-run) would write {}",
+            anodizer_core::path_util::display_path(&notes_path)
+        ));
         return Ok(());
     }
-    std::fs::create_dir_all(dist)
-        .with_context(|| format!("changelog: create dist dir {}", dist.display()))?;
-    std::fs::write(&notes_path, markdown)
-        .with_context(|| format!("changelog: write {}", notes_path.display()))?;
-    log.status(&format!("wrote {}", notes_path.display()));
+    std::fs::create_dir_all(dist).with_context(|| {
+        format!(
+            "changelog: create dist dir {}",
+            anodizer_core::path_util::display_path(dist)
+        )
+    })?;
+    std::fs::write(&notes_path, markdown).with_context(|| {
+        format!(
+            "changelog: write {}",
+            anodizer_core::path_util::display_path(&notes_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote {}",
+        anodizer_core::path_util::display_path(&notes_path)
+    ));
     Ok(())
 }
 

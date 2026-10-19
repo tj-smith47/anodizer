@@ -212,8 +212,12 @@ impl Harness {
             .join("dist")
             .join("docker")
             .join(idx.to_string());
-        std::fs::create_dir_all(&dest_dir)
-            .with_context(|| format!("creating dest dir {}", dest_dir.display()))?;
+        std::fs::create_dir_all(&dest_dir).with_context(|| {
+            format!(
+                "creating dest dir {}",
+                anodizer_core::path_util::display_path(&dest_dir)
+            )
+        })?;
         // Rename to a stable filename so the artifact-discovery walker
         // reports a single canonical row regardless of where buildx
         // emitted the tarball under the worktree.

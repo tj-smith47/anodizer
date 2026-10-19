@@ -85,35 +85,6 @@ fn extract_publishable_dev_deps(
     deps
 }
 
-/// Expand a glob pattern relative to `root` (only handles trailing `*`
-/// patterns, matching Cargo's own `members = ["crates/*"]` shorthand).
-/// Returns paths relative to `root`.
-fn expand_glob(root: &Path, pattern: &str) -> Vec<String> {
-    if pattern.contains('*') {
-        let prefix = pattern.trim_end_matches('*').trim_end_matches('/');
-        let dir = root.join(prefix);
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            return entries
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .filter_map(|e| {
-                    e.path()
-                        .strip_prefix(root)
-                        .ok()
-                        // Cargo member/exclude patterns are always
-                        // forward-slashed; normalize the scanned path (which
-                        // uses `\` on Windows) so an `exclude = ["crates/x"]`
-                        // entry matches the discovered `crates\x` member.
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                })
-                .collect();
-        }
-        vec![]
-    } else {
-        vec![pattern.to_string()]
-    }
-}
-
 fn read_toml(path: PathBuf) -> Option<Value> {
     let content = std::fs::read_to_string(path).ok()?;
     toml::from_str::<Value>(&content).ok()
@@ -127,54 +98,26 @@ fn package_name(doc: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Discover every on-disk Cargo workspace member's package name by reading
-/// `<base_dir>/Cargo.toml`'s `[workspace] members` (glob-expanding trailing
-/// `*` patterns) and each member's own `[package].name`. A single-crate
-/// project (no `[workspace]` table) yields just the root package's own
-/// name — there is no other on-disk crate a dependency could silently drop
-/// out of `crates:`. Missing / unparsable `Cargo.toml` yields an empty set
-/// (best-effort, matches [`derive_metadata_from_cargo_toml`]'s resilience
-/// contract).
+/// Discover every on-disk Cargo workspace member's package name: the
+/// workspace holding `base_dir` as cargo resolves it
+/// ([`cargo_lock_root`](super::cargo_lock_root)), its members as cargo lists
+/// them ([`cargo_workspace_members`](super::cargo_workspace_members)), and
+/// each member's own `[package].name`. A single-crate project (no
+/// `[workspace]` table) yields just its own package name. No manifest, or a
+/// member listing that fails, yields an empty set (best-effort, matching
+/// [`derive_metadata_from_cargo_toml`]'s resilience contract).
 ///
 /// [`derive_metadata_from_cargo_toml`]: super::cargo_metadata::derive_metadata_from_cargo_toml
 pub fn discover_cargo_workspace_member_names(base_dir: &Path) -> HashSet<String> {
-    let Some(root) = read_toml(base_dir.join("Cargo.toml")) else {
+    let Some(root) = super::cargo_lock_root(base_dir) else {
         return HashSet::new();
     };
-
-    let Some(ws_table) = root.get("workspace").and_then(Value::as_table) else {
-        return package_name(&root).into_iter().collect();
-    };
-    let Some(members) = ws_table.get("members").and_then(Value::as_array) else {
-        return package_name(&root).into_iter().collect();
-    };
-
-    let excluded: HashSet<String> = ws_table
-        .get("exclude")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .flat_map(|pattern| expand_glob(base_dir, pattern))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut names = HashSet::new();
-    for pattern in members.iter().filter_map(Value::as_str) {
-        for member_path in expand_glob(base_dir, pattern) {
-            if excluded.contains(&member_path) {
-                continue;
-            }
-            let cargo_path = base_dir.join(&member_path).join("Cargo.toml");
-            if let Some(cargo) = read_toml(cargo_path)
-                && let Some(name) = package_name(&cargo)
-            {
-                names.insert(name);
-            }
-        }
-    }
-    names
+    super::cargo_workspace_members(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|member| read_toml(member.join("Cargo.toml")))
+        .filter_map(|doc| package_name(&doc))
+        .collect()
 }
 
 /// Read `<crate_dir>/Cargo.toml`'s `[dependencies]`, `[build-dependencies]`,

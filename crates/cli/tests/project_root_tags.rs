@@ -152,8 +152,15 @@ fn a_release_named_by_its_config_reads_the_tags_of_that_repository_from_any_cwd(
             .any(|line| line.contains("crate 'app': range app-v1.0.0..HEAD (family 'app-v*')")),
         "the run in the repository reads its own tags: {inside:#?}"
     );
+    // A run moved into the repository by `-f` names a dist path by its
+    // absolute form, which the run started there names as the config wrote it.
+    let root = repo.path().to_string_lossy().replace('\\', "/");
+    let expected: Vec<String> = inside
+        .iter()
+        .map(|l| l.replace("./dist", &format!("{root}/dist")))
+        .collect();
     for (shape, lines) in foreign {
-        assert_eq!(lines, inside, "from {shape}");
+        assert_eq!(lines, expected, "from {shape}");
     }
 }
 

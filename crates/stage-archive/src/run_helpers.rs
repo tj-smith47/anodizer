@@ -251,7 +251,7 @@ pub(crate) fn render_archive_templated_files(
         fs::create_dir_all(&staging).with_context(|| {
             format!(
                 "archive: create templated_files staging dir '{}'",
-                staging.display()
+                anodizer_core::path_util::display_path(&staging)
             )
         })?;
     }

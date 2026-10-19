@@ -1136,7 +1136,7 @@ published work stay:
 ```text
 $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • unwinding publishers recorded for crate core in the release run core-v1.0.0
-   • loading prior report (first pass) from /src/proj/dist/run-core-v1.0.0/report.json
+   • loading prior report (first pass) from dist/run-core-v1.0.0/report.json
    • dispatching rollback for 3 targets
    • invoking rollback for 'blob'
    • deleted s3://my-release-bucket/releases/core-v1.0.0/core.tar.gz
@@ -1148,7 +1148,7 @@ $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • invoking rollback for 'uploads'
    • uploads rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
    • rollback complete — 3 rolled back, 0 failed, 0 unproven, 0 left in place by design, 0 not found
-   • wrote /src/proj/dist/run-core-v1.0.0/rollback.json
+   • wrote dist/run-core-v1.0.0/rollback.json
 ```
 
 | Tags rolled back | What is unwound |
@@ -1162,7 +1162,7 @@ $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
 The refusal on an older record:
 
 ```text
-       Error refusing to roll back — the release run under /src/proj/dist/run-core-v1.0.0 also cut app-v2.0.0, which this rollback keeps, and its record names no crate for artifactory, blob, uploads, so one crate's published work cannot be told from another's. Roll back every tag of that run with `anodizer tag rollback --all-tags`, or keep app-v2.0.0 and leave artifactory, blob, uploads in place with `anodizer tag rollback --force`, which unwinds only the rows that name core.
+       Error refusing to roll back — the release run under dist/run-core-v1.0.0 also cut app-v2.0.0, which this rollback keeps, and its record names no crate for artifactory, blob, uploads, so one crate's published work cannot be told from another's. Roll back every tag of that run with `anodizer tag rollback --all-tags`, or keep app-v2.0.0 and leave artifactory, blob, uploads in place with `anodizer tag rollback --force`, which unwinds only the rows that name core.
 ```
 
 `--force` unwinds only the rows it can attribute to a crate whose tag it

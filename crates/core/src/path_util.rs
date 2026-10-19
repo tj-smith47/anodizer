@@ -106,12 +106,73 @@ pub fn absolute_from_caller(path: &Path) -> PathBuf {
 /// A path made by [`absolute_from_caller`], printed as the operator typed it:
 /// relative to the directory the command was started from when it lies
 /// under it, whole otherwise.
+///
+/// A trailing separator the operator typed (`--dist out/`) is kept.
 pub fn display_as_typed(path: &Path) -> String {
     let typed = caller_dir()
         .and_then(|dir| path.strip_prefix(dir).ok())
         .filter(|rest| !rest.as_os_str().is_empty());
     match typed {
-        Some(rest) => rest.display().to_string(),
+        Some(rest) => {
+            let mut shown = rest.display().to_string();
+            let written = path.as_os_str().to_string_lossy();
+            if written.ends_with('/') || (cfg!(windows) && written.ends_with('\\')) {
+                shown.push(std::path::MAIN_SEPARATOR);
+            }
+            shown
+        }
+        None => path.display().to_string(),
+    }
+}
+
+/// The directory a `-f` run moved into, recorded by [`record_entered_dir`].
+static ENTERED_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Record the config's directory a `-f` run moves into. Called once, right
+/// after [`record_caller_dir`]; a later call changes nothing.
+pub fn record_entered_dir(dir: &Path) {
+    let _ = ENTERED_DIR.set(dir.to_path_buf());
+}
+
+/// The config's directory, when the run moved into it from another one.
+fn entered_elsewhere() -> Option<&'static Path> {
+    let entered = ENTERED_DIR.get()?;
+    let caller = caller_dir()?;
+    let same = |a: &Path, b: &Path| {
+        a == b
+            || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    };
+    (!same(entered, caller)).then_some(entered.as_path())
+}
+
+/// A path printed in a message, spelled so the operator can find it from
+/// the directory the command was typed in.
+///
+/// - A relative path is one the config wrote (`dist: ./dist`), read
+///   against the config's directory. It prints as written when the command
+///   was started there, and as the absolute path when a `-f` run started
+///   somewhere else: `anodizer -f repo/.anodizer.yaml release` names
+///   `/work/repo/dist/config.yaml`.
+/// - An absolute path prints through [`display_as_typed`], so a path flag
+///   (`--dist out/`) prints as it was typed.
+///
+/// ```
+/// let p = std::path::Path::new("./dist/config.yaml");
+/// assert_eq!(anodizer_core::path_util::display_path(p), "./dist/config.yaml");
+/// ```
+pub fn display_path(path: &Path) -> String {
+    if path.is_absolute() {
+        return display_as_typed(path);
+    }
+    match entered_elsewhere() {
+        Some(root) => {
+            let joined: PathBuf = root
+                .join(path)
+                .components()
+                .filter(|c| !matches!(c, std::path::Component::CurDir))
+                .collect();
+            joined.display().to_string()
+        }
         None => path.display().to_string(),
     }
 }
@@ -189,6 +250,110 @@ pub fn expand_tilde_with_env<'p, E: EnvSource + ?Sized>(path: &'p str, env: &E) 
 mod tests {
     use super::*;
     use crate::MapEnvSource;
+
+    /// A name, or the value its last `let` binds, that reads a path under
+    /// dist, a run record or a changelog file.
+    const PROJECT_PATH_ORIGIN: &str =
+        r"dist|run_dir\(|summary_path\(|rollback_path\(|report_path\(|changelog|CHANGELOG";
+
+    /// The prints of a project path in `body` that do not go through
+    /// [`display_path`]: each `<name>.display()` whose name, or the value
+    /// its last `let` before the use binds, matches [`PROJECT_PATH_ORIGIN`].
+    /// A `.display().to_string()` is a value (an asset's fallback name),
+    /// not a message.
+    fn raw_project_path_prints(body: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let origin = cached_regex(PROJECT_PATH_ORIGIN);
+        cached_regex(r"([A-Za-z_][\w.]*)\.display\(\)")
+            .captures_iter(body)
+            .filter_map(|c| {
+                let whole = c.get(0)?;
+                if body[whole.end()..].starts_with(".to_string()") {
+                    return None;
+                }
+                let name = &c[1];
+                let last = name.rsplit('.').next().unwrap_or(name);
+                let binding = cached_regex(format!(
+                    r"let\s+(?:mut\s+)?{}\s*(?::[^=;]+)?=([^;]*);",
+                    regex::escape(last)
+                ))
+                .captures_iter(&body[..whole.start()])
+                .last()
+                .map(|b| b[1].to_string())
+                .unwrap_or_default();
+                origin
+                    .is_match(&format!("{name} {binding}"))
+                    .then(|| name.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_project_path_print_is_told_from_a_display_path_one() {
+        assert_eq!(
+            raw_project_path_prints(
+                "fn f(dist: &Path) { let p = dist.join(\"a\"); log.status(&format!(\"wrote {}\", p.display())); \
+                 bail!(\"{}\", ctx.config.dist.display()); let o = rollback_path(ctx, id); o.display(); }"
+            ),
+            ["p", "ctx.config.dist", "o"]
+        );
+        assert!(
+            raw_project_path_prints(
+                "fn f(dist: &Path) { let p = dist.join(\"a\"); display_path(&p); \
+                 let n = p.display().to_string(); let q = tmp.path(); q.display(); }"
+            )
+            .is_empty()
+        );
+    }
+
+    /// Every message that names a path under dist, a run record or a
+    /// changelog file spells it through [`display_path`], so a `-f` run
+    /// started in another directory names each one the same way.
+    #[test]
+    fn every_message_naming_a_project_path_spells_it_through_display_path() {
+        let mut raw = Vec::new();
+        let mut through_helper = 0;
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.contains("/test_helpers/") {
+                continue;
+            }
+            for body in &source.bodies {
+                through_helper += body.matches("display_path(&").count();
+                for name in raw_project_path_prints(body) {
+                    let key = path.find("crates/").map_or(path.as_str(), |at| &path[at..]);
+                    raw.push(format!("{key}: {name}.display()"));
+                }
+            }
+        }
+        assert!(
+            raw.is_empty(),
+            "these print a project path without path_util::display_path:\n{}",
+            raw.join("\n")
+        );
+        assert!(
+            through_helper >= 100,
+            "only {through_helper} prints go through display_path; the scan read too little"
+        );
+    }
+
+    #[test]
+    fn a_typed_trailing_separator_is_kept() {
+        let typed = absolute_from_caller(Path::new("out/"));
+        assert_eq!(display_as_typed(&typed), "out/");
+        assert_eq!(
+            display_as_typed(&absolute_from_caller(Path::new("out"))),
+            "out"
+        );
+    }
+
+    #[test]
+    fn a_relative_project_path_prints_as_written_when_the_run_did_not_move() {
+        assert_eq!(
+            display_path(Path::new("./dist/config.yaml")),
+            "./dist/config.yaml"
+        );
+    }
 
     // Home-directory resolution is driven through an injected `MapEnvSource`
     // so these tests never touch the process environment and run race-free in

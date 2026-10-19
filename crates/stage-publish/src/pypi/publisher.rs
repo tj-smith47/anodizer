@@ -461,7 +461,7 @@ pub(crate) fn publish_to_pypi(
                 log.status(&format!(
                     "(dry-run) would run: maturin sdist --manifest-path {}/pyproject.toml --out {}",
                     manifest_dir.trim_end_matches('/'),
-                    sdist_out.display()
+                    anodizer_core::path_util::display_path(&sdist_out)
                 ));
             } else {
                 let path = super::sdist::build_sdist(ctx, &manifest_dir, &sdist_out, log)?;

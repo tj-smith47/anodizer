@@ -1936,9 +1936,47 @@ mod tests {
             );
             checked.push(format!("{} --{long}", path.join(" ")));
         }
-        assert!(
-            checked.len() >= 13,
-            "the walk read too few path flags: {checked:#?}"
+        // The whole population, so a flag that stops taking a path or a new
+        // one fails here and on the page that lists them.
+        const PATH_FLAGS: [&str; 13] = [
+            "announce --dist",
+            "build --output",
+            "check determinism --preserve-dist",
+            "check determinism --report",
+            "continue --dist",
+            "publish --dist",
+            "release --release-footer",
+            "release --release-footer-tmpl",
+            "release --release-header",
+            "release --release-header-tmpl",
+            "release --release-notes",
+            "release --release-notes-tmpl",
+            "release --summary-json",
+        ];
+        checked.sort();
+        assert_eq!(checked, PATH_FLAGS, "the path flags changed");
+        let page = anodizer_core::test_helpers::docs_pages::read_docs_page(
+            "getting-started/how-it-works.md",
+        );
+        let listed = page
+            .split("The flags this covers are ")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .expect("how-it-works.md lists the path flags");
+        let named: std::collections::BTreeSet<&str> = listed
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|span| span.split_whitespace().last())
+            .filter(|word| word.starts_with("--"))
+            .collect();
+        let longs: std::collections::BTreeSet<&str> = PATH_FLAGS
+            .iter()
+            .filter_map(|flag| flag.split_whitespace().last())
+            .collect();
+        assert_eq!(
+            named, longs,
+            "how-it-works.md lists exactly the flags read from where the command was typed"
         );
     }
 

@@ -524,6 +524,13 @@ pub struct Harness {
     ///
     /// When `preserve_dist` is `None`, this field has no effect.
     pub crate_name: Option<String>,
+    /// The `path` of every configured crate, relative to [`Self::repo_root`].
+    /// The prefetch warms the Cargo lock root of each (one `cargo fetch` per
+    /// distinct root), so crates that are standalone packages, or members of
+    /// a Cargo workspace below the repository root, are fetched where cargo
+    /// reads their lock. Empty when no config loaded: the repository root is
+    /// fetched when it holds a `Cargo.toml`.
+    pub crate_dirs: Vec<PathBuf>,
     /// External tool requirements that can only be known from the loaded
     /// config, keyed by the stage that needs them. Threaded into
     /// [`Harness::gate_installer_stages`] so the gate can hard-fail a

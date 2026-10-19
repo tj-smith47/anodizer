@@ -33,8 +33,12 @@ pub(crate) struct SdistPkgInfo {
 /// is an RFC 822-style header block; only the three fields the upload form
 /// needs are extracted, from the first `PKG-INFO` entry found.
 pub(crate) fn parse_pkg_info(sdist_path: &Path) -> Result<SdistPkgInfo> {
-    let file = std::fs::File::open(sdist_path)
-        .with_context(|| format!("pypi: open sdist '{}'", sdist_path.display()))?;
+    let file = std::fs::File::open(sdist_path).with_context(|| {
+        format!(
+            "pypi: open sdist '{}'",
+            anodizer_core::path_util::display_path(sdist_path)
+        )
+    })?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut body = None;
     for entry in archive.entries().context("pypi: read sdist tar entries")? {
@@ -58,13 +62,13 @@ pub(crate) fn parse_pkg_info(sdist_path: &Path) -> Result<SdistPkgInfo> {
     let body = body.ok_or_else(|| {
         anyhow::anyhow!(
             "pypi: sdist '{}' contains no top-level PKG-INFO",
-            sdist_path.display()
+            anodizer_core::path_util::display_path(sdist_path)
         )
     })?;
     parse_pkg_info_headers(&body).with_context(|| {
         format!(
             "pypi: sdist '{}' PKG-INFO is missing a required header",
-            sdist_path.display()
+            anodizer_core::path_util::display_path(sdist_path)
         )
     })
 }

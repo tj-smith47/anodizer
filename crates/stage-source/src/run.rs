@@ -44,7 +44,10 @@ impl Stage for SourceStage {
         let dist = ctx.config.dist.clone();
         if !ctx.is_dry_run() {
             std::fs::create_dir_all(&dist).with_context(|| {
-                format!("source: failed to create dist dir: {}", dist.display())
+                format!(
+                    "source: failed to create dist dir: {}",
+                    anodizer_core::path_util::display_path(&dist)
+                )
             })?;
         }
 

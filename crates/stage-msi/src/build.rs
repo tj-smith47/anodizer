@@ -307,8 +307,12 @@ fn build_msi_target(
         return Ok(msi_path);
     }
 
-    fs::create_dir_all(&output_dir)
-        .with_context(|| format!("msi: create output dir: {}", output_dir.display()))?;
+    fs::create_dir_all(&output_dir).with_context(|| {
+        format!(
+            "msi: create output dir: {}",
+            anodizer_core::path_util::display_path(&output_dir)
+        )
+    })?;
 
     let (tmp_dir, rendered_wxs_path) = prepare_wxs_build_context(
         ctx,

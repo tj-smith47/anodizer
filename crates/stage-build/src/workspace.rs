@@ -17,20 +17,9 @@ use crate::validation::strip_glibc_suffix;
 /// verify that the build flags contain `--package` or `-p`. Returns an error
 /// if the workspace is detected but no package flag is present.
 pub(crate) fn check_workspace_package(crate_path: &str, flags: &[String]) -> Result<()> {
-    let cargo_toml_path = Path::new(crate_path).join("Cargo.toml");
-    let content = match std::fs::read_to_string(&cargo_toml_path) {
-        Ok(c) => c,
-        Err(_) => return Ok(()),
-    };
-    let doc = match content.parse::<toml_edit::DocumentMut>() {
-        Ok(d) => d,
-        Err(_) => return Ok(()),
-    };
-
-    // Check for [workspace] with members
-    if let Some(ws) = doc.get("workspace")
-        && ws.get("members").is_some()
-    {
+    let declares_members = anodizer_core::config::workspace_table(Path::new(crate_path))
+        .is_some_and(|table| table.members.is_some());
+    if declares_members {
         // Check if flags contain --package or -p
         let has_package = flags.iter().any(|t| {
             t == "-p"

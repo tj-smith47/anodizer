@@ -112,6 +112,6 @@ where
          `anodizer check determinism --preserve-dist=<dist>` to repopulate, or \
          remove the stale manifest entries before retrying.",
         anodizer_core::text::count_noun(missing.len(), "file", "files"),
-        dist.display(),
+        anodizer_core::path_util::display_path(dist),
     );
 }

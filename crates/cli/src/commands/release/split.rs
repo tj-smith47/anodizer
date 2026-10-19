@@ -216,8 +216,12 @@ pub(super) fn run_split(
     // dist, so a file left here would fail the next real run.
     let dry_run = ctx.is_dry_run();
     if !dry_run {
-        std::fs::create_dir_all(&split_dist)
-            .with_context(|| format!("create split dist directory: {}", split_dist.display()))?;
+        std::fs::create_dir_all(&split_dist).with_context(|| {
+            format!(
+                "create split dist directory: {}",
+                anodizer_core::path_util::display_path(&split_dist)
+            )
+        })?;
     }
 
     // The split's own lines (the copy, context.json, matrix.json, or the
@@ -276,8 +280,12 @@ fn write_split_outputs(
         if let Some(file_name) = artifact.path.file_name().map(|n| n.to_os_string()) {
             let target_subdir = artifact.target.as_deref().unwrap_or("default");
             let dest_dir = split_dist.join(target_subdir);
-            std::fs::create_dir_all(&dest_dir)
-                .with_context(|| format!("split: create target dir {}", dest_dir.display()))?;
+            std::fs::create_dir_all(&dest_dir).with_context(|| {
+                format!(
+                    "split: create target dir {}",
+                    anodizer_core::path_util::display_path(&dest_dir)
+                )
+            })?;
             let dest = dest_dir.join(&file_name);
             if artifact.path != dest {
                 std::fs::copy(&artifact.path, &dest).with_context(|| {
@@ -333,14 +341,14 @@ fn write_split_outputs(
         format!(
             "rename split context {} → {}",
             tmp_path.display(),
-            ctx_path.display()
+            anodizer_core::path_util::display_path(&ctx_path)
         )
     })?;
 
     log.status(&format!(
         "wrote {} + context to {}",
         anodizer_core::text::count_noun(split_ctx.artifacts.len(), "artifact", "artifacts"),
-        ctx_path.display()
+        anodizer_core::path_util::display_path(&ctx_path)
     ));
 
     // Generate matrix.json at the top-level dist directory (not in the subdirectory)
@@ -356,11 +364,15 @@ fn write_split_outputs(
         let matrix_json = serde_json::to_string_pretty(&matrix).context("serialize matrix")?;
         let matrix_path = original_dist.join(anodizer_core::dist::MATRIX_JSON);
         std::fs::create_dir_all(original_dist)?;
-        std::fs::write(&matrix_path, &matrix_json)
-            .with_context(|| format!("write matrix to {}", matrix_path.display()))?;
+        std::fs::write(&matrix_path, &matrix_json).with_context(|| {
+            format!(
+                "write matrix to {}",
+                anodizer_core::path_util::display_path(&matrix_path)
+            )
+        })?;
         log.status(&format!(
             "wrote matrix to {} ({}, split by {})",
-            matrix_path.display(),
+            anodizer_core::path_util::display_path(&matrix_path),
             anodizer_core::text::count_noun(matrix.include.len(), "entry", "entries"),
             split_by
         ));
@@ -437,15 +449,23 @@ fn check_split_worker_completeness(
     if !matrix_path.exists() {
         log.verbose(&format!(
             "skipped worker-completeness check — no matrix.json at {}",
-            matrix_path.display()
+            anodizer_core::path_util::display_path(&matrix_path)
         ));
         return Ok(());
     }
 
-    let matrix_content = std::fs::read_to_string(&matrix_path)
-        .with_context(|| format!("read matrix: {}", matrix_path.display()))?;
-    let matrix: SplitMatrix = serde_json::from_str(&matrix_content)
-        .with_context(|| format!("parse matrix: {}", matrix_path.display()))?;
+    let matrix_content = std::fs::read_to_string(&matrix_path).with_context(|| {
+        format!(
+            "read matrix: {}",
+            anodizer_core::path_util::display_path(&matrix_path)
+        )
+    })?;
+    let matrix: SplitMatrix = serde_json::from_str(&matrix_content).with_context(|| {
+        format!(
+            "parse matrix: {}",
+            anodizer_core::path_util::display_path(&matrix_path)
+        )
+    })?;
 
     let expected: std::collections::BTreeSet<String> =
         matrix.include.iter().map(|e| e.target.clone()).collect();
@@ -477,7 +497,7 @@ fn check_split_worker_completeness(
         let mut msg = format!(
             "merge: split-worker manifest mismatch (expected {} from {}, got {})",
             anodizer_core::text::count_noun(expected.len(), "worker", "workers"),
-            matrix_path.display(),
+            anodizer_core::path_util::display_path(&matrix_path),
             got.len()
         );
         if !missing.is_empty() {
@@ -606,7 +626,7 @@ pub fn load_split_contexts_into(
             anyhow::bail!(
                 "merge: no split context (context.json or artifacts.json) in {}; \
                  run `anodizer release --split` first (a dry-run split writes nothing)",
-                dist.display()
+                anodizer_core::path_util::display_path(dist)
             );
         }
         load_artifact_manifests(ctx, log, &artifact_files)?;

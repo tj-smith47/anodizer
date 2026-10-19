@@ -500,7 +500,14 @@ pub(crate) fn publish_to_cargo_with_guard(
             Ok(None) => DepIndexState::Absent,
             Err(_) => DepIndexState::Unknown,
         };
-        check_publish_set_completeness(&sorted_names, &all_crates, &crate_versions, &probe, log)?;
+        check_publish_set_completeness(
+            &ctx.project_dir(),
+            &sorted_names,
+            &all_crates,
+            &crate_versions,
+            &probe,
+            log,
+        )?;
     }
 
     // Second hard backstop, same placement rationale: crates.io Trusted
@@ -665,11 +672,8 @@ pub(crate) fn publish_to_cargo_with_guard(
             .cloned()
             .unwrap_or_default();
         if wait_cfg.resolved_enabled() {
-            let crate_path = crate_paths
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| ".".to_string());
-            let manifest_path = std::path::Path::new(&crate_path).join("Cargo.toml");
+            let crate_path = crate_paths.get(name).cloned().unwrap_or_default();
+            let manifest_path = ctx.project_dir().join(&crate_path).join("Cargo.toml");
             // Workspace-internal dep set: every crate in the same anodizer
             // config (top-level + workspaces overlay). External crates.io
             // deps (serde, tokio, ...) get filtered out by the name check.

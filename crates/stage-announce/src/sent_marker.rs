@@ -93,7 +93,7 @@ impl AnnounceSentMarker {
                 Err(e) => {
                     log.debug(&format!(
                         "ignoring unreadable sent-marker {}: {e}",
-                        path.display()
+                        anodizer_core::path_util::display_path(&path)
                     ));
                     SentRecord {
                         version: version.to_string(),
@@ -134,7 +134,7 @@ impl AnnounceSentMarker {
         {
             log.warn(&format!(
                 "could not create dir for sent-marker {}: {e}",
-                self.path.display()
+                anodizer_core::path_util::display_path(&self.path)
             ));
             return;
         }
@@ -143,7 +143,7 @@ impl AnnounceSentMarker {
                 if let Err(e) = std::fs::write(&self.path, body) {
                     log.warn(&format!(
                         "could not write sent-marker {}: {e}",
-                        self.path.display()
+                        anodizer_core::path_util::display_path(&self.path)
                     ));
                 }
             }

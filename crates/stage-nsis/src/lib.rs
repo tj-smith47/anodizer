@@ -456,7 +456,10 @@ impl Stage for NsisStage {
 
                         // Create output directory
                         fs::create_dir_all(&output_dir).with_context(|| {
-                            format!("create NSIS output dir: {}", output_dir.display())
+                            format!(
+                                "create NSIS output dir: {}",
+                                anodizer_core::path_util::display_path(&output_dir)
+                            )
                         })?;
 
                         // Create staging directory

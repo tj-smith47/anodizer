@@ -402,11 +402,14 @@ pub(crate) fn execute_docker_build(
             if let Err(e) = fs::write(&digest_file, digest) {
                 log.warn(&job_log.redact(&format!(
                     "failed to write digest file {}: {}",
-                    digest_file.display(),
+                    anodizer_core::path_util::display_path(&digest_file),
                     e
                 )));
             } else {
-                log.status(&job_log.redact(&format!("saved digest to {}", digest_file.display())));
+                log.status(&job_log.redact(&format!(
+                    "saved digest to {}",
+                    anodizer_core::path_util::display_path(&digest_file)
+                )));
                 digest_files.push(digest_file);
             }
         }

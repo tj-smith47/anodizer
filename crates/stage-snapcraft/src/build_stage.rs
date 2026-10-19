@@ -360,8 +360,12 @@ fn process_snap_target(
 
     let output_dir = dist.join("linux");
     if !dry_run {
-        fs::create_dir_all(&output_dir)
-            .with_context(|| format!("create snapcraft output dir: {}", output_dir.display()))?;
+        fs::create_dir_all(&output_dir).with_context(|| {
+            format!(
+                "create snapcraft output dir: {}",
+                anodizer_core::path_util::display_path(&output_dir)
+            )
+        })?;
     }
 
     let snap_name = snap_cfg.name.as_deref().unwrap_or(crate_name);

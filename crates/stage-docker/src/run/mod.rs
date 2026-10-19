@@ -571,13 +571,13 @@ pub(crate) fn write_combined_digest_file(
     if let Err(e) = fs::write(&digest_file, digest_lines.join("\n") + "\n") {
         log.warn(&format!(
             "failed to write combined digest file {}: {}",
-            digest_file.display(),
+            anodizer_core::path_util::display_path(&digest_file),
             e
         ));
     } else {
         log.status(&format!(
             "wrote combined digest file {}",
-            digest_file.display()
+            anodizer_core::path_util::display_path(&digest_file)
         ));
     }
     Ok(())

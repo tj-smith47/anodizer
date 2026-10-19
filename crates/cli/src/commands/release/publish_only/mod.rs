@@ -71,7 +71,7 @@ pub(super) fn detect_dist_layout(dist: &Path, log: &StageLogger) -> Result<DistL
     let entries = std::fs::read_dir(dist).with_context(|| {
         format!(
             "publish-only: reading dist directory {} to detect layout",
-            dist.display()
+            anodizer_core::path_util::display_path(dist)
         )
     })?;
     for entry in entries {
@@ -131,7 +131,7 @@ pub(super) fn crate_subdir_has_manifest(dist: &Path, crate_name: &str, log: &Sta
             log.verbose(&format!(
                 "failed to scan {} for context manifests: {e:#}; \
                  treating crate '{crate_name}' as having no per-crate subdir",
-                subdir.display()
+                anodizer_core::path_util::display_path(&subdir)
             ));
             false
         }
@@ -277,7 +277,7 @@ pub(super) fn run_per_crate(
         let crate_dist = dist_base.join(crate_name);
         log.status(&format!(
             "publishing crate '{crate_name}' from {}",
-            crate_dist.display()
+            anodizer_core::path_util::display_path(&crate_dist)
         ));
         // Rewind the config fields `apply_workspace_overlay` mutates
         // (changelog / signs / binary_signs / before / after / env /

@@ -334,9 +334,16 @@ pub(crate) fn pass_for_crates(
     }
     let rollback_text =
         serde_json::to_string_pretty(&report).context("failed to serialize rollback report")?;
-    fs::write(&out_path, rollback_text)
-        .with_context(|| format!("failed to write rollback state to {}", out_path.display()))?;
-    log.status(&format!("wrote {}", out_path.display()));
+    fs::write(&out_path, rollback_text).with_context(|| {
+        format!(
+            "failed to write rollback state to {}",
+            anodizer_core::path_util::display_path(&out_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote {}",
+        anodizer_core::path_util::display_path(&out_path)
+    ));
 
     crate::run_summary::mark_withdrawn_in_summary(
         &crate::run_dir(ctx, run_id).join(anodizer_core::dist::SUMMARY_JSON),
@@ -451,7 +458,7 @@ pub(crate) fn load_prior_state(
         if let Some(log) = log {
             log.status(&format!(
                 "resuming from prior rollback state at {}",
-                prior_state.display()
+                anodizer_core::path_util::display_path(&prior_state)
             ));
         }
         (prior_state, "prior rollback state", true)
@@ -460,7 +467,7 @@ pub(crate) fn load_prior_state(
         if let Some(log) = log {
             log.status(&format!(
                 "loading prior report (first pass) from {}",
-                report.display()
+                anodizer_core::path_util::display_path(&report)
             ));
         }
         (report, "prior report", false)

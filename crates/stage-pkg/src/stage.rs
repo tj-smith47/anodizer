@@ -530,7 +530,10 @@ impl Stage for PkgStage {
 
                         // Ensure output directory exists
                         fs::create_dir_all(&output_dir).with_context(|| {
-                            format!("create pkg output dir: {}", output_dir.display())
+                            format!(
+                                "create pkg output dir: {}",
+                                anodizer_core::path_util::display_path(&output_dir)
+                            )
                         })?;
 
                         let limit = anodizer_core::run::ToolLimit::new(

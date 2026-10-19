@@ -185,6 +185,6 @@ fn run_summary_fetch_hint(cwd: &std::path::Path, tag: &str, dist: &std::path::Pa
         "  {tag}: gh run download <release-run-id> -n run-summary-{sha} -D {}\n  \
          (the run id is the Release workflow run that cut {tag}: \
          `gh run list --workflow release.yml`)",
-        dist.display()
+        anodizer_core::path_util::display_path(dist)
     )
 }

@@ -147,10 +147,12 @@ pub fn render_root_section(
 
     let file_path = workspace_root.join("CHANGELOG.md");
     let existing: Option<String> = if file_path.is_file() {
-        Some(
-            std::fs::read_to_string(&file_path)
-                .with_context(|| format!("failed to read {}", file_path.display()))?,
-        )
+        Some(std::fs::read_to_string(&file_path).with_context(|| {
+            format!(
+                "failed to read {}",
+                anodizer_core::path_util::display_path(&file_path)
+            )
+        })?)
     } else {
         None
     };

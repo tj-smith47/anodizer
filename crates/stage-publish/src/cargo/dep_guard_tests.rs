@@ -72,8 +72,9 @@ fn guard_errors_when_dep_missing_from_set_and_index() {
         .collect();
 
     let probe = |_n: &str, _v: &str| DepIndexState::Absent;
-    let err = check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
-        .expect_err("missing-and-absent dep must fail the guard");
+    let err =
+        check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
+            .expect_err("missing-and-absent dep must fail the guard");
     let msg = format!("{err:#}");
     assert!(msg.contains("'app'"), "names the publishing crate: {msg}");
     assert!(msg.contains("'lib'"), "names the missing dep: {msg}");
@@ -104,7 +105,7 @@ fn guard_ok_when_all_deps_in_set() {
 
     // Probe panics if called — an in-set dep must short-circuit before it.
     let probe = |_n: &str, _v: &str| panic!("index probe must not run for in-set deps");
-    check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
+    check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
         .expect("all deps in set → ok");
 }
 
@@ -129,7 +130,7 @@ fn guard_ok_when_dep_not_in_set_but_already_on_index() {
         seen.borrow_mut().push((n.to_string(), v.to_string()));
         DepIndexState::Present
     };
-    check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
+    check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
         .expect("dep live on crates.io → ok");
     assert_eq!(
         *seen.borrow(),
@@ -155,7 +156,7 @@ fn guard_ok_on_inconclusive_index_probe() {
         .collect();
 
     let probe = |_n: &str, _v: &str| DepIndexState::Unknown;
-    check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
+    check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
         .expect("inconclusive probe must not fail the guard");
 }
 
@@ -178,7 +179,7 @@ fn guard_ignores_dev_dependencies() {
         .collect();
 
     let probe = |_n: &str, _v: &str| panic!("dev-dep must not be probed");
-    check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
+    check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
         .expect("dev-dep on out-of-set sibling must not trip the guard");
 }
 
@@ -220,8 +221,9 @@ fn guard_resolves_workspace_inherited_dep_version() {
         seen.borrow_mut().push((n.to_string(), v.to_string()));
         DepIndexState::Absent
     };
-    let err = check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
-        .expect_err("inherited dep missing from set + absent must fail");
+    let err =
+        check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
+            .expect_err("inherited dep missing from set + absent must fail");
     assert!(format!("{err:#}").contains("'lib'"), "names the dep");
     assert_eq!(
         *seen.borrow(),
@@ -272,8 +274,9 @@ fn guard_resolves_package_renamed_dep() {
             DepIndexState::Present
         }
     };
-    let err = check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
-        .expect_err("renamed dep absent from set and index must fail guard");
+    let err =
+        check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
+            .expect_err("renamed dep absent from set and index must fail guard");
     assert!(
         format!("{err:#}").contains("anodizer-core"),
         "error must name the real package, not the alias: {err:#}"
@@ -325,8 +328,9 @@ fn guard_does_not_match_alias_key_as_crate_name() {
             DepIndexState::Present
         }
     };
-    let err = check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
-        .expect_err("alias in set must not satisfy the check for the real package");
+    let err =
+        check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
+            .expect_err("alias in set must not satisfy the check for the real package");
     assert!(
         format!("{err:#}").contains("anodizer-core"),
         "error must name the real package: {err:#}"
@@ -381,8 +385,9 @@ fn guard_resolves_workspace_inherited_renamed_dep() {
         seen.borrow_mut().push((n.to_string(), v.to_string()));
         DepIndexState::Absent
     };
-    let err = check_publish_set_completeness(&order, &all, &versions, &probe, &quiet_log())
-        .expect_err("inherited renamed dep absent from set and index must fail guard");
+    let err =
+        check_publish_set_completeness(tmp.path(), &order, &all, &versions, &probe, &quiet_log())
+            .expect_err("inherited renamed dep absent from set and index must fail guard");
     assert!(
         format!("{err:#}").contains("anodizer-core"),
         "error must name the real package, not the alias: {err:#}"

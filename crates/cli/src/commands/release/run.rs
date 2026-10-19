@@ -137,6 +137,7 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
     let skip_stages = compute_skip_stages(opts.skip.clone(), &workspace_skip.tokens, opts.snapshot);
     let workspace_run_skip = helpers::workspace_run_skip(workspace_skip, &opts.skip);
 
+    check_release_notes_file(&opts)?;
     let release_notes_path = read_release_notes_template(&opts)?;
     let simulate_failure_publishers = resolve_simulate_failure(&mut opts.simulate_failure)?;
     let runtime_nondeterministic_allowlist =
@@ -399,7 +400,7 @@ pub(crate) fn dispatch_release_modes(
                         "requested crates"
                     ),
                     if missing.len() == 1 { "has" } else { "have" },
-                    dist.display(),
+                    anodizer_core::path_util::display_path(&dist),
                     missing
                         .iter()
                         .map(|s| s.as_str())
@@ -453,7 +454,7 @@ pub(crate) fn dispatch_release_modes(
                          env/signs/skip — check the workspace name, or point the run at \
                          the preserved dist produced for this workspace.",
                         ws_name,
-                        dist.display(),
+                        anodizer_core::path_util::display_path(&dist),
                         subdirs.join(", "),
                         ws_name,
                         if ws_crates.is_empty() {
@@ -472,7 +473,7 @@ pub(crate) fn dispatch_release_modes(
                      context.json at the root AND per-crate subdirectories ({}). \
                      Delete one or the other, or pass --crate <name> to select a \
                      specific crate.",
-                    dist.display(),
+                    anodizer_core::path_util::display_path(&dist),
                     crate_subdirs.join(", ")
                 );
             }

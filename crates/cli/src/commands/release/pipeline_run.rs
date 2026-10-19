@@ -59,7 +59,7 @@ pub(crate) fn render_release_notes_tmpl(
         if ctx.is_dry_run() {
             log.verbose(&format!(
                 "(dry-run) would write rendered release notes to {}",
-                rendered_path.display()
+                anodizer_core::path_util::display_path(&rendered_path)
             ));
             ctx.options.release_notes_path = Some(tmpl_path);
         } else {
@@ -67,7 +67,7 @@ pub(crate) fn render_release_notes_tmpl(
             std::fs::write(&rendered_path, &rendered).with_context(|| {
                 format!(
                     "failed to write rendered release notes: {}",
-                    rendered_path.display()
+                    anodizer_core::path_util::display_path(&rendered_path)
                 )
             })?;
             ctx.options.release_notes_path = Some(rendered_path);

@@ -401,8 +401,12 @@ fn process_nfpm_format(
     )?;
 
     if !dry_run {
-        fs::create_dir_all(&output_dir)
-            .with_context(|| format!("create nfpm output dir: {}", output_dir.display()))?;
+        fs::create_dir_all(&output_dir).with_context(|| {
+            format!(
+                "create nfpm output dir: {}",
+                anodizer_core::path_util::display_path(&output_dir)
+            )
+        })?;
     }
 
     // The name written into the package's control data is the name a
