@@ -323,12 +323,28 @@ fn unreadable_aside_path(path: &std::path::Path) -> PathBuf {
 /// internally at end-of-pipeline.
 #[doc(hidden)]
 pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
+    if let Some(report) = ctx.publish_report() {
+        write_run_report(ctx, report, log, false);
+    }
+}
+
+/// Write `report` to this run's `report.json`, carrying the work of the
+/// report an earlier run left there ([`carry_prior_work`]). The earlier
+/// report is read once, before this run's first write to the path, and
+/// kept on the context, so a later write of the same run carries the
+/// earlier run's work and never this run's own mid-run snapshot. A write
+/// whose bytes are already on disk is not made. The first write that is
+/// not `quiet` is announced at the default level; a mid-run snapshot
+/// (`quiet`) is announced only under `-v`.
+pub(crate) fn write_run_report(
+    ctx: &Context,
+    report: &anodizer_core::publish_report::PublishReport,
+    log: &StageLogger,
+    quiet: bool,
+) {
     if ctx.is_snapshot() || ctx.is_dry_run() {
         return;
     }
-    let Some(report) = ctx.publish_report() else {
-        return;
-    };
     if report.results.is_empty() {
         return;
     }
@@ -359,33 +375,45 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     }
 
     let mut report = report.clone();
-    let had_prior = run_id != NO_GIT_RUN_ID && rollback::prior_state_exists(ctx, &run_id);
-    if had_prior {
-        match rollback::load_prior_state(ctx, &run_id, None) {
-            Ok(prior) => carry_prior_work(&mut report, &prior),
-            // The file is the only record of what the earlier run published,
-            // so it is moved aside for the operator rather than overwritten;
-            // this run's own record is still written.
-            Err(e) => {
-                let aside = unreadable_aside_path(&path);
-                match std::fs::rename(&path, &aside) {
-                    Ok(()) => log.warn(&format!(
-                        "moved the earlier run-report for '{run_id}' to {} — it could not be \
-                         read to carry its published work forward: {e:#}",
-                        aside.display(),
-                    )),
-                    Err(rename_err) => {
-                        log.warn(&format!(
-                            "kept the earlier run-report for '{run_id}' — it could not be read \
-                             to carry its published work forward ({e:#}) and could not be moved \
-                             to {}: {rename_err}",
-                            aside.display(),
-                        ));
-                        return;
+    let earlier = match ctx.earlier_run_record(&path) {
+        Some(earlier) => earlier,
+        None => {
+            let earlier = if run_id != NO_GIT_RUN_ID && rollback::prior_state_exists(ctx, &run_id) {
+                match rollback::load_prior_state(ctx, &run_id, None) {
+                    Ok(prior) => Some(prior),
+                    // The file is the only record of what the earlier run
+                    // published, so it is moved aside for the operator rather
+                    // than overwritten; this run's own record is still written.
+                    Err(e) => {
+                        let aside = unreadable_aside_path(&path);
+                        match std::fs::rename(&path, &aside) {
+                            Ok(()) => log.warn(&format!(
+                                "moved the earlier run-report for '{run_id}' to {} — it could \
+                                 not be read to carry its published work forward: {e:#}",
+                                anodizer_core::path_util::display_path(&aside),
+                            )),
+                            Err(rename_err) => {
+                                log.warn(&format!(
+                                    "kept the earlier run-report for '{run_id}' — it could not \
+                                     be read to carry its published work forward ({e:#}) and \
+                                     could not be moved to {}: {rename_err}",
+                                    anodizer_core::path_util::display_path(&aside),
+                                ));
+                                return;
+                            }
+                        }
+                        None
                     }
                 }
-            }
+            } else {
+                None
+            };
+            ctx.keep_earlier_run_record(path.clone(), earlier.clone());
+            earlier
         }
+    };
+    if let Some(prior) = &earlier {
+        carry_prior_work(&mut report, prior);
     }
     let report = &report;
 
@@ -405,10 +433,18 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     };
 
     // The pipeline end writes the report too, for the stages that record
-    // rows without the publish stage (`--skip=publish`); after a write by
-    // the publish stage the two are the same bytes, so the second is not
-    // made and not announced.
-    if had_prior && std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == text) {
+    // rows without the publish stage (`--skip=publish`), and the mid-run
+    // snapshots write it before both; bytes already on disk are not
+    // written again.
+    let unchanged = std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == text);
+    let announce = !quiet && ctx.first_announcement_of(&path);
+    if unchanged {
+        if announce {
+            log.status(&format!(
+                "wrote run-report to {}",
+                anodizer_core::path_util::display_path(&path)
+            ));
+        }
         return;
     }
 
@@ -425,7 +461,7 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
     // just written; left behind, the next withdrawal would read it in
     // preference and never see this run.
     let stale = rollback::rollback_path(ctx, &run_id);
-    if had_prior
+    if earlier.is_some()
         && stale.exists()
         && let Err(e) = std::fs::remove_file(&stale)
     {
@@ -437,10 +473,15 @@ pub fn write_report_to_run_dir(ctx: &Context, log: &StageLogger) {
         ));
     }
 
-    log.status(&format!(
+    let line = format!(
         "wrote run-report to {}",
         anodizer_core::path_util::display_path(&path)
-    ));
+    );
+    if announce {
+        log.status(&line);
+    } else {
+        log.verbose(&line);
+    }
 }
 
 #[cfg(test)]

@@ -92,21 +92,13 @@ impl Pipeline {
     ///
     /// # Panics
     ///
-    /// If a stage panics, the unwind happens BEFORE the
-    /// `emit_summary` post-call runs, so a panicking pipeline body
-    /// will skip the summary write. This is an accepted limitation
-    /// — a stage that panics is a bug in the stage (or a panic from
-    /// `unwrap`/`expect` the review missed), not an operator
-    /// error the pipeline can recover from. The release pipeline is built
-    /// around `Result`-propagation; a panic means something the
-    /// review failed to catch is wrong, and dropping `summary.json`
-    /// in that scenario is bug-on-bug (the missing summary is a
-    /// downstream symptom of the underlying panic, not a release
-    /// gate). A `scopeguard::defer!` wrapper would close this
-    /// window but adds a panic-safety abstraction layer the rest
-    /// of the codebase doesn't use; the inner-fn shape mirrors the
-    /// convention already established by
-    /// `AnnounceStage::run` → `announce_body`.
+    /// If a stage panics, or a signal ends the run, the summary post-call
+    /// does not run. The record is still on disk: the pipeline installs
+    /// [`anodizer_stage_announce::flush_run_record`] as the context's
+    /// run-record flush, and the release stage writes the record as soon as
+    /// a draft exists and at each step after it, as the publish dispatcher
+    /// does after every publisher, so `anodizer tag rollback` finds what the
+    /// run left behind.
     pub fn run(&self, ctx: &mut Context, log: &StageLogger) -> Result<()> {
         self.run_with(ctx, log, |_| Ok(()))
     }
@@ -120,6 +112,11 @@ impl Pipeline {
         log: &StageLogger,
         finish: impl FnOnce(&mut Context) -> Result<()>,
     ) -> Result<()> {
+        if ctx.run_record_flush.is_none() {
+            ctx.run_record_flush = Some(std::sync::Arc::new(
+                anodizer_stage_announce::flush_run_record,
+            ));
+        }
         let outcome = self.run_inner(ctx, log).and_then(|()| finish(ctx));
         anodizer_stage_announce::emit_summary(ctx);
         outcome

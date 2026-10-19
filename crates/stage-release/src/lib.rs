@@ -199,13 +199,9 @@ pub(crate) fn resolve_release_token(
 }
 
 /// [`repository_token`]'s order for GitHub, as the GitHub Releases and
-/// Promote pages list it.
+/// Promote pages list it and the rollback remedy names it.
 #[cfg(test)]
-pub(crate) const REPOSITORY_TOKEN_ORDER: [&str; 3] = [
-    "the crate's own `release.github.token`",
-    "the `release.github.token` of another crate whose `release.github` names the same repository",
-    "the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file",
-];
+pub(crate) use anodizer_core::git::REPOSITORY_TOKEN_ORDER;
 
 /// The token for `release_cfg`'s repository on the forge `token_type`
 /// names: its own block's token, else a sibling crate's token for the same

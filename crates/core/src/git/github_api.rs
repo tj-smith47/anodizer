@@ -210,32 +210,72 @@ enum GhCredential {
     /// `ghu_`: a GitHub App user-to-server token, limited to what both its
     /// user and the App may do.
     UserToServer,
-    /// Any other token (classic `ghp_`, OAuth `gho_`).
+    /// A classic personal access token (`ghp_`, or the 40-hex-digit form
+    /// GitHub issued before prefixes) or an OAuth token (`gho_`).
     Other,
+    /// A token with no prefix anodizer knows (a GitHub Enterprise Server
+    /// token, a newer format): what it grants cannot be named, so it is held
+    /// to the record like a fine-grained token.
+    Unnamed,
     /// `gh auth token` failed or printed nothing.
     Unknown,
 }
 
 impl GhCredential {
+    /// Every kind, in the order the GitHub Releases page's credential table
+    /// lists them.
+    #[cfg(test)]
+    const ALL: [GhCredential; 6] = [
+        GhCredential::Other,
+        GhCredential::FineGrained,
+        GhCredential::UserToServer,
+        GhCredential::Installation,
+        GhCredential::Unnamed,
+        GhCredential::Unknown,
+    ];
+
+    /// The token prefixes that name this kind.
+    fn prefixes(self) -> &'static [&'static str] {
+        match self {
+            GhCredential::FineGrained => &["github_pat_"],
+            GhCredential::Installation => &["ghs_"],
+            GhCredential::UserToServer => &["ghu_"],
+            GhCredential::Other => &["ghp_", "gho_"],
+            GhCredential::Unnamed | GhCredential::Unknown => &[],
+        }
+    }
+
     /// The kind of `token` (trimmed), `Unknown` for none or a blank one.
     fn of(token: Option<&str>) -> Self {
-        match token.map(str::trim) {
-            Some(t) if t.starts_with("github_pat_") => GhCredential::FineGrained,
-            Some(t) if t.starts_with("ghs_") => GhCredential::Installation,
-            Some(t) if t.starts_with("ghu_") => GhCredential::UserToServer,
-            Some(t) if !t.is_empty() => GhCredential::Other,
-            _ => GhCredential::Unknown,
+        let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+            return GhCredential::Unknown;
+        };
+        let legacy_classic = t.len() == 40 && t.bytes().all(|b| b.is_ascii_hexdigit());
+        if legacy_classic {
+            return GhCredential::Other;
         }
+        [
+            GhCredential::FineGrained,
+            GhCredential::Installation,
+            GhCredential::UserToServer,
+            GhCredential::Other,
+        ]
+        .into_iter()
+        .find(|kind| kind.prefixes().iter().any(|p| t.starts_with(p)))
+        .unwrap_or(GhCredential::Unnamed)
     }
 
     /// Whether a listing read with this kind of token is proof only through
     /// the release run's record of the same token's listing: a fine-grained
     /// or user-to-server grant can hide drafts its user's role shows, and a
-    /// token gh cannot name is held to the same record.
+    /// token of no known prefix, or none at all, is held to the same record.
     fn proved_by_its_draft_listing(self) -> bool {
         matches!(
             self,
-            GhCredential::FineGrained | GhCredential::UserToServer | GhCredential::Unknown
+            GhCredential::FineGrained
+                | GhCredential::UserToServer
+                | GhCredential::Unnamed
+                | GhCredential::Unknown
         )
     }
 
@@ -246,7 +286,8 @@ impl GhCredential {
             GhCredential::Installation => "installation token",
             GhCredential::UserToServer => "GitHub App user-to-server token",
             GhCredential::Other => "classic or OAuth token",
-            GhCredential::Unknown => "token of no known kind",
+            GhCredential::Unnamed => "token of no known kind",
+            GhCredential::Unknown => "no token",
         }
     }
 }
@@ -281,8 +322,10 @@ pub fn credential_fingerprint(token: &str) -> crate::publish_evidence::Credentia
 
 /// The fingerprint a release run records beside its draft listing for
 /// `token`: only for the kinds whose rollback reads it (fine-grained,
-/// user-to-server, unnamed). An installation token expires with its job and
-/// a classic token is proved by its role, so their hash is not kept.
+/// user-to-server, a token of no known prefix). An installation token
+/// expires within an hour (Actions' `GITHUB_TOKEN` when its job ends) and is
+/// proved by `permissions.push`, and a classic or OAuth token is proved by
+/// its role, so their hash is not kept.
 pub fn draft_listing_fingerprint(
     token: &str,
 ) -> Option<crate::publish_evidence::CredentialFingerprint> {
@@ -291,12 +334,31 @@ pub fn draft_listing_fingerprint(
         .then(|| credential_fingerprint(token))
 }
 
-/// Where a rollback gets the token the release read its listing with: gh
-/// reads `GH_TOKEN` before `GITHUB_TOKEN` and never `ANODIZER_GITHUB_TOKEN`,
-/// while the release reads the three in [`GITHUB_TOKEN_ENV_LADDER`] order.
-pub const ROLLBACK_TOKEN_REMEDY: &str = "set GH_TOKEN to the token that released (the release \
-     reads ANODIZER_GITHUB_TOKEN, then GITHUB_TOKEN, then GH_TOKEN; gh reads GH_TOKEN, then \
-     GITHUB_TOKEN), or confirm the release is gone and pass --force";
+/// The order the release takes a repository's GitHub token in, as the
+/// GitHub Releases and Promote pages list it and the rollback remedy names
+/// it.
+pub const REPOSITORY_TOKEN_ORDER: [&str; 3] = [
+    "the crate's own `release.github.token`",
+    "the `release.github.token` of another crate whose `release.github` names the same repository",
+    "the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file",
+];
+
+/// Where a rollback gets the token the release used: every rollback call
+/// runs through gh, which reads `GH_TOKEN`, then `GITHUB_TOKEN`, then its
+/// own login, while the release took its token in
+/// [`REPOSITORY_TOKEN_ORDER`].
+pub fn rollback_token_remedy() -> String {
+    let order: Vec<String> = REPOSITORY_TOKEN_ORDER
+        .iter()
+        .map(|item| item.replace('`', ""))
+        .collect();
+    format!(
+        "set GH_TOKEN to the token that released (the release took {}; gh reads GH_TOKEN, \
+         then GITHUB_TOKEN, then its own login), or confirm the release is gone and pass \
+         --force",
+        order.join(", else ")
+    )
+}
 
 /// Proof that a fine-grained, user-to-server or unnamed credential sees the
 /// draft releases: a release run recorded that its token's listing held its
@@ -327,13 +389,19 @@ fn recorded_draft_listing(
             "is a GitHub App user-to-server token, which sees only what both its user and \
              the App may see"
         }
+        GhCredential::Unnamed => {
+            "has a prefix anodizer does not know (a GitHub Enterprise Server token or a newer \
+             token format), so what it grants cannot be named"
+        }
         _ => "could not be named (gh auth token printed no token)",
     };
     let fingerprinted = listings.iter().any(|l| l.by.is_some());
     if live.is_none() && fingerprinted {
         bail!(
-            "gh holds no token to compare with the run's draft listing on {owner}/{repo}, so \
-             the listing cannot be shown to hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+            "gh holds no token (GH_TOKEN and GITHUB_TOKEN are unset and gh is not logged in) \
+             to compare with the run's draft listing on {owner}/{repo}, so the listing cannot \
+             be shown to hold draft releases; {}",
+            rollback_token_remedy()
         );
     }
     if !listings.iter().any(same_token) {
@@ -347,8 +415,9 @@ fn recorded_draft_listing(
             bail!(
                 "the credential gh holds {kind}, and the run's draft listing on {owner}/{repo} \
                  was proved with a different token ({}), so the listing cannot be shown to hold \
-                 draft releases; {ROLLBACK_TOKEN_REMEDY}",
-                others.join(", ")
+                 draft releases; {}",
+                others.join(", "),
+                rollback_token_remedy()
             );
         }
     }
@@ -367,8 +436,9 @@ fn recorded_draft_listing(
         "the release run recorded that its token's listing of the releases did not hold its \
          own draft"
     } else {
-        "the release run recorded no token it can compare beside its draft listing (an \
-         installation or classic token, or a record written before the token was kept)"
+        "the release run recorded no token it can compare beside its draft listing (the \
+         release ran with an installation, classic or OAuth token, whose hash is not kept, or \
+         wrote its record before the token was kept)"
     };
     bail!(
         "the credential gh holds {kind}, and {record} on {owner}/{repo}, so the listing \
@@ -1637,7 +1707,7 @@ esac"#,
             (
                 "exit 1",
                 DraftListingRecords::from(Some(other.clone())),
-                "gh holds no token to compare",
+                "gh holds no token (GH_TOKEN",
             ),
             (
                 "printf '%s\\n' github_pat_fine",
@@ -1672,14 +1742,65 @@ esac"#,
         }
     }
 
-    /// The remedy names the token order the release reads, which is
-    /// [`GITHUB_TOKEN_ENV_LADDER`].
+    /// The remedy names the token order the release takes, item for item
+    /// from [`REPOSITORY_TOKEN_ORDER`], and the order gh reads.
     #[test]
     fn the_rollback_token_remedy_names_the_release_token_order() {
-        let order = super::GITHUB_TOKEN_ENV_LADDER.join(", then ");
+        let order: Vec<String> = super::REPOSITORY_TOKEN_ORDER
+            .iter()
+            .map(|item| item.replace('`', ""))
+            .collect();
+        let remedy = rollback_token_remedy();
         assert!(
-            ROLLBACK_TOKEN_REMEDY.contains(&format!("the release reads {order};")),
-            "{ROLLBACK_TOKEN_REMEDY}"
+            remedy.contains(&format!(
+                "(the release took {}; gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login)",
+                order.join(", else ")
+            )),
+            "{remedy}"
+        );
+        let run_token =
+            super::GITHUB_TOKEN_ENV_LADDER
+                .join("`, `")
+                .replacen("`, `GH", "` and `GH", 1);
+        assert!(
+            super::REPOSITORY_TOKEN_ORDER[2].contains(&format!("`--token`, then `{run_token}`")),
+            "the run token's order is the env ladder"
+        );
+    }
+
+    /// The GitHub Releases page names every credential kind the code tells
+    /// apart, one table row each in [`GhCredential::ALL`] order, naming the
+    /// kind's prefixes, and each row's proof is the record exactly for the
+    /// kinds proved by their draft listing.
+    #[test]
+    fn the_credential_table_on_the_github_page_is_the_kinds_the_code_names() {
+        let page = crate::test_helpers::docs_pages::read_docs_page("publish/github.md");
+        let rows: Vec<&str> = page
+            .lines()
+            .skip_while(|l| {
+                !l.starts_with("| Credential | Proof that its listing holds the drafts |")
+            })
+            .skip(2)
+            .take_while(|l| l.starts_with('|'))
+            .collect();
+        assert_eq!(rows.len(), GhCredential::ALL.len(), "{rows:#?}");
+        for (row, kind) in rows.iter().zip(GhCredential::ALL) {
+            for prefix in kind.prefixes() {
+                assert!(row.contains(&format!("`{prefix}`")), "{kind:?}: {row}");
+            }
+            let proof = row.rsplit('|').nth(1).expect("a proof cell");
+            assert_eq!(
+                proof.contains("record"),
+                kind.proved_by_its_draft_listing(),
+                "{kind:?}: {row}"
+            );
+        }
+        assert!(
+            page.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("An installation token expires within an hour"),
+            "the page states how long an installation token lasts"
         );
     }
 
@@ -1695,6 +1816,8 @@ esac"#,
             ("ghp_classic", false),
             ("gho_oauth", false),
             ("0123456789abcdef0123456789abcdef01234567", false),
+            ("ghe_enterprise_or_newer", true),
+            ("plain-token-of-no-prefix", true),
         ] {
             assert_eq!(
                 draft_listing_fingerprint(token),
@@ -1736,12 +1859,15 @@ esac"#,
             format!(
                 "the credential gh holds {kind}, and the run's draft listing on acme/widget \
                  was proved with a different token ({by}), so the listing cannot be shown to \
-                 hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+                 hold draft releases; {}",
+                rollback_token_remedy()
             )
         };
         let no_live_token = format!(
-            "gh holds no token to compare with the run's draft listing on acme/widget, so the \
-             listing cannot be shown to hold draft releases; {ROLLBACK_TOKEN_REMEDY}"
+            "gh holds no token (GH_TOKEN and GITHUB_TOKEN are unset and gh is not logged in) to \
+             compare with the run's draft listing on acme/widget, so the listing cannot be shown \
+             to hold draft releases; {}",
+            rollback_token_remedy()
         );
         let elsewhere = |kind: &str| {
             format!(
@@ -1761,8 +1887,11 @@ esac"#,
                        not hold its own draft";
         let no_record = "no release run recorded whether its token's listing held its own draft";
         let no_token = "the release run recorded no token it can compare beside its draft \
-                        listing (an installation or classic token, or a record written before \
-                        the token was kept)";
+                        listing (the release ran with an installation, classic or OAuth token, \
+                        whose hash is not kept, or wrote its record before the token was kept)";
+        let prefixless = "printf '%s\\n' ghe_enterprise";
+        let prefixless_kind = "has a prefix anodizer does not know (a GitHub Enterprise Server \
+                               token or a newer token format), so what it grants cannot be named";
         let rec = |held: bool, token: Option<&str>| DraftListing {
             held,
             by: token.map(credential_fingerprint),
@@ -1862,6 +1991,22 @@ esac"#,
                 unnamed,
                 of(Vec::new()),
                 Err(refused(unnamed_kind, no_record)),
+            ),
+            (prefixless, one(true, "ghe_enterprise"), Ok(2)),
+            (
+                prefixless,
+                one(true, "ghe_other"),
+                Err(another(prefixless_kind, "token of no known kind")),
+            ),
+            (
+                prefixless,
+                unnamed_by.clone(),
+                Err(refused(prefixless_kind, no_token)),
+            ),
+            (
+                prefixless,
+                of(Vec::new()),
+                Err(refused(prefixless_kind, no_record)),
             ),
             (classic, of(Vec::new()), Ok(2)),
             (classic, one(false, "github_pat_fine"), Ok(2)),

@@ -252,24 +252,16 @@ fn release_one_crate(
             // the retention sweep) failed: it is this run's work, and the
             // rollback deletes it with the listing answer read for it.
             if let Some(release) = left_behind {
-                ctx.stage_outputs
-                    .releases_written
-                    .push(anodizer_core::context::WrittenRelease {
-                        crate_name: crate_name.to_string(),
-                        owner: release.owner,
-                        repo: release.repo,
-                        tag: tag.clone(),
-                        url: release.url,
-                        draft: !release.live,
-                        drafts_listed: release.drafts_listed,
-                        // A failed upload loop does not say how many of its
-                        // parallel uploads went through, so none is claimed.
-                        assets: if flags.skip_upload || !release.assets_attached {
-                            0
-                        } else {
-                            artifact_entries.len()
-                        },
-                    });
+                let planned = if flags.skip_upload {
+                    0
+                } else {
+                    artifact_entries.len()
+                };
+                ctx.stage_outputs.releases_written.push(release.left_behind(
+                    &crate_name,
+                    &tag,
+                    planned,
+                ));
             }
             return Err(e);
         }
@@ -294,6 +286,7 @@ fn release_one_crate(
                 url: release_url.clone(),
                 draft: recorded_as_draft(ctx.token_type, flags.draft),
                 drafts_listed,
+                finished: true,
                 // The planned count, whether this pass uploaded or found the
                 // assets already attached: a `--publish-only` pass re-touching
                 // a live release skips the uploads an earlier run made, and
@@ -304,6 +297,7 @@ fn release_one_crate(
                     artifact_entries.len()
                 },
             });
+        ctx.flush_run_record(None, None);
         if !flags.skip_upload {
             populate_artifact_download_urls(
                 ctx,
@@ -858,6 +852,51 @@ pub(crate) struct BackendRelease {
     /// Whether every planned asset is attached: the upload loop finished,
     /// or a live release was re-touched with its assets already there.
     pub(crate) assets_attached: bool,
+}
+
+impl BackendRelease {
+    /// This release as the run record names it while the stage has not
+    /// finished it: a draft until its publish answered, and its
+    /// `planned_assets` only once the upload loop finished, since a failed
+    /// loop does not say how many of its parallel uploads went through.
+    pub(crate) fn left_behind(
+        &self,
+        crate_name: &str,
+        tag: &str,
+        planned_assets: usize,
+    ) -> anodizer_core::context::WrittenRelease {
+        anodizer_core::context::WrittenRelease {
+            crate_name: crate_name.to_string(),
+            owner: self.owner.clone(),
+            repo: self.repo.clone(),
+            tag: tag.to_string(),
+            url: self.url.clone(),
+            draft: !self.live,
+            drafts_listed: self.drafts_listed.clone(),
+            assets: if self.assets_attached {
+                planned_assets
+            } else {
+                0
+            },
+            finished: false,
+        }
+    }
+
+    /// Write the run record with this release in flight, so a run ended by
+    /// a signal or a panic before the stage finishes it still leaves the
+    /// release, and its draft listing, on record for `anodizer tag rollback`.
+    pub(crate) fn flush_in_flight(
+        &self,
+        ctx: &Context,
+        crate_name: &str,
+        tag: &str,
+        planned_assets: usize,
+    ) {
+        ctx.flush_run_record(
+            None,
+            Some(&self.left_behind(crate_name, tag, planned_assets)),
+        );
+    }
 }
 
 /// Whether the release written is a draft nobody can download from yet.

@@ -571,16 +571,37 @@ pub fn summary_path(ctx: &Context) -> Option<std::path::PathBuf> {
     Some(crate::run_dir(ctx, &run_id).join(anodizer_core::dist::SUMMARY_JSON))
 }
 
-/// Persist a point-in-time summary for an in-progress publish run.
+/// Persist a point-in-time run record for an in-progress publish run.
 ///
 /// Called by the dispatch loop after every publisher completes so a
 /// hard kill (SIGKILL, OOM, runner eviction) mid-publish still leaves
-/// the last-known per-publisher state on disk for recovery tooling.
-/// The pipeline-end `emit_summary` rewrite supersedes the final
-/// snapshot on every orderly exit (success or Err).
-///
-/// No-op when [`summary_path`] resolves to `None` (snapshot / dry-run).
+/// the last-known per-publisher state on disk for recovery tooling,
+/// `report.json` included, which `anodizer tag rollback` reads. The
+/// context's [`RunRecordFlush`](anodizer_core::context::RunRecordFlush)
+/// writes it when one is installed, so the record also names the releases
+/// no publisher row names yet; without one, [`persist_run_record`] writes
+/// `report` as it is. The pipeline-end `emit_summary` rewrite supersedes
+/// the final snapshot on every orderly exit (success or Err).
 pub fn persist_summary_snapshot(
+    ctx: &Context,
+    report: &anodizer_core::publish_report::PublishReport,
+) -> Result<()> {
+    if ctx.flush_run_record(Some(report), None) {
+        return Ok(());
+    }
+    persist_run_record(ctx, report)
+}
+
+/// Write the run record as it stands mid-run: `summary.json` from `report`
+/// and the context, and `report.json` from `report` with the earlier run's
+/// work carried ([`crate::report::write_run_report`]), the write shown only
+/// under `-v`. No-op for a snapshot or a dry run, except an explicit
+/// `--summary-json`, which is written in every mode.
+///
+/// # Errors
+///
+/// The `summary.json` write failed; a `report.json` failure is a warning.
+pub fn persist_run_record(
     ctx: &Context,
     report: &anodizer_core::publish_report::PublishReport,
 ) -> Result<()> {
@@ -588,7 +609,9 @@ pub fn persist_summary_snapshot(
         return Ok(());
     };
     let summary = RunSummary::from_context_with_report(ctx, Some(report));
-    write_summary_json(&summary, &path).map(|_| ())
+    let written = write_summary_json(&summary, &path).map(|_| ());
+    crate::report::write_run_report(ctx, report, &ctx.logger("publish"), true);
+    written
 }
 
 /// Rewrite the rows of the `summary.json` at `path` that a withdrawal just

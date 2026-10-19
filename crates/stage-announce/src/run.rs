@@ -420,6 +420,30 @@ fn announce_retry_policy(ctx: &Context) -> anodizer_core::retry::RetryPolicy {
     policy
 }
 
+/// Write the run record as the run stands mid-run, the context's
+/// [`RunRecordFlush`](anodizer_core::context::RunRecordFlush): `report` (the
+/// one the publish dispatcher is filling) or the context's publish report,
+/// with a `github-release` row for every release the run wrote that no row
+/// names yet, `in_flight` among them. The pipeline installs it, so the
+/// release stage and the dispatcher write the record as they go and a run
+/// ended by a signal or a panic leaves it on disk.
+pub fn flush_run_record(
+    ctx: &anodizer_core::context::Context,
+    report: Option<&anodizer_core::publish_report::PublishReport>,
+    in_flight: Option<&anodizer_core::context::WrittenRelease>,
+) {
+    let mut report = report
+        .or_else(|| ctx.publish_report())
+        .cloned()
+        .unwrap_or_default();
+    let rows = anodizer_stage_release::publisher::unreported_release_rows(ctx, &report, in_flight);
+    report.results.extend(rows);
+    if let Err(err) = anodizer_stage_publish::run_summary::persist_run_record(ctx, &report) {
+        ctx.logger("publish")
+            .warn(&format!("run record snapshot write failed: {err:#}"));
+    }
+}
+
 /// End-of-pipeline run-summary emitter: write `summary.json` (and honor
 /// `--summary-json=<path>`), then print the per-publisher status rows
 /// to stderr.
@@ -1472,6 +1496,7 @@ mod summary_tests {
                 url: "https://github.com/acme/widget/releases/tag/v1.2.3".into(),
                 draft: true,
                 assets: 0,
+                finished: false,
                 drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
                     held: true,
                     by: Some(by.clone()),

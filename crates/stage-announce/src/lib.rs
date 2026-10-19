@@ -43,7 +43,7 @@ mod sent_marker;
 mod tests;
 
 pub use render_check::validate_announce_templates;
-pub use run::{AnnounceStage, emit_summary};
+pub use run::{AnnounceStage, emit_summary, flush_run_record};
 
 /// Dispatch a filtered subset of configured announcers without an idempotency
 /// sent-marker (suitable for ad-hoc notifications outside the release pipeline).

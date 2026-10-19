@@ -336,7 +336,8 @@ fn the_draft_is_looked_for_in_the_listing_while_it_exists() {
         ("held", Some(true), Some(true), "github_pat_test", true),
         ("held", Some(true), Some(true), "ghu_app_user", true),
         ("held", Some(true), Some(true), "ghs_actions", false),
-        ("held", Some(true), Some(true), "test-token", false),
+        ("held", Some(true), Some(true), "test-token", true),
+        ("held", Some(true), Some(true), "ghp_classic", false),
         (
             "other drafts only",
             Some(false),
@@ -508,6 +509,81 @@ fn create_release_and_upload_one_asset_succeeds() {
     assert_eq!(
         upload_call.body, "hello world",
         "upload body must equal the file bytes"
+    );
+}
+
+/// The run record is written with the in-flight release as soon as its
+/// draft exists, before any asset is sent, and again once the assets are
+/// attached, so a run ended by a signal or a crash during the upload still
+/// names the draft for `tag rollback`.
+#[test]
+fn the_run_record_names_the_draft_before_the_first_upload() {
+    let tmp = TempDir::new().expect("tempdir");
+    let artifact_path = write_artifact(tmp.path(), "demo.tar.gz", b"hello world");
+    let artifact_len = std::fs::metadata(&artifact_path).expect("meta").len();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let release = release_json(addr, 42, true, "v1.2.3");
+    let routes = vec![
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/repos/o/r/releases",
+            response: http_201(release.clone()),
+            times: Some(1),
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/42",
+            response: http_ok(release),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/42?name=demo.tar.gz",
+            response: http_201(asset_json(7, "demo.tar.gz", artifact_len)),
+            times: Some(1),
+        },
+    ];
+    let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+    let mut ctx = build_ctx(addr);
+    // (tag, draft, assets, finished, uploads sent when the record was written)
+    type Flush = (String, bool, usize, bool, usize);
+    let flushes: std::sync::Arc<std::sync::Mutex<Vec<Flush>>> = Default::default();
+    let (seen, requests) = (std::sync::Arc::clone(&flushes), std::sync::Arc::clone(&log));
+    ctx.run_record_flush = Some(std::sync::Arc::new(move |_, _, in_flight| {
+        let w = in_flight.expect("the backend's flush carries its release");
+        let uploads = requests
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .filter(|e| e.method == "POST" && e.path.starts_with("/upload/"))
+            .count();
+        seen.lock()
+            .expect("flushes")
+            .push((w.tag.clone(), w.draft, w.assets, w.finished, uploads));
+    }));
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let anc = spec_ancillary_default();
+    run_backend(
+        &rt,
+        &ctx,
+        &Some("test-token".to_string()),
+        &build_crate_cfg(),
+        &make_spec(&anc),
+        &base_opts(),
+        &[(artifact_path, Some("demo.tar.gz".to_string()))],
+    )
+    .expect("run_github_backend succeeds")
+    .expect("returns Some");
+    let flushes = flushes.lock().expect("flushes").clone();
+    assert_eq!(
+        flushes.first(),
+        Some(&("v1.2.3".to_string(), true, 0, false, 0)),
+        "the first record names the draft before any upload: {flushes:?}"
+    );
+    assert!(
+        flushes.iter().any(|f| f.2 == 1 && f.4 == 1 && !f.3),
+        "a record counts the attached asset once it is sent: {flushes:?}"
     );
 }
 
@@ -2431,6 +2507,7 @@ fn the_stage_records_the_releases_it_wrote_before_a_later_crate_failed() {
             draft: true,
             assets: 0,
             drafts_listed: None,
+            finished: true,
         }],
         "the record carries the URL the forge returned, the draft flag and the \
          asset count the job summary reads"
@@ -2529,10 +2606,13 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
         "Every release anodizer creates starts as a draft, whatever `draft:` says, and is \
          published only after its assets upload.",
         "The record is written as soon as the listing answers, and the run record is written \
-         at the end of every run, so a plain `release` or a `--publish-only` run whose upload \
-         or publish fails afterwards still has it.",
-        "an installation token expires with its job and a classic token is proved by its \
-         role, so neither is kept.",
+         to disk then, again after the assets upload and after the publish, and at the end of \
+         the run, so a plain `release` or a `--publish-only` run whose upload or publish fails \
+         afterwards, and one ended by a signal (a cancelled job, a job time limit, Ctrl-C) or a \
+         crash, still has it.",
+        "An installation token expires within an hour (Actions' `GITHUB_TOKEN` when its job \
+         ends, 24 hours at most) and is proved by `permissions.push`, and a classic or OAuth \
+         token is proved by its role, so the hash of neither is kept.",
         "It is unsalted: it cannot be turned back into the token, but anyone holding the token \
          can confirm it against the record, and two records with one hash show that their runs \
          shared a token.",
@@ -2552,6 +2632,7 @@ fn a_release_whose_upload_fails_keeps_its_draft_listing_on_record() {
             draft: true,
             // The upload failed, so no asset is claimed.
             assets: 0,
+            finished: false,
             drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
                 held: true,
                 by: Some(anodizer_core::git::credential_fingerprint(

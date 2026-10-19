@@ -48,6 +48,16 @@ pub(crate) fn run_github_backend(
         publish_repo_override,
     } = upload_opts;
     let skip_upload = *skip_upload;
+    let planned_assets = if skip_upload {
+        0
+    } else {
+        artifact_entries.len()
+    };
+    let flush = |w: &Option<crate::run::BackendRelease>| {
+        if let Some(w) = w {
+            w.flush_in_flight(ctx, &crate_cfg.name, tag, planned_assets);
+        }
+    };
     let replace_existing_draft = *replace_existing_draft;
     let replace_existing_artifacts = *replace_existing_artifacts;
     let use_existing_draft = *use_existing_draft;
@@ -498,6 +508,7 @@ pub(crate) fn run_github_backend(
             live: !release.draft,
             assets_attached: false,
         });
+        flush(written);
 
         // Re-touching an already-live release (the publish-pipeline pass that
         // runs after the release stage already created, uploaded, and
@@ -550,6 +561,7 @@ pub(crate) fn run_github_backend(
         if let Some(w) = written.as_mut() {
             w.assets_attached = true;
         }
+        flush(written);
 
         // Draft-then-publish: if the user's config has draft=false,
         // un-draft the release now that all assets are uploaded.
@@ -604,6 +616,7 @@ pub(crate) fn run_github_backend(
             if let Some(w) = written.as_mut() {
                 w.live = true;
             }
+            flush(written);
             if !retouch_live {
                 log.status(&format!(
                     "published release '{}' (draft → live)",

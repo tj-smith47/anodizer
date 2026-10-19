@@ -138,6 +138,16 @@ pub struct Context {
     /// cheaply cloned out of `&mut Context` before being invoked with
     /// `&mut Context`.
     pub verify_gate: Option<VerifyGate>,
+    /// Writes the run record mid-run ([`Context::flush_run_record`]), so a
+    /// run ended by a signal or a panic leaves the draft it created on
+    /// record for `anodizer tag rollback`. Installed by the pipeline runner.
+    pub run_record_flush: Option<RunRecordFlush>,
+    /// The report an earlier run left at each `report.json` path this run
+    /// writes, read before this run's first write there, so a later write
+    /// carries the earlier run's work and never this run's own snapshot.
+    run_record_priors: std::cell::RefCell<HashMap<PathBuf, Option<PublishReport>>>,
+    /// The run record paths whose write this run announced.
+    run_record_announced: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     /// SOURCE_DATE_EPOCH seed + non-determinism allow-list state for the
     /// run. `None` until a stage (typically `BuildStage`) seeds it from
     /// [`Context::resolve_reproducible_mtime`]; the docker and SBOM stages
@@ -306,6 +316,9 @@ impl Context {
             release_stops: Vec::new(),
             verify_release: None,
             verify_gate: None,
+            run_record_flush: None,
+            run_record_priors: Default::default(),
+            run_record_announced: Default::default(),
             determinism: None,
             pending_outcome: None,
             pending_evidence: None,

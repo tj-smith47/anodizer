@@ -491,6 +491,7 @@ mod tests {
             draft,
             assets: 12,
             drafts_listed: None,
+            finished: true,
         }
     }
 

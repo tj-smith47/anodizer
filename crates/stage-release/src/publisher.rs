@@ -297,18 +297,21 @@ fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
     ctx.stage_outputs
         .releases_written
         .iter()
-        .map(|w| {
-            let mut target = GithubReleaseTarget {
-                crate_name: w.crate_name.clone(),
-                owner: w.owner.clone(),
-                repo: w.repo.clone(),
-                tag: w.tag.clone(),
-                ..GithubReleaseTarget::default()
-            };
-            target.set_draft_listing(w.drafts_listed.clone());
-            target
-        })
+        .map(written_release_target)
         .collect()
+}
+
+/// `w` as a rollback target with the listing answer the stage recorded.
+fn written_release_target(w: &anodizer_core::context::WrittenRelease) -> GithubReleaseTarget {
+    let mut target = GithubReleaseTarget {
+        crate_name: w.crate_name.clone(),
+        owner: w.owner.clone(),
+        repo: w.repo.clone(),
+        tag: w.tag.clone(),
+        ..GithubReleaseTarget::default()
+    };
+    target.set_draft_listing(w.drafts_listed.clone());
+    target
 }
 
 /// Record a `github-release` row for the releases this run wrote that no
@@ -319,45 +322,83 @@ fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
 /// the draft listing read for it. No id is looked up here; the rollback
 /// looks each release up by its tag.
 pub fn record_unreported_releases(ctx: &mut Context) {
-    use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
-    if ctx.is_dry_run() || ctx.is_snapshot() || ctx.token_type != ScmTokenType::GitHub {
+    let report = ctx.publish_report.clone().unwrap_or_default();
+    let rows = unreported_release_rows(ctx, &report, None);
+    if rows.is_empty() {
         return;
     }
+    ctx.publish_report
+        .get_or_insert_with(anodizer_core::publish_report::PublishReport::default)
+        .results
+        .extend(rows);
+}
+
+/// The `github-release` rows for the releases this run wrote that `report`
+/// does not name, one per crate in a run whose crates publish in passes of
+/// their own and one for the run otherwise, `in_flight` (a release the
+/// release stage is still working on) among them. Each row's outcome is
+/// [`written_row_outcome`] of its own releases.
+pub fn unreported_release_rows(
+    ctx: &Context,
+    report: &anodizer_core::publish_report::PublishReport,
+    in_flight: Option<&anodizer_core::context::WrittenRelease>,
+) -> Vec<anodizer_core::publish_report::PublisherResult> {
+    use anodizer_core::publish_report::PublisherResult;
+    if ctx.is_dry_run() || ctx.is_snapshot() || ctx.token_type != ScmTokenType::GitHub {
+        return Vec::new();
+    }
     let per_crate = !anodizer_core::crate_scope::publish_pass_crates(ctx).is_empty();
-    let mut rows: Vec<(Option<String>, Vec<GithubReleaseTarget>)> = Vec::new();
-    for target in written_release_targets(ctx) {
-        let crate_name = per_crate.then(|| target.crate_name.clone());
+    let mut rows: Vec<(Option<String>, Vec<&anodizer_core::context::WrittenRelease>)> = Vec::new();
+    for written in ctx.stage_outputs.releases_written.iter().chain(in_flight) {
+        let crate_name = per_crate.then(|| written.crate_name.clone());
         match rows.iter_mut().find(|(name, _)| *name == crate_name) {
-            Some((_, targets)) => targets.push(target),
-            None => rows.push((crate_name, vec![target])),
+            Some((_, releases)) => releases.push(written),
+            None => rows.push((crate_name, vec![written])),
         }
     }
-    let outcome = if ctx.stage_outputs.release_stage_ran {
-        PublisherOutcome::Succeeded
-    } else {
-        PublisherOutcome::Failed(
-            "the release stage failed after creating the release (the error is above)".to_string(),
-        )
-    };
-    for (crate_name, targets) in rows {
-        let report = ctx
-            .publish_report
-            .get_or_insert_with(PublishReport::default);
-        if report.results.iter().any(|row| {
-            row.name == GithubReleasePublisher::PUBLISHER_NAME && row.crate_name == crate_name
-        }) {
-            continue;
-        }
-        report.results.push(PublisherResult {
+    rows.into_iter()
+        .filter(|(crate_name, _)| {
+            !report.results.iter().any(|row| {
+                row.name == GithubReleasePublisher::PUBLISHER_NAME && row.crate_name == *crate_name
+            })
+        })
+        .map(|(crate_name, releases)| PublisherResult {
             name: GithubReleasePublisher::PUBLISHER_NAME.to_string(),
             group: GithubReleasePublisher::PUBLISHER_GROUP,
             required: GithubReleasePublisher::PUBLISHER_REQUIRED,
-            outcome: outcome.clone(),
-            evidence: Some(release_evidence(targets)),
+            outcome: written_row_outcome(&releases),
+            evidence: Some(release_evidence(
+                releases
+                    .iter()
+                    .copied()
+                    .map(written_release_target)
+                    .collect(),
+            )),
             entry_skips: Vec::new(),
             entry_owners: Default::default(),
             crate_name,
-        });
+        })
+        .collect()
+}
+
+/// The outcome of a `github-release` row the run record takes from the
+/// releases the release stage wrote: succeeded when the stage finished
+/// every one of them, failed when it left one behind (its error is above,
+/// or the run was ended before it finished). The one reader of such a
+/// row's outcome: a stage-wide flag would fail a crate whose release was
+/// published because a later crate's failed.
+fn written_row_outcome(
+    releases: &[&anodizer_core::context::WrittenRelease],
+) -> anodizer_core::publish_report::PublisherOutcome {
+    use anodizer_core::publish_report::PublisherOutcome;
+    if releases.iter().all(|w| w.finished) {
+        PublisherOutcome::Succeeded
+    } else {
+        PublisherOutcome::Failed(
+            "the release stage did not finish this release (its error is above, or the run \
+             was ended)"
+                .to_string(),
+        )
     }
 }
 
@@ -710,14 +751,21 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
 /// Canonical wording for a per-target rollback failure warn line. Keeps
 /// the shape consistent with sibling publishers'
 /// `rollback_failure_warning_msg` in `stage-publish::publisher_helpers`
-/// without reaching across the crate boundary.
+/// without reaching across the crate boundary. Every rollback call runs
+/// through gh, so the line ends with the one remedy that names the token
+/// gh needs, once: an absence the draft listing could not prove already
+/// carries it.
 fn rollback_failure_msg(step: &str, tag: &str, owner: &str, repo: &str, err: &str) -> String {
-    format!(
+    let remedy = anodizer_core::git::rollback_token_remedy();
+    let mut msg = format!(
         "github-release {step} delete failed for {tag} on {owner}/{repo}: {err}; \
-         manual cleanup required at https://github.com/{owner}/{repo}/releases/tag/{tag}; \
-         check {} is set in this shell",
-        anodizer_core::git::github_token_env_hint()
-    )
+         manual cleanup required at https://github.com/{owner}/{repo}/releases/tag/{tag}"
+    );
+    if !err.contains(&remedy) {
+        msg.push_str("; ");
+        msg.push_str(&remedy);
+    }
+    msg
 }
 
 mod gh_cli_client {
@@ -892,21 +940,24 @@ mod publisher_tests {
         }
     }
 
-    /// The remediation hint must name the token ladder in real resolution
-    /// order (ANODIZER_GITHUB_TOKEN first), rendered from
-    /// GITHUB_TOKEN_ENV_LADDER — a hand-spelled hint reversed it.
+    /// The line ends with the rollback token remedy exactly once: appended
+    /// to a failure that does not carry it, and not repeated after an
+    /// unproven absence that does.
     #[test]
-    fn rollback_failure_msg_names_token_ladder_in_precedence_order() {
+    fn rollback_failure_msg_ends_with_the_token_remedy_once() {
+        let remedy = anodizer_core::git::rollback_token_remedy();
         let msg = rollback_failure_msg("release", "v1.0.0", "acme", "widget", "boom");
-        assert!(
-            msg.contains("github-release release delete failed"),
-            "{msg}"
+        assert_eq!(
+            msg,
+            format!(
+                "github-release release delete failed for v1.0.0 on acme/widget: boom; manual \
+                 cleanup required at https://github.com/acme/widget/releases/tag/v1.0.0; {remedy}"
+            )
         );
-        assert!(
-            msg.contains("ANODIZER_GITHUB_TOKEN or GITHUB_TOKEN or GH_TOKEN"),
-            "{msg}"
-        );
-        assert!(msg.contains("manual cleanup required"), "{msg}");
+        let unproven = format!("the listing cannot be shown to hold draft releases; {remedy}");
+        let msg = rollback_failure_msg("release", "v1.0.0", "acme", "widget", &unproven);
+        assert_eq!(msg.matches(remedy.as_str()).count(), 1, "{msg}");
+        assert!(msg.ends_with("releases/tag/v1.0.0"), "{msg}");
     }
 
     #[test]
@@ -1904,6 +1955,7 @@ mod publisher_tests {
                     url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
                     draft: false,
                     assets: 0,
+                    finished: true,
                     drafts_listed: held.map(|held| anodizer_core::publish_evidence::DraftListing {
                         held,
                         by: by(),
@@ -1996,6 +2048,7 @@ mod publisher_tests {
                         url: "https://github.com/acme/widget/releases/tag/v1.0.0".into(),
                         draft: false,
                         assets: 0,
+                        finished: false,
                         drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
                             held: false,
                             by: Some(anodizer_core::git::credential_fingerprint("ghs_release")),
@@ -2043,6 +2096,143 @@ mod publisher_tests {
         assert_eq!(targets[0].tag, "v1.0.0");
     }
 
+    /// Each row takes its outcome from its own releases: in a run whose
+    /// crates tag separately, the crate whose release the stage finished is
+    /// `Succeeded` beside the crate whose release it left behind, whichever
+    /// order they ran in; a run with one row is `Failed` while any of its
+    /// releases is unfinished. A release still in flight counts as
+    /// unfinished, and the stage-wide marker decides nothing.
+    #[test]
+    fn each_row_takes_its_outcome_from_its_own_releases_in_every_config_mode() {
+        use anodizer_core::publish_report::{PublishReport, PublisherOutcome};
+        use anodizer_core::test_helpers::tag_families::{
+            SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
+        };
+        let done = |krate: &str, tag: &str| anodizer_core::context::WrittenRelease {
+            finished: true,
+            ..written(krate, tag)
+        };
+        for mode in SCOPE_MODES {
+            for stage_ran in [false, true] {
+                let repo = two_family_repo();
+                let mut ctx = scope_mode_ctx(
+                    repo.path(),
+                    scope_mode_config(mode, |_| {}),
+                    anodizer_core::context::ContextOptions::default(),
+                );
+                ctx.stage_outputs.release_stage_ran = stage_ran;
+                let (core_tag, app_tag) = match mode {
+                    "per-crate" => ("core-v1.0.0", "app-v2.0.0"),
+                    _ => ("v1.0.0", "v1.0.0"),
+                };
+                ctx.stage_outputs
+                    .releases_written
+                    .push(done("core", core_tag));
+                let in_flight = written("app", app_tag);
+                let rows =
+                    unreported_release_rows(&ctx, &PublishReport::default(), Some(&in_flight));
+                let outcome = |krate: Option<&str>| {
+                    rows.iter()
+                        .find(|r| r.crate_name.as_deref() == krate)
+                        .map(|r| r.outcome.clone())
+                };
+                match mode {
+                    "per-crate" => {
+                        assert_eq!(rows.len(), 2, "{mode}: {rows:?}");
+                        assert_eq!(
+                            outcome(Some("core")),
+                            Some(PublisherOutcome::Succeeded),
+                            "{mode}"
+                        );
+                        assert!(
+                            matches!(outcome(Some("app")), Some(PublisherOutcome::Failed(_))),
+                            "{mode}: {rows:?}"
+                        );
+                    }
+                    _ => {
+                        assert_eq!(rows.len(), 1, "{mode}: {rows:?}");
+                        assert!(
+                            matches!(outcome(None), Some(PublisherOutcome::Failed(_))),
+                            "{mode}: {rows:?}"
+                        );
+                    }
+                }
+                ctx.stage_outputs
+                    .releases_written
+                    .push(done("app", app_tag));
+                let rows = unreported_release_rows(&ctx, &PublishReport::default(), None);
+                assert!(
+                    rows.iter()
+                        .all(|r| r.outcome == PublisherOutcome::Succeeded),
+                    "{mode}: {rows:?}"
+                );
+            }
+        }
+    }
+
+    /// Whether `body` decides a publisher row's outcome from a stage-wide
+    /// marker: it names a `PublisherOutcome` or builds a `PublisherResult`
+    /// and reads a `stage_outputs.<stage>_ran` flag, outside comments.
+    fn outcome_from_a_stage_wide_flag(body: &str) -> bool {
+        use anodizer_core::test_helpers::test_sources::{cached_regex, without_comments};
+        let code = without_comments(body);
+        (code.contains("PublisherOutcome::") || code.contains("PublisherResult {"))
+            && cached_regex(r"stage_outputs\s*\.\s*[a-z_]+_ran\b").is_match(&code)
+    }
+
+    #[test]
+    fn the_flag_scan_tells_a_flag_decided_outcome_from_a_per_release_one() {
+        for flagged in [
+            "fn f(ctx: &Context) { let o = if ctx.stage_outputs.release_stage_ran { PublisherOutcome::Succeeded } else { x }; }",
+            "fn f(c: &Context) { rows.push(PublisherResult { outcome: o(c.stage_outputs\n    .release_stage_ran), }); }",
+            "fn f(c: &Context) { if c.stage_outputs.publish_stage_ran { PublisherOutcome::Failed(e) } }",
+        ] {
+            assert!(outcome_from_a_stage_wide_flag(flagged), "{flagged}");
+        }
+        for clean in [
+            "fn f(c: &Context) { if c.stage_outputs.release_stage_ran { return Ok(()); } }",
+            "fn f(r: &[&W]) { if r.iter().all(|w| w.finished) { PublisherOutcome::Succeeded } }",
+            "fn f() { // stage_outputs.release_stage_ran decides nothing\n PublisherOutcome::Succeeded }",
+        ] {
+            assert!(!outcome_from_a_stage_wide_flag(clean), "{clean}");
+        }
+    }
+
+    /// No production body decides a publisher row's outcome from a
+    /// stage-wide marker (`release_stage_ran`, or any `stage_outputs.*_ran`):
+    /// one crate's failure would fail every crate's row. The run record's
+    /// `github-release` rows take theirs from [`written_row_outcome`], the
+    /// one accessor, over each row's own releases.
+    #[test]
+    fn no_publisher_row_takes_its_outcome_from_a_stage_wide_flag() {
+        use anodizer_core::test_helpers::test_sources::production_corpus;
+        let mut found = Vec::new();
+        for source in production_corpus() {
+            for body in &source.bodies {
+                if outcome_from_a_stage_wide_flag(body) {
+                    let head = body.lines().next().unwrap_or_default().trim().to_string();
+                    found.push(format!("{}: {head}", source.path.display()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "these bodies decide a publisher row's outcome from a stage-wide flag; take it \
+             from the row's own releases (written_row_outcome):\n{}",
+            found.join("\n")
+        );
+        let publisher = production_corpus()
+            .iter()
+            .find(|s| s.path.ends_with("stage-release/src/publisher.rs"))
+            .expect("the publisher source");
+        let rows = publisher
+            .bodies
+            .iter()
+            .find(|b| b.contains("fn unreported_release_rows("))
+            .expect("unreported_release_rows");
+        assert!(rows.contains("written_row_outcome("), "{rows}");
+    }
+
     fn written(crate_name: &str, tag: &str) -> anodizer_core::context::WrittenRelease {
         anodizer_core::context::WrittenRelease {
             crate_name: crate_name.into(),
@@ -2052,6 +2242,7 @@ mod publisher_tests {
             url: format!("https://github.com/acme/widget/releases/tag/{tag}"),
             draft: true,
             assets: 0,
+            finished: false,
             drafts_listed: Some(anodizer_core::publish_evidence::DraftListing {
                 held: true,
                 by: Some(anodizer_core::git::credential_fingerprint(
@@ -2063,8 +2254,8 @@ mod publisher_tests {
 
     /// A release the stage wrote that no publisher pass recorded gets a
     /// `github-release` row before the run record is written: `Failed` when
-    /// the stage failed, `Succeeded` when it finished and the publish stage
-    /// never ran, one row per crate in a run whose crates tag separately,
+    /// the stage did not finish it, `Succeeded` when it did and the publish
+    /// stage never ran, one row per crate in a run whose crates tag separately,
     /// and none beside a row a publisher pass already wrote. A dry run, a
     /// snapshot and a GitLab or Gitea run record nothing.
     #[test]
@@ -2106,7 +2297,10 @@ mod publisher_tests {
         ctx.stage_outputs.release_stage_ran = true;
         ctx.stage_outputs
             .releases_written
-            .push(written("demo", "v1.0.0"));
+            .push(anodizer_core::context::WrittenRelease {
+                finished: true,
+                ..written("demo", "v1.0.0")
+            });
         let ran = rows(&mut ctx);
         assert_eq!(ran.len(), 1);
         assert!(matches!(ran[0].outcome, PublisherOutcome::Succeeded));

@@ -119,6 +119,11 @@ pub struct WrittenRelease {
     /// release was a draft, held it, and that token's fingerprint (GitHub
     /// only; `None` when not asked).
     pub drafts_listed: Option<crate::publish_evidence::DraftListing>,
+    /// Whether the release stage finished this release: every step its
+    /// forge backend takes for it (uploads, the publish, the retention
+    /// sweep) returned. `false` for a release a failed stage left behind,
+    /// and for one still in flight when the run record is written mid-run.
+    pub finished: bool,
 }
 
 /// One `publishers:` entry that ran this run, and how many artifacts it ran on.
@@ -134,6 +139,57 @@ pub struct CustomPublisherRun {
 /// a fresh verify without `stage-publish` depending on `stage-verify-release`.
 /// `Arc` so it can be cheaply cloned out of `&mut Context` before invocation.
 pub type VerifyGate = std::sync::Arc<dyn Fn(&mut Context) -> anyhow::Result<bool> + Send + Sync>;
+
+/// Callback that writes the run record (`summary.json` and `report.json`) as
+/// the run stands: `report` in place of the context's publish report when
+/// the publish dispatcher holds one still being filled, and `in_flight` a
+/// release the release stage is still working on. Stored on [`Context`]
+/// because the release stage, which creates the draft, cannot depend on
+/// the crates that write the record.
+pub type RunRecordFlush =
+    std::sync::Arc<dyn Fn(&Context, Option<&PublishReport>, Option<&WrittenRelease>) + Send + Sync>;
+
+impl Context {
+    /// Write the run record as it stands through the installed
+    /// [`RunRecordFlush`]; `false` when none is installed (a library caller
+    /// or a test that installed none).
+    pub fn flush_run_record(
+        &self,
+        report: Option<&PublishReport>,
+        in_flight: Option<&WrittenRelease>,
+    ) -> bool {
+        let Some(flush) = self.run_record_flush.clone() else {
+            return false;
+        };
+        flush(self, report, in_flight);
+        true
+    }
+
+    /// The report an earlier run left at `path`, as read before this run
+    /// first wrote there; `None` until [`Context::keep_earlier_run_record`]
+    /// stored it.
+    pub fn earlier_run_record(&self, path: &std::path::Path) -> Option<Option<PublishReport>> {
+        self.run_record_priors.borrow().get(path).cloned()
+    }
+
+    /// Keep what an earlier run left at `path` (`None`: nothing to carry),
+    /// so every later write of this run carries the same earlier work.
+    pub fn keep_earlier_run_record(
+        &self,
+        path: std::path::PathBuf,
+        earlier: Option<PublishReport>,
+    ) {
+        self.run_record_priors.borrow_mut().insert(path, earlier);
+    }
+
+    /// Whether this is the first time this run announces a write of the
+    /// run record at `path`; every later call answers `false`.
+    pub fn first_announcement_of(&self, path: &std::path::Path) -> bool {
+        self.run_record_announced
+            .borrow_mut()
+            .insert(path.to_path_buf())
+    }
+}
 
 impl Context {
     /// Publisher-facing override: when `Publisher::run` returns `Ok`

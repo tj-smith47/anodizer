@@ -1370,8 +1370,8 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
     let said_no = "the release run recorded that its token's listing of the releases did not \
                    hold its own draft";
     let no_token = "the release run recorded no token it can compare beside its draft listing \
-                    (an installation or classic token, or a record written before the token \
-                    was kept)";
+                    (the release ran with an installation, classic or OAuth token, whose hash is \
+                    not kept, or wrote its record before the token was kept)";
     let refused = |kind: &str, why: &str| {
         format!(
             "the credential gh holds {kind}, and {why} on o/r, so the listing cannot be shown \
@@ -1383,7 +1383,7 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
             "the credential gh holds {kind}, and the run's draft listing on o/r was proved with \
              a different token (fine-grained personal access token), so the listing cannot be \
              shown to hold draft releases; {}",
-            anodizer_core::git::ROLLBACK_TOKEN_REMEDY
+            anodizer_core::git::rollback_token_remedy()
         )
     };
     let elsewhere = |kind: &str| {

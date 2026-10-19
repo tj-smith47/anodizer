@@ -601,7 +601,12 @@ const ROOT_SCOPE_BODIES: &[(&str, &str, &str, &str)] = &[
         "promote",
         PROMOTE,
     ),
-    ("stage-publish/src/npm/promote.rs", "", "preflight", PROMOTE),
+    (
+        "stage-publish/src/npm/promote.rs",
+        "",
+        "preflight",
+        "renders only each top-level npms entry's token to see that one resolves; promote takes no crate selection and npms is a top-level list, so no crate's version is read",
+    ),
     (
         "stage-snapcraft/src/promote.rs",
         "SnapcraftPromoter",
@@ -1159,12 +1164,25 @@ fn block_open(body: &str, in_literal: &[bool], close: usize) -> Option<usize> {
 /// The closures of `body` a `let` binds, each as the byte range of the
 /// closure and the name it is bound to: `let f = |c| …;`, and a closure
 /// that is the value of a block a `let` binds (`let f = { …; |c| … };`).
-/// The names a destructuring pattern binds in `body`, each with the offset
-/// where it takes effect: `for (a, b) in`, `let (a, b) =`, `if let Some(a) =`,
-/// a match arm `Some((_, a)) =>` and a closure's `|(a, b)|`. A name such a
-/// pattern binds is a value of the body, so passing it is no use of a
-/// function of that name.
-fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usize)> {
+/// Where each name a body binds is in force, as `(name, extent)`:
+///
+/// - a function parameter (`name: Type` before the body's `{`): the whole body;
+/// - a `let` statement's pattern: from the end of its statement to the end of
+///   the block holding it, so a use before the `let` is the outer name;
+/// - an `if let` / `while let` pattern (a `let` chain's too): its block, or
+///   the arm when the `let` is a match guard's;
+/// - a `for` pattern: the loop's block;
+/// - a match arm's pattern (a struct pattern's shorthand fields included):
+///   the arm;
+/// - a closure's parameters: the closure's body.
+///
+/// A name bound there is a value of the body, so calling or passing it is no
+/// use of a function of that name.
+fn scoped_bindings<'a>(
+    body: &'a str,
+    in_literal: &[bool],
+    start: usize,
+) -> Vec<(&'a str, std::ops::Range<usize>)> {
     use crate::test_helpers::test_sources::cached_regex;
     let bytes = body.as_bytes();
     let code = |i: usize| !in_literal.get(i).copied().unwrap_or(false);
@@ -1186,11 +1204,71 @@ fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usi
         }
         None
     };
-    let take = |from: usize, to: usize, at: usize, out: &mut Vec<(&'a str, usize)>| {
+    // The offset just past the bracket closing the one at `open`.
+    let close_of = |open: usize| -> usize {
+        let mut depth = 0usize;
+        for (i, &byte) in bytes.iter().enumerate().skip(open) {
+            if !code(i) {
+                continue;
+            }
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        bytes.len()
+    };
+    // The end of the block holding `from`: the bracket that closes one
+    // opened before it.
+    let enclosing_end = |from: usize| -> usize {
+        let mut depth = 0usize;
+        for (i, &byte) in bytes.iter().enumerate().skip(from) {
+            if !code(i) {
+                continue;
+            }
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => return i,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        bytes.len()
+    };
+    // The end of the expression starting at `from`: a block's closing brace,
+    // else a depth-0 `,` or `;`, or the bracket it sits in.
+    let expr_end = |from: usize| -> usize {
+        let lead = from + (body[from..].len() - body[from..].trim_start().len());
+        if bytes.get(lead) == Some(&b'{') {
+            return close_of(lead);
+        }
+        pattern_end(lead, &|i| matches!(bytes[i], b',' | b';'))
+            .unwrap_or_else(|| enclosing_end(lead))
+    };
+    // The block a condition starting at `from` guards, or the arm when a `=>`
+    // comes first (a match guard's `if let`).
+    let guarded = |from: usize| -> std::ops::Range<usize> {
+        match pattern_end(from, &|i| bytes[i] == b'{' || body[i..].starts_with("=>")) {
+            Some(i) if bytes[i] == b'{' => i..close_of(i),
+            Some(i) => i..expr_end(i + 2),
+            None => from..enclosing_end(from),
+        }
+    };
+    // The names `body[from..to]` binds: every lower-case word that is not a
+    // keyword, a path or field segment, a call or a struct pattern's field
+    // name (`field: binding` binds `binding`).
+    let names = |from: usize, to: usize| -> Vec<&'a str> {
         let mut pat = &body[from..to];
         if let Some(guard) = cached_regex(r"\sif\s").find(pat) {
             pat = &pat[..guard.start()];
         }
+        let mut out = Vec::new();
         for m in cached_regex(r"[A-Za-z_]\w*").find_iter(pat) {
             let name = m.as_str();
             let before = pat[..m.start()].trim_end();
@@ -1199,16 +1277,35 @@ fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usi
                 || !code(from + m.start())
                 || name.starts_with(|c: char| c.is_ascii_uppercase())
                 || rest.starts_with(['(', '{', '!', ':'])
-                || before.ends_with([':', '.', '\''])
+                || before.ends_with("::")
+                || before.ends_with(['.', '\''])
             {
                 continue;
             }
-            out.push((name, at));
+            out.push(name);
         }
+        out
     };
     let mut out = Vec::new();
+    // A name is bound over its scope and over the pattern that binds it, so
+    // writing the pattern is no use either.
+    let mut bind =
+        |names: Vec<&'a str>, pattern: std::ops::Range<usize>, extent: std::ops::Range<usize>| {
+            for name in names {
+                out.push((name, pattern.clone()));
+                out.push((name, extent.clone()));
+            }
+        };
+    for c in
+        cached_regex(r"[(,]\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*[&A-Za-z(\[]").captures_iter(body)
+    {
+        let m = c.get(1).expect("group 1");
+        if m.start() < start && code(m.start()) {
+            bind(vec![m.as_str()], 0..0, 0..bytes.len());
+        }
+    }
     for m in cached_regex(r"\bfor\s+").find_iter(body) {
-        if !code(m.start()) {
+        if !code(m.start()) || m.start() < start {
             continue;
         }
         let end = pattern_end(m.end(), &|i| {
@@ -1217,7 +1314,9 @@ fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usi
                 && body[..i].ends_with(char::is_whitespace)
         });
         if let Some(end) = end {
-            take(m.end(), end, end, &mut out);
+            let block = pattern_end(end, &|i| bytes[i] == b'{')
+                .map_or(end..enclosing_end(end), |open| open..close_of(open));
+            bind(names(m.end(), end), m.end()..end, block);
         }
     }
     for m in cached_regex(r"\blet\s+").find_iter(body) {
@@ -1231,14 +1330,13 @@ fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usi
             _ => false,
         });
         let Some(end) = end else { continue };
-        // `if let` / `while let` binds inside its block; a `let` statement
-        // binds from the end of its statement.
-        let at = if cached_regex(r"\b(?:if|while)\s*$").is_match(&body[..m.start()]) {
-            pattern_end(end, &|i| bytes[i] == b'{').unwrap_or(end)
+        let extent = if cached_regex(r"(?:\b(?:if|while)|&&)\s*$").is_match(&body[..m.start()]) {
+            guarded(end)
         } else {
-            body[end..].find(';').map_or(body.len(), |i| end + i)
+            let stmt = pattern_end(end, &|i| bytes[i] == b';').unwrap_or(bytes.len());
+            stmt..enclosing_end(stmt)
         };
-        take(m.end(), end, at, &mut out);
+        bind(names(m.end(), end), m.end()..end, extent);
     }
     for m in cached_regex(r"=>").find_iter(body) {
         if !code(m.start()) {
@@ -1257,25 +1355,57 @@ fn pattern_bindings<'a>(body: &'a str, in_literal: &[bool]) -> Vec<(&'a str, usi
                 b')' | b']' => depth += 1,
                 b'}' if depth > 0 || struct_close => depth += 1,
                 b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
-                b'(' | b'[' | b'{' | b'}' | b',' | b';' => {
+                b'(' | b'[' | b'{' | b'}' | b';' => {
+                    from = i + 1;
+                    break;
+                }
+                b',' if depth == 0 => {
                     from = i + 1;
                     break;
                 }
                 _ => {}
             }
         }
-        take(from, m.start(), m.start(), &mut out);
+        bind(
+            names(from, m.start()),
+            from..m.start(),
+            m.start()..expr_end(m.end()),
+        );
     }
-    for m in cached_regex(r"\|\s*\(").find_iter(body) {
-        let lead = body[..m.start()].trim_end();
-        let opens = lead.ends_with(['(', ',', '=', '{', ';'])
-            || cached_regex(r"\b(?:move|return)$").is_match(lead);
-        if !code(m.start()) || !opens {
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte != b'|' || !code(i) || i < start {
             continue;
         }
-        if let Some(end) = pattern_end(m.start() + 1, &|i| bytes[i] == b'|') {
-            take(m.start() + 1, end, end, &mut out);
+        let lead = body[..i].trim_end();
+        let opens = lead.ends_with(['(', ',', '=', '{', ';', '[', '>'])
+            || cached_regex(r"\b(?:move|return|async)$").is_match(lead);
+        if !opens || lead.ends_with("||") || matches!(bytes.get(i + 1), Some(b'|' | b'=')) {
+            continue;
         }
+        let Some(close) = pattern_end(i + 1, &|k| bytes[k] == b'|') else {
+            continue;
+        };
+        let mut params = Vec::new();
+        let mut from = i + 1;
+        while from < close {
+            let to = pattern_end(from, &|k| bytes[k] == b',' || k == close)
+                .map_or(close, |k| k.min(close));
+            let pat_end = pattern_end(from, &|k| {
+                k == to
+                    || (bytes[k] == b':' && bytes.get(k + 1) != Some(&b':') && bytes[k - 1] != b':')
+            })
+            .map_or(to, |k| k.min(to));
+            params.extend(names(from, pat_end));
+            from = to + 1;
+        }
+        let after = close + 1;
+        let rest = body[after..].trim_start();
+        let body_from = if rest.starts_with("->") {
+            pattern_end(after, &|k| bytes[k] == b'{').unwrap_or(after)
+        } else {
+            after
+        };
+        bind(params, i..close, close..expr_end(body_from));
     }
     out
 }
@@ -1724,45 +1854,7 @@ fn scope_scan(
             });
             let after = &body[start..];
             let path_before = cached_regex(r"((?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+)$");
-            // `bindings`: where each name the body binds takes effect, for a
-            // call; `named`: every name the body binds or writes as a field,
-            // for a function passed by name.
-            let mut bindings: BTreeMap<&str, usize> = BTreeMap::new();
-            let mut named: BTreeSet<&str> = BTreeSet::new();
-            for (name, at) in cached_regex(
-                r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)|\bfor\s+([A-Za-z_]\w*)\s+in\b|\|\s*(?:mut\s+)?([A-Za-z_]\w*)\s*[|,:]|,\s*([A-Za-z_]\w*)\s*(?::[^,|]*)?\||[(,]\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*[&A-Za-z(\[]",
-            )
-            .captures_iter(&body)
-            .inspect(|c| {
-                if let Some(m) = c.iter().skip(1).flatten().next() {
-                    named.insert(m.as_str());
-                }
-            })
-            .filter_map(|c| {
-                // A `let` binds from the end of its statement, so
-                // `let f = f(ctx);` still calls the function `f`.
-                if let Some(m) = c.get(1) {
-                    let end = body[m.end()..].find(';').map_or(body.len(), |i| m.end() + i);
-                    return Some((m.as_str(), end));
-                }
-                // `name: value` inside the body is a struct field, not a
-                // parameter.
-                if c.get(5).is_some_and(|m| m.start() >= start) {
-                    return None;
-                }
-                c.iter()
-                    .skip(1)
-                    .flatten()
-                    .next()
-                    .map(|m| (m.as_str(), m.start()))
-            }) {
-                bindings.entry(name).or_insert(at);
-            }
-            for (name, at) in pattern_bindings(&body, &in_literal) {
-                named.insert(name);
-                let first = bindings.entry(name).or_insert(at);
-                *first = (*first).min(at);
-            }
+            let scopes = scoped_bindings(&body, &in_literal, start);
             let mut uses = Vec::new();
             for m in word.find_iter(after) {
                 if in_literal[start + m.start()] {
@@ -1788,13 +1880,9 @@ fn scope_scan(
                 let dotted = lead.ends_with('.') && !lead.ends_with("..");
                 // A call of a closure or parameter bound earlier in the body
                 // (`let resolve = |i| …; resolve(0)`) calls no function.
-                let bound = if rest.starts_with('(') {
-                    bindings
-                        .get(m.as_str())
-                        .is_some_and(|&at| at < start + m.start())
-                } else {
-                    named.contains(m.as_str())
-                };
+                let bound = scopes.iter().any(|(name, extent)| {
+                    *name == m.as_str() && extent.contains(&(start + m.start()))
+                });
                 uses.push(Use {
                     word: m.as_str().to_string(),
                     dotted,
@@ -2232,13 +2320,44 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
         "    if let Some(resolve) = pick(n) {\n        keep(resolve);\n    }\n    0",
         "    let (k, resolve) = pair;\n    keep(resolve)",
         "    pairs.iter().map(|(k, resolve)| keep(resolve)).count() as i64",
+        "    match x {\n        Foo { resolve, .. } => keep(resolve),\n    }",
+        "    match x {\n        Foo { a, resolve, .. } => keep(resolve),\n        _ => 0,\n    }",
+        "    match x {\n        Foo { inner: Bar { resolve }, .. } => keep(resolve),\n    }",
+        "    let Foo { resolve, .. } = x;\n    keep(resolve)",
+        "    let Foo { inner: resolve } = x;\n    keep(resolve)",
+        "    let Some(resolve) = pick(n) else { return 0 };\n    keep(resolve)",
+        "    if let Ok(ref resolve) = pick(n) {\n        keep(resolve);\n    }\n    0",
+        "    while let Some(resolve) = pick(n) {\n        keep(resolve);\n    }\n    0",
+        "    for (i, (k, resolve)) in pairs {\n        keep(resolve);\n    }\n    0",
+        "    match pair {\n        all @ Some(resolve) => keep(resolve),\n        None => 0,\n    }",
+        "    match pair {\n        Some(v) if let Some(resolve) = f(v) => keep(resolve),\n        _ => 0,\n    }",
+        "    pairs.map(|((a, resolve), b)| keep(resolve)).count()",
+        "    run(move |(a, resolve)| keep(resolve))",
+        "    pairs.iter().map(|&resolve| keep(resolve)).count()",
+        "    for &(k, resolve) in pairs {\n        keep(resolve);\n    }\n    0",
+        "    pairs.map(|(a, resolve): (i64, i64)| -> i64 { keep(resolve) }).count()",
     ] {
         assert!(found(&passes(shape)).bare.is_empty(), "{shape}");
     }
-    assert_eq!(
-        found(&passes("    keep(resolve)")).bare,
-        vec![bare("stage-x/src/lib.rs", "resolve")]
-    );
+    // A name bound in one scope is the function again outside it: after a
+    // match arm, an `if let` or `for` block or a closure, and before a `let`.
+    for shape in [
+        "    keep(resolve)",
+        "    match pair {\n        Some(resolve) => keep(resolve),\n        None => 0,\n    };\n    keep(resolve)",
+        "    if let Some(resolve) = pick(n) {\n        keep(resolve);\n    }\n    resolve(ctx)",
+        "    for (k, resolve) in pairs {\n        keep(resolve);\n    }\n    resolve(ctx)",
+        "    keep(resolve);\n    let (k, resolve) = pair;\n    0",
+        "    pairs.map(|(a, resolve)| keep(resolve)).count();\n    keep(resolve)",
+        "    match x {\n        Some(v) => keep(v),\n    };\n    keep(resolve)",
+        "    {\n        let resolve = 1;\n        keep(resolve);\n    }\n    keep(resolve)",
+        "    match x {\n        Foo { resolve: r } => keep(resolve),\n    }",
+    ] {
+        assert_eq!(
+            found(&passes(shape)).bare,
+            vec![bare("stage-x/src/lib.rs", "resolve")],
+            "{shape}"
+        );
+    }
 
     // A second caller outside any scope, an anchor that restores nothing, and
     // a body no one calls are bare.
