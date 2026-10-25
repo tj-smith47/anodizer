@@ -23,6 +23,7 @@
 //!   after unrelated work was committed on top). Use `--mode=reset` to force.
 
 mod deletion;
+mod gh;
 mod guard;
 mod registry_probe;
 mod release_probe;

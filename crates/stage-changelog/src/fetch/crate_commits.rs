@@ -39,8 +39,12 @@ pub(crate) fn build_login_enricher(
         configured.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
         &root,
     )?;
+    let gh = anodizer_core::git::GhCli::for_urls(
+        std::path::Path::new("gh"),
+        ctx.config.github_urls.as_ref(),
+    );
     Some(crate::enrich::LoginEnricher::for_github_repo(
-        owner, repo, token, &root,
+        gh, owner, repo, token, &root,
     ))
 }
 

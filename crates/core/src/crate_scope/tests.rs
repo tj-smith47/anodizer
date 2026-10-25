@@ -497,6 +497,8 @@ const SCOPE_WRAPPERS: &[&str] = &[
     "collect_pr_reconcile_targets",
     "with_validated_crate_scope",
     "validate_crate_scoped",
+    "in_crate_scope_at",
+    "in_recorded_scope",
 ];
 
 /// Function bodies that read a version variable outside any crate scope,
@@ -1161,16 +1163,14 @@ fn block_open(body: &str, in_literal: &[bool], close: usize) -> Option<usize> {
     None
 }
 
-/// The closures of `body` a `let` binds, each as the byte range of the
-/// closure and the name it is bound to: `let f = |c| …;`, and a closure
-/// that is the value of a block a `let` binds (`let f = { …; |c| … };`).
 /// Where each name a body binds is in force, as `(name, extent)`:
 ///
 /// - a function parameter (`name: Type` before the body's `{`): the whole body;
 /// - a `let` statement's pattern: from the end of its statement to the end of
 ///   the block holding it, so a use before the `let` is the outer name;
-/// - an `if let` / `while let` pattern (a `let` chain's too): its block, or
-///   the arm when the `let` is a match guard's;
+/// - an `if let` / `while let` pattern (a `let` chain's too): from the end of
+///   its value to the end of its block, so the later conditions of a chain
+///   read it, or to the end of the arm when the `let` is a match guard's;
 /// - a `for` pattern: the loop's block;
 /// - a match arm's pattern (a struct pattern's shorthand fields included):
 ///   the arm;
@@ -1331,7 +1331,14 @@ fn scoped_bindings<'a>(
         });
         let Some(end) = end else { continue };
         let extent = if cached_regex(r"(?:\b(?:if|while)|&&)\s*$").is_match(&body[..m.start()]) {
-            guarded(end)
+            // The value is read before the pattern binds, so the binding
+            // starts after it: at the `&&` of the next condition, the block,
+            // or a guard's `=>`.
+            let value_end = pattern_end(end + 1, &|i| {
+                bytes[i] == b'{' || body[i..].starts_with("&&") || body[i..].starts_with("=>")
+            })
+            .unwrap_or(end);
+            value_end..guarded(end).end
         } else {
             let stmt = pattern_end(end, &|i| bytes[i] == b';').unwrap_or(bytes.len());
             stmt..enclosing_end(stmt)
@@ -1410,6 +1417,9 @@ fn scoped_bindings<'a>(
     out
 }
 
+/// The closures of `body` a `let` binds, each as the byte range of the
+/// closure and the name it is bound to: `let f = |c| …;`, and a closure
+/// that is the value of a block a `let` binds (`let f = { …; |c| … };`).
 fn bound_closures(body: &str, in_literal: &[bool]) -> Vec<(std::ops::Range<usize>, String)> {
     use crate::test_helpers::test_sources::cached_regex;
     let bytes = body.as_bytes();
@@ -2336,6 +2346,9 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
         "    pairs.iter().map(|&resolve| keep(resolve)).count()",
         "    for &(k, resolve) in pairs {\n        keep(resolve);\n    }\n    0",
         "    pairs.map(|(a, resolve): (i64, i64)| -> i64 { keep(resolve) }).count()",
+        "    if let Some(resolve) = pick(n) && let Some(b) = resolve(1) {\n        keep(b);\n    }\n    0",
+        "    if let Some(resolve) = pick(n) && keep(resolve) > 0 {\n        keep(resolve);\n    }\n    0",
+        "    while let Some(resolve) = pick(n) && let Some(b) = resolve(1) {\n        keep(b);\n    }\n    0",
     ] {
         assert!(found(&passes(shape)).bare.is_empty(), "{shape}");
     }
@@ -2351,6 +2364,9 @@ fn the_body_scan_tells_a_scoped_read_from_a_bare_one() {
         "    match x {\n        Some(v) => keep(v),\n    };\n    keep(resolve)",
         "    {\n        let resolve = 1;\n        keep(resolve);\n    }\n    keep(resolve)",
         "    match x {\n        Foo { resolve: r } => keep(resolve),\n    }",
+        "    if let Some(resolve) = resolve(ctx) {\n        keep(resolve);\n    }\n    0",
+        "    if let Some(a) = pick(n) && let Some(resolve) = resolve(ctx) {\n        keep(resolve);\n    }\n    0",
+        "    if let Some(resolve) = pick(n) && n > 0 {\n        keep(resolve);\n    } else {\n        keep(resolve);\n    }\n    0",
     ] {
         assert_eq!(
             found(&passes(shape)).bare,
@@ -2875,8 +2891,11 @@ fn every_per_crate_publishing_stage_reads_the_workspace_skip() {
         "for_each_publish_pass applies the workspace skip around each pass and around the one tagged crate"
     );
     assert!(
-        body_of("stage-release/src/run.rs", "run").contains("release_skipped_by_config("),
-        "stage-release/src/run.rs::run reads each crate's release skip through the one reader"
+        body_of("stage-release/src/run.rs", "run").contains("plan_releases(")
+            && body_of("stage-release/src/run.rs", "plan_releases")
+                .contains("release_skipped_by_config("),
+        "stage-release/src/run.rs::run plans its releases through plan_releases, which reads each \
+         crate's release skip through the one reader"
     );
     for (path, fn_name) in [
         (

@@ -401,6 +401,18 @@ Use `replace_existing_draft: true` and `replace_existing_artifacts: true` on the
 
 ## Re-uploads onto an existing release
 
+Crates that render the same tag for the same repository (a lockstep workspace under one `tag_template`) make one release, which holds the assets of every one of them. The first crate in config order creates it, and each other crate's assets are uploaded to it with a line naming the release:
+
+```text
+crate 'app' shares the release v1.0.0 of crate 'core'
+```
+
+A run that finds the release already published (a re-run, or a `--publish-only` pass after the release run) lists its assets once and uploads only the ones it does not hold yet, so a re-run sends no request for an asset already there:
+
+```text
+uploading 1 asset the live release does not hold yet
+```
+
 A re-run that meets an asset already attached to the release under the same file name decides per asset:
 
 | Asset on the release | `replace_existing_artifacts: false` (default) | `replace_existing_artifacts: true` |
@@ -445,12 +457,13 @@ token itself is never printed):
 
 | Credential | Proof that its listing holds the drafts |
 |---|---|
-| a classic personal access token (`ghp_`, or the 40-hex-digit form GitHub issued before prefixes) or an OAuth token (`gho_`) | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
+| a classic personal access token (`ghp_`, or a 40-hex-digit token: anodizer reads that form as the classic token GitHub issued before prefixes, a guess, since GitHub documents no other 40-hex credential) or an OAuth token (`gho_`) | `GET /repos/{owner}/{repo}` does not answer `permissions.push = false`, and `GET /repos/{owner}/{repo}/collaborators/{login}/permission` gives the login `admin`, `maintain` or `write` |
 | a fine-grained personal access token (`github_pat_`) | the same role check, and the release run's record that its token's listing held the run's own release while it was a draft (below) |
 | a GitHub App user-to-server token (`ghu_`) | the same role check and record as a fine-grained token |
 | an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`), named by its `ghs_` prefix or by `GET /user` answering "Resource not accessible by integration" | `GET /repos/{owner}/{repo}` answers `permissions.push = true` |
+| a GitHub App refresh token (`ghr_`) | none: GitHub takes it only to renew a user-to-server token and refuses it on every API call, so the rollback stops naming it and the remedy |
 | a token with no prefix anodizer knows (a GitHub Enterprise Server token, a newer token format) | the same role check and record as a fine-grained token, since what it grants cannot be named |
-| a token gh does not print | held to the fine-grained record, which it can never match |
+| a token gh does not print (`gh auth token` prints nothing, or fails) | held to the fine-grained record, which it can never match |
 
 GitHub's docs do not say whether a fine-grained token's own Contents grant
 narrows the drafts its user's role would list, and a user-to-server token
@@ -488,7 +501,7 @@ that made one:
 |---|---|
 | any `true`, made with the token gh holds now (its SHA-256 is the recorded one) | proved |
 | only `true` made with other tokens | unproven, with the first line below |
-| a token recorded, and gh holds none (`gh auth token` prints nothing) | unproven, with the second line below |
+| a token recorded, and gh names none (`gh auth token` prints nothing, or fails) | unproven, with the second line below |
 | no record for this repository, and one for the same tag under another repository | unproven, with the third line below |
 | `true` with no token recorded (the release ran with an installation, classic or OAuth token, whose hash is not kept, or wrote its run record before anodizer kept it) | unproven |
 | `false` only, or no record (the listing failed, or the run record is gone) | unproven |
@@ -499,13 +512,26 @@ by hand and passes `--force`. A record made with another token names the
 kind of each token and never either hash:
 
 ```text
-the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (fine-grained personal access token), so the listing cannot be shown to hold draft releases; set GH_TOKEN to the token that released (the release took the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file; gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login), or confirm the release is gone and pass --force
+the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (fine-grained personal access token), so the listing cannot be shown to hold draft releases; give the rollback the token that released, in the order the release read it (the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file): the rollback hands it to gh as GH_TOKEN, and with none of them set gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login; or confirm the release is gone and pass --force
 ```
 
-A gh that holds no token has nothing to compare:
+A gh that names no token has nothing to compare. The line says what
+`gh auth token` did: printed nothing, or failed with its exit and its own
+error:
 
 ```text
-gh holds no token (GH_TOKEN and GITHUB_TOKEN are unset and gh is not logged in) to compare with the run's draft listing on acme/widget, so the listing cannot be shown to hold draft releases; set GH_TOKEN to the token that released (the release took the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file; gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login), or confirm the release is gone and pass --force
+gh auth token printed no token (exit 1: no oauth token found for github.com), so there is no token to compare with the run's draft listing on acme/widget, and the listing cannot be shown to hold draft releases; give the rollback the token that released, in the order the release read it (the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file): the rollback hands it to gh as GH_TOKEN, and with none of them set gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login; or confirm the release is gone and pass --force
+```
+
+A release on a GitHub Enterprise Server (`github_urls.api`) is rolled back
+through gh pointed at that host: every gh call carries `GH_HOST` (the
+host of `github_urls.api`, its port kept), and the token the rollback takes
+for the repository is handed to gh as `GH_ENTERPRISE_TOKEN`, the variable
+gh reads for an Enterprise Server (`GH_TOKEN` for github.com and a
+`*.ghe.com` tenancy). The remedy names it:
+
+```text
+the credential gh holds is a fine-grained personal access token, whose own repository grant can hide draft releases its user's role shows, and the run's draft listing on acme/widget was proved with a different token (fine-grained personal access token), so the listing cannot be shown to hold draft releases; give the rollback the token that released, in the order the release read it (the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file): the rollback hands it to gh as GH_ENTERPRISE_TOKEN for ghe.example.com, and with none of them set gh reads GH_ENTERPRISE_TOKEN, then GITHUB_ENTERPRISE_TOKEN, then its own login for ghe.example.com; or confirm the release is gone and pass --force
 ```
 
 A record made under another repository names it:

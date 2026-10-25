@@ -14,6 +14,11 @@ pub(crate) fn encode_path_segment(s: &str) -> String {
     percent_encode_path_segment(s)
 }
 
+/// The API a GitLab release goes to when `gitlab_urls.api` is unset.
+pub(crate) const DEFAULT_GITLAB_API: &str = "https://gitlab.com/api/v4";
+/// The host a GitLab release page is on when `gitlab_urls.download` is unset.
+pub(crate) const DEFAULT_GITLAB_DOWNLOAD: &str = "https://gitlab.com";
+
 // Public helpers
 
 /// Build the GitLab project ID string from owner and name.

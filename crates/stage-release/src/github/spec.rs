@@ -23,6 +23,9 @@ pub(crate) struct BackendEnv<'a> {
     pub ctx: &'a Context,
     pub log: &'a StageLogger,
     pub token: &'a Option<String>,
+    /// The crates whose release this is: the crate released first, then
+    /// every crate naming the same repository and tag.
+    pub sharing: &'a [&'a str],
 }
 
 /// Per-release attributes consumed by [`run_github_backend`](crate::github::backend::run_github_backend).

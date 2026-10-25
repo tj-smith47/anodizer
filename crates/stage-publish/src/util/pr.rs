@@ -17,7 +17,6 @@ use anodizer_core::retry::{RetryLog, RetryPolicy, RetryStep, retry_steps_sync};
 use anodizer_core::run::run_capture_timeout;
 use anodizer_core::{EnvSource, ProcessEnvSource};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use super::branch::fetch_default_branch_with_env;
@@ -269,14 +268,11 @@ fn create_pr_via_gh_cli(
         3,
         None,
         |attempt| -> RetryStep<PrSubmission, PrCreateFailure> {
-            let mut gh_cmd = Command::new("gh");
-            gh_cmd.current_dir(repo_path).args(&args);
             // `GH_TOKEN` outranks gh's own stored login and `GITHUB_TOKEN`, so
             // the token the config chose for the pull request is the one gh
             // authenticates with.
-            if let Some(token) = token {
-                gh_cmd.env("GH_TOKEN", token);
-            }
+            let mut gh_cmd = anodizer_core::git::gh_command(Path::new("gh"), token);
+            gh_cmd.current_dir(repo_path).args(&args);
             let child_log = log.with_child_env(&gh_cmd);
             let pr_result = run_capture_timeout(
                 &mut gh_cmd,

@@ -514,15 +514,29 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
                 .release
                 .as_ref()
                 .and_then(|r| r.github.as_ref());
-            let slug = git::resolve_github_slug_in(
-                release_github.map(|g| g.owner.as_str()),
-                release_github.map(|g| g.name.as_str()),
-                &cwd,
-            )?;
+            let gh = git::GhCli::for_urls(
+                std::path::Path::new("gh"),
+                loaded_config.github_urls.as_ref(),
+            );
+            // An Enterprise Server remote is not a github.com URL, so its
+            // slug is read from the remote on any host.
+            let slug = if git::gh_host_is_enterprise(gh.host_name()) {
+                git::resolve_repo_slug_in(
+                    release_github.map(|g| g.owner.as_str()),
+                    release_github.map(|g| g.name.as_str()),
+                    &cwd,
+                )?
+            } else {
+                git::resolve_github_slug_in(
+                    release_github.map(|g| g.owner.as_str()),
+                    release_github.map(|g| g.name.as_str()),
+                    &cwd,
+                )?
+            };
             for tag in &names {
                 git::create_tag_via_github_api_in(
                     &cwd,
-                    std::path::Path::new("gh"),
+                    &gh,
                     &slug,
                     tag,
                     &format!("Release {tag}"),

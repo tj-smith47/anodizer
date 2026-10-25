@@ -317,7 +317,11 @@ pub fn selected_publishers(ctx: &Context) -> Vec<Box<dyn Publisher>> {
 /// for upload via [`configured_publishers`]) but DO own reversible remote
 /// state a teardown must undo.
 ///
-/// Currently only `blob`: [`anodizer_stage_blob::BlobStage`] mirrors release
+/// `github-release` on a GitLab or Gitea run, whose release stage creates
+/// the release outside the dispatch and records its row, which a rollback
+/// deletes through that forge's API.
+///
+/// And `blob`: [`anodizer_stage_blob::BlobStage`] mirrors release
 /// assets to object storage and records a `Succeeded` `blob` row directly into
 /// `ctx.publish_report`. Because that row carries structured
 /// `blob_targets` evidence, its rollback is a real
@@ -350,6 +354,21 @@ pub fn rollback_publishers(ctx: &Context) -> Vec<Box<dyn Publisher>> {
         );
         v.push(Box::new(
             anodizer_stage_blob::BlobPublisher::with_retain_on_rollback(retain),
+        ));
+    }
+    // A GitLab or Gitea release is made by the release stage alone, so the
+    // dispatch never registers `github-release` for it; the row the run
+    // records for that release still needs the publisher that deletes it.
+    if !matches!(ctx.token_type, anodizer_core::scm::ScmTokenType::GitHub)
+        && ctx
+            .config
+            .crate_universe()
+            .into_iter()
+            .any(|c| c.release.is_some())
+    {
+        let (_, retain) = collapse_crate_overrides(ctx, |c| c.release.as_ref());
+        v.push(Box::new(
+            anodizer_stage_release::publisher::GithubReleasePublisher::for_forge_rollback(retain),
         ));
     }
     v
@@ -2256,5 +2275,50 @@ mod tests {
         assert_eq!(quoted.len(), 2, "the refusals the page quotes");
         assert_eq!(quoted[0], format!("{no_archive:#}"));
         assert_eq!(quoted[1], unconfigured);
+    }
+
+    /// A GitLab or Gitea run's release row is rolled back by `github-release`,
+    /// which the dispatch never registers on those forges, in a single crate,
+    /// a lockstep pair and crates tagging separately; a GitHub run takes it
+    /// from the configured publishers, so the rollback list does not repeat
+    /// it, and a run with no release block needs none.
+    #[test]
+    fn a_forge_release_row_has_its_rollback_publisher_in_every_config_mode() {
+        use anodizer_core::scm::ScmTokenType;
+        use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+        for mode in SCOPE_MODES {
+            for (forge, with_release) in [
+                (ScmTokenType::GitLab, true),
+                (ScmTokenType::Gitea, true),
+                (ScmTokenType::GitHub, true),
+                (ScmTokenType::GitLab, false),
+            ] {
+                let config = scope_mode_config(mode, |c| {
+                    if with_release {
+                        c.release = Some(Default::default());
+                    }
+                });
+                let mut ctx = TestContextBuilder::new().crates(config.crates).build();
+                ctx.token_type = forge;
+                let names: Vec<String> = rollback_publishers(&ctx)
+                    .iter()
+                    .map(|p| p.name().to_string())
+                    .collect();
+                let expected = with_release && forge != ScmTokenType::GitHub;
+                assert_eq!(
+                    names.iter().any(|n| n == "github-release"),
+                    expected,
+                    "{mode} {forge:?} release={with_release}: {names:?}"
+                );
+                // Its rollback resolves the forge token itself, so no
+                // GitHub variable gates it.
+                for p in rollback_publishers(&ctx)
+                    .iter()
+                    .filter(|p| p.name() == "github-release")
+                {
+                    assert_eq!(p.rollback_scope_needed(), None, "{mode} {forge:?}");
+                }
+            }
+        }
     }
 }

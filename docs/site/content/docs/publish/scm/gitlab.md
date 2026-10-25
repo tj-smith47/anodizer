@@ -104,6 +104,23 @@ release:
      • skipped the GitLab access check for mygroup/myproject: a CI job token cannot read the project
   ```
 
+## Rollback
+
+The run records each GitLab release it creates in `dist/run-<tag>/report.json`,
+under the `github-release` row, so `anodizer tag rollback` deletes it with
+`DELETE /projects/{id}/releases/{tag}` before it deletes the tag. The token is the one the release took:
+the crate's `release.gitlab.token`, then another crate's token for the
+same repository, then `--token` or `GITLAB_TOKEN`, sent in the same header the release used (`PRIVATE-TOKEN`, or `JOB-TOKEN` under `use_job_token`).
+
+GitLab answers 404 as well to a token that cannot see the project, so a 404
+counts as already deleted only when the same token lists the releases
+(`GET /projects/{id}/releases`) and the tag is not among them. A release that could not be
+deleted keeps the tag and prints the page to clean it up by hand:
+
+```text
+GitLab release delete failed for v1.2.3 on myorg/myapp: the release delete answered HTTP 403: …; manual cleanup required at …
+```
+
 ## Self-hosted GitLab
 
 ```yaml

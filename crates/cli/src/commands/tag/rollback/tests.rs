@@ -1383,7 +1383,7 @@ fn a_scoped_token_proves_a_release_absent_only_through_the_runs_recorded_listing
             "the credential gh holds {kind}, and the run's draft listing on o/r was proved with \
              a different token (fine-grained personal access token), so the listing cannot be \
              shown to hold draft releases; {}",
-            anodizer_core::git::rollback_token_remedy()
+            anodizer_core::git::rollback_token_remedy(None)
         )
     };
     let elsewhere = |kind: &str| {
@@ -1545,6 +1545,7 @@ fn the_draft_listing_records_are_read_per_repository_and_tag_and_every_one_is_ke
                 .into_iter()
                 .map(
                     |(owner, repo, tag, drafts_listed, by)| GithubReleaseTargetSnapshot {
+                        forge: None,
                         crate_name: "app".into(),
                         owner: owner.into(),
                         repo: repo.into(),
@@ -4185,4 +4186,81 @@ fn an_unproven_release_keeps_its_tag_until_forced() {
             assert!(tag_listed(&bare), "the remote tag is kept");
         }
     }
+}
+
+/// A rollback of a release on a GitHub Enterprise Server runs gh against
+/// the host `github_urls.api` names, under the token the release took:
+/// the repository's `release.github.token` before any token in the
+/// environment, rendered in the crate's scope at the tag, sent as
+/// `GH_ENTERPRISE_TOKEN`, the variable gh reads for such a host. The probe of an unsummarized tag and the release delete
+/// under `--force` both take it.
+#[test]
+#[serial(cwd)]
+#[cfg(unix)]
+fn a_rollback_of_an_enterprise_release_runs_gh_on_that_host_with_the_release_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join(".anodizer.yaml"),
+        "github_urls:\n  api: https://ghe.example.com/api/v3/\n\
+         crates:\n  - name: mycrate\n    path: .\n    tag_template: \"v{{ Version }}\"\n    \
+         release:\n      github:\n        owner: o\n        name: r\n        token: \"cfg-token-{{ Version }}\"\n",
+    )
+    .unwrap();
+    let _ = init_bump_repo(dir, 0);
+    run_git(
+        dir,
+        &["remote", "add", "origin", "https://ghe.example.com/o/r.git"],
+    );
+    let stub_dir = tempfile::tempdir().unwrap();
+    let calls = stub_dir.path().join("calls");
+    let gh = write_gh_stub(
+        stub_dir.path(),
+        &format!(
+            "printf '%s host=%s enterprise=%s token=%s\\n' \"$*\" \"$GH_HOST\" \
+             \"$GH_ENTERPRISE_TOKEN\" \"$GH_TOKEN\" >> '{}'\n\
+             case \"$*\" in *DELETE*) exit 0 ;; esac\n\
+             echo '{{\"id\": 7, \"draft\": false}}'",
+            calls.display()
+        ),
+    );
+    let _cwd = anodizer_core::test_helpers::CwdGuard::new(dir).unwrap();
+
+    let err = run_with_logger(opts_for(dir, None), &gh, quiet_log())
+        .expect_err("a published release with no run summary refuses the rollback");
+    assert!(
+        format!("{err:#}").contains("v1.0.0"),
+        "the refusal names the tag: {err:#}"
+    );
+    let probed = std::fs::read_to_string(&calls).unwrap_or_else(|e| panic!("{e}: {err:#}"));
+    assert_eq!(
+        probed.lines().collect::<Vec<_>>(),
+        [
+            "api /repos/o/r/releases/tags/v1.0.0 host=ghe.example.com enterprise=cfg-token-1.0.0 token="
+        ],
+        "the probe runs on the enterprise host under the release token"
+    );
+
+    std::fs::remove_file(&calls).unwrap();
+    // The tags go to a local bare repository: origin's URL names the
+    // enterprise host, and nothing may reach it.
+    let remote = tempfile::tempdir().unwrap();
+    run_git(remote.path(), &["init", "--bare", "-q"]);
+    let remote_path = remote.path().display().to_string();
+    run_git(dir, &["config", "remote.origin.pushurl", &remote_path]);
+    run_git(dir, &["push", "-q", "origin", "v1.0.0"]);
+    let mut forced = opts_for(dir, None);
+    forced.force = true;
+    forced.no_push = false;
+    forced.mode = Mode::Reset;
+    run_with_logger(forced, &gh, quiet_log()).expect("--force deletes the release and the tag");
+    let deleted = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        deleted.lines().collect::<Vec<_>>(),
+        [
+            "api /repos/o/r/releases/tags/v1.0.0 host=ghe.example.com enterprise=cfg-token-1.0.0 token=",
+            "api -X DELETE /repos/o/r/releases/7 host=ghe.example.com enterprise=cfg-token-1.0.0 token=",
+        ],
+        "the release delete runs on the enterprise host under the release token"
+    );
 }

@@ -368,6 +368,12 @@ pub struct GithubReleaseTargetSnapshot {
     /// proves nothing at rollback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafts_listed_by: Option<CredentialFingerprint>,
+    /// The forge the release is on when it is not GitHub: a GitLab or Gitea
+    /// release, which `anodizer tag rollback` deletes through that forge's
+    /// API. `None` on a GitHub release and on a record written before the
+    /// field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<crate::scm::ScmTokenType>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

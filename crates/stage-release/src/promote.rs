@@ -793,6 +793,7 @@ mod tests {
         let mut evidence = PublishEvidence::new("github-release");
         evidence.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
             github_release_targets: vec![GithubReleaseTargetSnapshot {
+                forge: None,
                 crate_name: "app".into(),
                 owner: "acme".into(),
                 repo: "app".into(),
@@ -1119,6 +1120,7 @@ mod tests {
         let mut npm_ev = PublishEvidence::new("npm");
         npm_ev.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
             github_release_targets: vec![GithubReleaseTargetSnapshot {
+                forge: None,
                 crate_name: "app".into(),
                 owner: "acme".into(),
                 repo: "app".into(),
@@ -1140,6 +1142,7 @@ mod tests {
         real_ev.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
             github_release_targets: vec![
                 GithubReleaseTargetSnapshot {
+                    forge: None,
                     crate_name: "core".into(),
                     owner: "acme".into(),
                     repo: "core".into(),
@@ -1149,6 +1152,7 @@ mod tests {
                     drafts_listed_by: None,
                 },
                 GithubReleaseTargetSnapshot {
+                    forge: None,
                     crate_name: "app".into(),
                     owner: "acme".into(),
                     repo: "app".into(),
@@ -1617,6 +1621,7 @@ mod tests {
         let mut evidence = PublishEvidence::new("github-release");
         evidence.extra = PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
             github_release_targets: vec![GithubReleaseTargetSnapshot {
+                forge: None,
                 crate_name: "app".into(),
                 owner: "acme".into(),
                 repo: "app".into(),

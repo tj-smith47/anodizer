@@ -66,6 +66,11 @@ use anodizer_core::stage::Stage;
 
 use crate::ReleaseStage;
 
+mod written;
+
+use written::written_release_targets;
+pub use written::{record_unreported_releases, unreported_release_rows};
+
 /// Bounded fan-out cap for the rollback delete loop. Mirrors the
 /// `ROLLBACK_PARALLELISM` constant used by `stage-publish`'s git-revert
 /// and close-PR publishers; kept inline (no re-export) so
@@ -155,9 +160,17 @@ fn confirm_release_absent(
 /// [`anodizer_core::Publisher`] adapter over [`ReleaseStage::run`]'s
 /// GitHub backend. See module rustdoc for the design.
 pub struct GithubReleasePublisher {
-    client: Arc<dyn GitHubClient + Send + Sync>,
+    /// The client a test injects; `None` runs gh, pointed per target at the
+    /// repository's host with its token ([`Self::client_for`]).
+    client: Option<Arc<dyn GitHubClient + Send + Sync>>,
     required_override: Option<bool>,
     retain_on_rollback_override: Option<bool>,
+    /// The environment the rollback dispatch checks before it calls
+    /// [`Publisher::rollback`](anodizer_core::Publisher::rollback):
+    /// [`Self::ROLLBACK_SCOPE`], or none for a GitLab or Gitea release,
+    /// whose token the rollback resolves itself ([`crate::release_token`])
+    /// and names when it is missing.
+    rollback_scope: Option<&'static str>,
 }
 
 impl GithubReleasePublisher {
@@ -176,9 +189,10 @@ impl GithubReleasePublisher {
     /// [`gh`]: https://cli.github.com
     pub fn new() -> Self {
         Self {
-            client: Arc::new(gh_cli_client::GhCliGitHubClient),
+            client: None,
             required_override: None,
             retain_on_rollback_override: None,
+            rollback_scope: Self::ROLLBACK_SCOPE,
         }
     }
 
@@ -188,9 +202,10 @@ impl GithubReleasePublisher {
     /// the built-in default (`true`); `Some(v)` overrides it for this run.
     pub fn with_required(required_override: Option<bool>) -> Self {
         Self {
-            client: Arc::new(gh_cli_client::GhCliGitHubClient),
+            client: None,
             required_override,
             retain_on_rollback_override: None,
+            rollback_scope: Self::ROLLBACK_SCOPE,
         }
     }
 
@@ -200,9 +215,21 @@ impl GithubReleasePublisher {
         retain_on_rollback_override: Option<bool>,
     ) -> Self {
         Self {
-            client: Arc::new(gh_cli_client::GhCliGitHubClient),
+            client: None,
             required_override,
             retain_on_rollback_override,
+            rollback_scope: Self::ROLLBACK_SCOPE,
+        }
+    }
+
+    /// The publisher that rolls back the releases a GitLab or Gitea run
+    /// recorded, with the config's `retain_on_rollback`. Its rollback reads
+    /// the token the release took, so the dispatch checks no environment
+    /// variable first.
+    pub fn for_forge_rollback(retain_on_rollback_override: Option<bool>) -> Self {
+        Self {
+            rollback_scope: None,
+            ..Self::with_overrides(None, retain_on_rollback_override)
         }
     }
 
@@ -210,9 +237,49 @@ impl GithubReleasePublisher {
     /// anodizer-core's `test-helpers`-gated `MockGitHubClient`.
     pub fn with_client(client: Arc<dyn GitHubClient + Send + Sync>) -> Self {
         Self {
-            client,
+            client: Some(client),
             required_override: None,
             retain_on_rollback_override: None,
+            rollback_scope: Self::ROLLBACK_SCOPE,
+        }
+    }
+
+    /// The client for `target`: the injected one, else gh pointed at the
+    /// host `github_urls` names and handed the token of the target's
+    /// repository ([`crate::github_release_token`]).
+    /// [`Self::client_for`] each target, its token read in the crate's scope
+    /// at the tag it recorded; `None` for a target whose scope cannot be read.
+    fn clients_in_recorded_scope(
+        &self,
+        ctx: &mut Context,
+        targets: &[GithubReleaseTarget],
+    ) -> Vec<Option<Arc<dyn GitHubClient + Send + Sync>>> {
+        targets
+            .iter()
+            .map(|t| {
+                crate::forge_rollback::in_recorded_scope(ctx, t, |c| self.client_for(c, t)).ok()
+            })
+            .collect()
+    }
+
+    fn client_for(
+        &self,
+        ctx: &Context,
+        target: &GithubReleaseTarget,
+    ) -> Arc<dyn GitHubClient + Send + Sync> {
+        match &self.client {
+            Some(client) => Arc::clone(client),
+            None => Arc::new(gh_cli_client::GhCliGitHubClient {
+                gh: release_gh(ctx).with_token(
+                    crate::github_release_token(
+                        ctx,
+                        &target.crate_name,
+                        &target.owner,
+                        &target.repo,
+                    )
+                    .as_deref(),
+                ),
+            }),
         }
     }
 }
@@ -290,118 +357,6 @@ fn collect_release_targets(ctx: &Context) -> anyhow::Result<Vec<GithubReleaseTar
     Ok(out)
 }
 
-/// The releases the release stage created or updated this run, as rollback
-/// targets, each with the listing answer the stage recorded. `release_id`
-/// is left `None` for [`capture_release_ids`].
-fn written_release_targets(ctx: &Context) -> Vec<GithubReleaseTarget> {
-    ctx.stage_outputs
-        .releases_written
-        .iter()
-        .map(written_release_target)
-        .collect()
-}
-
-/// `w` as a rollback target with the listing answer the stage recorded.
-fn written_release_target(w: &anodizer_core::context::WrittenRelease) -> GithubReleaseTarget {
-    let mut target = GithubReleaseTarget {
-        crate_name: w.crate_name.clone(),
-        owner: w.owner.clone(),
-        repo: w.repo.clone(),
-        tag: w.tag.clone(),
-        ..GithubReleaseTarget::default()
-    };
-    target.set_draft_listing(w.drafts_listed.clone());
-    target
-}
-
-/// Record a `github-release` row for the releases this run wrote that no
-/// publisher pass recorded: a release stage that failed after creating its
-/// draft, or a run that stopped after the release stage and before the
-/// publish stage. The run's summary epilogue calls it before the run record
-/// is written, so `tag rollback` finds each release the run left behind with
-/// the draft listing read for it. No id is looked up here; the rollback
-/// looks each release up by its tag.
-pub fn record_unreported_releases(ctx: &mut Context) {
-    let report = ctx.publish_report.clone().unwrap_or_default();
-    let rows = unreported_release_rows(ctx, &report, None);
-    if rows.is_empty() {
-        return;
-    }
-    ctx.publish_report
-        .get_or_insert_with(anodizer_core::publish_report::PublishReport::default)
-        .results
-        .extend(rows);
-}
-
-/// The `github-release` rows for the releases this run wrote that `report`
-/// does not name, one per crate in a run whose crates publish in passes of
-/// their own and one for the run otherwise, `in_flight` (a release the
-/// release stage is still working on) among them. Each row's outcome is
-/// [`written_row_outcome`] of its own releases.
-pub fn unreported_release_rows(
-    ctx: &Context,
-    report: &anodizer_core::publish_report::PublishReport,
-    in_flight: Option<&anodizer_core::context::WrittenRelease>,
-) -> Vec<anodizer_core::publish_report::PublisherResult> {
-    use anodizer_core::publish_report::PublisherResult;
-    if ctx.is_dry_run() || ctx.is_snapshot() || ctx.token_type != ScmTokenType::GitHub {
-        return Vec::new();
-    }
-    let per_crate = !anodizer_core::crate_scope::publish_pass_crates(ctx).is_empty();
-    let mut rows: Vec<(Option<String>, Vec<&anodizer_core::context::WrittenRelease>)> = Vec::new();
-    for written in ctx.stage_outputs.releases_written.iter().chain(in_flight) {
-        let crate_name = per_crate.then(|| written.crate_name.clone());
-        match rows.iter_mut().find(|(name, _)| *name == crate_name) {
-            Some((_, releases)) => releases.push(written),
-            None => rows.push((crate_name, vec![written])),
-        }
-    }
-    rows.into_iter()
-        .filter(|(crate_name, _)| {
-            !report.results.iter().any(|row| {
-                row.name == GithubReleasePublisher::PUBLISHER_NAME && row.crate_name == *crate_name
-            })
-        })
-        .map(|(crate_name, releases)| PublisherResult {
-            name: GithubReleasePublisher::PUBLISHER_NAME.to_string(),
-            group: GithubReleasePublisher::PUBLISHER_GROUP,
-            required: GithubReleasePublisher::PUBLISHER_REQUIRED,
-            outcome: written_row_outcome(&releases),
-            evidence: Some(release_evidence(
-                releases
-                    .iter()
-                    .copied()
-                    .map(written_release_target)
-                    .collect(),
-            )),
-            entry_skips: Vec::new(),
-            entry_owners: Default::default(),
-            crate_name,
-        })
-        .collect()
-}
-
-/// The outcome of a `github-release` row the run record takes from the
-/// releases the release stage wrote: succeeded when the stage finished
-/// every one of them, failed when it left one behind (its error is above,
-/// or the run was ended before it finished). The one reader of such a
-/// row's outcome: a stage-wide flag would fail a crate whose release was
-/// published because a later crate's failed.
-fn written_row_outcome(
-    releases: &[&anodizer_core::context::WrittenRelease],
-) -> anodizer_core::publish_report::PublisherOutcome {
-    use anodizer_core::publish_report::PublisherOutcome;
-    if releases.iter().all(|w| w.finished) {
-        PublisherOutcome::Succeeded
-    } else {
-        PublisherOutcome::Failed(
-            "the release stage did not finish this release (its error is above, or the run \
-             was ended)"
-                .to_string(),
-        )
-    }
-}
-
 /// Resolve each target's numeric release ID via
 /// [`GitHubClient::get_release_by_tag`], memoized by `(owner, repo, tag)`.
 ///
@@ -415,11 +370,11 @@ fn written_row_outcome(
 /// succeeded; failing the run because a post-publish enrichment 5xx'd
 /// would lose the (owner, repo, tag) evidence rollback still needs.
 fn capture_release_ids(
-    client: &(dyn GitHubClient + Send + Sync),
+    client_for: &dyn Fn(usize) -> Option<Arc<dyn GitHubClient + Send + Sync>>,
     targets: &mut [GithubReleaseTarget],
 ) {
     let mut memo: HashMap<(String, String, String), Option<u64>> = HashMap::new();
-    for target in targets.iter_mut() {
+    for (index, target) in targets.iter_mut().enumerate() {
         let key = (
             target.owner.clone(),
             target.repo.clone(),
@@ -433,6 +388,12 @@ fn capture_release_ids(
             owner: target.owner.clone(),
             repo: target.repo.clone(),
             tag: target.tag.clone(),
+        };
+        let Some(client) = client_for(index) else {
+            // The crate's scope at its tag could not be read, so neither can
+            // its token; rollback looks the release up by its tag.
+            target.release_id = None;
+            continue;
         };
         let resolved = match client.get_release_by_tag(&params) {
             Ok(Some(info)) => Some(info.id),
@@ -450,13 +411,13 @@ fn capture_release_ids(
 }
 
 /// The evidence for the releases `targets` names.
-fn release_evidence(targets: Vec<GithubReleaseTarget>) -> anodizer_core::PublishEvidence {
+fn release_evidence(
+    ctx: &Context,
+    targets: Vec<GithubReleaseTarget>,
+) -> anodizer_core::PublishEvidence {
     let mut evidence = anodizer_core::PublishEvidence::new(GithubReleasePublisher::PUBLISHER_NAME);
     if let Some(first) = targets.first() {
-        evidence.primary_ref = Some(format!(
-            "https://github.com/{}/{}/releases/tag/{}",
-            first.owner, first.repo, first.tag
-        ));
+        evidence.primary_ref = Some(release_page(ctx, first));
     }
     evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
         anodizer_core::publish_evidence::GithubReleaseExtra {
@@ -480,7 +441,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
     }
 
     fn rollback_scope_needed(&self) -> Option<&'static str> {
-        Self::ROLLBACK_SCOPE
+        self.rollback_scope
     }
 
     fn config_fully_inactive(&self, ctx: &Context) -> bool {
@@ -550,9 +511,10 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                 // A release whose id the lookup could not read is kept: the
                 // rollback looks it up by its tag.
                 let mut targets = written_release_targets(ctx);
-                capture_release_ids(self.client.as_ref(), &mut targets);
+                let clients = self.clients_in_recorded_scope(ctx, &targets);
+                capture_release_ids(&|i| clients[i].clone(), &mut targets);
                 if !targets.is_empty() {
-                    ctx.record_pending_evidence(release_evidence(targets));
+                    ctx.record_pending_evidence(release_evidence(ctx, targets));
                 }
             }
             return Err(err);
@@ -564,9 +526,10 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
         // transport errors). Evidence still captures the (owner, repo,
         // tag) tuples so the rollback report names what was targeted.
         if !ctx.is_dry_run() && !ctx.is_snapshot() {
-            capture_release_ids(self.client.as_ref(), &mut targets);
+            let clients = self.clients_in_recorded_scope(ctx, &targets);
+            capture_release_ids(&|i| clients[i].clone(), &mut targets);
         }
-        Ok(release_evidence(targets))
+        Ok(release_evidence(ctx, targets))
     }
 
     fn rollback(
@@ -592,20 +555,88 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
         let mut release_already_absent = 0usize;
         let mut outcome = anodizer_core::RollbackOutcome::new(Self::PUBLISHER_NAME);
 
+        // A GitLab or Gitea release is deleted through its forge's API, one
+        // at a time: gh reaches only GitHub.
+        let (forge_targets, targets): (Vec<_>, Vec<_>) = targets
+            .into_iter()
+            .partition(|t| t.forge.is_some_and(|f| f != ScmTokenType::GitHub));
+        for target in &forge_targets {
+            let forge = target.forge.expect("partitioned on the forge");
+            let release_outcome = crate::forge_rollback::in_recorded_scope(ctx, target, |ctx| {
+                crate::forge_rollback::delete_forge_release(ctx, forge, target)
+            })
+            .unwrap_or_else(|e| ReleaseDeleteOutcome::Failed(format!("{e:#}")));
+            match &release_outcome {
+                ReleaseDeleteOutcome::Deleted => log.status(&format!(
+                    "deleted {} release {} from {}/{}",
+                    forge.name(),
+                    target.tag,
+                    target.owner,
+                    target.repo
+                )),
+                ReleaseDeleteOutcome::AlreadyAbsent => log.status(&format!(
+                    "{} release {} on {}/{} already absent",
+                    forge.name(),
+                    target.tag,
+                    target.owner,
+                    target.repo
+                )),
+                ReleaseDeleteOutcome::Failed(err) | ReleaseDeleteOutcome::Unproven(err) => log
+                    .warn(&format!(
+                        "{} release delete failed for {} on {}/{}: {err}; manual cleanup \
+                         required at {}",
+                        forge.name(),
+                        target.tag,
+                        target.owner,
+                        target.repo,
+                        release_page(ctx, target),
+                    )),
+            }
+            tally_release_outcome(
+                release_outcome,
+                target,
+                &mut release_deleted,
+                &mut release_already_absent,
+                &mut outcome,
+            );
+        }
+
         let retry_scope = anodizer_core::retry::current_scope();
         for chunk in targets.chunks(ROLLBACK_PARALLELISM) {
             // Synchronous per-chunk fan-out via `std::thread::scope` —
             // mirrors krew's rollback shape and avoids pulling tokio
             // into this code path. The chunk size cap keeps GitHub's
             // secondary-rate-limit window comfortable.
+            let clients: Vec<_> = chunk
+                .iter()
+                .map(|t| {
+                    crate::forge_rollback::in_recorded_scope(ctx, t, |c| self.client_for(c, t))
+                })
+                .collect();
+            let ctx = &*ctx;
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(chunk.len());
-                for target in chunk {
-                    let client = Arc::clone(&self.client);
+                for (target, client) in chunk.iter().zip(clients) {
+                    let gh = release_gh(ctx);
                     let log = log.clone();
                     let retry_scope = retry_scope.clone();
                     handles.push(s.spawn(move || {
                         let _scope = anodizer_core::retry::RetryScope::inherit(retry_scope);
+                        let client = match client {
+                            Ok(client) => client,
+                            Err(e) => {
+                                let err = format!("{e:#}");
+                                log.warn(&rollback_failure_msg(
+                                    &gh,
+                                    "release",
+                                    &target.tag,
+                                    &target.owner,
+                                    &target.repo,
+                                    &err,
+                                ));
+                                return ReleaseDeleteOutcome::Failed(err);
+                            }
+                        };
                         // A record with no captured id (the lookup at publish
                         // time failed) is looked up by tag now, so a release
                         // that exists is deleted and one that does not is
@@ -673,6 +704,7 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                         | ReleaseDeleteOutcome::Unproven(err) = &release_outcome
                         {
                             log.warn(&rollback_failure_msg(
+                                &gh,
                                 "release",
                                 &target.tag,
                                 &target.owner,
@@ -699,18 +731,13 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
                             ReleaseDeleteOutcome::Failed(format!("{err:#}"))
                         }
                     };
-                    match r {
-                        ReleaseDeleteOutcome::Deleted => release_deleted += 1,
-                        ReleaseDeleteOutcome::AlreadyAbsent => release_already_absent += 1,
-                        ReleaseDeleteOutcome::Failed(_) => outcome.left_in_place(format!(
-                            "release {} on {}/{}",
-                            target.tag, target.owner, target.repo
-                        )),
-                        ReleaseDeleteOutcome::Unproven(_) => outcome.absence_unproven(format!(
-                            "release {} on {}/{}",
-                            target.tag, target.owner, target.repo
-                        )),
-                    }
+                    tally_release_outcome(
+                        r,
+                        target,
+                        &mut release_deleted,
+                        &mut release_already_absent,
+                        &mut outcome,
+                    );
                 }
             });
         }
@@ -748,6 +775,59 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
     }
 }
 
+/// Count one release's rollback outcome into the summary tallies.
+fn tally_release_outcome(
+    release_outcome: ReleaseDeleteOutcome,
+    target: &GithubReleaseTarget,
+    deleted: &mut usize,
+    already_absent: &mut usize,
+    outcome: &mut anodizer_core::RollbackOutcome,
+) {
+    let what = || format!("release {} on {}/{}", target.tag, target.owner, target.repo);
+    match release_outcome {
+        ReleaseDeleteOutcome::Deleted => *deleted += 1,
+        ReleaseDeleteOutcome::AlreadyAbsent => *already_absent += 1,
+        ReleaseDeleteOutcome::Failed(_) => outcome.left_in_place(what()),
+        ReleaseDeleteOutcome::Unproven(_) => outcome.absence_unproven(what()),
+    }
+}
+
+/// The page of the release `target` names, on the host its forge's
+/// `*_urls.download` names.
+fn release_page(ctx: &Context, target: &GithubReleaseTarget) -> String {
+    match target.forge.unwrap_or(ScmTokenType::GitHub) {
+        ScmTokenType::GitHub => {
+            release_gh(ctx).release_page(&target.owner, &target.repo, &target.tag)
+        }
+        ScmTokenType::GitLab => crate::gitlab::gitlab_release_url(
+            ctx.config
+                .gitlab_urls
+                .as_ref()
+                .and_then(|u| u.download.as_deref())
+                .unwrap_or(crate::gitlab::DEFAULT_GITLAB_DOWNLOAD),
+            &target.owner,
+            &target.repo,
+            &target.tag,
+        ),
+        ScmTokenType::Gitea => crate::gitea::gitea_release_url(
+            ctx.config
+                .gitea_urls
+                .as_ref()
+                .and_then(|u| u.download.as_deref())
+                .unwrap_or(crate::gitea::DEFAULT_GITEA_INSTANCE),
+            &target.owner,
+            &target.repo,
+            &target.tag,
+        ),
+    }
+}
+
+/// The gh for this run's GitHub releases: pointed at the host
+/// `github_urls` names, with no token yet.
+fn release_gh(ctx: &Context) -> anodizer_core::git::GhCli {
+    anodizer_core::git::GhCli::for_urls(std::path::Path::new("gh"), ctx.config.github_urls.as_ref())
+}
+
 /// Canonical wording for a per-target rollback failure warn line. Keeps
 /// the shape consistent with sibling publishers'
 /// `rollback_failure_warning_msg` in `stage-publish::publisher_helpers`
@@ -755,11 +835,19 @@ impl anodizer_core::Publisher for GithubReleasePublisher {
 /// through gh, so the line ends with the one remedy that names the token
 /// gh needs, once: an absence the draft listing could not prove already
 /// carries it.
-fn rollback_failure_msg(step: &str, tag: &str, owner: &str, repo: &str, err: &str) -> String {
-    let remedy = anodizer_core::git::rollback_token_remedy();
+fn rollback_failure_msg(
+    gh: &anodizer_core::git::GhCli,
+    step: &str,
+    tag: &str,
+    owner: &str,
+    repo: &str,
+    err: &str,
+) -> String {
+    let remedy = anodizer_core::git::rollback_token_remedy(Some(gh.host_name()));
     let mut msg = format!(
         "github-release {step} delete failed for {tag} on {owner}/{repo}: {err}; \
-         manual cleanup required at https://github.com/{owner}/{repo}/releases/tag/{tag}"
+         manual cleanup required at {}",
+        gh.release_page(owner, repo, tag)
     );
     if !err.contains(&remedy) {
         msg.push_str("; ");
@@ -784,7 +872,10 @@ mod gh_cli_client {
         GetReleaseByTagParams, GitHubClient, ListReleasesParams, ReleaseInfo, UploadAssetParams,
     };
 
-    pub(crate) struct GhCliGitHubClient;
+    pub(crate) struct GhCliGitHubClient {
+        /// The gh every call runs, with its host and token.
+        pub(crate) gh: anodizer_core::git::GhCli,
+    }
 
     /// The answer of a `gh api` release lookup that failed: `Ok(None)` when
     /// gh named `HTTP 404` on its own stderr line, the error otherwise. A gh
@@ -806,7 +897,7 @@ mod gh_cli_client {
         }
         fn list_releases(&self, params: &ListReleasesParams) -> anyhow::Result<Vec<ReleaseInfo>> {
             let listed = anodizer_core::git::gh_list_releases_with_binary(
-                std::path::Path::new("gh"),
+                &self.gh,
                 &params.owner,
                 &params.repo,
                 &params.drafts_listed.clone().into(),
@@ -831,7 +922,7 @@ mod gh_cli_client {
                 "/repos/{}/{}/releases/tags/{}",
                 params.owner, params.repo, params.tag
             );
-            match anodizer_core::git::gh_api_get(&endpoint, None) {
+            match anodizer_core::git::gh_api_get_with_binary(&self.gh, &endpoint, None) {
                 Ok(v) => {
                     // Successful 200 — extract the minimal fields. A
                     // 404 returns as an Err with "404" in the message,
@@ -862,7 +953,7 @@ mod gh_cli_client {
                 "/repos/{}/{}/releases/{}",
                 params.owner, params.repo, params.release_id
             );
-            gh_api_delete(&endpoint)
+            anodizer_core::git::gh_api_delete_with_binary(&self.gh, &endpoint, None)
         }
 
         fn delete_tag(&self, params: &DeleteTagParams) -> anyhow::Result<()> {
@@ -870,12 +961,8 @@ mod gh_cli_client {
                 "/repos/{}/{}/git/refs/tags/{}",
                 params.owner, params.repo, params.tag
             );
-            gh_api_delete(&endpoint)
+            anodizer_core::git::gh_api_delete_with_binary(&self.gh, &endpoint, None)
         }
-    }
-
-    fn gh_api_delete(endpoint: &str) -> anyhow::Result<()> {
-        anodizer_core::git::gh_api_delete_with_binary(std::path::Path::new("gh"), endpoint, None)
     }
 }
 
@@ -940,13 +1027,15 @@ mod publisher_tests {
         }
     }
 
-    /// The line ends with the rollback token remedy exactly once: appended
-    /// to a failure that does not carry it, and not repeated after an
-    /// unproven absence that does.
+    /// The line ends with the rollback token remedy for the release's host
+    /// exactly once: appended to a failure that does not carry it, and not
+    /// repeated after an unproven absence that does. The manual-cleanup page
+    /// is on that host (an Enterprise Server's, or `github_urls.download`).
     #[test]
     fn rollback_failure_msg_ends_with_the_token_remedy_once() {
-        let remedy = anodizer_core::git::rollback_token_remedy();
-        let msg = rollback_failure_msg("release", "v1.0.0", "acme", "widget", "boom");
+        let dotcom = anodizer_core::git::GhCli::for_urls(std::path::Path::new("gh"), None);
+        let remedy = anodizer_core::git::rollback_token_remedy(None);
+        let msg = rollback_failure_msg(&dotcom, "release", "v1.0.0", "acme", "widget", "boom");
         assert_eq!(
             msg,
             format!(
@@ -955,9 +1044,28 @@ mod publisher_tests {
             )
         );
         let unproven = format!("the listing cannot be shown to hold draft releases; {remedy}");
-        let msg = rollback_failure_msg("release", "v1.0.0", "acme", "widget", &unproven);
+        let msg = rollback_failure_msg(&dotcom, "release", "v1.0.0", "acme", "widget", &unproven);
         assert_eq!(msg.matches(remedy.as_str()).count(), 1, "{msg}");
         assert!(msg.ends_with("releases/tag/v1.0.0"), "{msg}");
+
+        let urls = anodizer_core::config::GitHubUrlsConfig {
+            api: Some("https://ghe.example.com/api/v3/".into()),
+            ..Default::default()
+        };
+        let ghe = anodizer_core::git::GhCli::for_urls(std::path::Path::new("gh"), Some(&urls));
+        let remedy = anodizer_core::git::rollback_token_remedy(Some("ghe.example.com"));
+        assert!(
+            remedy.contains("GH_ENTERPRISE_TOKEN for ghe.example.com"),
+            "{remedy}"
+        );
+        assert_eq!(
+            rollback_failure_msg(&ghe, "release", "v1.0.0", "acme", "widget", "boom"),
+            format!(
+                "github-release release delete failed for v1.0.0 on acme/widget: boom; manual \
+                 cleanup required at https://ghe.example.com/acme/widget/releases/tag/v1.0.0; \
+                 {remedy}"
+            )
+        );
     }
 
     #[test]
@@ -1098,6 +1206,67 @@ mod publisher_tests {
         );
     }
 
+    /// The rollback's gh for a recorded release takes the token the release
+    /// took, in the repository order: the crate's own `release.github.token`,
+    /// another crate's for the same repository, then the run token; a crate
+    /// the config no longer names takes any crate's for the repository. It
+    /// is pointed at the host `github_urls.api` names.
+    #[test]
+    fn the_rollback_gh_takes_the_repository_token_and_the_configured_host() {
+        let tokened = |name: &str, token: Option<&str>| {
+            let mut krate = github_release_crate(name);
+            if let Some(repo) = krate.release.as_mut().and_then(|r| r.github.as_mut()) {
+                repo.token = token.map(String::from);
+            }
+            krate
+        };
+        let ctx = TestContextBuilder::new()
+            .crates(vec![tokened("core", None), tokened("app", Some("ghp_app"))])
+            .env("GITHUB_TOKEN", "ghp_run")
+            .build();
+        let (owner, repo) = {
+            let r = ctx.config.crates[0]
+                .release
+                .as_ref()
+                .unwrap()
+                .github
+                .as_ref()
+                .unwrap();
+            (r.owner.clone(), r.name.clone())
+        };
+        let token = |krate: &str, o: &str, r: &str| crate::github_release_token(&ctx, krate, o, r);
+        assert_eq!(
+            token("app", &owner, &repo).as_deref(),
+            Some("ghp_app"),
+            "its own"
+        );
+        assert_eq!(
+            token("core", &owner, &repo).as_deref(),
+            Some("ghp_app"),
+            "a sibling's"
+        );
+        assert_eq!(
+            token("gone", &owner, &repo).as_deref(),
+            Some("ghp_app"),
+            "any crate's"
+        );
+        assert_eq!(
+            token("gone", "other", "repo").as_deref(),
+            Some("ghp_run"),
+            "the run token"
+        );
+
+        let mut ctx = TestContextBuilder::new()
+            .crates(vec![tokened("core", None)])
+            .build();
+        assert_eq!(release_gh(&ctx).host_name(), "github.com");
+        ctx.config.github_urls = Some(anodizer_core::config::GitHubUrlsConfig {
+            api: Some("https://ghe.example.com/api/v3/".into()),
+            ..Default::default()
+        });
+        assert_eq!(release_gh(&ctx).host_name(), "ghe.example.com");
+    }
+
     /// The release reads the repository token order promote reads: the
     /// crate's own `release.github.token`, then another crate's token for
     /// the same repository, then the run token from the environment. A
@@ -1210,6 +1379,7 @@ mod publisher_tests {
     fn github_release_target_extra_roundtrips() {
         let original = vec![
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "demo".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1219,6 +1389,7 @@ mod publisher_tests {
                 drafts_listed_by: None,
             },
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "demo-helper".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1250,6 +1421,7 @@ mod publisher_tests {
         e.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
             anodizer_core::publish_evidence::GithubReleaseExtra {
                 github_release_targets: vec![GithubReleaseTarget {
+                    forge: None,
                     crate_name: "demo".into(),
                     owner: "acme".into(),
                     repo: "widget".into(),
@@ -1310,6 +1482,7 @@ mod publisher_tests {
     /// record holds one per crate, each with its own tag.
     fn release_record(mode: &str, release_id: Option<u64>) -> Vec<GithubReleaseTarget> {
         let target = |crate_name: &str, tag: &str| GithubReleaseTarget {
+            forge: None,
             crate_name: crate_name.into(),
             owner: "acme".into(),
             repo: "widget".into(),
@@ -1535,6 +1708,7 @@ mod publisher_tests {
         let p = GithubReleasePublisher::with_client(mock.clone());
 
         let target = GithubReleaseTarget {
+            forge: None,
             crate_name: "demo".into(),
             owner: "acme".into(),
             repo: "widget".into(),
@@ -1663,6 +1837,7 @@ mod publisher_tests {
         // appears under multiple crate logical labels.
         let mut targets = vec![
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "demo-core".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1672,6 +1847,7 @@ mod publisher_tests {
                 drafts_listed_by: None,
             },
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "demo-cli".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1681,6 +1857,7 @@ mod publisher_tests {
                 drafts_listed_by: None,
             },
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "demo-helper".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1691,7 +1868,7 @@ mod publisher_tests {
             },
         ];
 
-        capture_release_ids(mock.as_ref(), &mut targets);
+        capture_release_ids(&|_| Some(mock.clone()), &mut targets);
 
         // The memo collapsed three logical lookups into one network
         // round-trip; every target inherited the cached release id.
@@ -1724,6 +1901,7 @@ mod publisher_tests {
 
         let mut targets = vec![
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "alpha".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1733,6 +1911,7 @@ mod publisher_tests {
                 drafts_listed_by: None,
             },
             GithubReleaseTarget {
+                forge: None,
                 crate_name: "beta".into(),
                 owner: "acme".into(),
                 repo: "widget".into(),
@@ -1743,12 +1922,13 @@ mod publisher_tests {
             },
         ];
 
-        capture_release_ids(mock.as_ref(), &mut targets);
+        capture_release_ids(&|_| Some(mock.clone()), &mut targets);
         assert_eq!(mock.get_release_by_tag_call_count(), 2);
     }
 
     fn one_target(tag: &str) -> GithubReleaseTarget {
         GithubReleaseTarget {
+            forge: None,
             crate_name: "demo".into(),
             owner: "acme".into(),
             repo: "widget".into(),
@@ -1774,7 +1954,7 @@ mod publisher_tests {
         })));
         let mock = Arc::new(mock);
         let mut targets = vec![one_target("v1.0.0"), one_target("v1.0.0")];
-        capture_release_ids(mock.as_ref(), &mut targets);
+        capture_release_ids(&|_| Some(mock.clone()), &mut targets);
         assert_eq!(
             mock.get_release_by_tag_call_count(),
             1,
@@ -1796,7 +1976,7 @@ mod publisher_tests {
         mock.set_get_release_by_tag_response(Ok(None));
         let mock = Arc::new(mock);
         let mut targets = vec![one_target("v1.0.0")];
-        capture_release_ids(mock.as_ref(), &mut targets);
+        capture_release_ids(&|_| Some(mock.clone()), &mut targets);
         assert_eq!(
             targets[0].release_id, None,
             "no release for the tag must clear the sentinel id to None"
@@ -1812,7 +1992,7 @@ mod publisher_tests {
         mock.set_get_release_by_tag_response(Err("HTTP 503 Service Unavailable".to_string()));
         let mock = Arc::new(mock);
         let mut targets = vec![one_target("v1.0.0")];
-        capture_release_ids(mock.as_ref(), &mut targets);
+        capture_release_ids(&|_| Some(mock.clone()), &mut targets);
         assert_eq!(
             targets[0].release_id, None,
             "a lookup error must clear the id to None and keep going"
@@ -1836,6 +2016,7 @@ mod publisher_tests {
             evidence.extra = anodizer_core::PublishEvidenceExtra::GithubRelease(
                 anodizer_core::publish_evidence::GithubReleaseExtra {
                     github_release_targets: vec![GithubReleaseTarget {
+                        forge: None,
                         crate_name: "demo".into(),
                         owner: "acme".into(),
                         repo: "widget".into(),
@@ -2129,8 +2310,11 @@ mod publisher_tests {
                     .releases_written
                     .push(done("core", core_tag));
                 let in_flight = written("app", app_tag);
-                let rows =
-                    unreported_release_rows(&ctx, &PublishReport::default(), Some(&in_flight));
+                let rows = unreported_release_rows(
+                    &ctx,
+                    &PublishReport::default(),
+                    std::slice::from_ref(&in_flight),
+                );
                 let outcome = |krate: Option<&str>| {
                     rows.iter()
                         .find(|r| r.crate_name.as_deref() == krate)
@@ -2160,7 +2344,7 @@ mod publisher_tests {
                 ctx.stage_outputs
                     .releases_written
                     .push(done("app", app_tag));
-                let rows = unreported_release_rows(&ctx, &PublishReport::default(), None);
+                let rows = unreported_release_rows(&ctx, &PublishReport::default(), &[]);
                 assert!(
                     rows.iter()
                         .all(|r| r.outcome == PublisherOutcome::Succeeded),
@@ -2223,8 +2407,8 @@ mod publisher_tests {
         );
         let publisher = production_corpus()
             .iter()
-            .find(|s| s.path.ends_with("stage-release/src/publisher.rs"))
-            .expect("the publisher source");
+            .find(|s| s.path.ends_with("stage-release/src/publisher/written.rs"))
+            .expect("the source of the unreported rows");
         let rows = publisher
             .bodies
             .iter()
@@ -2256,8 +2440,8 @@ mod publisher_tests {
     /// `github-release` row before the run record is written: `Failed` when
     /// the stage did not finish it, `Succeeded` when it did and the publish
     /// stage never ran, one row per crate in a run whose crates tag separately,
-    /// and none beside a row a publisher pass already wrote. A dry run, a
-    /// snapshot and a GitLab or Gitea run record nothing.
+    /// and none beside a row a publisher pass already wrote. A dry run and a
+    /// snapshot record nothing.
     #[test]
     fn a_release_no_publisher_recorded_gets_its_row_before_the_run_record() {
         use anodizer_core::publish_report::PublisherOutcome;
@@ -2311,12 +2495,6 @@ mod publisher_tests {
                 (|c: &mut Context| c.options.dry_run = true) as fn(&mut Context),
             ),
             ("snapshot", |c: &mut Context| c.options.snapshot = true),
-            ("gitlab", |c: &mut Context| {
-                c.token_type = ScmTokenType::GitLab
-            }),
-            ("gitea", |c: &mut Context| {
-                c.token_type = ScmTokenType::Gitea
-            }),
         ] {
             let mut ctx = TestContextBuilder::new().tag("v1.0.0").build();
             ctx.stage_outputs
@@ -2330,19 +2508,30 @@ mod publisher_tests {
     /// A run whose crates tag separately records one row per crate, each
     /// naming its crate, beside a row a pass already wrote for another
     /// crate; a single-crate or lockstep run records one row naming none.
+    /// A GitLab or Gitea release is recorded the same way, its target naming
+    /// the forge `tag rollback` deletes it from, and its row pointing at the
+    /// release page on that forge.
     #[test]
     fn an_unreported_release_is_recorded_under_its_crate_in_every_config_mode() {
         use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
         use anodizer_core::test_helpers::tag_families::{
             SCOPE_MODES, scope_mode_config, scope_mode_ctx, two_family_repo,
         };
-        for mode in SCOPE_MODES {
+        for (forge, mode) in [
+            ScmTokenType::GitHub,
+            ScmTokenType::GitLab,
+            ScmTokenType::Gitea,
+        ]
+        .into_iter()
+        .flat_map(|f| SCOPE_MODES.map(|m| (f, m)))
+        {
             let repo = two_family_repo();
             let mut ctx = scope_mode_ctx(
                 repo.path(),
                 scope_mode_config(mode, |_| {}),
                 anodizer_core::context::ContextOptions::default(),
             );
+            ctx.token_type = forge;
             let (tags, prior): (&[(&str, &str)], Option<&str>) = match mode {
                 "single" => (&[("app", "v1.0.0")], None),
                 "lockstep" => (&[("core", "v1.0.0"), ("app", "v1.0.0")], None),
@@ -2374,6 +2563,30 @@ mod publisher_tests {
             let added = results.last().unwrap();
             let targets = decode_github_release_targets(&added.evidence.as_ref().unwrap().extra);
             let tags: Vec<&str> = targets.iter().map(|t| t.tag.as_str()).collect();
+            let recorded_forge = (forge != ScmTokenType::GitHub).then_some(forge);
+            assert!(
+                targets.iter().all(|t| t.forge == recorded_forge),
+                "{forge:?} {mode}: {targets:?}"
+            );
+            let page = added
+                .evidence
+                .as_ref()
+                .unwrap()
+                .primary_ref
+                .clone()
+                .unwrap();
+            let expected_page = match forge {
+                ScmTokenType::GitHub => {
+                    format!("https://github.com/acme/widget/releases/tag/{}", tags[0])
+                }
+                ScmTokenType::GitLab => {
+                    format!("https://gitlab.com/acme/widget/-/releases/{}", tags[0])
+                }
+                ScmTokenType::Gitea => {
+                    format!("https://gitea.com/acme/widget/releases/tag/{}", tags[0])
+                }
+            };
+            assert_eq!(page, expected_page, "{forge:?} {mode}");
             match mode {
                 "per-crate" => {
                     assert_eq!(results.len(), 2, "{mode}: {results:?}");
@@ -2383,7 +2596,8 @@ mod publisher_tests {
                 _ => {
                     assert_eq!(results.len(), 1, "{mode}: {results:?}");
                     assert_eq!(added.crate_name, None, "{mode}");
-                    assert_eq!(tags.len(), if mode == "single" { 1 } else { 2 }, "{mode}");
+                    // Lockstep crates share one release, named once.
+                    assert_eq!(tags, ["v1.0.0"], "{mode}");
                 }
             }
         }

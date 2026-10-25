@@ -243,10 +243,12 @@ pub fn dispatch(
     // BlobStage outcome, which now runs BEFORE PublishStage), rather than
     // discarding it with a fresh `default()`. A required-blob failure recorded
     // upstream must be visible to `submitter_gate_closed()` so the Submitter
-    // loop gates the one-way doors (cargo / chocolatey / winget). `take()`
-    // leaves `ctx.publish_report` `None`; `run_with_publishers` writes the
-    // merged report back via `set_publish_report` after dispatch.
-    let mut report = ctx.publish_report.take().unwrap_or_default();
+    // loop gates the one-way doors (cargo / chocolatey / winget). The context
+    // keeps its copy, refreshed after every row, because the run record a
+    // signal or a mid-release flush writes reads `ctx.publish_report()`: a
+    // report taken out of the context would lose every row this pass and
+    // earlier passes recorded.
+    let mut report = ctx.publish_report.clone().unwrap_or_default();
     let group_order = crate::registry::group_dispatch_order();
 
     let run_selection = ctx.options.selected_crates.clone();
@@ -707,6 +709,7 @@ pub fn dispatch(
                 crate_name: anodizer_core::crate_scope::publish_pass_crate(ctx),
             };
             report.results.push(result);
+            ctx.set_publish_report(report.clone());
             snapshot(ctx, &report);
             if failed && opts.fail_fast {
                 break 'outer;
@@ -1086,6 +1089,134 @@ mod tests {
         let summary: crate::run_summary::RunSummary =
             serde_json::from_str(&raw).expect("final snapshot parses");
         assert_eq!(summary.results.len(), 2);
+    }
+
+    /// Publisher whose `run()` writes the run record with no report of its
+    /// own, as the release stage does when the github-release publisher runs
+    /// it inside the dispatch.
+    struct FlushesTheRunRecord;
+
+    impl Publisher for FlushesTheRunRecord {
+        fn name(&self) -> &str {
+            "second"
+        }
+        fn group(&self) -> PublisherGroup {
+            PublisherGroup::Manager
+        }
+        fn required(&self) -> bool {
+            false
+        }
+        fn skips_on_nightly(&self) -> bool {
+            false
+        }
+        fn run(&self, ctx: &mut Context) -> anyhow::Result<anodizer_core::PublishEvidence> {
+            assert!(ctx.flush_run_record(None, &[]), "a flush is installed");
+            Ok(anodizer_core::PublishEvidence::new("second".to_string()))
+        }
+        fn rollback(
+            &self,
+            _ctx: &mut Context,
+            _evidence: &anodizer_core::PublishEvidence,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_flush_while_a_publisher_runs_writes_every_row_recorded_so_far() {
+        let mut ctx = Context::test_fixture();
+        let mut seeded = PublishReport::default();
+        seeded.results.push(PublisherResult {
+            name: "blob".into(),
+            group: PublisherGroup::Assets,
+            required: false,
+            outcome: PublisherOutcome::Succeeded,
+            evidence: None,
+            entry_skips: Vec::new(),
+            entry_owners: Default::default(),
+            crate_name: None,
+        });
+        ctx.publish_report = Some(seeded);
+        // The flush reads the context's report when it is handed none, as
+        // the pipeline's `flush_run_record` does.
+        let flushed: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
+        let sink = std::sync::Arc::clone(&flushed);
+        ctx.run_record_flush = Some(std::sync::Arc::new(move |ctx, report, _| {
+            let names = report
+                .or_else(|| ctx.publish_report())
+                .map(|r| r.results.iter().map(|row| row.name.clone()).collect())
+                .unwrap_or_default();
+            sink.lock().unwrap().push(names);
+        }));
+        let publishers: Vec<Box<dyn Publisher>> = vec![
+            fake("first", PublisherGroup::Assets, false, FakeOutcome::Succeed),
+            Box::new(FlushesTheRunRecord),
+        ];
+        let report = dispatch(&publishers, &mut ctx, &DispatchOptions::default()).expect("Ok");
+        assert_eq!(report.results.len(), 3);
+        assert_eq!(
+            *flushed.lock().unwrap(),
+            [["blob", "first"]],
+            "a flush during a publisher's run writes the earlier row and this pass's rows"
+        );
+        let held: Vec<&str> = ctx
+            .publish_report()
+            .expect("the context keeps the report")
+            .results
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(held, ["blob", "first", "second"]);
+    }
+
+    #[test]
+    fn no_production_code_takes_the_publish_report_out_of_the_context() {
+        let mut found = Vec::new();
+        for source in anodizer_core::test_helpers::test_sources::production_corpus() {
+            let text = anodizer_core::test_helpers::test_sources::without_comments(&source.text);
+            for (n, line) in text.lines().enumerate() {
+                if takes_the_publish_report(line) {
+                    found.push(format!(
+                        "{}:{}: {}",
+                        source.path.display(),
+                        n + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a run record flushed with no report of its own reads ctx.publish_report(), so a report taken \
+             out of the context loses its rows; clone it instead:\n{}",
+            found.join("\n")
+        );
+    }
+
+    fn takes_the_publish_report(line: &str) -> bool {
+        let squeezed: String = line.split_whitespace().collect();
+        squeezed.contains("publish_report.take()")
+            || (squeezed.contains("mem::take(") || squeezed.contains("mem::replace("))
+                && squeezed.contains("publish_report")
+    }
+
+    #[test]
+    fn the_take_scan_reports_every_spelling() {
+        for taken in [
+            "let r = ctx.publish_report.take().unwrap_or_default();",
+            "let r = ctx . publish_report . take ();",
+            "let r = std::mem::take(&mut ctx.publish_report);",
+            "let r = mem::replace(&mut self.publish_report, None);",
+        ] {
+            assert!(takes_the_publish_report(taken), "{taken}");
+        }
+        for kept in [
+            "let r = ctx.publish_report.clone().unwrap_or_default();",
+            "let r = ctx.publish_report();",
+            "let _ = ctx.take_pending_outcome();",
+        ] {
+            assert!(!takes_the_publish_report(kept), "{kept}");
+        }
     }
 
     #[test]

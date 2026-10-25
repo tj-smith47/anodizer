@@ -203,7 +203,7 @@ fn run_snapcraft_pass(stage: &SnapcraftPublishStage, ctx: &mut Context) -> Resul
     // first and only place the gate runs; without this call a
     // snapcraft-only release would push an unverified snap.
     if gate_submitter {
-        let mut report = ctx.publish_report.take().unwrap_or_default();
+        let mut report = ctx.publish_report.clone().unwrap_or_default();
         anodizer_core::publish_report::ensure_verify_gate_evaluated(
             ctx,
             &mut report,

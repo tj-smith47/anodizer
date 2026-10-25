@@ -1080,15 +1080,21 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
     use crate::test_helpers::test_sources::production_corpus;
 
     // Functions returning a `Command` that already carries a non-literal env.
-    const BUILDERS: [&str; 5] = [
+    const BUILDERS: [&str; 6] = [
         "build_fetch_command",
         "build_npm_publish_command",
         "build_subprocess_command",
+        "gh_command",
         "whitelisted",
         "whitelisted_with_env",
     ];
     // (file suffix, fn name, why no child table is needed)
-    const EXEMPT: [(&str, &str, &str); 10] = [
+    const EXEMPT: [(&str, &str, &str); 11] = [
+        (
+            "core/src/git/github_api/credential.rs",
+            "gh_auth_token",
+            "no logger; scrubs gh's token out of the error it returns with `redact_gh_stderr`",
+        ),
         (
             "core/src/hooks.rs",
             "run_hooks_inner",
@@ -1263,7 +1269,7 @@ fn every_spawn_with_its_own_env_logs_through_the_child_env_redactor() {
         "the population is every converted site plus every exemption"
     );
     assert_eq!(
-        converted, 27,
+        converted, 28,
         "the count of sites logging through with_child_env moved; update \
          .claude/rules/child-env-redaction.md's population table"
     );

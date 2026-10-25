@@ -335,8 +335,14 @@ pub(crate) fn group_section_commits(
             configured.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
             workspace_root,
         ) {
-            crate::enrich::LoginEnricher::for_github_repo(owner, repo, token, workspace_root)
-                .enrich(&mut infos);
+            crate::enrich::LoginEnricher::for_github_repo(
+                crate::enrich::configured_gh(workspace_root),
+                owner,
+                repo,
+                token,
+                workspace_root,
+            )
+            .enrich(&mut infos);
         }
     }
 

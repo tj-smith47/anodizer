@@ -3145,7 +3145,7 @@ fn test_include_meta_uploads_metadata_json_but_never_artifacts_json() {
         .crates(vec![crate_cfg.clone()])
         .build();
 
-    let entries = super::run::assemble_artifact_entries(
+    let entries = super::entries::assemble_artifact_entries(
         &mut ctx,
         tlog(),
         &crate_cfg,
@@ -3431,7 +3431,7 @@ fn test_dry_run_with_templated_extra_files() {
         .dist(dist.clone())
         .crates(vec![crate_cfg.clone()])
         .build();
-    let entries = super::run::assemble_artifact_entries(
+    let entries = super::entries::assemble_artifact_entries(
         &mut real,
         tlog(),
         &crate_cfg,
@@ -4371,7 +4371,7 @@ fn binary_sign_outputs_upload_under_their_archive_style_name() {
     });
 
     let candidates =
-        super::run::collect_release_upload_candidates(&ctx, "myapp", None, None, false);
+        super::entries::collect_release_upload_candidates(&ctx, "myapp", None, None, false);
     let resolved: Vec<String> = candidates
         .iter()
         .map(|(path, custom)| {
@@ -4435,7 +4435,7 @@ fn one_asset_name_uploads_once() {
     }
 
     let candidates =
-        super::run::collect_release_upload_candidates(&ctx, "myapp", None, None, false);
+        super::entries::collect_release_upload_candidates(&ctx, "myapp", None, None, false);
     assert_eq!(
         candidates.len(),
         1,
@@ -5067,7 +5067,7 @@ fn test_release_upload_candidates_include_meta_adds_metadata_kind() {
         size: None,
     });
 
-    let without = super::run::collect_release_upload_candidates(
+    let without = super::entries::collect_release_upload_candidates(
         &ctx, "myapp", None, None, /*meta*/ false,
     );
     assert!(
@@ -5077,7 +5077,7 @@ fn test_release_upload_candidates_include_meta_adds_metadata_kind() {
         "Metadata kind must be excluded when include_meta=false"
     );
 
-    let with = super::run::collect_release_upload_candidates(
+    let with = super::entries::collect_release_upload_candidates(
         &ctx, "myapp", None, None, /*meta*/ true,
     );
     assert!(
@@ -5115,7 +5115,7 @@ fn test_release_upload_candidates_ids_filter_selects_matching() {
 
     let ids = vec!["linux-archive".to_string()];
     let selected =
-        super::run::collect_release_upload_candidates(&ctx, "myapp", Some(&ids), None, false);
+        super::entries::collect_release_upload_candidates(&ctx, "myapp", Some(&ids), None, false);
     let paths: Vec<String> = selected
         .iter()
         .map(|(p, _)| p.to_string_lossy().into_owned())
@@ -5146,8 +5146,13 @@ fn test_release_upload_candidates_exclude_filter_drops_sidecars() {
     add(ArtifactKind::Checksum, "checksums.txt");
 
     let exclude = vec!["*.sig".to_string(), "*.cdx.json".to_string()];
-    let selected =
-        super::run::collect_release_upload_candidates(&ctx, "myapp", None, Some(&exclude), false);
+    let selected = super::entries::collect_release_upload_candidates(
+        &ctx,
+        "myapp",
+        None,
+        Some(&exclude),
+        false,
+    );
     let mut names: Vec<String> = selected
         .iter()
         .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -5188,9 +5193,14 @@ fn test_release_upload_candidates_exclude_per_crate_isolates_each_crate() {
 
     let exclude = vec!["*.sig".to_string()];
     // `core` excludes its signature; `cli` (no exclude) keeps everything.
-    let core =
-        super::run::collect_release_upload_candidates(&ctx, "core", None, Some(&exclude), false);
-    let cli = super::run::collect_release_upload_candidates(&ctx, "cli", None, None, false);
+    let core = super::entries::collect_release_upload_candidates(
+        &ctx,
+        "core",
+        None,
+        Some(&exclude),
+        false,
+    );
+    let cli = super::entries::collect_release_upload_candidates(&ctx, "cli", None, None, false);
     let core_names: Vec<String> = core
         .iter()
         .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -5283,7 +5293,7 @@ fn test_release_upload_candidates_ids_filter_signatures_inherit_subject_verdict(
 
     let ids = vec!["keep".to_string()];
     let selected =
-        super::run::collect_release_upload_candidates(&ctx, "myapp", Some(&ids), None, false);
+        super::entries::collect_release_upload_candidates(&ctx, "myapp", Some(&ids), None, false);
     let names: Vec<String> = selected
         .iter()
         .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -5339,7 +5349,7 @@ fn test_release_upload_candidates_filters_by_crate_name() {
     });
 
     let selected =
-        super::run::collect_release_upload_candidates(&ctx, "mycrate", None, None, false);
+        super::entries::collect_release_upload_candidates(&ctx, "mycrate", None, None, false);
     let paths: Vec<String> = selected
         .iter()
         .map(|(p, _)| p.to_string_lossy().into_owned())
@@ -7340,6 +7350,19 @@ fn every_crates_release_renders_under_its_own_tag_in_every_config_mode() {
                     Some(&url),
                     "{mode}: {krate}"
                 );
+                // Crates of one tag share one release, made by the first.
+                if mode != "per-crate" && krate != &crates[0] {
+                    assert!(notes.is_none(), "{mode}: {krate} made its own release");
+                    let shares = format!(
+                        "crate '{krate}' shares the release {tag} of crate '{}'",
+                        crates[0]
+                    );
+                    assert!(
+                        capture.all_messages().iter().any(|(_, m)| *m == shares),
+                        "{mode}: {shares}"
+                    );
+                    continue;
+                }
                 let notes = notes.unwrap_or_else(|| panic!("{mode}: no notes for {krate}"));
                 let project = if mode == "per-crate" { krate } else { "demo" };
                 assert!(

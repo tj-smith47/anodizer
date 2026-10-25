@@ -310,9 +310,9 @@ pub(super) fn check_not_burned_on_moderated_registries(
 /// (the "unattributed" tags). The caller uses that to decide release cleanup:
 /// a summarized tag's GitHub release belongs to the run being rolled back and
 /// may be deleted, while an unattributed tag's release is left untouched.
-pub(super) fn check_not_irreversibly_published(
+pub(super) fn check_not_irreversibly_published<G: super::gh::TagGh + ?Sized>(
     cwd: &std::path::Path,
-    gh_binary: &std::path::Path,
+    gh_binary: &G,
     tags: &[String],
     repo_config: &anodizer_core::config::Config,
     probes: &BurnProbes<'_>,

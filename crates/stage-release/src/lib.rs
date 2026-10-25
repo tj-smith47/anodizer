@@ -23,21 +23,25 @@ pub(crate) fn release_log() -> StageLogger {
 }
 
 mod forge;
+mod forge_rollback;
 mod gitea;
 mod github;
+pub use forge_rollback::in_crate_scope_at;
 pub use github::{PublishedAsset, fetch_published_assets};
 mod gitlab;
 mod promote;
 pub use promote::{GithubReleasePromoter, preflight as github_promote_preflight};
 mod dry_run;
+mod entries;
 mod flags;
 pub use flags::lockstep_latest_owner;
 mod preflight;
 pub mod publisher;
 mod release_body;
 mod run;
+pub use entries::collect_release_upload_candidates;
 pub use preflight::release_preflight;
-pub use run::{collect_release_upload_candidates, derive_release_urls};
+pub use run::derive_release_urls;
 
 #[cfg(test)]
 mod test_support;
@@ -215,6 +219,59 @@ pub(crate) fn repository_token(
 ) -> Result<Option<String>> {
     Ok(repository_block_token(ctx, release_cfg, token_type)?
         .or_else(|| release_run_token(ctx, token_type)))
+}
+
+/// The token for the GitHub release of `crate_name` on `owner/repo`, in
+/// [`anodizer_core::git::REPOSITORY_TOKEN_ORDER`]: the crate's own
+/// `release.github.token`, then that of another crate naming the same
+/// repository, then the run token. A crate the config no longer names
+/// takes the token of any crate releasing to `owner/repo`. A token that
+/// does not render is no token here; the release preflight reports it.
+pub fn github_release_token(
+    ctx: &Context,
+    crate_name: &str,
+    owner: &str,
+    repo: &str,
+) -> Option<String> {
+    release_token(ctx, ScmTokenType::GitHub, crate_name, owner, repo)
+}
+
+/// The token for the `forge` release of `crate_name` on `owner/repo`, in
+/// the order [`github_release_token`] reads it on GitHub.
+pub(crate) fn release_token(
+    ctx: &Context,
+    forge: ScmTokenType,
+    crate_name: &str,
+    owner: &str,
+    repo: &str,
+) -> Option<String> {
+    let forge_key = match forge {
+        ScmTokenType::GitHub => "github",
+        ScmTokenType::GitLab => "gitlab",
+        ScmTokenType::Gitea => "gitea",
+    };
+    let universe = ctx.config.repository_universe();
+    let own = universe
+        .iter()
+        .find(|c| c.name == crate_name)
+        .and_then(|c| c.release.as_ref());
+    let naming = || {
+        universe
+            .iter()
+            .filter_map(|c| c.release.as_ref())
+            .find(|cfg| {
+                release_repo_and_forge(ctx, cfg, forge).is_some_and(|(r, named)| {
+                    named == forge_key
+                        && r.owner.eq_ignore_ascii_case(owner)
+                        && r.name.eq_ignore_ascii_case(repo)
+                })
+            })
+    };
+    match own.or_else(naming) {
+        Some(cfg) => repository_token(ctx, cfg, forge).ok().flatten(),
+        None => release_run_token(ctx, forge),
+    }
+    .or_else(|| release_run_token(ctx, forge))
 }
 
 /// The run token for a release on the forge `token_type` names: `--token`

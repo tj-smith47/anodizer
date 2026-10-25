@@ -227,9 +227,10 @@ pub(super) fn run_with_logger(
             chocolatey: &choco_probe,
             winget: &winget_probe,
         };
+        let release_gh = super::gh::RollbackGh::new(gh_binary, &repo_config, &cwd);
         let unsummarized = check_not_irreversibly_published(
             &cwd,
-            gh_binary,
+            &release_gh,
             &deletable,
             &repo_config,
             &probes,
@@ -304,6 +305,14 @@ pub(super) fn run_with_logger(
     if let Some(ref repo_config) = repo_config {
         unwind::unwind_published_state(&cwd, repo_config, &deletable, &opts, &log)?;
     }
+    let release_gh = repo_config
+        .as_ref()
+        .map(|c| super::gh::RollbackGh::new(gh_binary, c, &cwd));
+    let plain_gh = gh_binary.to_path_buf();
+    let gh: &dyn super::gh::TagGh = match &release_gh {
+        Some(release_gh) => release_gh,
+        None => &plain_gh,
+    };
     let drafts_listed = repo_config
         .as_ref()
         .map(|c| super::deletion::recorded_draft_listings(&cwd, c, &summaries, &log))
@@ -323,7 +332,7 @@ pub(super) fn run_with_logger(
         ));
         delete_tags(
             &cwd,
-            gh_binary,
+            gh,
             &deletable,
             &attributed,
             &drafts_listed,
@@ -351,7 +360,7 @@ pub(super) fn run_with_logger(
         }
         delete_tags(
             &cwd,
-            gh_binary,
+            gh,
             &deletable,
             &attributed,
             &drafts_listed,
@@ -387,7 +396,7 @@ pub(super) fn run_with_logger(
     if opts.no_push {
         delete_tags(
             &cwd,
-            gh_binary,
+            gh,
             &deletable,
             &attributed,
             &drafts_listed,
@@ -402,7 +411,7 @@ pub(super) fn run_with_logger(
         log.status(&format!("(dry-run) would run: git push origin {branch}"));
         delete_tags(
             &cwd,
-            gh_binary,
+            gh,
             &deletable,
             &attributed,
             &drafts_listed,
@@ -416,7 +425,7 @@ pub(super) fn run_with_logger(
         log.status(&format!("pushed revert to origin/{branch}"));
         delete_tags(
             &cwd,
-            gh_binary,
+            gh,
             &deletable,
             &attributed,
             &drafts_listed,

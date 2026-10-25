@@ -73,6 +73,18 @@ pub(crate) trait ForgeAssetClient: Send + Sync + 'static {
     ) -> impl Future<Output = Result<UploadOutcome>> + Send;
 }
 
+/// The name an artifact is uploaded under: its configured name, else its
+/// file name.
+pub(crate) fn asset_file_name(path: &Path, custom_name: Option<&str>) -> String {
+    match custom_name {
+        Some(name) => name.to_string(),
+        None => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "artifact".to_string()),
+    }
+}
+
 /// The shared upload-loop policy knobs, resolved once per backend run.
 pub(crate) struct UploadPlan {
     pub replace_existing_artifacts: bool,
@@ -180,14 +192,7 @@ pub(crate) async fn run_upload_loop<C: ForgeAssetClient>(
                 missing_files.push(path.display().to_string());
                 return None;
             }
-            let file_name = if let Some(name) = custom_name {
-                name.clone()
-            } else {
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "artifact".to_string())
-            };
-            Some((path.clone(), file_name))
+            Some((path.clone(), asset_file_name(path, custom_name.as_deref())))
         })
         .collect();
 

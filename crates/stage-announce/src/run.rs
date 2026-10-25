@@ -430,7 +430,7 @@ fn announce_retry_policy(ctx: &Context) -> anodizer_core::retry::RetryPolicy {
 pub fn flush_run_record(
     ctx: &anodizer_core::context::Context,
     report: Option<&anodizer_core::publish_report::PublishReport>,
-    in_flight: Option<&anodizer_core::context::WrittenRelease>,
+    in_flight: &[anodizer_core::context::WrittenRelease],
 ) {
     let mut report = report
         .or_else(|| ctx.publish_report())

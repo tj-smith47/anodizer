@@ -423,7 +423,7 @@ mod tests {
                 "a probe that reports a version or a state and returns at once",
             ),
             (
-                "core/src/git/github_api.rs",
+                "core/src/git/github_api/credential.rs",
                 "gh_auth_token",
                 1,
                 "gh auth token makes no request; it reads the OS keyring, where gh waits at most 60 s a call and makes at most 2 calls",

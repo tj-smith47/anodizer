@@ -4,9 +4,17 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use super::gh_cli::{GhProgram, gh_command};
 use super::git_output_in;
 use super::slug::RepoSlug;
 use super::tags::create_and_push_tag_in;
+
+mod credential;
+use credential::*;
+pub use credential::{
+    REPOSITORY_TOKEN_ORDER, credential_fingerprint, draft_listing_fingerprint,
+    rollback_token_remedy,
+};
 
 /// GET a GitHub API endpoint via the `gh` CLI (single request, no pagination).
 ///
@@ -23,8 +31,8 @@ pub fn gh_api_get(endpoint: &str, token: Option<&str>) -> Result<serde_json::Val
 /// When `gh_binary` has no separator (e.g. `Path::new("gh")`),
 /// [`Command::new`](std::process::Command::new) falls back to a PATH lookup — the production
 /// behavior — so the wrapper is a true no-op in normal use.
-pub fn gh_api_get_with_binary(
-    gh_binary: &Path,
+pub fn gh_api_get_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     endpoint: &str,
     token: Option<&str>,
 ) -> Result<serde_json::Value> {
@@ -38,17 +46,15 @@ pub fn gh_api_get_with_binary(
 /// so a test asserting on the raw `gh` stderr text does not depend on the
 /// real ambient process environment (which may contain secret-suffixed
 /// values that happen to collide with the asserted substring).
-pub fn gh_api_get_with_binary_with_env(
-    gh_binary: &Path,
+pub fn gh_api_get_with_binary_with_env<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     endpoint: &str,
     token: Option<&str>,
     env: &[(String, String)],
 ) -> Result<serde_json::Value> {
-    let mut cmd = crate::tool_detect::command(gh_binary);
+    let token = token.or_else(|| gh_binary.token());
+    let mut cmd = gh_command(gh_binary, token);
     cmd.args(["api", endpoint]);
-    if let Some(tok) = token {
-        cmd.env("GITHUB_TOKEN", tok);
-    }
     let output = gh_output(&mut cmd, gh_binary)?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
@@ -151,16 +157,23 @@ fn gh_failure(message: String, stderr: &str) -> anyhow::Error {
 ///
 /// The repository lookup or a page fails, or the credential cannot be shown
 /// to push to the repository (its listing would hide the drafts).
-pub fn gh_list_releases_with_binary(
-    gh_binary: &Path,
+pub fn gh_list_releases_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     owner: &str,
     repo: &str,
     recorded: &crate::publish_evidence::DraftListingRecords,
 ) -> Result<Vec<(u64, String)>> {
-    let token = gh_auth_token(gh_binary);
-    let credential = GhCredential::of(token.as_deref());
-    let live = token.as_deref().map(token_sha256);
-    drop(token);
+    let held = gh_auth_token(gh_binary);
+    let credential = GhCredential::of(held.as_deref().ok());
+    let live = held.as_deref().map(token_sha256).map_err(String::as_str);
+    if credential == GhCredential::Refresh {
+        bail!(
+            "the token gh holds is a GitHub App refresh token (ghr_), which GitHub takes only \
+             to renew a user-to-server token and refuses on every API call, so it cannot list \
+             the releases of {owner}/{repo}; {}",
+            rollback_token_remedy(gh_binary.host())
+        );
+    }
     let repository = format!("/repos/{owner}/{repo}");
     let info = gh_api_get_with_binary(gh_binary, &repository, None)?;
     let pushes = match info.get("permissions").filter(|p| !p.is_null()) {
@@ -194,323 +207,16 @@ pub fn gh_list_releases_with_binary(
         })
         .collect::<Result<Vec<_>>>()?;
     if credential.proved_by_its_draft_listing() {
-        recorded_draft_listing(owner, repo, credential, live.as_deref(), recorded)?;
+        recorded_draft_listing(
+            owner,
+            repo,
+            gh_binary.host(),
+            credential,
+            live.as_ref().map(String::as_str).map_err(|e| *e),
+            recorded,
+        )?;
     }
     Ok(listed)
-}
-
-/// The kind of credential gh holds, read from the prefix of the token
-/// `gh auth token` prints; the token itself is neither kept nor printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GhCredential {
-    /// `github_pat_`: a fine-grained personal access token.
-    FineGrained,
-    /// `ghs_`: an installation token (a GitHub App's, or Actions' `GITHUB_TOKEN`).
-    Installation,
-    /// `ghu_`: a GitHub App user-to-server token, limited to what both its
-    /// user and the App may do.
-    UserToServer,
-    /// A classic personal access token (`ghp_`, or the 40-hex-digit form
-    /// GitHub issued before prefixes) or an OAuth token (`gho_`).
-    Other,
-    /// A token with no prefix anodizer knows (a GitHub Enterprise Server
-    /// token, a newer format): what it grants cannot be named, so it is held
-    /// to the record like a fine-grained token.
-    Unnamed,
-    /// `gh auth token` failed or printed nothing.
-    Unknown,
-}
-
-impl GhCredential {
-    /// Every kind, in the order the GitHub Releases page's credential table
-    /// lists them.
-    #[cfg(test)]
-    const ALL: [GhCredential; 6] = [
-        GhCredential::Other,
-        GhCredential::FineGrained,
-        GhCredential::UserToServer,
-        GhCredential::Installation,
-        GhCredential::Unnamed,
-        GhCredential::Unknown,
-    ];
-
-    /// The token prefixes that name this kind.
-    fn prefixes(self) -> &'static [&'static str] {
-        match self {
-            GhCredential::FineGrained => &["github_pat_"],
-            GhCredential::Installation => &["ghs_"],
-            GhCredential::UserToServer => &["ghu_"],
-            GhCredential::Other => &["ghp_", "gho_"],
-            GhCredential::Unnamed | GhCredential::Unknown => &[],
-        }
-    }
-
-    /// The kind of `token` (trimmed), `Unknown` for none or a blank one.
-    fn of(token: Option<&str>) -> Self {
-        let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) else {
-            return GhCredential::Unknown;
-        };
-        let legacy_classic = t.len() == 40 && t.bytes().all(|b| b.is_ascii_hexdigit());
-        if legacy_classic {
-            return GhCredential::Other;
-        }
-        [
-            GhCredential::FineGrained,
-            GhCredential::Installation,
-            GhCredential::UserToServer,
-            GhCredential::Other,
-        ]
-        .into_iter()
-        .find(|kind| kind.prefixes().iter().any(|p| t.starts_with(p)))
-        .unwrap_or(GhCredential::Unnamed)
-    }
-
-    /// Whether a listing read with this kind of token is proof only through
-    /// the release run's record of the same token's listing: a fine-grained
-    /// or user-to-server grant can hide drafts its user's role shows, and a
-    /// token of no known prefix, or none at all, is held to the same record.
-    fn proved_by_its_draft_listing(self) -> bool {
-        matches!(
-            self,
-            GhCredential::FineGrained
-                | GhCredential::UserToServer
-                | GhCredential::Unnamed
-                | GhCredential::Unknown
-        )
-    }
-
-    /// The kind as a recorded fingerprint names it.
-    fn label(self) -> &'static str {
-        match self {
-            GhCredential::FineGrained => "fine-grained personal access token",
-            GhCredential::Installation => "installation token",
-            GhCredential::UserToServer => "GitHub App user-to-server token",
-            GhCredential::Other => "classic or OAuth token",
-            GhCredential::Unnamed => "token of no known kind",
-            GhCredential::Unknown => "no token",
-        }
-    }
-}
-
-/// The token gh holds (`gh auth token`, trimmed), `None` when it prints none.
-fn gh_auth_token(gh_binary: &Path) -> Option<String> {
-    let mut cmd = crate::tool_detect::command(gh_binary);
-    cmd.args(["auth", "token"]);
-    match cmd.recorded_output() {
-        Ok(out) if out.status.success() => {
-            Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|t| !t.is_empty())
-        }
-        _ => None,
-    }
-}
-
-fn token_sha256(token: &str) -> String {
-    use sha2::Digest;
-    crate::hashing::hex_lower(&sha2::Sha256::digest(token.trim().as_bytes()))
-}
-
-/// The fingerprint a release run records for the token that read its
-/// releases listing: the SHA-256 of the trimmed token and its kind, so a
-/// later rollback can tell whether gh holds the same token without the
-/// token being kept.
-pub fn credential_fingerprint(token: &str) -> crate::publish_evidence::CredentialFingerprint {
-    crate::publish_evidence::CredentialFingerprint {
-        sha256: token_sha256(token),
-        kind: GhCredential::of(Some(token)).label().to_string(),
-    }
-}
-
-/// The fingerprint a release run records beside its draft listing for
-/// `token`: only for the kinds whose rollback reads it (fine-grained,
-/// user-to-server, a token of no known prefix). An installation token
-/// expires within an hour (Actions' `GITHUB_TOKEN` when its job ends) and is
-/// proved by `permissions.push`, and a classic or OAuth token is proved by
-/// its role, so their hash is not kept.
-pub fn draft_listing_fingerprint(
-    token: &str,
-) -> Option<crate::publish_evidence::CredentialFingerprint> {
-    GhCredential::of(Some(token))
-        .proved_by_its_draft_listing()
-        .then(|| credential_fingerprint(token))
-}
-
-/// The order the release takes a repository's GitHub token in, as the
-/// GitHub Releases and Promote pages list it and the rollback remedy names
-/// it.
-pub const REPOSITORY_TOKEN_ORDER: [&str; 3] = [
-    "the crate's own `release.github.token`",
-    "the `release.github.token` of another crate whose `release.github` names the same repository",
-    "the run token: `--token`, then `ANODIZER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, then the GitHub token file",
-];
-
-/// Where a rollback gets the token the release used: every rollback call
-/// runs through gh, which reads `GH_TOKEN`, then `GITHUB_TOKEN`, then its
-/// own login, while the release took its token in
-/// [`REPOSITORY_TOKEN_ORDER`].
-pub fn rollback_token_remedy() -> String {
-    let order: Vec<String> = REPOSITORY_TOKEN_ORDER
-        .iter()
-        .map(|item| item.replace('`', ""))
-        .collect();
-    format!(
-        "set GH_TOKEN to the token that released (the release took {}; gh reads GH_TOKEN, \
-         then GITHUB_TOKEN, then its own login), or confirm the release is gone and pass \
-         --force",
-        order.join(", else ")
-    )
-}
-
-/// Proof that a fine-grained, user-to-server or unnamed credential sees the
-/// draft releases: a release run recorded that its token's listing held its
-/// own release while it was a draft, and `live`, the SHA-256 of the token gh
-/// holds, is that record's token. A `false` from another token does not
-/// veto it. The hashes are compared and never printed.
-fn recorded_draft_listing(
-    owner: &str,
-    repo: &str,
-    credential: GhCredential,
-    live: Option<&str>,
-    recorded: &crate::publish_evidence::DraftListingRecords,
-) -> Result<()> {
-    let listings = &recorded.listings;
-    let same_token = |l: &crate::publish_evidence::DraftListing| {
-        l.by.as_ref()
-            .is_some_and(|by| live == Some(by.sha256.as_str()))
-    };
-    if listings.iter().any(|l| same_token(l) && l.held) {
-        return Ok(());
-    }
-    let kind = match credential {
-        GhCredential::FineGrained => {
-            "is a fine-grained personal access token, whose own repository grant can hide \
-             draft releases its user's role shows"
-        }
-        GhCredential::UserToServer => {
-            "is a GitHub App user-to-server token, which sees only what both its user and \
-             the App may see"
-        }
-        GhCredential::Unnamed => {
-            "has a prefix anodizer does not know (a GitHub Enterprise Server token or a newer \
-             token format), so what it grants cannot be named"
-        }
-        _ => "could not be named (gh auth token printed no token)",
-    };
-    let fingerprinted = listings.iter().any(|l| l.by.is_some());
-    if live.is_none() && fingerprinted {
-        bail!(
-            "gh holds no token (GH_TOKEN and GITHUB_TOKEN are unset and gh is not logged in) \
-             to compare with the run's draft listing on {owner}/{repo}, so the listing cannot \
-             be shown to hold draft releases; {}",
-            rollback_token_remedy()
-        );
-    }
-    if !listings.iter().any(same_token) {
-        let mut others: Vec<&str> = listings
-            .iter()
-            .filter_map(|l| l.by.as_ref().map(|by| by.kind.as_str()))
-            .collect();
-        others.sort_unstable();
-        others.dedup();
-        if !others.is_empty() {
-            bail!(
-                "the credential gh holds {kind}, and the run's draft listing on {owner}/{repo} \
-                 was proved with a different token ({}), so the listing cannot be shown to hold \
-                 draft releases; {}",
-                others.join(", "),
-                rollback_token_remedy()
-            );
-        }
-    }
-    let record = if listings.is_empty() {
-        if let Some(other) = recorded.recorded_under.as_deref() {
-            bail!(
-                "the credential gh holds {kind}, and the release run recorded its draft listing \
-                 under {other}, not {owner}/{repo} (the repository was renamed, or the release \
-                 went to a repository origin does not name), so the listing cannot be shown to \
-                 hold draft releases; run the rollback from a checkout whose origin is {other}, \
-                 or confirm the release is gone and pass --force"
-            );
-        }
-        "no release run recorded whether its token's listing held its own draft"
-    } else if listings.iter().any(same_token) || listings.iter().all(|l| !l.held) {
-        "the release run recorded that its token's listing of the releases did not hold its \
-         own draft"
-    } else {
-        "the release run recorded no token it can compare beside its draft listing (the \
-         release ran with an installation, classic or OAuth token, whose hash is not kept, or \
-         wrote its record before the token was kept)"
-    };
-    bail!(
-        "the credential gh holds {kind}, and {record} on {owner}/{repo}, so the listing \
-         cannot be shown to hold draft releases"
-    )
-}
-
-/// Proof that the credential gh holds can push: its login's collaborator
-/// permission on the repository is `admin`, `maintain` or `write`. A
-/// credential with no login passes when the repository answered
-/// `permissions.push = true` (`pushes`) and it is named an installation
-/// token, by its `ghs_` prefix or by `GET /user` answering "Resource not
-/// accessible by integration"; any other 403 proves nothing.
-fn collaborator_can_push(
-    gh_binary: &Path,
-    owner: &str,
-    repo: &str,
-    pushes: bool,
-    credential: GhCredential,
-) -> Result<()> {
-    let cannot_tell = |why: String| {
-        let answered = if pushes {
-            "permissions.push = true"
-        } else {
-            "no permissions"
-        };
-        anyhow::anyhow!(
-            "GET /repos/{owner}/{repo} answered {answered}, and {why}, so the listing \
-             cannot be shown to hold draft releases"
-        )
-    };
-    let installation = |e: &anyhow::Error| {
-        credential == GhCredential::Installation
-            || format!("{e:#}").contains("Resource not accessible by integration")
-    };
-    let login = match gh_api_get_with_binary(gh_binary, "/user", None) {
-        Ok(user) => user
-            .get("login")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| cannot_tell("GET /user answered no login".to_string()))?,
-        Err(e) if pushes && github_http_status(&e) == Some(403) && installation(&e) => {
-            return Ok(());
-        }
-        Err(e) if github_http_status(&e) == Some(403) && !installation(&e) => {
-            return Err(cannot_tell(format!(
-                "GET /user answered 403 without naming an installation token (a rate limit \
-                 or an SSO enforcement answers 403 too): {e:#}"
-            )));
-        }
-        Err(e) => {
-            return Err(cannot_tell(format!(
-                "the credential has no user login (an installation token has none): {e:#}"
-            )));
-        }
-    };
-    let endpoint = format!("/repos/{owner}/{repo}/collaborators/{login}/permission");
-    let answer = gh_api_get_with_binary(gh_binary, &endpoint, None)
-        .map_err(|e| cannot_tell(format!("GET {endpoint} failed: {e:#}")))?;
-    let role = answer
-        .get("role_name")
-        .or_else(|| answer.get("permission"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("absent");
-    if matches!(role, "admin" | "maintain" | "write") {
-        Ok(())
-    } else {
-        bail!(
-            "the credential gh holds cannot push to {owner}/{repo} (GET {endpoint} answered \
-             {role}), so its listing would leave out draft releases"
-        )
-    }
 }
 
 /// How long one `gh api` call may take before it is ended with its whole
@@ -523,13 +229,19 @@ pub const GH_API_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 /// Run a built `gh api` command under [`GH_API_TIMEOUT`] and return its raw
 /// output, a non-zero exit included. A spawn failure reads
 /// `failed to spawn gh CLI (<binary>)`, which callers match to fall back.
-fn gh_output(cmd: &mut std::process::Command, gh_binary: &Path) -> Result<std::process::Output> {
+fn gh_output<G: GhProgram + ?Sized>(
+    cmd: &mut std::process::Command,
+    gh_binary: &G,
+) -> Result<std::process::Output> {
     cmd.stdin(std::process::Stdio::null());
     let quiet = crate::log::StageLogger::new("gh", crate::log::Verbosity::Quiet);
     crate::run::run_capture_timeout(
         cmd,
         &quiet,
-        &format!("gh CLI ({})", crate::path_util::display_path(gh_binary)),
+        &format!(
+            "gh CLI ({})",
+            crate::path_util::display_path(gh_binary.program())
+        ),
         GH_API_TIMEOUT,
     )
 }
@@ -540,16 +252,14 @@ fn gh_output(cmd: &mut std::process::Command, gh_binary: &Path) -> Result<std::p
 /// binary without mutating `PATH`. Returns `Ok(())` on success; the error
 /// message carries the redacted `gh` stderr (including the HTTP status
 /// shape, e.g. `HTTP 404`) so callers can classify already-absent targets.
-pub fn gh_api_delete_with_binary(
-    gh_binary: &Path,
+pub fn gh_api_delete_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     endpoint: &str,
     token: Option<&str>,
 ) -> Result<()> {
-    let mut cmd = crate::tool_detect::command(gh_binary);
+    let token = token.or_else(|| gh_binary.token());
+    let mut cmd = gh_command(gh_binary, token);
     cmd.args(["api", "-X", "DELETE", endpoint]);
-    if let Some(tok) = token {
-        cmd.env("GITHUB_TOKEN", tok);
-    }
     let output = gh_output(&mut cmd, gh_binary)?;
     if !output.status.success() {
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
@@ -559,8 +269,8 @@ pub fn gh_api_delete_with_binary(
     Ok(())
 }
 
-/// Cache key for [`COMMIT_LOGIN_CACHE`]: `(owner, repo, author_email)`.
-type LoginCacheKey = (String, String, String);
+/// Cache key for [`COMMIT_LOGIN_CACHE`]: `(host, owner, repo, author_email)`.
+type LoginCacheKey = (String, String, String, String);
 
 /// Process-wide memo of commit-author login lookups. Failed lookups are
 /// cached as `None` so an offline / unauthenticated run costs at most one
@@ -578,7 +288,7 @@ static COMMIT_LOGIN_CACHE: OnceLock<Mutex<HashMap<LoginCacheKey, Option<String>>
 /// must never fail a release pipeline over a missing login.
 ///
 /// Results (including failures) are memoized process-wide per
-/// `(owner, repo, email)`, so each unique author email costs one API call
+/// `(host, owner, repo, email)`, so each unique author email costs one API call
 /// per run regardless of how many commits or crates reference it.
 pub fn commit_author_login(
     owner: &str,
@@ -592,8 +302,8 @@ pub fn commit_author_login(
 
 /// Path-taking sibling of [`commit_author_login`] so tests can point at a
 /// missing or stub binary without mutating `PATH`.
-pub fn commit_author_login_with_binary(
-    gh_binary: &Path,
+pub fn commit_author_login_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     owner: &str,
     repo: &str,
     email: &str,
@@ -603,7 +313,12 @@ pub fn commit_author_login_with_binary(
     if owner.is_empty() || repo.is_empty() || email.is_empty() || sha.is_empty() {
         return None;
     }
-    let key = (owner.to_string(), repo.to_string(), email.to_string());
+    let key = (
+        gh_binary.host().unwrap_or("github.com").to_string(),
+        owner.to_string(),
+        repo.to_string(),
+        email.to_string(),
+    );
     let cache = COMMIT_LOGIN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // A poisoned lock only means another thread panicked mid-insert; the map
     // itself is still a valid memo, so recover it here.
@@ -782,16 +497,14 @@ pub fn gh_api_get_paginated(endpoint: &str, token: Option<&str>) -> Result<Vec<s
 
 /// Paginated GET via `gh_binary`. Path-taking sibling of
 /// [`gh_api_get_paginated`].
-pub fn gh_api_get_paginated_with_binary(
-    gh_binary: &Path,
+pub fn gh_api_get_paginated_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     endpoint: &str,
     token: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    let mut cmd = crate::tool_detect::command(gh_binary);
+    let token = token.or_else(|| gh_binary.token());
+    let mut cmd = gh_command(gh_binary, token);
     cmd.args(["api", "--paginate", endpoint]);
-    if let Some(tok) = token {
-        cmd.env("GITHUB_TOKEN", tok);
-    }
     let output = gh_output(&mut cmd, gh_binary)?;
 
     if !output.status.success() {
@@ -819,24 +532,26 @@ pub fn gh_api_get_paginated_with_binary(
 /// POST via `gh_binary`. Internal helper consumed by
 /// [`create_tag_via_github_api_in`]; takes an explicit binary path so
 /// tests can drive the failure path against a missing or stub binary.
-fn gh_api_post_with_binary(
-    gh_binary: &Path,
+fn gh_api_post_with_binary<G: GhProgram + ?Sized>(
+    gh_binary: &G,
     endpoint: &str,
     body: &serde_json::Value,
     log: &crate::log::StageLogger,
 ) -> Result<serde_json::Value> {
     let body_str = serde_json::to_string(body)?;
 
-    let mut cmd = crate::tool_detect::command(gh_binary);
+    let mut cmd = gh_command(gh_binary, None);
     cmd.args(["api", "--method", "POST", endpoint, "--input", "-"]);
 
-    // `gh api` may echo a token from the parent env (`GITHUB_TOKEN` /
-    // `GH_TOKEN`) on stderr; carry the full process env on a logger clone so
-    // the helper's redaction matches the prior `redact_process_env` coverage
-    // (broader than this caller's attached env). The "gh CLI" label keeps the
+    // `gh api` may echo its token on stderr: the parent env's (`GITHUB_TOKEN` /
+    // `GH_TOKEN`) or the one `gh_command` handed it, so the logger masks both
+    // the process env and the child's own. The "gh CLI" label keeps the
     // spawn-failure string the caller pattern-matches on
     // (`failed to spawn gh CLI`) for its git-fallback decision.
-    let redacting_log = log.clone().with_env(std::env::vars().collect::<Vec<_>>());
+    let redacting_log = log
+        .clone()
+        .with_env(std::env::vars().collect::<Vec<_>>())
+        .with_child_env(&cmd);
     let output = crate::run::run_checked_with_stdin_timeout(
         &mut cmd,
         body_str.as_bytes(),
@@ -865,8 +580,8 @@ const SIGN_VIA_API_UNSUPPORTED: &str = "cannot create a signed tag via the GitHu
 /// status is ignored). Used exclusively so the dry-run preview can mirror the
 /// real run's branch selection — API path vs local-signing fallback — WITHOUT
 /// issuing the real `gh api` tag-creation call.
-fn gh_is_available(gh_binary: &Path) -> bool {
-    crate::tool_detect::command(gh_binary)
+fn gh_is_available<G: GhProgram + ?Sized>(gh_binary: &G) -> bool {
+    gh_command(gh_binary, None)
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -892,9 +607,9 @@ fn gh_is_available(gh_binary: &Path) -> bool {
 /// the path to the `gh` CLI; pass `Path::new("gh")` to keep the production
 /// PATH-lookup behavior.
 #[allow(clippy::too_many_arguments)]
-pub fn create_tag_via_github_api_in(
+pub fn create_tag_via_github_api_in<G: GhProgram + ?Sized>(
     cwd: &Path,
-    gh_binary: &Path,
+    gh_binary: &G,
     slug: &RepoSlug,
     tag: &str,
     message: &str,
@@ -1434,6 +1149,49 @@ esac"#,
             .install();
     }
 
+    /// A gh for an Enterprise Server release is pointed at its host and
+    /// handed the token in `GH_ENTERPRISE_TOKEN`, so `gh auth token` names
+    /// that token and every call goes to that host; a gh for github.com is
+    /// handed `GH_TOKEN`.
+    #[cfg(unix)]
+    #[test]
+    fn a_gh_for_an_enterprise_release_names_its_host_and_takes_the_enterprise_token() {
+        use crate::publish_evidence::{DraftListing, DraftListingRecords};
+        let user = "printf '%s' '{\"login\":\"octo\"}'";
+        let write = r#"{"permission":"write","role_name":"write"}"#;
+        let pages = r#"[{"id":1,"tag_name":"v1.0.0"}]"#;
+        let recorded = DraftListingRecords {
+            listings: vec![DraftListing {
+                held: true,
+                by: Some(credential_fingerprint("github_pat_ghe")),
+            }],
+            recorded_under: None,
+        };
+        for (api, host, var) in [
+            (
+                Some("https://ghe.example.com/api/v3/"),
+                "ghe.example.com",
+                "GH_ENTERPRISE_TOKEN",
+            ),
+            (None, "github.com", "GH_TOKEN"),
+        ] {
+            let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
+            release_listing_gh_as(
+                &dir,
+                r#"{"push":true}"#,
+                pages,
+                user,
+                write,
+                &format!("[ \"$GH_HOST\" = '{host}' ] || exit 9; printf '%s\\n' \"${var}\""),
+            );
+            let gh = crate::git::GhCli::with_program(&dir.tool_path("gh"), api)
+                .with_token(Some("github_pat_ghe"));
+            let listed = gh_list_releases_with_binary(&gh, "acme", "widget", &recorded)
+                .unwrap_or_else(|e| panic!("{host}: {e:#}"));
+            assert_eq!(listed, vec![(1, "v1.0.0".to_string())], "{host}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_release_listing_reads_every_page_and_only_for_a_credential_that_can_push() {
@@ -1698,19 +1456,28 @@ esac"#,
             held: true,
             by: Some(credential_fingerprint("github_pat_other")),
         };
-        for (token, recorded, quoted_by) in [
+        for (token, api, recorded, quoted_by) in [
             (
                 "printf '%s\\n' github_pat_fine",
+                None,
                 DraftListingRecords::from(Some(other.clone())),
-                "different token",
+                "different token (fine-grained personal access token), so the listing cannot be shown to hold draft releases; give the rollback the token that released, in the order the release read it (the crate's own release.github.token, else the release.github.token of another crate whose release.github names the same repository, else the run token: --token, then ANODIZER_GITHUB_TOKEN, GITHUB_TOKEN and GH_TOKEN, then the GitHub token file): the rollback hands it to gh as GH_TOKEN,",
             ),
             (
-                "exit 1",
+                "printf '%s\\n' 'no oauth token found for github.com' >&2; exit 1",
+                None,
                 DraftListingRecords::from(Some(other.clone())),
-                "gh holds no token (GH_TOKEN",
+                "no oauth token found for github.com)",
             ),
             (
                 "printf '%s\\n' github_pat_fine",
+                Some("https://ghe.example.com/api/v3"),
+                DraftListingRecords::from(Some(other.clone())),
+                "hands it to gh as GH_ENTERPRISE_TOKEN",
+            ),
+            (
+                "printf '%s\\n' github_pat_fine",
+                None,
                 DraftListingRecords {
                     listings: Vec::new(),
                     recorded_under: Some("acme/old-widget".to_string()),
@@ -1719,7 +1486,7 @@ esac"#,
             ),
         ] {
             let dir = crate::test_helpers::fake_tool::FakeToolDir::new();
-            let gh = dir.tool_path("gh");
+            let gh = crate::git::GhCli::with_program(&dir.tool_path("gh"), api);
             release_listing_gh_as(
                 &dir,
                 r#"{"push":true}"#,
@@ -1743,20 +1510,34 @@ esac"#,
     }
 
     /// The remedy names the token order the release takes, item for item
-    /// from [`REPOSITORY_TOKEN_ORDER`], and the order gh reads.
+    /// from [`REPOSITORY_TOKEN_ORDER`], and the variables gh reads for the
+    /// release's host: `GH_TOKEN` for github.com and a tenancy,
+    /// `GH_ENTERPRISE_TOKEN` for an Enterprise Server.
     #[test]
     fn the_rollback_token_remedy_names_the_release_token_order() {
         let order: Vec<String> = super::REPOSITORY_TOKEN_ORDER
             .iter()
             .map(|item| item.replace('`', ""))
             .collect();
-        let remedy = rollback_token_remedy();
-        assert!(
-            remedy.contains(&format!(
-                "(the release took {}; gh reads GH_TOKEN, then GITHUB_TOKEN, then its own login)",
-                order.join(", else ")
-            )),
-            "{remedy}"
+        let order = order.join(", else ");
+        let dotcom = format!(
+            "give the rollback the token that released, in the order the release read it \
+             ({order}): the rollback hands it to gh as GH_TOKEN, and with none of them set gh \
+             reads GH_TOKEN, then GITHUB_TOKEN, then its own login; or confirm the release is \
+             gone and pass --force"
+        );
+        assert_eq!(rollback_token_remedy(None), dotcom);
+        assert_eq!(rollback_token_remedy(Some("github.com")), dotcom);
+        assert_eq!(rollback_token_remedy(Some("acme.ghe.com")), dotcom);
+        assert_eq!(
+            rollback_token_remedy(Some("ghe.example.com")),
+            format!(
+                "give the rollback the token that released, in the order the release read it \
+                 ({order}): the rollback hands it to gh as GH_ENTERPRISE_TOKEN for \
+                 ghe.example.com, and with none of them set gh reads GH_ENTERPRISE_TOKEN, then \
+                 GITHUB_ENTERPRISE_TOKEN, then its own login for ghe.example.com; or confirm \
+                 the release is gone and pass --force"
+            )
         );
         let run_token =
             super::GITHUB_TOKEN_ENV_LADDER
@@ -1816,6 +1597,7 @@ esac"#,
             ("ghp_classic", false),
             ("gho_oauth", false),
             ("0123456789abcdef0123456789abcdef01234567", false),
+            ("ghr_refresh", false),
             ("ghe_enterprise_or_newer", true),
             ("plain-token-of-no-prefix", true),
         ] {
@@ -1860,15 +1642,17 @@ esac"#,
                 "the credential gh holds {kind}, and the run's draft listing on acme/widget \
                  was proved with a different token ({by}), so the listing cannot be shown to \
                  hold draft releases; {}",
-                rollback_token_remedy()
+                rollback_token_remedy(None)
             )
         };
-        let no_live_token = format!(
-            "gh holds no token (GH_TOKEN and GITHUB_TOKEN are unset and gh is not logged in) to \
-             compare with the run's draft listing on acme/widget, so the listing cannot be shown \
-             to hold draft releases; {}",
-            rollback_token_remedy()
-        );
+        let no_live = |said: &str| {
+            format!(
+                "{said}, so there is no token to compare with the run's draft listing on \
+                 acme/widget, and the listing cannot be shown to hold draft releases; {}",
+                rollback_token_remedy(None)
+            )
+        };
+        let no_live_token = no_live("gh auth token printed no token (exit 1)");
         let elsewhere = |kind: &str| {
             format!(
                 "the credential gh holds {kind}, and the release run recorded its draft listing \
@@ -1882,7 +1666,10 @@ esac"#,
                          can hide draft releases its user's role shows";
         let app_kind = "is a GitHub App user-to-server token, which sees only what both its \
                         user and the App may see";
-        let unnamed_kind = "could not be named (gh auth token printed no token)";
+        let unnamed_kind = "could not be named, as gh auth token printed no token (exit 1)";
+        let silent = "true";
+        let refusing = "printf '%s\\n' 'no oauth token found for github.com' >&2; exit 4";
+        let refresh = "printf '%s\\n' ghr_refresh";
         let said_no = "the release run recorded that its token's listing of the releases did \
                        not hold its own draft";
         let no_record = "no release run recorded whether its token's listing held its own draft";
@@ -1991,6 +1778,28 @@ esac"#,
                 unnamed,
                 of(Vec::new()),
                 Err(refused(unnamed_kind, no_record)),
+            ),
+            (
+                silent,
+                one(true, "github_pat_fine"),
+                Err(no_live("gh auth token printed nothing")),
+            ),
+            (
+                refusing,
+                one(true, "github_pat_fine"),
+                Err(no_live(
+                    "gh auth token printed no token (exit 4: no oauth token found for github.com)",
+                )),
+            ),
+            (
+                refresh,
+                of(Vec::new()),
+                Err(format!(
+                    "the token gh holds is a GitHub App refresh token (ghr_), which GitHub takes \
+                     only to renew a user-to-server token and refuses on every API call, so it \
+                     cannot list the releases of acme/widget; {}",
+                    rollback_token_remedy(None)
+                )),
             ),
             (prefixless, one(true, "ghe_enterprise"), Ok(2)),
             (

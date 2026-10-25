@@ -471,6 +471,7 @@ mod tests {
 
     fn release_target() -> GithubReleaseTargetSnapshot {
         GithubReleaseTargetSnapshot {
+            forge: None,
             crate_name: "app".into(),
             owner: "acme".into(),
             repo: "app".into(),

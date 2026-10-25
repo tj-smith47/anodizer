@@ -1,4 +1,3 @@
-use anodizer_core::artifact::{ArtifactKind, matches_id_filter};
 use anodizer_core::context::Context;
 use anodizer_core::crate_scope::CrateScope;
 use anodizer_core::release_tag::resolve_release_tag;
@@ -7,12 +6,13 @@ use anodizer_core::stage::Stage;
 use anyhow::{Context as _, Result};
 
 use crate::dry_run::{DryRunSummary, dry_run_download_base, handle_dry_run};
+use crate::entries::assemble_artifact_entries;
 use crate::flags::{
     ResolvedReleaseFlags, resolve_release_flags, validate_nightly_config, validate_release_flags,
     warn_unsupported_nightly_retention,
 };
 use crate::release_body::{
-    build_release_body, collect_extra_files, compose_release_trailer, full_changelog_element,
+    build_release_body, compose_release_trailer, full_changelog_element,
     render_nondeterministic_exemptions_block, resolve_content_source, resolve_header_footer,
     resolve_release_footer,
 };
@@ -73,23 +73,21 @@ impl Stage for super::ReleaseStage {
         let _retry_scope = anodizer_core::retry::RetryScope::enter("release");
 
         let mut first_released: Option<String> = None;
-        for crate_cfg in &crates {
+        for group in plan_releases(ctx, &crates, &log)? {
+            let crate_cfg = &group.owner;
             let Some(release_cfg) = crate_cfg.release.as_ref() else {
                 continue;
             };
-            if let Some(reason) =
-                anodizer_core::crate_scope::release_skipped_by_config(ctx, &crate_cfg.name)?
-            {
-                log.status(&reason);
-                record_release_skip(ctx, &crate_cfg.name);
-                continue;
-            }
-            let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
-            let mut scope = CrateScope::anchor(ctx, crate_cfg, &tag, &log);
+            let mut scope = CrateScope::anchor(ctx, crate_cfg, &group.tag, &log);
             let ctx: &mut Context = &mut scope;
             validate_release_flags(release_cfg, &crate_cfg.name)?;
+            for sibling in &group.siblings {
+                if let Some(sibling_release) = sibling.release.as_ref() {
+                    validate_release_flags(sibling_release, &sibling.name)?;
+                }
+            }
             let crate_token = crate::repository_token(ctx, release_cfg, ctx.token_type)?;
-            release_one_crate(ctx, &log, &rt, &crate_token, crate_cfg, release_cfg, &tag)?;
+            release_one_crate(ctx, &log, &rt, &crate_token, &group, release_cfg)?;
             first_released.get_or_insert_with(|| crate_cfg.name.clone());
         }
         restore_root_release_url(ctx, first_released.as_deref());
@@ -98,6 +96,112 @@ impl Stage for super::ReleaseStage {
 
         Ok(())
     }
+}
+
+/// The crates whose releases are one release: those naming the same
+/// repository under the same tag. GitHub holds one release per tag, so the
+/// first crate's release is created and published once, carrying every
+/// crate's assets.
+struct ReleaseGroup {
+    key: Option<(String, String, String)>,
+    owner: anodizer_core::config::CrateConfig,
+    tag: String,
+    siblings: Vec<anodizer_core::config::CrateConfig>,
+}
+
+/// Group the selected `crates` into the releases the run makes, in the
+/// order the first crate of each appears. A crate whose release the config
+/// skips is reported and recorded here, and takes no part.
+fn plan_releases(
+    ctx: &mut Context,
+    crates: &[anodizer_core::config::CrateConfig],
+    log: &anodizer_core::log::StageLogger,
+) -> Result<Vec<ReleaseGroup>> {
+    let quiet =
+        anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
+    let mut groups: Vec<ReleaseGroup> = Vec::new();
+    for crate_cfg in crates {
+        let Some(release_cfg) = crate_cfg.release.as_ref() else {
+            continue;
+        };
+        if let Some(reason) =
+            anodizer_core::crate_scope::release_skipped_by_config(ctx, &crate_cfg.name)?
+        {
+            log.status(&reason);
+            record_release_skip(ctx, &crate_cfg.name);
+            continue;
+        }
+        let tag = resolve_release_tag(ctx, crate_cfg, release_cfg.tag.as_deref())?;
+        let repo = {
+            let scope = CrateScope::anchor(ctx, crate_cfg, &tag, &quiet);
+            resolve_release_repo(release_cfg, scope.token_type, &scope)?
+        };
+        let key = repo.map(|r| {
+            (
+                r.owner.to_ascii_lowercase(),
+                r.name.to_ascii_lowercase(),
+                tag.clone(),
+            )
+        });
+        match groups.iter_mut().find(|g| key.is_some() && g.key == key) {
+            Some(group) => group.siblings.push(crate_cfg.clone()),
+            None => groups.push(ReleaseGroup {
+                key,
+                owner: crate_cfg.clone(),
+                tag,
+                siblings: Vec::new(),
+            }),
+        }
+    }
+    Ok(groups)
+}
+
+/// Add the assets of each of `siblings` to `entries`, each read in its own
+/// crate's scope; an asset name already listed keeps its first entry.
+fn add_sibling_entries(
+    ctx: &mut Context,
+    log: &anodizer_core::log::StageLogger,
+    siblings: &[anodizer_core::config::CrateConfig],
+    owner: &str,
+    tag: &str,
+    dry_run: bool,
+    entries: &mut Vec<(std::path::PathBuf, Option<String>)>,
+) -> Result<()> {
+    let mut names: std::collections::HashSet<String> = entries
+        .iter()
+        .map(|(path, name)| crate::forge::asset_file_name(path, name.as_deref()))
+        .collect();
+    let quiet =
+        anodizer_core::log::StageLogger::new("release", anodizer_core::log::Verbosity::Quiet);
+    for sibling in siblings {
+        let Some(release_cfg) = sibling.release.as_ref() else {
+            continue;
+        };
+        log.status(&format!(
+            "crate '{}' shares the release {tag} of crate '{owner}'",
+            sibling.name
+        ));
+        let mut scope = CrateScope::anchor(ctx, sibling, tag, &quiet);
+        let ctx: &mut Context = &mut scope;
+        let include_meta =
+            resolve_release_flags(ctx, release_cfg, &sibling.name, tag)?.include_meta;
+        let own = assemble_artifact_entries(
+            ctx,
+            log,
+            sibling,
+            release_cfg,
+            release_cfg.ids.as_ref(),
+            release_cfg.exclude.as_ref(),
+            include_meta,
+            dry_run,
+        )?;
+        for (path, name) in own {
+            if names.insert(crate::forge::asset_file_name(&path, name.as_deref())) {
+                entries.push((path, name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Record that `crate_name` has no release in this run, so the
@@ -120,20 +224,22 @@ fn restore_root_release_url(ctx: &mut Context, first_released: Option<&str>) {
     }
 }
 
-/// Execute the full release pipeline for a single crate: resolve tag, build
-/// release body, collect artifacts, and either emit dry-run telemetry or
+/// Execute the full release pipeline for one release, made by `group`'s
+/// owner crate with its siblings' assets: build the release body, collect
+/// artifacts, and either emit dry-run telemetry or
 /// dispatch to the live SCM backend.
 fn release_one_crate(
     ctx: &mut Context,
     log: &anodizer_core::log::StageLogger,
     rt: &tokio::runtime::Runtime,
     token: &Option<String>,
-    crate_cfg: &anodizer_core::config::CrateConfig,
+    group: &ReleaseGroup,
     release_cfg: &anodizer_core::config::ReleaseConfig,
-    tag: &str,
 ) -> Result<()> {
+    let crate_cfg = &group.owner;
+    let siblings = group.siblings.as_slice();
     let crate_name = crate_cfg.name.clone();
-    let tag = tag.to_string();
+    let tag = group.tag.clone();
     // `--snapshot` builds without publishing, so it takes the same no-live-API
     // path as `--dry-run`: a snapshot reaching the SCM backend would bail on a
     // missing token, or create a real release when one is present.
@@ -197,7 +303,7 @@ fn release_one_crate(
     let ids_filter = release_cfg.ids.as_ref();
     let exclude_filter = release_cfg.exclude.as_ref();
 
-    let artifact_entries = assemble_artifact_entries(
+    let mut artifact_entries = assemble_artifact_entries(
         ctx,
         log,
         crate_cfg,
@@ -207,6 +313,18 @@ fn release_one_crate(
         flags.include_meta,
         dry_run,
     )?;
+    add_sibling_entries(
+        ctx,
+        log,
+        siblings,
+        &crate_name,
+        &tag,
+        dry_run,
+        &mut artifact_entries,
+    )?;
+    let sharing: Vec<&str> = std::iter::once(crate_name.as_str())
+        .chain(siblings.iter().map(|c| c.name.as_str()))
+        .collect();
 
     if dry_run {
         handle_dry_run(
@@ -227,6 +345,16 @@ fn release_one_crate(
                 artifact_entries: &artifact_entries,
             },
         )?;
+        if let Some(url) = ctx
+            .stage_outputs
+            .crate_release_urls
+            .get(&crate_name)
+            .cloned()
+        {
+            for sibling in siblings {
+                ctx.record_release_url(&sibling.name, &url);
+            }
+        }
         return Ok(());
     }
 
@@ -244,6 +372,7 @@ fn release_one_crate(
         &release_mode,
         &flags,
         &artifact_entries,
+        &sharing,
         &mut left_behind,
     ) {
         Ok(written) => written,
@@ -257,11 +386,11 @@ fn release_one_crate(
                 } else {
                     artifact_entries.len()
                 };
-                ctx.stage_outputs.releases_written.push(release.left_behind(
-                    &crate_name,
-                    &tag,
-                    planned,
-                ));
+                for name in &sharing {
+                    ctx.stage_outputs
+                        .releases_written
+                        .push(release.left_behind(name, &tag, planned));
+                }
             }
             return Err(e);
         }
@@ -276,40 +405,45 @@ fn release_one_crate(
         ..
     }) = backend_result
     {
-        ctx.stage_outputs
-            .releases_written
-            .push(anodizer_core::context::WrittenRelease {
-                crate_name: crate_name.to_string(),
-                owner: repo_owner.clone(),
-                repo: repo_name.clone(),
-                tag: tag.clone(),
-                url: release_url.clone(),
-                draft: recorded_as_draft(ctx.token_type, flags.draft),
-                drafts_listed,
-                finished: true,
-                // The planned count, whether this pass uploaded or found the
-                // assets already attached: a `--publish-only` pass re-touching
-                // a live release skips the uploads an earlier run made, and
-                // the line describes the release as it stands.
-                assets: if flags.skip_upload {
-                    0
-                } else {
-                    artifact_entries.len()
-                },
-            });
-        ctx.flush_run_record(None, None);
-        if !flags.skip_upload {
-            populate_artifact_download_urls(
-                ctx,
-                &crate_name,
-                ctx.token_type,
-                &download_base,
-                &repo_owner,
-                &repo_name,
-                &tag,
-            );
+        for name in &sharing {
+            ctx.stage_outputs
+                .releases_written
+                .push(anodizer_core::context::WrittenRelease {
+                    crate_name: name.to_string(),
+                    owner: repo_owner.clone(),
+                    repo: repo_name.clone(),
+                    tag: tag.clone(),
+                    url: release_url.clone(),
+                    draft: recorded_as_draft(ctx.token_type, flags.draft),
+                    drafts_listed: drafts_listed.clone(),
+                    finished: true,
+                    // The planned count, whether this pass uploaded or found
+                    // the assets already attached: a `--publish-only` pass
+                    // re-touching a live release skips the uploads an earlier
+                    // run made, and the line describes the release as it
+                    // stands.
+                    assets: if flags.skip_upload {
+                        0
+                    } else {
+                        artifact_entries.len()
+                    },
+                });
         }
-        ctx.record_release_url(&crate_name, &release_url);
+        ctx.flush_run_record(None, &[]);
+        for name in &sharing {
+            if !flags.skip_upload {
+                populate_artifact_download_urls(
+                    ctx,
+                    name,
+                    ctx.token_type,
+                    &download_base,
+                    &repo_owner,
+                    &repo_name,
+                    &tag,
+                );
+            }
+            ctx.record_release_url(name, &release_url);
+        }
     }
 
     Ok(())
@@ -472,156 +606,6 @@ fn nightly_template(
         .map(str::to_string)
 }
 
-/// Collect the full set of `(path, Option<custom_name>)` entries to upload as
-/// release assets for one crate.
-///
-/// Composition order:
-///
-/// 1. Uploadable artifacts produced by upstream stages, filtered by
-///    `ids_filter` and the crate name (`release_uploadable_kinds()` +
-///    optional `Metadata` when `include_meta`).
-/// 2. `refresh_combined_checksums` updates combined sidecars in-place so
-///    they include signatures/artifacts added after the checksum stage ran.
-/// 3. `release.extra_files` glob patterns expand and append (with their
-///    optional `name_template` honored).
-/// 4. `release.templated_extra_files` are rendered into the dist dir and
-///    appended with their `dst` name as the custom_name.
-/// 5. `include_meta: true` appends `metadata.json` (only the Metadata kind,
-///    never anodizer's local `artifacts.json` dist manifest).
-// One private helper for the release-entry assembly; the ids/exclude/meta/
-// dry-run knobs are each a distinct filter the single caller threads through,
-// and a params struct would only relocate the same fields.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_artifact_entries(
-    ctx: &mut Context,
-    log: &anodizer_core::log::StageLogger,
-    crate_cfg: &anodizer_core::config::CrateConfig,
-    release_cfg: &anodizer_core::config::ReleaseConfig,
-    ids_filter: Option<&Vec<String>>,
-    exclude_filter: Option<&Vec<String>>,
-    include_meta: bool,
-    dry_run: bool,
-) -> Result<Vec<(std::path::PathBuf, Option<String>)>> {
-    // The id-filtered set BEFORE exclude, so an exclude that drops every
-    // remaining asset can be distinguished from an ids filter that already
-    // matched nothing.
-    let pre_exclude = collect_release_upload_candidates(
-        ctx,
-        &crate_cfg.name,
-        ids_filter.map(Vec::as_slice),
-        None,
-        include_meta,
-    )
-    .len();
-
-    let mut artifact_entries: Vec<(std::path::PathBuf, Option<String>)> =
-        collect_release_upload_candidates(
-            ctx,
-            &crate_cfg.name,
-            ids_filter.map(Vec::as_slice),
-            exclude_filter.map(Vec::as_slice),
-            include_meta,
-        );
-
-    if let Some(ids) = ids_filter {
-        if artifact_entries.is_empty() {
-            log.warn(&format!(
-                "filter{} matched zero artifacts for crate '{}' \
-                 (the release will be created with no uploaded files; check \
-                 the ids match a configured build/archive id)",
-                anodizer_core::target::ids_clause(Some(ids)),
-                crate_cfg.name
-            ));
-        } else {
-            log.verbose(&format!(
-                "filter{} selected {} for crate '{}'",
-                anodizer_core::target::ids_clause(Some(ids)),
-                anodizer_core::text::count_noun(artifact_entries.len(), "artifact", "artifacts"),
-                crate_cfg.name
-            ));
-        }
-    }
-
-    if anodizer_core::artifact::exclude_filter_eliminated_all(
-        exclude_filter.map(Vec::as_slice),
-        pre_exclude,
-        artifact_entries.len(),
-    ) {
-        log.warn(&format!(
-            "exclude filter {} dropped all {} for crate '{}' \
-             (the release will be created with no uploaded files; check that the globs \
-             match asset file names without their directories)",
-            anodizer_core::text::bracketed(exclude_filter.map(Vec::as_slice).unwrap_or_default()),
-            anodizer_core::text::count_noun(pre_exclude, "candidate asset", "candidate assets"),
-            crate_cfg.name
-        ));
-    }
-
-    // Refresh combined checksum files before
-    // upload so they include signatures/artifacts added after the checksum
-    // stage ran.
-    anodizer_stage_checksum::refresh_combined_checksums(ctx, dry_run)?;
-
-    // The refresh above rewrites `checksums.txt`, so the signature the sign
-    // stage produced now certifies stale bytes. Re-sign the combined checksums
-    // in place before upload so the uploaded `checksums.txt.sig` matches the
-    // uploaded `checksums.txt` — otherwise verify-release's crypto gate fails
-    // BAD and blocks the one-way-door submitters. No-op when checksum signing
-    // is not configured or the signature consumers are deselected.
-    anodizer_stage_sign::resign_combined_checksums(ctx, dry_run)?;
-
-    if let Some(extra_specs) = &release_cfg.extra_files {
-        let extra = collect_extra_files(extra_specs, ctx)?;
-        artifact_entries.extend(extra);
-    }
-
-    // Rendered templated_extra_files are written to the shared dist
-    // directory. If multiple release configs use the same dst name, later
-    // writes will overwrite earlier ones — callers should ensure dst names
-    // are unique across configs.
-    if let Some(ref tpl_specs) = release_cfg.templated_extra_files
-        && !tpl_specs.is_empty()
-    {
-        let dist_dir = &ctx.config.dist;
-        let rendered = anodizer_core::templated_files::process_templated_extra_files(
-            tpl_specs, ctx, dist_dir, "release",
-        )?;
-        for (path, dst_name) in rendered {
-            artifact_entries.push((path, Some(dst_name)));
-        }
-    }
-
-    // Exactly one file: `artifacts.json` is the dist directory's local
-    // manifest, recording absolute dist paths and internal artifact
-    // bookkeeping that carry no meaning off the producing machine, so it is
-    // never a release asset.
-    if include_meta {
-        let dist_dir = &ctx.config.dist;
-        let meta_name = anodizer_core::dist::METADATA_JSON;
-        let meta_path = dist_dir.join(meta_name);
-        // A dry-run never writes metadata.json (populating dist would block
-        // the next real run), so the file's absence there says nothing about
-        // the real release — list it as an upload rather than warning.
-        if meta_path.exists() || ctx.is_dry_run() {
-            artifact_entries.push((meta_path, None));
-        } else if ctx.is_strict() {
-            anyhow::bail!(
-                "include_meta: {} not found at {} (strict mode)",
-                meta_name,
-                anodizer_core::path_util::display_path(&meta_path)
-            );
-        } else {
-            log.warn(&format!(
-                "include_meta file {} not found at {}",
-                meta_name,
-                anodizer_core::path_util::display_path(&meta_path)
-            ));
-        }
-    }
-
-    Ok(artifact_entries)
-}
-
 /// Render the release body for one crate: header + footer + non-determinism
 /// exemption block + changelog (with `{{ .Checksums }}` already substituted).
 ///
@@ -723,6 +707,7 @@ fn dispatch_to_scm_backend(
     release_mode: &str,
     flags: &ResolvedReleaseFlags,
     artifact_entries: &[(std::path::PathBuf, Option<String>)],
+    sharing: &[&str],
     written: &mut Option<BackendRelease>,
 ) -> Result<Option<BackendRelease>> {
     let untracked = |written: Option<(String, String, String, String)>| {
@@ -799,6 +784,7 @@ fn dispatch_to_scm_backend(
                 ctx,
                 log,
                 token,
+                sharing,
             };
             let spec = github::GithubReleaseSpec {
                 tag,
@@ -888,14 +874,15 @@ impl BackendRelease {
     pub(crate) fn flush_in_flight(
         &self,
         ctx: &Context,
-        crate_name: &str,
+        crate_names: &[&str],
         tag: &str,
         planned_assets: usize,
     ) {
-        ctx.flush_run_record(
-            None,
-            Some(&self.left_behind(crate_name, tag, planned_assets)),
-        );
+        let rows: Vec<_> = crate_names
+            .iter()
+            .map(|name| self.left_behind(name, tag, planned_assets))
+            .collect();
+        ctx.flush_run_record(None, &rows);
     }
 }
 
@@ -904,69 +891,6 @@ impl BackendRelease {
 /// release and is recorded as one.
 pub(crate) fn recorded_as_draft(token_type: ScmTokenType, draft: bool) -> bool {
     draft && token_type != ScmTokenType::GitLab
-}
-
-/// Enumerate the release-upload candidate set for a single crate.
-///
-/// Source of truth for which artifacts get uploaded to a GitHub/GitLab/Gitea
-/// release. The upload set:
-/// `release_uploadable_kinds()` plus `Metadata` when `include_meta` is true.
-///
-/// Filters applied (in order):
-/// 1. Kind must be in the release-uploadable set.
-/// 2. Crate must match `crate_name`.
-/// 3. When `ids` is supplied, `matches_id_filter` is applied.
-/// 4. When `exclude` is supplied, an asset whose name matches any glob is
-///    dropped (`passes_exclude_filter`); composes with the `ids` filter.
-///
-/// Returned entries pair each artifact's path with an optional custom
-/// destination name — `None` for the ordinary artifact whose registered name
-/// is already its basename, `Some(name)` for one that uploads under a
-/// different name (a `binary_signs:` output, named after the target's archive
-/// stem). Extra-files appending happens at the call site.
-///
-/// Entries are de-duplicated by that resolved asset name: a `formats: [binary]`
-/// target can have its binary signed twice — once as the raw binary by
-/// `binary_signs:`, once as the uploadable asset by `signs:` — and the two
-/// signatures cover the same bytes under the same name, so the release uploads
-/// the first and drops the second rather than failing on a duplicate asset.
-pub fn collect_release_upload_candidates(
-    ctx: &Context,
-    crate_name: &str,
-    ids: Option<&[String]>,
-    exclude: Option<&[String]>,
-    include_meta: bool,
-) -> Vec<(std::path::PathBuf, Option<String>)> {
-    let mut upload_kinds: Vec<ArtifactKind> =
-        anodizer_core::artifact::release_uploadable_kinds().to_vec();
-    if include_meta {
-        upload_kinds.push(ArtifactKind::Metadata);
-    }
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    upload_kinds
-        .iter()
-        .flat_map(|&kind| {
-            ctx.artifacts
-                .by_kind_and_crate(kind, crate_name)
-                .into_iter()
-                // The raw macOS `.app` directory bundle is wrapped into a
-                // `.dmg`/`.pkg` (uploaded instead); a directory cannot be a
-                // release asset.
-                .filter(|a| !anodizer_core::artifact::is_directory_bundle_artifact(a))
-                .filter(|a| matches_id_filter(a, ids))
-                .filter(|a| anodizer_core::artifact::passes_exclude_filter(a, exclude))
-                .map(|a| {
-                    (
-                        anodizer_core::artifact::upload_asset_name(a),
-                        a.path.clone(),
-                        anodizer_core::artifact::upload_rename(a),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .filter(|(name, _, _)| seen.insert(name.clone()))
-        .map(|(_, path, rename)| (path, rename))
-        .collect()
 }
 
 #[cfg(test)]

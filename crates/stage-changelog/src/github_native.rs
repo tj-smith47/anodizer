@@ -19,7 +19,6 @@
 //! workflows.
 
 use anyhow::{Context as _, Result, bail};
-use std::process::Command;
 
 use anodizer_core::config::{ChangelogConfig, ContentSource};
 use anodizer_core::context::Context;
@@ -35,6 +34,7 @@ use crate::run::{github_native_has_repo, resolve_prev_tag, write_changelog_dist}
 /// heuristic. The API itself is documented at
 /// <https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release>.
 pub(crate) fn generate_release_notes(
+    gh: &anodizer_core::git::GhCli,
     owner: &str,
     repo: &str,
     tag_name: &str,
@@ -69,11 +69,8 @@ pub(crate) fn generate_release_notes(
     let body_str = serde_json::to_string(&body)?;
 
     let endpoint = format!("/repos/{}/{}/releases/generate-notes", owner, repo);
-    let mut cmd = Command::new("gh");
+    let mut cmd = anodizer_core::git::gh_command(gh, token);
     cmd.args(["api", "--method", "POST", &endpoint, "--input", "-"]);
-    if let Some(tok) = token {
-        cmd.env("GITHUB_TOKEN", tok);
-    }
     let log = &log.with_child_env(&cmd);
 
     let output = anodizer_core::run::run_checked_with_stdin(
@@ -312,6 +309,10 @@ pub(crate) fn handle_github_native_changelog(
                 prev_tag.as_deref().unwrap_or("none")
             ));
             crate::github_native::generate_release_notes(
+                &anodizer_core::git::GhCli::for_urls(
+                    std::path::Path::new("gh"),
+                    ctx.config.github_urls.as_ref(),
+                ),
                 &repo.owner,
                 &repo.name,
                 &current_tag,
@@ -485,16 +486,21 @@ mod tests {
         let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
         tools
             .tool("gh")
-            .script(
-                "cat >/dev/null\necho \"HTTP 401: bad credentials $GITHUB_TOKEN\" >&2\nexit 1\n",
-            )
+            .script("cat >/dev/null\necho \"HTTP 401: bad credentials $GH_TOKEN\" >&2\nexit 1\n")
             .install();
         let _path = tools.activate();
         let log =
             anodizer_core::log::StageLogger::new("changelog", anodizer_core::log::Verbosity::Quiet);
-        let err =
-            generate_release_notes("o", "r", "v1.0.0", None, Some("hunter2-notes-token"), &log)
-                .unwrap_err();
+        let err = generate_release_notes(
+            &anodizer_core::git::GhCli::for_api(None),
+            "o",
+            "r",
+            "v1.0.0",
+            None,
+            Some("hunter2-notes-token"),
+            &log,
+        )
+        .unwrap_err();
         let text = format!("{err:#}");
         assert!(
             text.contains("bad credentials"),
@@ -504,6 +510,29 @@ mod tests {
             !text.contains("hunter2-notes-token"),
             "the token leaked into the error: {text}"
         );
+    }
+
+    /// The notes of a release on an Enterprise Server are asked of that
+    /// host, under the token gh reads for it.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(path_env)]
+    fn the_notes_of_an_enterprise_release_are_asked_of_its_host() {
+        let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+        tools
+            .tool("gh")
+            .script(
+                "cat >/dev/null\nprintf '{\"body\": \"%s %s %s\"}' \"$GH_HOST\" \
+                 \"$GH_ENTERPRISE_TOKEN\" \"$GH_TOKEN\"\n",
+            )
+            .install();
+        let _path = tools.activate();
+        let log =
+            anodizer_core::log::StageLogger::new("changelog", anodizer_core::log::Verbosity::Quiet);
+        let gh = anodizer_core::git::GhCli::for_api(Some("https://ghe.example.com/api/v3/"));
+        let body =
+            generate_release_notes(&gh, "o", "r", "v1.0.0", None, Some("ghe-tok"), &log).unwrap();
+        assert_eq!(body, "ghe.example.com ghe-tok ");
     }
 
     #[test]
@@ -549,8 +578,16 @@ mod tests {
         // unset in template vars. The helper must bail before spawning
         // `gh` so the user sees an actionable error.
         let log = anodizer_core::log::StageLogger::new("changelog", Default::default());
-        let err = generate_release_notes("myorg", "myrepo", "", None, None, &log)
-            .expect_err("empty tag_name must bail before spawning gh");
+        let err = generate_release_notes(
+            &anodizer_core::git::GhCli::for_api(None),
+            "myorg",
+            "myrepo",
+            "",
+            None,
+            None,
+            &log,
+        )
+        .expect_err("empty tag_name must bail before spawning gh");
         let chain = format!("{err:#}");
         assert!(
             chain.contains("changelog:"),

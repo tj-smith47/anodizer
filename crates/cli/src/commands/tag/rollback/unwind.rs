@@ -765,4 +765,164 @@ mod tests {
             Some("2.5.1")
         );
     }
+
+    /// A GitLab or Gitea release the run recorded is withdrawn by the unwind
+    /// through that forge's API, with the token the crate's release block
+    /// names, in a single crate, a lockstep pair and crates tagging
+    /// separately; a delete the forge refuses keeps the tags.
+    #[test]
+    fn a_forge_release_the_run_recorded_is_deleted_by_the_unwind_in_every_config_mode() {
+        use anodizer_core::config::{
+            ForceTokenKind, GitLabUrlsConfig, GiteaUrlsConfig, ReleaseConfig, ScmRepoConfig,
+        };
+        use anodizer_core::publish_evidence::{GithubReleaseExtra, GithubReleaseTargetSnapshot};
+        use anodizer_core::publish_report::{PublishReport, PublisherOutcome, PublisherResult};
+        use anodizer_core::scm::ScmTokenType;
+        use anodizer_core::test_helpers::scripted_responder::{
+            ScriptedRoute, spawn_scripted_responder,
+        };
+        use anodizer_core::test_helpers::tag_families::{SCOPE_MODES, scope_mode_config};
+
+        for forge in [ScmTokenType::GitLab, ScmTokenType::Gitea] {
+            for mode in SCOPE_MODES {
+                let (krate, tag, row_crate) = match mode {
+                    "single" => ("app", "v1.0.0", None),
+                    "lockstep" => ("core", "v1.0.0", None),
+                    _ => ("app", "app-v2.0.0", Some("app".to_string())),
+                };
+                let delete: &'static str = Box::leak(
+                    match forge {
+                        ScmTokenType::GitLab => {
+                            format!("/api/v4/projects/acme%2Fwidget/releases/{tag}")
+                        }
+                        _ => format!("/api/v1/repos/acme/widget/releases/tags/{tag}"),
+                    }
+                    .into_boxed_str(),
+                );
+                for refused in [false, true] {
+                    let response = if refused {
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\n\r\ndenied"
+                    } else {
+                        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+                    };
+                    let (addr, requests) = spawn_scripted_responder(vec![ScriptedRoute {
+                        method: "DELETE",
+                        path_pattern: delete,
+                        response,
+                        times: None,
+                    }]);
+                    let tmp = tempfile::tempdir().expect("tempdir");
+                    let dist = tmp.path().join("dist");
+                    let run_dir = dist.join(format!("run-{tag}"));
+                    std::fs::create_dir_all(&run_dir).expect("run dir");
+                    let mut evidence = anodizer_core::PublishEvidence::new("github-release");
+                    evidence.extra =
+                        anodizer_core::PublishEvidenceExtra::GithubRelease(GithubReleaseExtra {
+                            github_release_targets: vec![GithubReleaseTargetSnapshot {
+                                forge: Some(forge),
+                                crate_name: krate.into(),
+                                owner: "acme".into(),
+                                repo: "widget".into(),
+                                tag: tag.into(),
+                                ..Default::default()
+                            }],
+                        });
+                    let report = PublishReport {
+                        results: vec![PublisherResult {
+                            name: "github-release".into(),
+                            group: anodizer_core::PublisherGroup::Assets,
+                            required: true,
+                            outcome: PublisherOutcome::Succeeded,
+                            evidence: Some(evidence),
+                            entry_skips: Vec::new(),
+                            entry_owners: Default::default(),
+                            crate_name: row_crate.clone(),
+                        }],
+                        ..Default::default()
+                    };
+                    std::fs::write(
+                        run_dir.join("report.json"),
+                        serde_json::to_string(&report).expect("serialize report"),
+                    )
+                    .expect("write report");
+
+                    let mut config = scope_mode_config(mode, |c| {
+                        let repo = ScmRepoConfig {
+                            owner: "acme".into(),
+                            name: "widget".into(),
+                            token: Some(format!("token-{}", c.name)),
+                        };
+                        c.release = Some(match forge {
+                            ScmTokenType::GitLab => ReleaseConfig {
+                                gitlab: Some(repo),
+                                ..Default::default()
+                            },
+                            _ => ReleaseConfig {
+                                gitea: Some(repo),
+                                ..Default::default()
+                            },
+                        });
+                    });
+                    config.dist = dist.clone();
+                    let base = format!("http://{addr}");
+                    match forge {
+                        ScmTokenType::GitLab => {
+                            config.force_token = Some(ForceTokenKind::GitLab);
+                            config.gitlab_urls = Some(GitLabUrlsConfig {
+                                api: Some(format!("{base}/api/v4")),
+                                ..Default::default()
+                            });
+                        }
+                        _ => {
+                            config.force_token = Some(ForceTokenKind::Gitea);
+                            config.gitea_urls = Some(GiteaUrlsConfig {
+                                api: Some(base),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    let (log, capture) =
+                        StageLogger::with_capture("test", anodizer_core::log::Verbosity::Normal);
+                    let result = unwind_published_state(
+                        tmp.path(),
+                        &config,
+                        &[tag.to_string()],
+                        &opts(false, false),
+                        &log,
+                    );
+                    let case = format!("{forge:?} {mode} refused={refused}");
+                    let requests = requests.lock().unwrap().clone();
+                    assert_eq!(
+                        requests.len(),
+                        1,
+                        "{case}: {requests:?} {:?} {result:?}",
+                        capture.all_messages()
+                    );
+                    let token = format!("token-{krate}");
+                    let (header, expected) = match forge {
+                        ScmTokenType::GitLab => ("PRIVATE-TOKEN", token),
+                        _ => ("Authorization", format!("token {token}")),
+                    };
+                    assert_eq!(
+                        requests[0].header(header),
+                        Some(expected.as_str()),
+                        "{case}"
+                    );
+                    if refused {
+                        let err =
+                            format!("{:#}", result.expect_err("a refused delete keeps the tags"));
+                        assert!(
+                            err.starts_with(
+                                "refusing to delete the tags — the publisher unwind left \
+                                 published work in place: 'github-release"
+                            ) && err.contains("(rollback failed)"),
+                            "{case}: {err}"
+                        );
+                    } else {
+                        result.unwrap_or_else(|e| panic!("{case}: {e:#}"));
+                    }
+                }
+            }
+        }
+    }
 }

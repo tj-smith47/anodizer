@@ -20,9 +20,9 @@ use anyhow::{Result, bail};
 /// rather than orphaning the release under a deleted tag. `drafts_listed`
 /// holds, per repository and tag, what the release run recorded about its
 /// token's listing of the draft ([`recorded_draft_listings`]).
-pub(super) fn delete_tags(
+pub(super) fn delete_tags<G: super::gh::TagGh + ?Sized>(
     cwd: &std::path::Path,
-    gh_binary: &std::path::Path,
+    gh_binary: &G,
     deletable: &[String],
     attributed: &std::collections::HashSet<String>,
     drafts_listed: &DraftListings,
@@ -210,26 +210,30 @@ pub(super) enum ReleaseCleanup {
 /// must never destroy state it cannot attribute.
 ///
 /// Warn-and-continue on every failure. Silently inapplicable (verbose-only
-/// note) when origin is not a github.com remote. Returns
+/// note) when origin is not a remote of the GitHub host the releases are on. Returns
 /// [`ReleaseCleanup::Retained`] when an owned release could not be confirmed
 /// gone, so the caller keeps the tag instead of orphaning the release.
-pub(super) fn delete_release_at_tag(
+pub(super) fn delete_release_at_tag<G: super::gh::TagGh + ?Sized>(
     cwd: &std::path::Path,
-    gh_binary: &std::path::Path,
+    gh_binary: &G,
     tag: &str,
     attributed: bool,
     drafts_listed: &DraftListings,
     log: &StageLogger,
 ) -> ReleaseCleanup {
-    let (owner, repo) = match git::resolve_github_slug_in(None, None, cwd) {
-        Ok(slug) => (slug.owner().to_string(), slug.name().to_string()),
+    let (owner, repo) = match super::gh::origin_repository(gh_binary, cwd) {
+        Ok(found) => found,
         Err(_) => {
             log.verbose(&format!(
-                "skipped GitHub release cleanup for {tag} — origin is not a github.com remote"
+                "skipped GitHub release cleanup for {tag} — origin is not a remote of the \
+                 GitHub host the releases are on"
             ));
             return ReleaseCleanup::Cleared;
         }
     };
+    let gh = gh_binary.for_tag(&owner, &repo, tag);
+    let gh_binary = &gh;
+    let page = gh.release_page(&owner, &repo, tag);
     let endpoint = format!("/repos/{owner}/{repo}/releases/tags/{tag}");
     let release_id = match git::gh_api_get_with_binary(gh_binary, &endpoint, None) {
         Ok(v) => v.get("id").and_then(serde_json::Value::as_u64),
@@ -279,8 +283,8 @@ pub(super) fn delete_release_at_tag(
         if attributed {
             log.warn(&format!(
                 "GitHub release lookup for {tag} returned no numeric id — keeping the tag so \
-                 the rollback stays retryable (delete the release manually at \
-                 https://github.com/{owner}/{repo}/releases/tag/{tag} if one exists)"
+                 the rollback stays retryable (delete the release manually at {page} if one \
+                 exists)"
             ));
             return ReleaseCleanup::Retained;
         }
@@ -292,8 +296,7 @@ pub(super) fn delete_release_at_tag(
         // the tag delete proceed; the release simply becomes untagged.
         log.warn(&format!(
             "a GitHub release exists at {tag} but no run summary attributes it to this \
-             rollback — leaving it in place. Delete it manually if intended: \
-             https://github.com/{owner}/{repo}/releases/tag/{tag}"
+             rollback — leaving it in place. Delete it manually if intended: {page}"
         ));
         return ReleaseCleanup::Cleared;
     }
@@ -309,7 +312,7 @@ pub(super) fn delete_release_at_tag(
             log.warn(&format!(
                 "GitHub release delete failed for {tag}: {e:#} (keeping the tag so the \
                  rollback stays retryable — re-run once the release is gone, or delete it \
-                 manually at https://github.com/{owner}/{repo}/releases/tag/{tag})"
+                 manually at {page})"
             ));
             ReleaseCleanup::Retained
         }

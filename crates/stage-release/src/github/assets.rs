@@ -133,46 +133,82 @@ pub(crate) async fn find_release_asset_probe(
     policy: &RetryPolicy,
     retry_after: Option<&RetryAfterCapture>,
 ) -> Result<Option<RemoteAssetProbe>> {
-    const MAX_PAGES: u32 = 50;
     let mut page: u32 = 1;
     loop {
-        let route = format!(
-            "/repos/{}/{}/releases/{}/assets?per_page=100&page={}",
-            owner, repo, release_id, page
-        );
-        let assets: Vec<octocrab::models::repos::Asset> =
-            retry_octocrab_call(policy, None, "list assets", retry_after, || {
-                let route = route.clone();
-                let octo = octo.clone();
-                async move { octo.get(route, None::<&()>).await }
-            })
-            .await
-            .with_context(|| {
-                format!(
-                    "release: list assets for release {} on {}/{} (page {})",
-                    release_id, owner, repo, page
-                )
-            })?;
-
-        for asset in &assets {
-            if asset.name == asset_name {
-                return Ok(Some(RemoteAssetProbe {
-                    size: asset.size as u64,
-                    uploaded: asset.state == "uploaded",
-                    digest: asset.digest.clone(),
-                }));
-            }
+        let assets =
+            release_assets_page(octo, owner, repo, release_id, page, policy, retry_after).await?;
+        if let Some(asset) = assets.iter().find(|asset| asset.name == asset_name) {
+            return Ok(Some(RemoteAssetProbe::of(asset)));
         }
-
-        if assets.len() < 100 {
+        if assets.len() < ASSETS_PER_PAGE {
             break;
         }
         page += 1;
-        if page > MAX_PAGES {
+        if page > MAX_ASSET_PAGES {
             break;
         }
     }
     Ok(None)
+}
+
+/// Every asset of release `release_id`, by name, read page by page up to
+/// the same page limit as [`find_release_asset_probe`].
+pub(crate) async fn list_release_assets(
+    octo: &Arc<octocrab::Octocrab>,
+    owner: &str,
+    repo: &str,
+    release_id: u64,
+    policy: &RetryPolicy,
+    retry_after: Option<&RetryAfterCapture>,
+) -> Result<std::collections::HashMap<String, RemoteAssetProbe>> {
+    let mut listed = std::collections::HashMap::new();
+    for page in 1..=MAX_ASSET_PAGES {
+        let assets =
+            release_assets_page(octo, owner, repo, release_id, page, policy, retry_after).await?;
+        for asset in &assets {
+            listed.insert(asset.name.clone(), RemoteAssetProbe::of(asset));
+        }
+        if assets.len() < ASSETS_PER_PAGE {
+            break;
+        }
+    }
+    Ok(listed)
+}
+
+const ASSETS_PER_PAGE: usize = 100;
+const MAX_ASSET_PAGES: u32 = 50;
+
+impl RemoteAssetProbe {
+    fn of(asset: &octocrab::models::repos::Asset) -> Self {
+        Self {
+            size: asset.size as u64,
+            uploaded: asset.state == "uploaded",
+            digest: asset.digest.clone(),
+        }
+    }
+}
+
+async fn release_assets_page(
+    octo: &Arc<octocrab::Octocrab>,
+    owner: &str,
+    repo: &str,
+    release_id: u64,
+    page: u32,
+    policy: &RetryPolicy,
+    retry_after: Option<&RetryAfterCapture>,
+) -> Result<Vec<octocrab::models::repos::Asset>> {
+    let route = format!(
+        "/repos/{owner}/{repo}/releases/{release_id}/assets?per_page={ASSETS_PER_PAGE}&page={page}"
+    );
+    retry_octocrab_call(policy, None, "list assets", retry_after, || {
+        let route = route.clone();
+        let octo = octo.clone();
+        async move { octo.get(route, None::<&()>).await }
+    })
+    .await
+    .with_context(|| {
+        format!("release: list assets for release {release_id} on {owner}/{repo} (page {page})")
+    })
 }
 
 #[cfg(test)]

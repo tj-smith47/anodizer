@@ -25,8 +25,8 @@ pub(super) enum ReleaseProbe {
 /// `gh_binary` is the path to the `gh` CLI; production passes
 /// `Path::new("gh")` (PATH lookup), tests point at a stub script so no
 /// global PATH mutation is needed.
-pub(super) fn probe_release_for_tag(
-    gh_binary: &std::path::Path,
+pub(super) fn probe_release_for_tag<G: anodizer_core::git::GhProgram + ?Sized>(
+    gh_binary: &G,
     owner: &str,
     repo: &str,
     tag: &str,
@@ -66,33 +66,34 @@ pub(super) fn probe_release_for_tag(
 /// evidence the version is safe to destroy. An unresolvable `origin`
 /// remote (none configured, or git itself erroring) also fails closed
 /// for the same reason. The single fail-OPEN bound: a resolvable
-/// origin that is not `github.com`-shaped (GitLab / Gitea / file path /
-/// GitHub Enterprise host) warns and proceeds — the probe targets the
-/// github.com Releases API, which cannot host a release for such a
-/// remote, so it carries no signal either way; run-summary evidence
-/// (layer 1 of the guard) remains the only signal for those hosts.
+/// origin that is not a remote of the GitHub host the releases are on
+/// (a GitLab or Gitea remote, a file path, or a remote on another host
+/// than `github_urls.api` names) warns and proceeds: no release of that
+/// host can exist for such a remote, so the probe carries no signal either
+/// way; run-summary evidence (layer 1 of the guard) remains the only signal
+/// for those hosts.
 ///
 /// The refusal names the evidence that would settle the question: the
 /// Release workflow uploads each run's `dist/run-*/summary.json` as the
 /// artifact `run-summary-<sha>` (`sha` = the commit the tag points at),
 /// so the operator can fetch it into `dist` and retry instead of
 /// reaching for `--force`.
-pub(super) fn check_no_published_releases(
+pub(super) fn check_no_published_releases<G: super::gh::TagGh + ?Sized>(
     cwd: &std::path::Path,
-    gh_binary: &std::path::Path,
+    gh_binary: &G,
     tags: &[String],
     dist: &std::path::Path,
     log: &StageLogger,
     redact_env: &[(String, String)],
 ) -> Result<()> {
-    let (owner, repo) = match git::resolve_github_slug_in(None, None, cwd) {
-        Ok(slug) => (slug.owner().to_string(), slug.name().to_string()),
+    let (owner, repo) = match super::gh::origin_repository(gh_binary, cwd) {
+        Ok(found) => found,
         Err(e) if git::has_remote_in(cwd, "origin") => {
             // The slug resolver already redacts URL credentials in its
             // parse-failure message, so `e` is safe to show.
             log.warn(&format!(
-                "skipped the published-release probe — origin is not a github.com \
-                 remote ({e:#}); no github.com release can exist there \
+                "skipped the published-release probe — origin is not a remote of the \
+                 GitHub host the releases are on ({e:#}); no release can exist there \
                  (run-summary evidence still applies)"
             ));
             return Ok(());
@@ -116,7 +117,8 @@ pub(super) fn check_no_published_releases(
     let mut published: Vec<&str> = Vec::new();
     let mut indeterminate: Vec<(&str, String)> = Vec::new();
     for tag in tags {
-        match probe_release_for_tag(gh_binary, &owner, &repo, tag, redact_env) {
+        let gh = gh_binary.for_tag(&owner, &repo, tag);
+        match probe_release_for_tag(&gh, &owner, &repo, tag, redact_env) {
             ReleaseProbe::Published => published.push(tag),
             ReleaseProbe::NotBlocking => {}
             ReleaseProbe::Indeterminate(msg) => indeterminate.push((tag, msg)),

@@ -72,6 +72,7 @@ impl<'a> LoginEnricher<'a> {
     /// auth), keeping unauthenticated runs — and the test suite — fully
     /// offline and deterministic.
     pub(crate) fn for_github_repo(
+        gh: anodizer_core::git::GhCli,
         owner: String,
         repo: String,
         token: String,
@@ -79,7 +80,14 @@ impl<'a> LoginEnricher<'a> {
     ) -> LoginEnricher<'static> {
         let root = workspace_root.to_path_buf();
         LoginEnricher::new(Box::new(move |email, sha| {
-            anodizer_core::git::commit_author_login(&owner, &repo, email, sha, Some(&token))
+            anodizer_core::git::commit_author_login_with_binary(
+                &gh,
+                &owner,
+                &repo,
+                email,
+                sha,
+                Some(&token),
+            )
         }))
         .with_canonicalizer(Box::new(move |name, email| {
             anodizer_core::git::canonical_author_email_in(&root, name, email)
@@ -203,6 +211,22 @@ pub(crate) fn derive_github_target(
     anodizer_core::git::resolve_github_slug_in(None, None, workspace_root)
         .ok()
         .map(|slug| (slug.owner().to_string(), slug.name().to_string()))
+}
+
+/// The gh for the GitHub host the discovered anodizer config names in
+/// `github_urls.api` (github.com when it names none), read raw for the
+/// config-less write path as [`configured_github_target`] is.
+pub(crate) fn configured_gh(workspace_root: &Path) -> anodizer_core::git::GhCli {
+    let api = anodizer_core::config::find_config_candidate_in(workspace_root)
+        .and_then(|path| anodizer_core::config::load_raw_config_value(&path).ok())
+        .and_then(|raw| {
+            raw.get("github_urls")?
+                .get("api")?
+                .as_str()
+                .filter(|api| !api.contains("{{"))
+                .map(str::to_string)
+        });
+    anodizer_core::git::GhCli::with_program(Path::new("gh"), api.as_deref())
 }
 
 /// Read the first usable `crates[].release.github` (or

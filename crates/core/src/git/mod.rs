@@ -6,6 +6,7 @@ use std::process::Command;
 mod commits;
 mod conventional;
 mod detect;
+mod gh_cli;
 mod github_api;
 mod github_probe;
 mod mailmap;
@@ -42,6 +43,9 @@ pub use conventional::{ConventionalLevel, classify_commit};
 pub use detect::{
     CommitTime, GitInfo, TagSource, detect_git_info_in, head_commit_time_in,
     head_commit_timestamp_in,
+};
+pub use gh_cli::{
+    GhCli, GhProgram, gh_command, gh_host_for_api, gh_host_is_enterprise, gh_token_vars,
 };
 pub use github_api::{
     GH_API_TIMEOUT, GITHUB_TOKEN_ENV_LADDER, GitHubHttpStatus, REPOSITORY_TOKEN_ORDER,

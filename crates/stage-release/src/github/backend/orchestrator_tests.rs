@@ -274,11 +274,13 @@ fn run_backend(
     artifacts: &[(PathBuf, Option<String>)],
 ) -> BackendOutcome {
     let log = StageLogger::new("release", Verbosity::Normal);
+    let sharing = [crate_cfg.name.as_str()];
     let env = BackendEnv {
         rt,
         ctx,
         log: &log,
         token,
+        sharing: &sharing,
     };
     let release_cfg = crate_cfg.release.as_ref().expect("release cfg present");
     run_github_backend(
@@ -305,11 +307,13 @@ fn run_backend_capturing(
     artifacts: &[(PathBuf, Option<String>)],
 ) -> (BackendOutcome, anodizer_core::log::LogCapture) {
     let (log, capture) = StageLogger::with_capture("release", Verbosity::Normal);
+    let sharing = [crate_cfg.name.as_str()];
     let env = BackendEnv {
         rt,
         ctx,
         log: &log,
         token,
+        sharing: &sharing,
     };
     let release_cfg = crate_cfg.release.as_ref().expect("release cfg present");
     let result = run_github_backend(
@@ -551,7 +555,9 @@ fn the_run_record_names_the_draft_before_the_first_upload() {
     let flushes: std::sync::Arc<std::sync::Mutex<Vec<Flush>>> = Default::default();
     let (seen, requests) = (std::sync::Arc::clone(&flushes), std::sync::Arc::clone(&log));
     ctx.run_record_flush = Some(std::sync::Arc::new(move |_, _, in_flight| {
-        let w = in_flight.expect("the backend's flush carries its release");
+        let [w] = in_flight else {
+            panic!("the backend's flush carries its release: {in_flight:?}");
+        };
         let uploads = requests
             .lock()
             .expect("log mutex")
@@ -1283,6 +1289,12 @@ fn publish_only_retouch_live_without_replace_uploads_nothing() {
             response: http_ok(live_with_asset.clone()),
             times: None,
         },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(format!("[{attached}]")),
+            times: None,
+        },
     ];
     let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
 
@@ -1321,6 +1333,172 @@ fn publish_only_retouch_live_without_replace_uploads_nothing() {
     assert!(
         !entries.iter().any(|e| e.method == "DELETE"),
         "no overwrite requested => no asset DELETE; calls: {entries:?}",
+    );
+}
+
+/// A live release reconciled asset by asset: the one already attached with
+/// the same bytes is left alone and the one it does not hold yet is
+/// uploaded, so crates that share one release each add their assets to it.
+#[test]
+fn a_retouched_live_release_gets_only_the_assets_it_does_not_hold() {
+    let tmp = TempDir::new().expect("tempdir");
+    let held = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
+    let missing = write_artifact(tmp.path(), "other.tar.gz", b"new-bytes");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attached = asset_json(9, "demo.tar.gz", 16);
+    let mut live: serde_json::Value =
+        serde_json::from_str(&release_json(addr, 77, false, "v1.2.3")).unwrap();
+    live["assets"] =
+        serde_json::json!([serde_json::from_str::<serde_json::Value>(&attached).unwrap()]);
+    let live = live.to_string();
+    let routes = vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/tags/v1.2.3",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "PATCH",
+            path_pattern: "/repos/o/r/releases/77",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(format!("[{attached}]")),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/77?name=other.tar.gz",
+            response: http_201(asset_json(10, "other.tar.gz", 9)),
+            times: Some(1),
+        },
+    ];
+    let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+    let ctx = build_ctx(addr);
+    let crate_cfg = build_crate_cfg();
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let token = Some("test-token".to_string());
+    let artifacts = vec![
+        (held, Some("demo.tar.gz".to_string())),
+        (missing, Some("other.tar.gz".to_string())),
+    ];
+    let spec = GithubReleaseSpec {
+        tag: "v1.2.3",
+        name: "v1.2.3",
+        body: "release body",
+        mode: "keep-existing",
+        draft: false,
+        prerelease: false,
+        make_latest: &None,
+        target_commitish: &None,
+        discussion_category: &None,
+    };
+    let mut opts = base_opts();
+    opts.resume_release = true;
+    let (result, capture) =
+        run_backend_capturing(&rt, &ctx, &token, &crate_cfg, &spec, &opts, &artifacts);
+    result.expect("backend succeeds").expect("returns Some");
+
+    let uploads: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.path.starts_with("/upload/"))
+        .map(|e| e.path.clone())
+        .collect();
+    assert_eq!(uploads, ["/upload/77?name=other.tar.gz"]);
+    let messages: Vec<String> = capture.all_messages().into_iter().map(|(_, m)| m).collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m == "uploading 1 asset the live release does not hold yet"),
+        "{messages:?}"
+    );
+}
+
+/// A live release holding an asset of the same name with other bytes is not
+/// overwritten without `replace_existing_artifacts`: the upload fails naming
+/// the asset, so a second crate cannot replace the first crate's file.
+#[test]
+fn a_retouched_live_release_holding_other_bytes_under_the_name_fails_the_upload() {
+    let tmp = TempDir::new().expect("tempdir");
+    let local = write_artifact(tmp.path(), "demo.tar.gz", b"already-attached");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let attached = asset_json(9, "demo.tar.gz", 99);
+    let mut live: serde_json::Value =
+        serde_json::from_str(&release_json(addr, 77, false, "v1.2.3")).unwrap();
+    live["assets"] =
+        serde_json::json!([serde_json::from_str::<serde_json::Value>(&attached).unwrap()]);
+    let live = live.to_string();
+    let routes = vec![
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/tags/v1.2.3",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "PATCH",
+            path_pattern: "/repos/o/r/releases/77",
+            response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(format!("[{attached}]")),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "POST",
+            path_pattern: "/upload/77?name=demo.tar.gz",
+            response: http_422_already_exists(),
+            times: None,
+        },
+    ];
+    let (_addr2, log) = spawn_scripted_responder_on(listener, |_| routes);
+    let ctx = build_ctx(addr);
+    let crate_cfg = build_crate_cfg();
+    let rt = tokio::runtime::Runtime::new().expect("rt");
+    let token = Some("test-token".to_string());
+    let artifacts = vec![(local, Some("demo.tar.gz".to_string()))];
+    let spec = GithubReleaseSpec {
+        tag: "v1.2.3",
+        name: "v1.2.3",
+        body: "release body",
+        mode: "keep-existing",
+        draft: false,
+        prerelease: false,
+        make_latest: &None,
+        target_commitish: &None,
+        discussion_category: &None,
+    };
+    let mut opts = base_opts();
+    opts.resume_release = true;
+    let err = run_backend(&rt, &ctx, &token, &crate_cfg, &spec, &opts, &artifacts)
+        .expect_err("other bytes under the name fail the upload");
+    assert!(format!("{err:#}").contains("demo.tar.gz"), "{err:#}");
+    assert!(
+        !log.lock().unwrap().iter().any(|e| e.method == "DELETE"),
+        "nothing is deleted without replace_existing_artifacts"
     );
 }
 
@@ -2411,6 +2589,12 @@ fn a_retouched_live_release_is_recorded_with_its_planned_assets() {
             method: "PATCH",
             path_pattern: "/repos/o/r/releases/77",
             response: http_ok(live.clone()),
+            times: None,
+        },
+        ScriptedRoute {
+            method: "GET",
+            path_pattern: "/repos/o/r/releases/77/assets?per_page=100&page=1",
+            response: http_ok(format!("[{attached}]")),
             times: None,
         },
     ];

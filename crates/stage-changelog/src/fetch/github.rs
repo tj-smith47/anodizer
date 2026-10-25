@@ -58,6 +58,8 @@ pub(crate) fn fetch_github_commits_with_binary(
         &ctx.project_dir(),
     )?;
     let (owner, repo) = (slug.owner(), slug.name());
+    let gh_cli = anodizer_core::git::GhCli::for_urls(gh_binary, ctx.config.github_urls.as_ref());
+    let gh_binary = &gh_cli;
 
     // Build the compare URL. If there is a previous tag, compare tag..HEAD;
     // otherwise list recent commits (first page).

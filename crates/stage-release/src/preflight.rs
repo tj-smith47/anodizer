@@ -303,7 +303,7 @@ fn gitlab(ctx: &Context, targets: Vec<Target<'_>>) -> PreflightCheck {
     let api = urls
         .api
         .clone()
-        .unwrap_or_else(|| "https://gitlab.com/api/v4".to_string());
+        .unwrap_or_else(|| crate::gitlab::DEFAULT_GITLAB_API.to_string());
     let api = api.trim_end_matches('/');
     let skip_tls = urls.skip_tls_verify.unwrap_or(false);
     let mut probed: HashMap<(String, String), PreflightCheck> = HashMap::new();

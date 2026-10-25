@@ -142,12 +142,13 @@ pub type VerifyGate = std::sync::Arc<dyn Fn(&mut Context) -> anyhow::Result<bool
 
 /// Callback that writes the run record (`summary.json` and `report.json`) as
 /// the run stands: `report` in place of the context's publish report when
-/// the publish dispatcher holds one still being filled, and `in_flight` a
-/// release the release stage is still working on. Stored on [`Context`]
+/// the publish dispatcher holds one still being filled, and `in_flight` the
+/// rows of a release the release stage is still working on, one for each
+/// crate that shares it. Stored on [`Context`]
 /// because the release stage, which creates the draft, cannot depend on
 /// the crates that write the record.
 pub type RunRecordFlush =
-    std::sync::Arc<dyn Fn(&Context, Option<&PublishReport>, Option<&WrittenRelease>) + Send + Sync>;
+    std::sync::Arc<dyn Fn(&Context, Option<&PublishReport>, &[WrittenRelease]) + Send + Sync>;
 
 impl Context {
     /// Write the run record as it stands through the installed
@@ -156,7 +157,7 @@ impl Context {
     pub fn flush_run_record(
         &self,
         report: Option<&PublishReport>,
-        in_flight: Option<&WrittenRelease>,
+        in_flight: &[WrittenRelease],
     ) -> bool {
         let Some(flush) = self.run_record_flush.clone() else {
             return false;

@@ -79,10 +79,10 @@ pub(crate) fn run_gitlab_backend(
     let gitlab_urls = ctx.config.gitlab_urls.clone().unwrap_or_default();
     let api_url = gitlab_urls
         .api
-        .unwrap_or_else(|| "https://gitlab.com/api/v4".to_string());
+        .unwrap_or_else(|| DEFAULT_GITLAB_API.to_string());
     let download_url = gitlab_urls
         .download
-        .unwrap_or_else(|| "https://gitlab.com".to_string());
+        .unwrap_or_else(|| DEFAULT_GITLAB_DOWNLOAD.to_string());
     let skip_tls = gitlab_urls.skip_tls_verify.unwrap_or(false);
     // Only send JOB-TOKEN when
     // CI_JOB_TOKEN is set, the flag is on, and the token equals CI_JOB_TOKEN.

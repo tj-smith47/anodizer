@@ -586,7 +586,7 @@ pub fn persist_summary_snapshot(
     ctx: &Context,
     report: &anodizer_core::publish_report::PublishReport,
 ) -> Result<()> {
-    if ctx.flush_run_record(Some(report), None) {
+    if ctx.flush_run_record(Some(report), &[]) {
         return Ok(());
     }
     persist_run_record(ctx, report)

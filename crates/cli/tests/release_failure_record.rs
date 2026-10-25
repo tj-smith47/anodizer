@@ -185,9 +185,26 @@ fn serve(mut stream: TcpStream, addr: SocketAddr, state: &Mutex<Github>) {
                 .ok()
                 .and_then(|v| v["tag_name"].as_str().map(String::from))
                 .unwrap_or_default();
-            let id = 40 + github.releases.len() as u64 + 1;
-            github.releases.insert(id, tag.clone());
-            ("201 Created", release_json(addr, id, &tag))
+            if github.releases.values().any(|t| *t == tag) {
+                (
+                    "422 Unprocessable Entity",
+                    r#"{"message":"Validation Failed","errors":[{"resource":"Release","code":"already_exists","field":"tag_name"}]}"#.to_string(),
+                )
+            } else {
+                let id = 40 + github.releases.len() as u64 + 1;
+                github.releases.insert(id, tag.clone());
+                ("201 Created", release_json(addr, id, &tag))
+            }
+        }
+        ("GET", p) if p.starts_with("/repos/acme/widget/releases/tags/") => {
+            let tag = &p["/repos/acme/widget/releases/tags/".len()..];
+            match github.releases.iter().find(|(_, t)| *t == tag) {
+                Some((id, tag)) => (
+                    "200 OK",
+                    release_json_as(addr, *id, tag, !github.published.contains_key(id)),
+                ),
+                None => ("404 Not Found", r#"{"message":"Not Found"}"#.to_string()),
+            }
         }
         ("GET", p) if p.starts_with("/repos/acme/widget/releases?") => {
             let listed: Vec<String> = github
@@ -380,7 +397,8 @@ fn repository(dir: &Path, mode: &Mode, api: SocketAddr) {
     std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     let indent = if mode.workspace() { "    " } else { "" };
     let mut yaml = format!(
-        "project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\ngithub_urls:\n  api: http://{api}/\n  upload: http://{api}/\n"
+        "project_name: demo\nretry:\n  attempts: 1\n  delay: 1ms\n  max_delay: 5ms\ngithub_urls:\n  api: http://{api}/\n  upload: http://{api}/\ndefaults:\n  targets:\n    - {host}\n",
+        host = common::host_triple()
     );
     yaml.push_str(if mode.workspace() {
         "workspaces:\n  - name: ws\n    crates:\n"
@@ -409,7 +427,7 @@ fn repository(dir: &Path, mode: &Mode, api: SocketAddr) {
         ));
     }
     std::fs::write(dir.join(".anodizer.yaml"), yaml).unwrap();
-    std::fs::write(dir.join(".gitignore"), "target\ndist\n").unwrap();
+    std::fs::write(dir.join(".gitignore"), "target\ndist\nCargo.lock\n").unwrap();
     anodizer_core::test_helpers::git_test_ok(dir, &["init", "-q"]);
     anodizer_core::test_helpers::git_test_ok(
         dir,
@@ -581,6 +599,25 @@ fn release_args(shape: &str, mode: &Mode, dir: &Path) -> Vec<&'static str> {
     if shape == "publish-only" {
         preserved_dist(dir, mode);
         release.extend(["--publish-only", "--skip=preflight,announce,verify-release"]);
+    } else if shape == "merge" {
+        // A split shard builds the dist a merge publishes from, as a CI
+        // matrix job leaves it.
+        let skip = "--skip=sign,sbom,announce,verify-release,preflight,publish";
+        let mut split = vec!["release"];
+        split.extend(mode.scope());
+        split.extend(["--split", "--single-target", skip]);
+        let home = TempDir::new().unwrap();
+        let out = command(dir, home.path(), home.path(), &split, None)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{} split: {}{}",
+            mode.name,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        release.extend(["--merge", skip]);
     } else {
         release.extend([
             "--single-target",
@@ -689,7 +726,9 @@ fn a_publish_only_run_whose_upload_fails_is_recorded_and_withdrawn_by_the_token_
 /// where `core` published its release and `app`'s upload then failed, the
 /// run record, the console Summary and the job summary call `core`
 /// succeeded and `app` failed; in a single-crate and a lockstep run, whose
-/// one release is published, every row is succeeded.
+/// one release is published, every row is succeeded, and the lockstep
+/// crates' assets are all on that one release. Run as a release, a
+/// `--publish-only` pass and a `--merge` of a split shard.
 fn check_partial(shape: &str, mode: &Mode) {
     let label = format!("{shape} {}", mode.name);
     let tmp = TempDir::new().unwrap();
@@ -714,10 +753,25 @@ fn check_partial(shape: &str, mode: &Mode) {
     let failing = mode.workspace();
     assert_eq!(!out.status.success(), failing, "{label}:\n{text}");
     let published = github.lock().unwrap().published.len();
-    // The loopback answers no release by tag, so a lockstep run's second
-    // crate creates and publishes its own release of the shared tag.
-    let want = if failing { 1 } else { mode.crates.len() };
-    assert_eq!(published, want, "{label}: the published releases:\n{text}");
+    // Crates that share a tag share one release, which holds the assets of
+    // every one of them.
+    assert_eq!(published, 1, "{label}: the published releases:\n{text}");
+    if mode.name == "lockstep" {
+        let github = github.lock().unwrap();
+        let creates = github
+            .requests
+            .iter()
+            .filter(|r| *r == "POST /repos/acme/widget/releases")
+            .count();
+        assert_eq!(creates, 1, "{label}: {:?}", github.requests);
+        let attached: Vec<&String> = github.attached.values().flatten().collect();
+        for (name, ..) in mode.crates {
+            assert!(
+                attached.iter().any(|a| a.starts_with(&format!("{name}_"))),
+                "{label}: the one release holds {name}'s assets: {attached:?}\n{text}"
+            );
+        }
+    }
 
     let rows = release_rows(&dir.join("dist"));
     assert!(
@@ -760,7 +814,7 @@ fn check_partial(shape: &str, mode: &Mode) {
 
 #[test]
 fn each_crates_release_row_reads_its_own_release_in_every_config_mode() {
-    for shape in ["release", "publish-only"] {
+    for shape in ["release", "publish-only", "merge"] {
         for mode in &MODES {
             check_partial(shape, mode);
         }
@@ -832,6 +886,13 @@ fn check_signal(shape: &str, mode: &Mode) {
     assert!(
         rows.get("app").is_some_and(|row| row["status"] == "failed"),
         "{label}: app's row is failed: {rows:#?}"
+    );
+    // The record app's draft was flushed into still holds the row of
+    // core's release, published before app's upload began.
+    assert!(
+        rows.get("core")
+            .is_some_and(|row| row["status"] == "succeeded"),
+        "{label}: core's row from its earlier pass is kept: {rows:#?}"
     );
 
     for (id, tag) in &created {

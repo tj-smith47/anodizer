@@ -73,6 +73,23 @@ Control how release notes are handled when a release already exists:
 - Time limits: {{ transfer_limits(api="300 seconds", what="An asset upload") }}
 - Release preflight: before the build, `GET /api/v1/repos/{owner}/{repo}` checks that the token can push (a response with no `permissions` passes). A 404, 401 or 403 fails the check whatever headers it carries, because Gitea signals load with a 429 or a 503; a 429, a 5xx or an unreachable server is a warning, or a failure under [`preflight.strict`](@/docs/general/preflight.md). Retries print under the label `gitea repo probe`. A failed check stops the run unless `release.preflight.fail_on_error` is `false`; see [Release preflight](@/docs/publish/github.md#release-preflight)
 
+## Rollback
+
+The run records each Gitea release it creates in `dist/run-<tag>/report.json`,
+under the `github-release` row, so `anodizer tag rollback` deletes it with
+`DELETE /api/v1/repos/{owner}/{repo}/releases/tags/{tag}` before it deletes the tag. The token is the one the release took:
+the crate's `release.gitea.token`, then another crate's token for the
+same repository, then `--token` or `GITEA_TOKEN`, sent in `Authorization: token …`.
+
+Gitea answers 404 as well to a token that cannot see the project, so a 404
+counts as already deleted only when the same token lists the releases
+(`GET /api/v1/repos/{owner}/{repo}/releases`) and the tag is not among them. A release that could not be
+deleted keeps the tag and prints the page to clean it up by hand:
+
+```text
+Gitea release delete failed for v1.2.3 on myorg/myapp: the release delete answered HTTP 403: …; manual cleanup required at …
+```
+
 ## Self-hosted Gitea
 
 ```yaml

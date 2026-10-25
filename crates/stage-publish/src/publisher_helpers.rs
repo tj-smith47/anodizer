@@ -2646,10 +2646,17 @@ mod tests {
         // (source, constructing fn, source, fn that records the status, what it calls)
         const SITES: &[(&str, &str, &str, &str, &str)] = &[
             (
+                "crates/stage-release/src/forge_rollback.rs",
+                "delete_forge_release",
+                "crates/stage-release/src/publisher.rs",
+                "tally_release_outcome",
+                "absence_unproven(",
+            ),
+            (
                 "crates/stage-release/src/publisher.rs",
                 "confirm_release_absent",
                 "crates/stage-release/src/publisher.rs",
-                "rollback",
+                "tally_release_outcome",
                 "absence_unproven(",
             ),
             (

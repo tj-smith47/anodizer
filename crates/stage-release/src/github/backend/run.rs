@@ -26,6 +26,7 @@ pub(crate) fn run_github_backend(
         ctx,
         log,
         token,
+        sharing,
     } = *env;
     let GithubReleaseSpec {
         tag,
@@ -55,7 +56,7 @@ pub(crate) fn run_github_backend(
     };
     let flush = |w: &Option<crate::run::BackendRelease>| {
         if let Some(w) = w {
-            w.flush_in_flight(ctx, &crate_cfg.name, tag, planned_assets);
+            w.flush_in_flight(ctx, sharing, tag, planned_assets);
         }
     };
     let replace_existing_draft = *replace_existing_draft;
@@ -510,26 +511,51 @@ pub(crate) fn run_github_backend(
         });
         flush(written);
 
-        // Re-touching an already-live release (the publish-pipeline pass that
-        // runs after the release stage already created, uploaded, and
-        // published it) must not re-POST every asset: each one comes back
-        // 422 already_exists, and the redundant burst trips GitHub's
-        // secondary rate limit. The assets are already attached, so skip the
-        // upload loop entirely — UNLESS the operator asked for a real
-        // overwrite (`--replace-existing` / `replace_existing_artifacts`),
-        // in which case the loop runs and DELETEs-then-re-uploads each asset.
-        let skip_upload = skip_upload || (retouch_live && !replace_existing_artifacts);
+        // A live release found by its tag (a re-run, or another run's
+        // release) is reconciled asset by asset: re-POSTing every asset would
+        // come back 422 already_exists for each, and the burst trips GitHub's
+        // secondary rate limit. The assets are listed once, an attached one
+        // with the same bytes is left alone, and the rest are uploaded, where
+        // a same-named asset with other bytes fails the upload unless the
+        // operator asked for the overwrite (`replace_existing_artifacts`).
+        let pending: Vec<(std::path::PathBuf, Option<String>)> =
+            if retouch_live
+                && !skip_upload
+                && !replace_existing_artifacts
+                && !artifact_entries.is_empty()
+            {
+                let attached = super::super::assets::list_release_assets(
+                    &octo,
+                    &github.owner,
+                    &github.name,
+                    release_id_raw,
+                    &policy,
+                    Some(&retry_after_capture),
+                )
+                .await
+                .with_context(|| {
+                    format!("release: read the assets of live release '{tag}'")
+                })?;
+                not_yet_attached(artifact_entries, &attached)?
+            } else {
+                artifact_entries.to_vec()
+            };
+        let artifact_entries = pending.as_slice();
 
         // Upload artifacts (unless skip_upload is set), with bounded
         // parallelism using a semaphore (context's parallelism setting,
         // minimum 1).
         if skip_upload {
-            if retouch_live {
-                log.status("skipped artifact uploads — release already live with assets attached");
-            } else {
-                log.status("skipped artifact uploads — skip_upload is set");
-            }
+            log.status("skipped artifact uploads — skip_upload is set");
+        } else if retouch_live && artifact_entries.is_empty() {
+            log.status("skipped artifact uploads — release already live with assets attached");
         } else {
+            if retouch_live && !replace_existing_artifacts {
+                log.status(&format!(
+                    "uploading {} the live release does not hold yet",
+                    anodizer_core::text::count_noun(artifact_entries.len(), "asset", "assets")
+                ));
+            }
             // Shared upload loop: concurrency-cap + pace resolution, the
             // missing-file bail, the bounded-parallel spawn, and the drain
             // all live in `forge::run_upload_loop`. GitHub's client probes
@@ -751,4 +777,39 @@ pub(crate) fn run_github_backend(
     })?;
 
     Ok(written.take())
+}
+
+/// The entries of `entries` that `attached` does not already hold with the
+/// same bytes: an asset still uploading, one of another size, or one whose
+/// digest differs from the local file's is uploaded again.
+fn not_yet_attached(
+    entries: &[(std::path::PathBuf, Option<String>)],
+    attached: &std::collections::HashMap<String, super::super::assets::RemoteAssetProbe>,
+) -> anyhow::Result<Vec<(std::path::PathBuf, Option<String>)>> {
+    let mut pending = Vec::new();
+    for (path, name) in entries {
+        let file_name = crate::forge::asset_file_name(path, name.as_deref());
+        let same = match attached.get(&file_name) {
+            Some(remote) if path.exists() => {
+                let local_size = std::fs::metadata(path)
+                    .with_context(|| format!("release: stat local artifact '{file_name}'"))?
+                    .len();
+                let local_digest = match remote.digest {
+                    Some(_) => Some(anodizer_core::hashing::sha256_file(path)?),
+                    None => None,
+                };
+                super::super::spec::classify_already_exists(
+                    false,
+                    Some(remote.clone()),
+                    local_size,
+                    local_digest.as_deref(),
+                ) == super::super::spec::AlreadyExistsAction::SkipIdempotent
+            }
+            _ => false,
+        };
+        if !same {
+            pending.push((path.clone(), name.clone()));
+        }
+    }
+    Ok(pending)
 }
