@@ -10,11 +10,10 @@ use super::*;
 #[test]
 fn read_cargo_toml_version_literal_in_package() {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        dir.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &dir.path().join("Cargo.toml"),
         "[package]\nname = \"foo\"\nversion = \"1.2.3\"\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         read_cargo_toml_version(dir.path().to_str().unwrap()),
         Some("1.2.3".into())
@@ -28,18 +27,16 @@ fn read_cargo_toml_version_literal_in_package() {
 #[test]
 fn read_cargo_toml_version_workspace_dot_form() {
     let ws_root = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        ws_root.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &ws_root.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/leaf\"]\n\n[workspace.package]\nversion = \"4.5.6\"\n",
-    )
-    .unwrap();
+    );
     let leaf = ws_root.path().join("crates").join("leaf");
     std::fs::create_dir_all(&leaf).unwrap();
-    std::fs::write(
-        leaf.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &leaf.join("Cargo.toml"),
         "[package]\nname = \"leaf\"\nversion.workspace = true\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         read_cargo_toml_version(leaf.to_str().unwrap()),
         Some("4.5.6".into())
@@ -51,18 +48,16 @@ fn read_cargo_toml_version_workspace_dot_form() {
 #[test]
 fn read_cargo_toml_version_workspace_inline_table_form() {
     let ws_root = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        ws_root.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &ws_root.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"leaf\"]\n[workspace.package]\nversion = \"0.9.0\"\n",
-    )
-    .unwrap();
+    );
     let leaf = ws_root.path().join("leaf");
     std::fs::create_dir_all(&leaf).unwrap();
-    std::fs::write(
-        leaf.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &leaf.join("Cargo.toml"),
         "[package]\nname = \"leaf\"\nversion = { workspace = true }\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         read_cargo_toml_version(leaf.to_str().unwrap()),
         Some("0.9.0".into())
@@ -75,7 +70,10 @@ fn read_cargo_toml_version_workspace_inline_table_form() {
 #[test]
 fn read_cargo_toml_version_returns_none_when_absent() {
     let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &dir.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\n",
+    );
     assert_eq!(read_cargo_toml_version(dir.path().to_str().unwrap()), None);
 }
 
@@ -2238,7 +2236,7 @@ fn main() {
 
 fn write_manifest(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     let p = dir.join("Cargo.toml");
-    std::fs::write(&p, body).expect("write Cargo.toml");
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(&p, body);
     p
 }
 
@@ -2360,12 +2358,11 @@ win-build = { path = "../win", version = "0.2.0" }
 #[test]
 fn workspace_deps_for_crate_skips_deps_without_resolvable_pin() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"leaf\", \"inherited\"]\n\n\
              [workspace.dependencies]\ninherited = { path = \"inherited\" }\n",
-    )
-    .expect("write workspace root");
+    );
     let leaf_dir = tmp.path().join("leaf");
     std::fs::create_dir_all(&leaf_dir).expect("mkdir leaf");
     let manifest = write_manifest(
@@ -2404,12 +2401,11 @@ pinned = { path = "../bar", version = "0.5.0" }
 #[test]
 fn workspace_deps_for_crate_backfills_version_from_later_section() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"leaf\", \"lib\"]\n\n\
              [workspace.dependencies]\nlib = { path = \"lib\" }\n",
-    )
-    .expect("write workspace root");
+    );
     let leaf_dir = tmp.path().join("leaf");
     std::fs::create_dir_all(&leaf_dir).expect("mkdir leaf");
     let manifest = write_manifest(
@@ -2470,12 +2466,11 @@ lib = { path = "../lib", version = "0.9.9" }
 fn workspace_deps_root_cache_is_keyed_per_workspace_root() {
     let tmp = tempfile::tempdir().expect("tempdir");
     // Outer workspace: pins shared@1.1.1.
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\"]\n\n\
              [workspace.dependencies]\nshared = { path = \"shared\", version = \"1.1.1\" }\n",
-    )
-    .expect("write outer root");
+    );
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
     let app_manifest = write_manifest(
@@ -2486,12 +2481,11 @@ fn workspace_deps_root_cache_is_keyed_per_workspace_root() {
     // Nested standalone workspace: pins shared@2.2.2.
     let nested = tmp.path().join("nested");
     std::fs::create_dir_all(&nested).expect("mkdir nested");
-    std::fs::write(
-        nested.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &nested.join("Cargo.toml"),
         "[workspace]\nmembers = [\"app2\"]\n\n\
              [workspace.dependencies]\nshared = { path = \"shared\", version = \"2.2.2\" }\n",
-    )
-    .expect("write nested root");
+    );
     let app2_dir = nested.join("app2");
     std::fs::create_dir_all(&app2_dir).expect("mkdir app2");
     let app2_manifest = write_manifest(
@@ -2500,6 +2494,15 @@ fn workspace_deps_root_cache_is_keyed_per_workspace_root() {
              [dependencies]\nshared.workspace = true\n",
     );
 
+    for (dir, version) in [
+        (tmp.path().join("shared"), "1.1.1"),
+        (nested.join("shared"), "2.2.2"),
+    ] {
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &dir.join("Cargo.toml"),
+            &format!("[package]\nname = \"shared\"\nversion = \"{version}\"\n"),
+        );
+    }
     let ws_names: HashSet<&str> = ["shared", "app", "app2"].iter().copied().collect();
     let mut cache = RootDepCache::new();
     assert_eq!(
@@ -2598,13 +2601,12 @@ core = { package = "anodizer-core", path = "../core", version = "0.8.0" }
 #[test]
 fn workspace_deps_for_crate_resolves_inherited_renamed_dep() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\", \"core\"]\n\n\
              [workspace.dependencies]\n\
              core = { path = \"core\", version = \"0.8.0\", package = \"anodizer-core\" }\n",
-    )
-    .expect("write workspace root");
+    );
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
     let manifest = write_manifest(
@@ -2617,6 +2619,10 @@ version = "0.8.0"
 [dependencies]
 core.workspace = true
 "#,
+    );
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("core/Cargo.toml"),
+        "[package]\nname = \"anodizer-core\"\nversion = \"0.8.0\"\n",
     );
     let ws_names: HashSet<&str> = ["anodizer-core", "app"].iter().copied().collect();
     let deps = workspace_deps_for_crate(&manifest, &ws_names, &mut RootDepCache::new());
@@ -2633,12 +2639,11 @@ core.workspace = true
 #[test]
 fn workspace_deps_for_crate_resolves_inherited_dep_version_from_root() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\", \"lib\"]\n\n\
              [workspace.dependencies]\nlib = { path = \"lib\", version = \"0.7.0\" }\n",
-    )
-    .expect("write workspace root");
+    );
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
     let manifest = write_manifest(
@@ -2651,6 +2656,10 @@ version = "0.7.0"
 [dependencies]
 lib.workspace = true
 "#,
+    );
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("lib/Cargo.toml"),
+        "[package]\nname = \"lib\"\nversion = \"0.7.0\"\n",
     );
     let ws_names: HashSet<&str> = ["lib", "app"].iter().copied().collect();
     let deps = workspace_deps_for_crate(&manifest, &ws_names, &mut RootDepCache::new());
@@ -2858,18 +2867,16 @@ fn scan_section_version_skips_comment_lines() {
 #[test]
 fn find_workspace_root_manifest_walks_up_to_workspace() {
     let root = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        root.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &root.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/leaf\"]\n",
-    )
-    .unwrap();
+    );
     let leaf = root.path().join("crates").join("leaf");
     std::fs::create_dir_all(&leaf).unwrap();
-    std::fs::write(
-        leaf.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &leaf.join("Cargo.toml"),
         "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\n",
-    )
-    .unwrap();
+    );
     let found = find_workspace_root_manifest(&leaf).expect("workspace root found");
     assert_eq!(
         std::fs::canonicalize(found).unwrap(),
@@ -2882,11 +2889,10 @@ fn find_workspace_root_manifest_walks_up_to_workspace() {
 #[test]
 fn a_workspace_sub_table_makes_the_manifest_its_own_root() {
     let root = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        root.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &root.path().join("Cargo.toml"),
         "[package]\nname = \"solo\"\n[workspace.package.metadata.docs.rs]\nall-features = true\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         find_workspace_root_manifest(root.path()).map(|m| std::fs::canonicalize(m).unwrap()),
         Some(std::fs::canonicalize(root.path().join("Cargo.toml")).unwrap())
@@ -3443,11 +3449,10 @@ fn disk_crate(
 ) -> CrateConfig {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).expect("mkdir crate dir");
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
-    )
-    .expect("write manifest");
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &dir.join("Cargo.toml"),
+        &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    );
     CrateConfig {
         name: name.to_string(),
         path: dir.display().to_string(),
@@ -3552,7 +3557,7 @@ fn disk_crate_manifest_deps(
             manifest.push_str(&format!("{dep}.workspace = true\n"));
         }
     }
-    std::fs::write(dir.join("Cargo.toml"), manifest).expect("write manifest");
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(&dir.join("Cargo.toml"), &manifest);
     CrateConfig {
         name: name.to_string(),
         path: dir.display().to_string(),
@@ -4278,18 +4283,16 @@ fn scan_section_version_dot_workspace_true() {
 #[test]
 fn read_cargo_toml_version_workspace_root_without_version_is_none() {
     let ws_root = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        ws_root.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &ws_root.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"leaf\"]\n[workspace.package]\nedition = \"2021\"\n",
-    )
-    .unwrap();
+    );
     let leaf = ws_root.path().join("leaf");
     std::fs::create_dir_all(&leaf).unwrap();
-    std::fs::write(
-        leaf.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &leaf.join("Cargo.toml"),
         "[package]\nname = \"leaf\"\nversion.workspace = true\n",
-    )
-    .unwrap();
+    );
     // [workspace.package] exists but carries no `version` ⇒ None.
     assert_eq!(read_cargo_toml_version(leaf.to_str().unwrap()), None);
 }

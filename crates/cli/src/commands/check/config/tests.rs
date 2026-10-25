@@ -35,22 +35,27 @@ const NO_WORKSPACE_BASE: &str = "/nonexistent/anodizer-check-config-test-base";
 /// Write a hermetic on-disk Cargo workspace at `root`: a root
 /// `Cargo.toml` declaring `members`, and each `(member_path, package_name,
 /// intra_workspace_deps)` tuple's own `Cargo.toml`, with each dep written
-/// as `dep.workspace = true` (this repo's own dependency shape).
+/// as `dep.workspace = true` (this repo's own dependency shape) over a
+/// `[workspace.dependencies]` entry naming the member's path.
 fn write_disk_workspace(root: &std::path::Path, members: &[(&str, &str, &[&str])]) {
+    use anodizer_core::test_helpers::cargo_fixture::write_manifest;
     fs::create_dir_all(root).unwrap();
     let member_list = members
         .iter()
         .map(|(path, _, _)| format!("\"{path}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    fs::write(
-        root.join("Cargo.toml"),
-        format!("[workspace]\nmembers = [{member_list}]\n"),
-    )
-    .unwrap();
+    let workspace_deps: String = members
+        .iter()
+        .map(|(path, name, _)| format!("{name} = {{ path = \"{path}\" }}\n"))
+        .collect();
+    write_manifest(
+        &root.join("Cargo.toml"),
+        &format!(
+            "[workspace]\nmembers = [{member_list}]\n\n[workspace.dependencies]\n{workspace_deps}"
+        ),
+    );
     for (path, name, deps) in members {
-        let dir = root.join(path);
-        fs::create_dir_all(&dir).unwrap();
         let mut body = format!("[package]\nname = \"{name}\"\n");
         if !deps.is_empty() {
             body.push_str("[dependencies]\n");
@@ -58,7 +63,7 @@ fn write_disk_workspace(root: &std::path::Path, members: &[(&str, &str, &[&str])
                 body.push_str(&format!("{dep}.workspace = true\n"));
             }
         }
-        fs::write(dir.join("Cargo.toml"), body).unwrap();
+        write_manifest(&root.join(path).join("Cargo.toml"), &body);
     }
 }
 
@@ -2909,7 +2914,7 @@ fn message_literals(src: &str) -> Vec<String> {
 /// happened to hold the defect among them.
 /// How many function bodies under `check/config/` build a message. Fixed
 /// so a rename or a move that empties the scan fails.
-const MESSAGE_BUILDING_BODIES: usize = 38;
+const MESSAGE_BUILDING_BODIES: usize = 39;
 
 #[test]
 fn no_check_config_message_carries_a_run_of_spaces() {
@@ -4250,6 +4255,7 @@ fn lockstep_latest_owner_warnings(yaml: &str) -> Vec<String> {
         )
         .unwrap();
     }
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
     let config: Config = serde_yaml_ng::from_str(yaml).expect("config");
     let mut warnings = Vec::new();
     check_lockstep_latest_owner(&config, tmp.path(), &mut warnings);
@@ -4649,6 +4655,7 @@ fn a_separately_tagged_crate_inheriting_the_workspace_version_warns() {
         )
         .unwrap();
     }
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(root);
     let crate_at = |name: &str, template: &str| CrateConfig {
         path: name.to_string(),
         ..make_crate(name, template, None)

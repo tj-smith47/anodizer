@@ -305,9 +305,18 @@ pub(super) fn inject_drift_byte(path: &Path) -> Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(path)
-        .with_context(|| format!("opening {} for append", path.display()))?;
-    f.write_all(&[byte])
-        .with_context(|| format!("appending drift byte to {}", path.display()))?;
+        .with_context(|| {
+            format!(
+                "opening {} for append",
+                anodizer_core::path_util::display_path(path)
+            )
+        })?;
+    f.write_all(&[byte]).with_context(|| {
+        format!(
+            "appending drift byte to {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     Ok(())
 }
 

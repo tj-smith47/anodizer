@@ -590,8 +590,12 @@ pub fn fixture_copy(key: &str, build: impl FnOnce(&std::path::Path)) -> tempfile
             .clone()
     };
     let copy = tempfile::tempdir().expect("fixture copy tempdir");
-    anodizer_core::util::copy_dir_tree(&template, copy.path())
-        .unwrap_or_else(|e| panic!("copy fixture template {}: {e:#}", template.display()));
+    anodizer_core::util::copy_dir_tree(&template, copy.path()).unwrap_or_else(|e| {
+        panic!(
+            "copy fixture template {}: {e:#}",
+            anodizer_core::path_util::display_path(&template)
+        )
+    });
     copy
 }
 

@@ -128,7 +128,7 @@ pub(crate) fn validate_and_check_skip(
                      convert the source file.",
                     icon_src_str,
                     krate_name,
-                    icon_src.display()
+                    anodizer_core::path_util::display_path(&icon_src)
                 );
             }
         }
@@ -139,7 +139,7 @@ pub(crate) fn validate_and_check_skip(
                  the snapcrafts.icon config field.",
                 icon_src_str,
                 krate_name,
-                icon_src.display()
+                anodizer_core::path_util::display_path(&icon_src)
             );
         }
     }

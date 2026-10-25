@@ -29,8 +29,12 @@ pub(crate) fn stage_prime_dir(
     let tmp_dir = tempfile::tempdir().context("create temp dir for snapcraft build")?;
     let prime_dir = tmp_dir.path().join("prime");
     let meta_dir = prime_dir.join("meta");
-    fs::create_dir_all(&meta_dir)
-        .with_context(|| format!("create prime/meta dir: {}", meta_dir.display()))?;
+    fs::create_dir_all(&meta_dir).with_context(|| {
+        format!(
+            "create prime/meta dir: {}",
+            anodizer_core::path_util::display_path(&meta_dir)
+        )
+    })?;
 
     let all_binary_names: Vec<String> = target_binaries
         .iter()
@@ -58,8 +62,12 @@ pub(crate) fn stage_prime_dir(
         Some(project_name.as_str()),
     )?;
     let yaml_path = meta_dir.join("snap.yaml");
-    fs::write(&yaml_path, &yaml_content)
-        .with_context(|| format!("write snap.yaml to {}", yaml_path.display()))?;
+    fs::write(&yaml_path, &yaml_content).with_context(|| {
+        format!(
+            "write snap.yaml to {}",
+            anodizer_core::path_util::display_path(&yaml_path)
+        )
+    })?;
 
     // Copy icon into meta/gui/ so snapcraft picks it up via the GUI
     // metadata channel without touching snap.yaml. The Snap Store
@@ -104,14 +112,22 @@ fn copy_binaries_into_prime(target_binaries: &[&Artifact], prime_dir: &Path) -> 
         let binary_dest = prime_dir.join(bin_name);
         let bin_path_str = bin_artifact.path.to_string_lossy();
         fs::copy(&bin_artifact.path, &binary_dest).with_context(|| {
-            format!("copy binary {} to {}", bin_path_str, binary_dest.display())
+            format!(
+                "copy binary {} to {}",
+                bin_path_str,
+                anodizer_core::path_util::display_path(&binary_dest)
+            )
         })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let perms = std::fs::Permissions::from_mode(0o555);
-            std::fs::set_permissions(&binary_dest, perms)
-                .with_context(|| format!("set binary mode 0555 on {}", binary_dest.display()))?;
+            std::fs::set_permissions(&binary_dest, perms).with_context(|| {
+                format!(
+                    "set binary mode 0555 on {}",
+                    anodizer_core::path_util::display_path(&binary_dest)
+                )
+            })?;
         }
     }
     Ok(())
@@ -128,26 +144,40 @@ fn copy_extra_files(snap_cfg: &SnapcraftConfig, prime_dir: &Path) -> Result<()> 
         let dest_rel = extra.destination().unwrap_or_else(|| extra.source());
         let dest = prime_dir.join(dest_rel);
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create dir for extra file: {}", parent.display()))?;
+            fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "create dir for extra file: {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
-        fs::copy(&src, &dest)
-            .with_context(|| format!("copy extra file {} to {}", src.display(), dest.display()))?;
+        fs::copy(&src, &dest).with_context(|| {
+            format!(
+                "copy extra file {} to {}",
+                anodizer_core::path_util::display_path(&src),
+                anodizer_core::path_util::display_path(&dest)
+            )
+        })?;
         let mode = extra.mode().unwrap_or(0o644);
         if mode > 0o7777 {
             anyhow::bail!(
                 "snapcraft: invalid file mode {:o} for '{}' — \
                  must be in range 0-7777 (octal)",
                 mode,
-                src.display()
+                anodizer_core::path_util::display_path(&src)
             );
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let perms = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(&dest, perms)
-                .with_context(|| format!("set mode {:o} on {}", mode, dest.display()))?;
+            std::fs::set_permissions(&dest, perms).with_context(|| {
+                format!(
+                    "set mode {:o} on {}",
+                    mode,
+                    anodizer_core::path_util::display_path(&dest)
+                )
+            })?;
         }
     }
     Ok(())
@@ -179,15 +209,18 @@ fn copy_completer_files(ctx: &Context, snap_cfg: &SnapcraftConfig, prime_dir: &P
         let dest = prime_dir.join(completer_path);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).with_context(|| {
-                format!("snapcraft: create dir for completer {}", parent.display())
+                format!(
+                    "snapcraft: create dir for completer {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
             })?;
         }
         if src.exists() {
             fs::copy(&src, &dest).with_context(|| {
                 format!(
                     "snapcraft: copy completer {} to {}",
-                    src.display(),
-                    dest.display()
+                    anodizer_core::path_util::display_path(&src),
+                    anodizer_core::path_util::display_path(&dest)
                 )
             })?;
         }

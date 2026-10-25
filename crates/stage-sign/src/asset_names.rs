@@ -439,8 +439,8 @@ impl BinarySignAssetNames {
                  ('{first_path}' and '{path}'). One release asset carries one \
                  file — give the two entries `{output}:` suffixes that differ, \
                  or one of them its own `asset_name_template`.",
-                first_path = first.path.display(),
-                path = path.display(),
+                first_path = anodizer_core::path_util::display_path(&first.path),
+                path = anodizer_core::path_util::display_path(path),
             ),
             Some(_) => Ok(()),
             None => {

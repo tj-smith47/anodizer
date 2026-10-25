@@ -448,7 +448,7 @@ fn read_checksum_artifact(dry_run: bool, path: &std::path::Path) -> anyhow::Resu
         Err(e) => Err(anyhow::Error::new(e)).with_context(|| {
             format!(
                 "release: reading checksum artifact {} for the {{{{ .Checksums }}}} release-body variable",
-                path.display()
+                anodizer_core::path_util::display_path(path)
             )
         }),
     }

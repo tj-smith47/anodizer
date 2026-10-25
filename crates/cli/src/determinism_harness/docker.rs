@@ -225,8 +225,8 @@ impl Harness {
         std::fs::copy(&output.oci_tar_path, &target).with_context(|| {
             format!(
                 "copying {} → {}",
-                output.oci_tar_path.display(),
-                target.display()
+                anodizer_core::path_util::display_path(&output.oci_tar_path),
+                anodizer_core::path_util::display_path(&target)
             )
         })?;
         // Capture the BuildKit-reported image digest alongside the OCI
@@ -240,7 +240,7 @@ impl Harness {
             std::fs::write(dest_dir.join("image.digest"), digest).with_context(|| {
                 format!(
                     "writing image digest to {}",
-                    dest_dir.join("image.digest").display()
+                    anodizer_core::path_util::display_path(&dest_dir.join("image.digest"))
                 )
             })?;
         }

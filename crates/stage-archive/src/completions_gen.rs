@@ -305,12 +305,16 @@ fn run_generate(
     if dry_run {
         log.status(&format!(
             "(dry-run) would generate {kind} via `{cmd}` → {}",
-            out_path.display()
+            anodizer_core::path_util::display_path(&out_path)
         ));
         return Ok(out_path);
     }
-    std::fs::create_dir_all(staging)
-        .with_context(|| format!("{kind}: create staging dir {}", staging.display()))?;
+    std::fs::create_dir_all(staging).with_context(|| {
+        format!(
+            "{kind}: create staging dir {}",
+            anodizer_core::path_util::display_path(staging)
+        )
+    })?;
 
     let mut command = anodizer_core::tool_detect::shell_command(&cmd, None)
         .with_context(|| format!("{kind}: write the generate command's script for cmd.exe"))?;
@@ -328,9 +332,16 @@ fn run_generate(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    std::fs::write(&out_path, &output.stdout)
-        .with_context(|| format!("{kind}: write generated file {}", out_path.display()))?;
-    log.status(&format!("generated {kind} {}", out_path.display()));
+    std::fs::write(&out_path, &output.stdout).with_context(|| {
+        format!(
+            "{kind}: write generated file {}",
+            anodizer_core::path_util::display_path(&out_path)
+        )
+    })?;
+    log.status(&format!(
+        "generated {kind} {}",
+        anodizer_core::path_util::display_path(&out_path)
+    ));
     Ok(out_path)
 }
 
@@ -449,8 +460,12 @@ fn stage_files(
             })
             .collect());
     }
-    std::fs::create_dir_all(staging)
-        .with_context(|| format!("{kind}: create staging dir {}", staging.display()))?;
+    std::fs::create_dir_all(staging).with_context(|| {
+        format!(
+            "{kind}: create staging dir {}",
+            anodizer_core::path_util::display_path(staging)
+        )
+    })?;
     let mut staged = Vec::with_capacity(matched.len());
     for src in matched {
         let file_name = src
@@ -458,8 +473,13 @@ fn stage_files(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown".to_string());
         let dest = staging.join(&file_name);
-        std::fs::copy(src, &dest)
-            .with_context(|| format!("{kind}: copy {} → {}", src.display(), dest.display()))?;
+        std::fs::copy(src, &dest).with_context(|| {
+            format!(
+                "{kind}: copy {} → {}",
+                anodizer_core::path_util::display_path(src),
+                anodizer_core::path_util::display_path(&dest)
+            )
+        })?;
         staged.push(dest);
     }
     Ok(staged)

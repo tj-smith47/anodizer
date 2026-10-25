@@ -516,7 +516,10 @@ pub(crate) fn shell_command_on(
         // `/s` drops the outer pair of quotes and keeps the inner pair, so a
         // temporary directory with a space or a `&` in its path still names
         // the one file.
-        command.raw_arg(format!("/d /s /c \"\"{}\"\"", file.display()));
+        command.raw_arg(format!(
+            "/d /s /c \"\"{}\"\"",
+            crate::path_util::display_path(&file)
+        ));
         return Ok(ShellCommand {
             command,
             shell: "cmd.exe",

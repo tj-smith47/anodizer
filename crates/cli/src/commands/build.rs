@@ -232,7 +232,7 @@ fn run_inside_always_bracket(
         std::fs::copy(&binary.path, &dest).with_context(|| {
             format!(
                 "failed to copy binary from {} to {}",
-                binary.path.display(),
+                anodizer_core::path_util::display_path(&binary.path),
                 anodizer_core::path_util::display_as_typed(&dest)
             )
         })?;

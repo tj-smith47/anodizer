@@ -1213,13 +1213,10 @@ fn publish_only_workspace_with_only_sibling_subdirs_fails_closed() {
     run_git(repo, &["config", "user.name", "Test"]);
 
     for name in ["a-one", "b-one"] {
-        let dir = repo.join("crates").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("Cargo.toml"),
-            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
-        )
-        .unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &repo.join("crates").join(name).join("Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
     }
     fs::write(
         repo.join(".anodizer.yaml"),

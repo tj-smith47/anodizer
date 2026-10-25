@@ -53,7 +53,7 @@ impl Worktree {
                  without spaces or tabs (the determinism harness composes this path \
                  into RUSTFLAGS via `--remap-path-prefix`, which is space-delimited \
                  with no quoting support)",
-                path.display()
+                crate::path_util::display_path(path)
             );
         }
         let out = crate::git::git_command()
@@ -63,12 +63,17 @@ impl Worktree {
             .arg(path)
             .arg(commit)
             .recorded_output()
-            .with_context(|| format!("spawn 'git worktree add' for {}", path.display()))?;
+            .with_context(|| {
+                format!(
+                    "spawn 'git worktree add' for {}",
+                    crate::path_util::display_path(path)
+                )
+            })?;
         if !out.status.success() {
             anyhow::bail!(
                 "git worktree add failed ({}) for {}: {}",
                 crate::text::exit_text(out.status.code()),
-                path.display(),
+                crate::path_util::display_path(path),
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }

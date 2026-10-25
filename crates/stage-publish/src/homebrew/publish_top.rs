@@ -84,12 +84,12 @@ fn stage_stale_formula_removal(
     std::fs::remove_file(&stale_formula).with_context(|| {
         format!(
             "homebrew_casks: remove stale formula {}",
-            stale_formula.display()
+            anodizer_core::path_util::display_path(&stale_formula)
         )
     })?;
     log.status(&format!(
         "removed stale Homebrew formula {} shadowing the cask",
-        stale_formula.display()
+        anodizer_core::path_util::display_path(&stale_formula)
     ));
     Ok(Some(stale_formula))
 }
@@ -631,9 +631,16 @@ pub fn publish_top_level_homebrew_casks(
             .with_context(|| format!("homebrew_casks: create {} dir", directory))?;
 
         let cask_path = cask_dir.join(format!("{}.rb", cask_name));
-        std::fs::write(&cask_path, &content)
-            .with_context(|| format!("homebrew_casks: write cask file {}", cask_path.display()))?;
-        log.status(&format!("wrote Homebrew cask {}", cask_path.display()));
+        std::fs::write(&cask_path, &content).with_context(|| {
+            format!(
+                "homebrew_casks: write cask file {}",
+                anodizer_core::path_util::display_path(&cask_path)
+            )
+        })?;
+        log.status(&format!(
+            "wrote Homebrew cask {}",
+            anodizer_core::path_util::display_path(&cask_path)
+        ));
 
         // Emit one extra `.rb` per versioned alt-name (e.g. `myapp@1.2.3.rb`)
         // so users can `brew install myapp@1.2.3` to pin / downgrade.
@@ -643,10 +650,13 @@ pub fn publish_top_level_homebrew_casks(
             std::fs::write(&alt_path, alt_body).with_context(|| {
                 format!(
                     "homebrew_casks: write versioned cask file {}",
-                    alt_path.display()
+                    anodizer_core::path_util::display_path(&alt_path)
                 )
             })?;
-            log.status(&format!("wrote Homebrew cask {}", alt_path.display()));
+            log.status(&format!(
+                "wrote Homebrew cask {}",
+                anodizer_core::path_util::display_path(&alt_path)
+            ));
             written_paths.push(alt_path);
         }
 

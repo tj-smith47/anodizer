@@ -455,7 +455,7 @@ fn process_templated_contents(
             fs::write(&out_path, rendered_body.as_bytes()).with_context(|| {
                 format!(
                     "nfpm: write rendered templated_contents: {}",
-                    out_path.display()
+                    anodizer_core::path_util::display_path(&out_path)
                 )
             })?;
         }
@@ -532,11 +532,15 @@ pub(crate) fn pin_nfpm_script_mtimes(
         fs::copy(src, &staged).with_context(|| {
             format!(
                 "nfpm: stage script {name}: copy {src} -> {}",
-                staged.display()
+                anodizer_core::path_util::display_path(&staged)
             )
         })?;
-        anodizer_core::util::set_file_mtime(&staged, mt)
-            .with_context(|| format!("nfpm: set mtime on staged script {}", staged.display()))?;
+        anodizer_core::util::set_file_mtime(&staged, mt).with_context(|| {
+            format!(
+                "nfpm: set mtime on staged script {}",
+                anodizer_core::path_util::display_path(&staged)
+            )
+        })?;
         *field = Some(staged.to_string_lossy().into_owned());
         Ok(())
     };
@@ -600,7 +604,7 @@ fn process_templated_scripts(
             fs::write(&out_path, rendered_body.as_bytes()).with_context(|| {
                 format!(
                     "nfpm: write rendered templated_script: {}",
-                    out_path.display()
+                    anodizer_core::path_util::display_path(&out_path)
                 )
             })?;
         }

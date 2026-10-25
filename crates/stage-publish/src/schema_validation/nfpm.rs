@@ -218,7 +218,7 @@ fn validate_built_packages(
             log.verbose(&format!(
                 "nfpm package {} not built in this run; relying on the config \
                  schema check",
-                path.display()
+                anodizer_core::path_util::display_path(path)
             ));
             continue;
         }
@@ -511,10 +511,13 @@ fn tool_failure_finding(tool: &str, path: &Path, stderr: &str) -> SchemaFinding 
     let detail = if trimmed.is_empty() {
         format!(
             "{tool} exited non-zero inspecting {} with no diagnostic",
-            path.display()
+            anodizer_core::path_util::display_path(path)
         )
     } else {
-        format!("{tool} failed inspecting {}: {trimmed}", path.display())
+        format!(
+            "{tool} failed inspecting {}: {trimmed}",
+            anodizer_core::path_util::display_path(path)
+        )
     };
     SchemaFinding {
         publisher: "nfpm".to_string(),

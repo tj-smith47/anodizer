@@ -157,8 +157,8 @@ pub fn apply_mod_timestamp(dir: &Path, raw: &str, log: &crate::log::StageLogger)
 
     let mut stack: Vec<std::path::PathBuf> = vec![dir.to_path_buf()];
     while let Some(p) = stack.pop() {
-        for entry in
-            fs::read_dir(&p).with_context(|| format!("read staging dir {}", p.display()))?
+        for entry in fs::read_dir(&p)
+            .with_context(|| format!("read staging dir {}", crate::path_util::display_path(&p)))?
         {
             let entry = entry?;
             let path = entry.path();
@@ -180,13 +180,18 @@ pub fn set_file_mtime(path: &Path, mtime: SystemTime) -> Result<()> {
     let file = std::fs::OpenOptions::new()
         .write(true)
         .open(path)
-        .with_context(|| format!("open {} for mtime update", path.display()))?;
+        .with_context(|| {
+            format!(
+                "open {} for mtime update",
+                crate::path_util::display_path(path)
+            )
+        })?;
     file.set_times(
         std::fs::FileTimes::new()
             .set_accessed(mtime)
             .set_modified(mtime),
     )
-    .with_context(|| format!("set mtime on {}", path.display()))?;
+    .with_context(|| format!("set mtime on {}", crate::path_util::display_path(path)))?;
     Ok(())
 }
 
@@ -209,17 +214,21 @@ pub fn set_file_mtime_epoch(path: &Path, epoch_secs: i64) -> Result<()> {
 pub fn pin_dir_mtimes_epoch(dir: &Path, epoch_secs: i64) -> Result<()> {
     let mut stack: Vec<std::path::PathBuf> = vec![dir.to_path_buf()];
     while let Some(p) = stack.pop() {
-        for entry in
-            fs::read_dir(&p).with_context(|| format!("read_dir {} for mtime reset", p.display()))?
-        {
+        for entry in fs::read_dir(&p).with_context(|| {
+            format!(
+                "read_dir {} for mtime reset",
+                crate::path_util::display_path(&p)
+            )
+        })? {
             let entry = entry?;
             let path = entry.path();
             let ft = entry.file_type()?;
             if ft.is_dir() {
                 stack.push(path);
             } else if ft.is_file() {
-                set_file_mtime_epoch(&path, epoch_secs)
-                    .with_context(|| format!("set mtime on {}", path.display()))?;
+                set_file_mtime_epoch(&path, epoch_secs).with_context(|| {
+                    format!("set mtime on {}", crate::path_util::display_path(&path))
+                })?;
             }
         }
     }
@@ -238,23 +247,32 @@ pub fn pin_dir_mtimes_epoch(dir: &Path, epoch_secs: i64) -> Result<()> {
 /// elevated rights, the link target's contents are copied instead so the tree
 /// stays complete.
 pub fn copy_dir_tree(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst).with_context(|| format!("create dir {}", dst.display()))?;
-    for entry in fs::read_dir(src).with_context(|| format!("read dir {}", src.display()))? {
-        let entry = entry.with_context(|| format!("read entry under {}", src.display()))?;
+    fs::create_dir_all(dst)
+        .with_context(|| format!("create dir {}", crate::path_util::display_path(dst)))?;
+    for entry in fs::read_dir(src)
+        .with_context(|| format!("read dir {}", crate::path_util::display_path(src)))?
+    {
+        let entry = entry
+            .with_context(|| format!("read entry under {}", crate::path_util::display_path(src)))?;
         let from = entry.path();
         let to = dst.join(entry.file_name());
         // symlink_metadata (via DirEntry::file_type) so a symlink is recreated
         // as a link.
         let file_type = entry
             .file_type()
-            .with_context(|| format!("stat {}", from.display()))?;
+            .with_context(|| format!("stat {}", crate::path_util::display_path(&from)))?;
         if file_type.is_symlink() {
             #[cfg(unix)]
             {
-                let target = fs::read_link(&from)
-                    .with_context(|| format!("read symlink {}", from.display()))?;
+                let target = fs::read_link(&from).with_context(|| {
+                    format!("read symlink {}", crate::path_util::display_path(&from))
+                })?;
                 std::os::unix::fs::symlink(&target, &to).with_context(|| {
-                    format!("recreate symlink {} -> {}", to.display(), target.display())
+                    format!(
+                        "recreate symlink {} -> {}",
+                        crate::path_util::display_path(&to),
+                        crate::path_util::display_path(&target)
+                    )
                 })?;
             }
             #[cfg(not(unix))]
@@ -262,15 +280,25 @@ pub fn copy_dir_tree(src: &Path, dst: &Path) -> Result<()> {
                 if from.is_dir() {
                     copy_dir_tree(&from, &to)?;
                 } else {
-                    fs::copy(&from, &to)
-                        .with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+                    fs::copy(&from, &to).with_context(|| {
+                        format!(
+                            "copy {} to {}",
+                            crate::path_util::display_path(&from),
+                            crate::path_util::display_path(&to)
+                        )
+                    })?;
                 }
             }
         } else if file_type.is_dir() {
             copy_dir_tree(&from, &to)?;
         } else {
-            fs::copy(&from, &to)
-                .with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+            fs::copy(&from, &to).with_context(|| {
+                format!(
+                    "copy {} to {}",
+                    crate::path_util::display_path(&from),
+                    crate::path_util::display_path(&to)
+                )
+            })?;
         }
     }
     Ok(())
@@ -430,7 +458,7 @@ pub fn free_cargo_build_intermediates(
     if !is_cargo_profile_dir {
         log.verbose(&format!(
             "refusing to free build intermediates under non-profile dir {}",
-            profile_dir.display()
+            crate::path_util::display_path(profile_dir)
         ));
         return Vec::new();
     }
@@ -444,7 +472,7 @@ pub fn free_cargo_build_intermediates(
             Ok(()) => freed.push(*sub),
             Err(err) => log.verbose(&format!(
                 "could not free build intermediate {}: {err}",
-                path.display()
+                crate::path_util::display_path(&path)
             )),
         }
     }

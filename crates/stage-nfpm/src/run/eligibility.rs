@@ -89,8 +89,12 @@ pub(crate) fn setup_lintian_overrides(
             .map(|ov| format!("{pkg_name}: {ov}"))
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(&lintian_path, body)
-            .with_context(|| format!("nfpm lintian: write {}", lintian_path.display()))?;
+        fs::write(&lintian_path, body).with_context(|| {
+            format!(
+                "nfpm lintian: write {}",
+                anodizer_core::path_util::display_path(&lintian_path)
+            )
+        })?;
     }
 
     let entry = anodizer_core::config::NfpmContent {

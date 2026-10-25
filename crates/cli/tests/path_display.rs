@@ -131,13 +131,15 @@ fn a_dist_path_is_named_as_written_from_the_config_dir_and_absolute_from_elsewhe
         let caller = TempDir::new().unwrap();
         let config = repo.path().join(".anodizer.yaml");
         let config = config.to_str().unwrap();
-        let skip =
-            "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release,changelog";
+        // Every stage a snapshot runs on a host with cargo alone: signing and
+        // the SBOM need cosign and syft, and a snapshot publishes nothing.
+        let skip = "--skip=sign,sbom,publish,announce,verify-release";
         let mut snapshot = vec![
             "-f",
             config,
             "release",
             "--snapshot",
+            "--single-target",
             skip,
             "--timeout",
             "5m",
@@ -151,6 +153,12 @@ fn a_dist_path_is_named_as_written_from_the_config_dir_and_absolute_from_elsewhe
             inside.iter().any(|l| l == "• wrote ./dist/metadata.json"),
             "{mode}: started in the config's directory, the path prints as the config wrote it: {inside:#?}"
         );
+        for stage_line in ["creating ./dist/", "combined checksums → ./dist/"] {
+            assert!(
+                inside.iter().any(|l| l.contains(stage_line)),
+                "{mode}: the archive and checksum stages ran and named their dist path ({stage_line}): {inside:#?}"
+            );
+        }
         // The release refuses the dist the first run left.
         let (ok, refused_inside) = anodizer(repo.path(), &snapshot);
         assert!(!ok, "{mode}: {refused_inside:#?}");
@@ -242,5 +250,82 @@ fn a_missing_release_notes_file_stops_every_run_shape_naming_the_path_as_typed_i
                 "{mode} {shape:?}: the run stopped before any stage"
             );
         }
+    }
+}
+
+/// `-f other/../s1/.anodizer.yaml` enters `s1`: every dist path a run started
+/// beside both directories prints names `s1`, never the `other/..` detour.
+#[test]
+fn a_config_named_through_a_detour_prints_its_paths_under_the_directory_it_names() {
+    assert!(tool_on_path("git"), "this test runs git");
+    let base = TempDir::new().unwrap();
+    let base_path = std::fs::canonicalize(base.path()).unwrap();
+    let repo = base_path.join("s1");
+    std::fs::create_dir_all(base_path.join("other")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    repo_in("single crate", &repo);
+    let typed = format!(
+        "other{0}..{0}s1{0}.anodizer.yaml",
+        std::path::MAIN_SEPARATOR
+    );
+    let (ok, lines) = anodizer(
+        &base_path,
+        &[
+            "-f",
+            &typed,
+            "release",
+            "--snapshot",
+            "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release,changelog",
+        ],
+    );
+    assert!(ok, "{lines:#?}");
+    let root = repo.to_string_lossy().replace('\\', "/");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == &format!("• wrote {root}/dist/metadata.json")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("other/..")),
+        "no printed path keeps the detour: {lines:#?}"
+    );
+}
+
+/// A `--release-notes` file that cannot be read stops the run even when
+/// HEAD carries no release tag, where the run would otherwise end with
+/// nothing to do.
+#[test]
+fn a_missing_release_notes_file_stops_a_run_with_no_tag_at_head_in_every_config_mode() {
+    assert!(tool_on_path("git"), "this test runs git");
+    for mode in ["single crate", "lockstep", "per-crate"] {
+        let repo = TempDir::new().unwrap();
+        repo_in(mode, repo.path());
+        write(&repo.path().join("NOTES.txt"), "after the tag\n");
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "chore: after the tag"]);
+        let config = repo.path().join(".anodizer.yaml");
+        let (ok, lines) = anodizer(
+            repo.path(),
+            &[
+                "-f",
+                config.to_str().unwrap(),
+                "release",
+                "--dry-run",
+                "--release-notes",
+                "missing/notes.md",
+            ],
+        );
+        assert!(!ok, "{mode}: {lines:#?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("failed to read release notes file: missing/notes.md")),
+            "{mode}: {lines:#?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("nothing to do")),
+            "{mode}: the input is read before the no-op exit: {lines:#?}"
+        );
     }
 }

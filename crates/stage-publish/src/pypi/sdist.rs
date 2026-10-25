@@ -120,11 +120,15 @@ pub(crate) fn build_sdist(
         bail!(
             "pypi: sdist requested but '{}' does not exist — point `sdist_manifest` \
              at the directory containing your pyproject.toml",
-            manifest_path.display()
+            anodizer_core::path_util::display_path(&manifest_path)
         );
     }
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("pypi: create sdist staging dir {}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).with_context(|| {
+        format!(
+            "pypi: create sdist staging dir {}",
+            anodizer_core::path_util::display_path(out_dir)
+        )
+    })?;
 
     let mut cmd = Command::new("maturin");
     cmd.arg("sdist")
@@ -145,20 +149,25 @@ pub(crate) fn build_sdist(
     // staging dir is per-entry and starts empty, so the single tarball in it
     // is the one this invocation produced.
     let mut tarballs: Vec<PathBuf> = std::fs::read_dir(out_dir)
-        .with_context(|| format!("pypi: list sdist staging dir {}", out_dir.display()))?
+        .with_context(|| {
+            format!(
+                "pypi: list sdist staging dir {}",
+                anodizer_core::path_util::display_path(out_dir)
+            )
+        })?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.to_string_lossy().ends_with(".tar.gz"))
         .collect();
     match tarballs.len() {
         0 => bail!(
             "pypi: `maturin sdist` reported success but produced no .tar.gz in {}",
-            out_dir.display()
+            anodizer_core::path_util::display_path(out_dir)
         ),
         1 => Ok(tarballs.remove(0)),
         n => bail!(
             "pypi: expected exactly one sdist tarball in {}, found {} — is the \
              staging dir shared between entries?",
-            out_dir.display(),
+            anodizer_core::path_util::display_path(out_dir),
             n
         ),
     }

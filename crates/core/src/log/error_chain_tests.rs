@@ -49,7 +49,7 @@ struct Workspace {
 /// and a path before it starts with no external crate and, when it ends in
 /// a type, names `Self` or a workspace type (`Regex::new(` is regex's).
 fn reaches_anyhow(call: &Call, workspace: &Workspace) -> bool {
-    if !workspace.anyhow.contains(&call.name)
+    if !workspace.anyhow.contains(&payload_key(call))
         || (call.method
             && NOT_ANYHOW_METHODS
                 .iter()
@@ -69,6 +69,16 @@ fn reaches_anyhow(call: &Call, workspace: &Workspace) -> bool {
     !last.starts_with(|c: char| c.is_ascii_uppercase())
         || last == "Self"
         || workspace.types.contains(last)
+}
+
+/// The key [`anyhow_returning_functions_in`] files `call` under: its name,
+/// or `Ok(<name>)` for an error bound inside `Ok(…)`.
+fn payload_key(call: &Call) -> String {
+    if call.ok_payload {
+        format!("Ok({})", call.name)
+    } else {
+        call.name.clone()
+    }
 }
 
 /// `code` with every string and character literal's contents replaced by
@@ -225,6 +235,10 @@ struct Call {
     /// and the offset of the expression in the body, so a response read can
     /// be told by its receiver's type ([`receiver_may_be_response`]).
     receiver: Option<(String, usize)>,
+    /// Whether the error is bound inside `Ok(…)` (`Ok(Err(e)) =>`): the
+    /// error of the call's `Ok` payload, which is anyhow only when that
+    /// payload is an anyhow result ([`anyhow_returning_functions_in`]).
+    ok_payload: bool,
 }
 
 /// The initializer of the last `let <name> = …;` that ends before `before`
@@ -540,6 +554,7 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
                     && (no_args || send_receiver_is_not_anyhow(mask, receiver(), before_offset)),
                 receiver: (method && !send && no_args)
                     .then(|| (receiver().to_string(), before_offset)),
+                ok_payload: false,
             });
         }
     }
@@ -555,12 +570,28 @@ fn error_source(mask: &str, expr: &str, before: usize) -> Option<Source> {
     }
 }
 
+/// The source of an error bound inside `Ok(…)` when `ok_payload`: the call
+/// marked as answering for its payload, and no anyhow source for a
+/// `.context(` whose payload type the expression does not show.
+fn in_ok_payload(source: Option<Source>, ok_payload: bool) -> Option<Source> {
+    match source {
+        Some(Source::Call(call)) if ok_payload => Some(Source::Call(Call {
+            ok_payload: true,
+            ..call
+        })),
+        Some(Source::Anyhow) if ok_payload => None,
+        other => other,
+    }
+}
+
 /// Each binding of an error in `mask`: its name, the error's source and
 /// the range of `mask` it is in scope for.
 fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<usize>)> {
     let mut found = Vec::new();
-    for c in cached_regex(r"\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*=[^=>]")
-        .captures_iter(mask)
+    for c in cached_regex(
+        r"(\bOk\s*\(\s*)?\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*=[^=>]",
+    )
+    .captures_iter(mask)
     {
         let whole = c.get(0).unwrap();
         let start = whole.end() - 1;
@@ -573,10 +604,11 @@ fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<us
         } else {
             end..mask.len()
         };
-        found.push((c[1].to_string(), error_source(mask, expr, start), scope));
+        let source = in_ok_payload(error_source(mask, expr, start), c.get(1).is_some());
+        found.push((c[2].to_string(), source, scope));
     }
     for c in
-        cached_regex(r"\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*(?:if\b[^=]*)?=>")
+        cached_regex(r"(\bOk\s*\(\s*)?\bErr\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)(?:\s*\))*\s*(?:if\b[^=]*)?=>")
             .captures_iter(mask)
     {
         let arm = c.get(0).unwrap();
@@ -597,7 +629,7 @@ fn error_bindings(mask: &str) -> Vec<(String, Option<Source>, std::ops::Range<us
         } else {
             body..forward_until(mask, body, |rest| rest.starts_with(','))
         };
-        found.push((c[1].to_string(), source, scope));
+        found.push((c[2].to_string(), in_ok_payload(source, c.get(1).is_some()), scope));
     }
     for c in cached_regex(
         r"\.\s*(?:map_err|unwrap_or_else|or_else|inspect_err|map_or_else)\s*\(\s*(?:move\s*)?\|\s*(\w+)\s*(:[^|]*)?\|",
@@ -849,7 +881,10 @@ fn parent_module_files(path: &str) -> Vec<String> {
 /// production text, function bodies) shows returning anyhow:
 /// `-> anyhow::Result<…>`, `-> Result<…, anyhow::Error>`, or a one-argument
 /// `-> Result<…>` in a file that imports `anyhow::Result` itself or through
-/// a `use super::*;` of a parent module that imports it (one level).
+/// a `use super::*;` of a parent module that imports it (one level). A
+/// function whose `Ok` payload is itself an anyhow result is also filed as
+/// `Ok(<name>)` ([`payload_key`]), so `Ok(Err(e))` of
+/// `anyhow::Result<Result<(), String>>` is the `String` it is.
 fn anyhow_returning_functions_in(sources: &[(String, &str, &[String])]) -> HashSet<String> {
     let import = cached_regex(r"\buse\s+anyhow::(?:Result\b|\{[^}]*\bResult\b)");
     let glob = cached_regex(r"\buse\s+super\s*::\s*\*\s*;");
@@ -891,6 +926,20 @@ fn anyhow_returning_functions_in(sources: &[(String, &str, &[String])]) -> HashS
                 || (imports_result && one_argument)
             {
                 names.insert(name[1].to_string());
+            }
+            let payload = ret
+                .split_once("Result<")
+                .map(|(_, args)| &args[..forward_until(args, 0, |rest| rest.starts_with(','))])
+                .unwrap_or("")
+                .trim();
+            let payload_one_argument = payload.strip_prefix("Result<").is_some_and(|args| {
+                forward_until(args, 0, |rest| rest.starts_with(',')) >= args.len() - 1
+            });
+            if payload.starts_with("anyhow::Result")
+                || (payload.contains("Result<") && payload.contains("anyhow::Error"))
+                || (imports_result && payload_one_argument)
+            {
+                names.insert(format!("Ok({})", &name[1]));
             }
         }
     }
@@ -1833,4 +1882,43 @@ fn a_reqwest_error_that_reaches_a_message_with_its_url_is_reported_in_every_spel
         signature(&masked("fn get(u: &str) -> Result<R, reqwest::Error> {")),
         Some(("get", "Result<R, reqwest::Error>"))
     );
+}
+
+#[test]
+fn an_error_bound_inside_ok_takes_the_type_of_the_ok_payload() {
+    let bodies = vec![
+        "fn update() -> anyhow::Result<std::result::Result<(), String>> {\n    Ok(Ok(()))\n}"
+            .to_string(),
+        "fn both() -> anyhow::Result<anyhow::Result<()>> {\n    Ok(Ok(()))\n}".to_string(),
+        "fn imported() -> Result<Result<u8>> {\n    Ok(Ok(1))\n}".to_string(),
+    ];
+    let sources: Vec<(String, &str, &[String])> = vec![(
+        "crates/x/src/lib.rs".to_string(),
+        "use anyhow::Result;\n",
+        bodies.as_slice(),
+    )];
+    let names = anyhow_returning_functions_in(&sources);
+    for name in ["update", "both", "imported", "Ok(both)", "Ok(imported)"] {
+        assert!(names.contains(name), "{name}: {names:?}");
+    }
+    assert!(!names.contains("Ok(update)"), "{names:?}");
+    let workspace = Workspace {
+        anyhow: names,
+        types: HashSet::new(),
+        external: HashSet::new(),
+    };
+    let is_anyhow = |call: &Call| reaches_anyhow(call, &workspace);
+    let arm = |callee: &str, pattern: &str| {
+        format!(
+            "fn f() {{\n    match {callee}() {{\n        {pattern} => log.warn(&format!(\"bad: {{e}}\")),\n        _ => {{}}\n    }}\n}}"
+        )
+    };
+    assert!(anyhow_prints(&arm("update", "Ok(Err(e))"), &is_anyhow).is_empty());
+    assert_eq!(anyhow_prints(&arm("update", "Err(e)"), &is_anyhow).len(), 1);
+    assert_eq!(
+        anyhow_prints(&arm("both", "Ok(Err(e))"), &is_anyhow).len(),
+        1
+    );
+    let context = "fn f() {\n    if let Ok(Err(e)) = read(p).context(\"read\") {\n        log.warn(&format!(\"{e}\"));\n    }\n}";
+    assert!(anyhow_prints(context, &is_anyhow).is_empty());
 }

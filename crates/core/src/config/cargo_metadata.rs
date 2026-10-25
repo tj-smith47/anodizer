@@ -401,7 +401,7 @@ mod tests {
     use tempfile::tempdir;
 
     fn write(dir: &Path, name: &str, body: &str) {
-        fs::write(dir.join(name), body).unwrap();
+        crate::test_helpers::cargo_fixture::write_manifest(&dir.join(name), body);
     }
 
     #[test]

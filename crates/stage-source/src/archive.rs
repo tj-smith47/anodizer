@@ -50,7 +50,7 @@ impl DuplicateExtras {
         self.count += 1;
         log.verbose(&format!(
             "skipped extra file '{}' — already in the archive",
-            anodizer_core::path_util::display_under_root(repo_root, src)
+            anodizer_core::path_util::display_in_project(repo_root, src)
         ));
     }
 
@@ -494,7 +494,10 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
                 }
 
                 header.set_path(&archive_path).with_context(|| {
-                    format!("source: set tar path for '{}'", archive_path.display())
+                    format!(
+                        "source: set tar path for '{}'",
+                        anodizer_core::path_util::display_path(&archive_path)
+                    )
                 })?;
                 header.set_cksum();
 
@@ -530,7 +533,7 @@ pub(crate) fn create_source_archive(inputs: &SourceArchiveInputs<'_>) -> Result<
 pub(crate) fn get_repo_root(cwd: &Path, log: &anodizer_core::log::StageLogger) -> Result<PathBuf> {
     log.debug(&format!(
         "running git rev-parse --show-toplevel (cwd: {})",
-        cwd.display()
+        anodizer_core::path_util::display_path(cwd)
     ));
     let output = anodizer_core::git::git_command()
         .args(["rev-parse", "--show-toplevel"])

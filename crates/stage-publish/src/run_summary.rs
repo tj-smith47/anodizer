@@ -527,7 +527,7 @@ pub fn write_summary_json(summary: &RunSummary, path: &Path) -> Result<bool> {
         fs::create_dir_all(parent).with_context(|| {
             format!(
                 "create parent directory {} for summary.json",
-                parent.display()
+                anodizer_core::path_util::display_path(parent)
             )
         })?;
     }

@@ -840,7 +840,7 @@ fn read_project_version_reads_workspace_package_version() {
     std::fs::write(
         tmp.path().join("Cargo.toml"),
         r#"[workspace]
-members = ["crates/*"]
+members = []
 
 [workspace.package]
 version = "1.2.3-test"
@@ -866,6 +866,7 @@ edition = "2021"
 "#,
     )
     .unwrap();
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
     assert_eq!(read_project_version(tmp.path()), Some("0.4.2".to_string()));
 }
 
@@ -888,6 +889,7 @@ version = "0.0.1"
 "#,
     )
     .unwrap();
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
     assert_eq!(read_project_version(tmp.path()), Some("9.9.9".to_string()));
 }
 
@@ -917,6 +919,7 @@ version.workspace = true
 "#,
     )
     .unwrap();
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
     assert_eq!(read_project_version(&member), Some("2.4.6".to_string()));
 }
 

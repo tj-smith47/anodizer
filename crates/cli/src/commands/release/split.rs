@@ -259,7 +259,9 @@ fn write_split_outputs(
         log.status(&format!(
             "(dry-run) would write {} + context to {}",
             anodizer_core::text::count_noun(ctx.artifacts.all().len(), "artifact", "artifacts"),
-            split_dist.join(anodizer_core::dist::CONTEXT_JSON).display()
+            anodizer_core::path_util::display_path(
+                &split_dist.join(anodizer_core::dist::CONTEXT_JSON)
+            )
         ));
         return Ok(());
     }
@@ -291,8 +293,8 @@ fn write_split_outputs(
                 std::fs::copy(&artifact.path, &dest).with_context(|| {
                     format!(
                         "split: copy {} → {}",
-                        artifact.path.display(),
-                        dest.display()
+                        anodizer_core::path_util::display_path(&artifact.path),
+                        anodizer_core::path_util::display_path(&dest)
                     )
                 })?;
                 artifact.path = dest;
@@ -335,12 +337,16 @@ fn write_split_outputs(
     // Atomic write: stage to `.tmp` then rename so a mid-write runner death
     // never leaves a truncated/partial context.json for the merge step.
     let tmp_path = ctx_path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, &json)
-        .with_context(|| format!("write split context tmp to {}", tmp_path.display()))?;
+    std::fs::write(&tmp_path, &json).with_context(|| {
+        format!(
+            "write split context tmp to {}",
+            anodizer_core::path_util::display_path(&tmp_path)
+        )
+    })?;
     std::fs::rename(&tmp_path, &ctx_path).with_context(|| {
         format!(
             "rename split context {} → {}",
-            tmp_path.display(),
+            anodizer_core::path_util::display_path(&tmp_path),
             anodizer_core::path_util::display_path(&ctx_path)
         )
     })?;
@@ -472,10 +478,18 @@ fn check_split_worker_completeness(
 
     let mut got: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for ctx_file in context_files {
-        let content = std::fs::read_to_string(ctx_file)
-            .with_context(|| format!("read split context: {}", ctx_file.display()))?;
-        let split_ctx: SplitContext = serde_json::from_str(&content)
-            .with_context(|| format!("parse split context: {}", ctx_file.display()))?;
+        let content = std::fs::read_to_string(ctx_file).with_context(|| {
+            format!(
+                "read split context: {}",
+                anodizer_core::path_util::display_path(ctx_file)
+            )
+        })?;
+        let split_ctx: SplitContext = serde_json::from_str(&content).with_context(|| {
+            format!(
+                "parse split context: {}",
+                anodizer_core::path_util::display_path(ctx_file)
+            )
+        })?;
         got.extend(
             split_ctx
                 .artifacts
@@ -656,10 +670,18 @@ pub fn load_split_contexts_into(
     let mut first_vars: Option<BTreeMap<String, String>> = None;
 
     for ctx_file in &context_files {
-        let content = std::fs::read_to_string(ctx_file)
-            .with_context(|| format!("read split context: {}", ctx_file.display()))?;
-        let split_ctx: SplitContext = serde_json::from_str(&content)
-            .with_context(|| format!("parse split context: {}", ctx_file.display()))?;
+        let content = std::fs::read_to_string(ctx_file).with_context(|| {
+            format!(
+                "read split context: {}",
+                anodizer_core::path_util::display_path(ctx_file)
+            )
+        })?;
+        let split_ctx: SplitContext = serde_json::from_str(&content).with_context(|| {
+            format!(
+                "parse split context: {}",
+                anodizer_core::path_util::display_path(ctx_file)
+            )
+        })?;
 
         if first_vars.is_none() {
             for (key, value) in &split_ctx.template_vars {
@@ -682,10 +704,10 @@ pub fn load_split_contexts_into(
                      Expected per-target subdirectory isolation (e.g. dist/<target>/); \
                      check your `no_unique_dist_dir` / `split.subdir` config.",
                     sa.path,
-                    prior_ctx.display(),
+                    anodizer_core::path_util::display_path(prior_ctx),
                     prior_crate,
                     anodizer_core::target::target_clause(prior_target.as_deref()),
-                    ctx_file.display(),
+                    anodizer_core::path_util::display_path(ctx_file),
                     sa.crate_name,
                     anodizer_core::target::target_clause(sa.target.as_deref()),
                 );
@@ -700,7 +722,7 @@ pub fn load_split_contexts_into(
                     log.warn(&format!(
                         "skipped artifact — unknown kind '{}' in {}",
                         sa.kind,
-                        ctx_file.display()
+                        anodizer_core::path_util::display_path(ctx_file)
                     ));
                     continue;
                 }
@@ -769,10 +791,19 @@ fn load_artifact_manifests(
     let mut seen_paths = std::collections::HashSet::new();
 
     for artifact_file in artifact_files {
-        let content = std::fs::read_to_string(artifact_file)
-            .with_context(|| format!("read split artifacts: {}", artifact_file.display()))?;
-        let manifest = artifact::ArtifactRegistry::from_artifacts_json(&content)
-            .with_context(|| format!("parse split artifacts: {}", artifact_file.display()))?;
+        let content = std::fs::read_to_string(artifact_file).with_context(|| {
+            format!(
+                "read split artifacts: {}",
+                anodizer_core::path_util::display_path(artifact_file)
+            )
+        })?;
+        let manifest =
+            artifact::ArtifactRegistry::from_artifacts_json(&content).with_context(|| {
+                format!(
+                    "parse split artifacts: {}",
+                    anodizer_core::path_util::display_path(artifact_file)
+                )
+            })?;
 
         for sa in manifest {
             if !seen_paths.insert(sa.path.clone()) {

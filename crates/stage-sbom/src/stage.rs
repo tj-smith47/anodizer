@@ -268,7 +268,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                 log.status(&format!(
                     "(dry-run) would run '{}' on {} ({})",
                     cmd,
-                    path.display(),
+                    anodizer_core::path_util::display_path(path),
                     label
                 ));
             }
@@ -440,7 +440,7 @@ fn run_sbom(ctx: &mut Context, dist: &Path, index: usize, sbom_cfg: &SbomConfig)
                     bail!(child_log.redact(&format!(
                         "{}: command succeeded but produced empty output file '{}'",
                         label,
-                        match_path.display()
+                        anodizer_core::path_util::display_path(&match_path)
                     )));
                 }
                 any_doc_found = true;
@@ -544,7 +544,7 @@ pub(crate) fn run_sbom_builtin(
     let cargo_lock_content = std::fs::read_to_string(&cargo_lock_path).with_context(|| {
         format!(
             "sbom: failed to read Cargo.lock at {}",
-            cargo_lock_path.display()
+            anodizer_core::path_util::display_path(&cargo_lock_path)
         )
     })?;
 

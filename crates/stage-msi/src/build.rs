@@ -536,7 +536,7 @@ pub(crate) fn prepare_wxs_build_context(
     fs::write(&rendered_wxs_path, &rendered_wxs).with_context(|| {
         format!(
             "msi: write rendered .wxs to {}",
-            rendered_wxs_path.display()
+            anodizer_core::path_util::display_path(&rendered_wxs_path)
         )
     })?;
 
@@ -554,7 +554,7 @@ pub(crate) fn prepare_wxs_build_context(
                 format!(
                     "msi: copy extra file '{}' to build context '{}'",
                     filename,
-                    dest.display()
+                    anodizer_core::path_util::display_path(&dest)
                 )
             })?;
             log.status(&format!(
@@ -625,7 +625,7 @@ fn wixl_environment_rejection(reported: &str, wxs_path: &std::path::Path) -> Opt
          Environment'. Install msitools >= {min_major}.{min_minor} (Ubuntu \
          24.04 ships 0.103; 25.10 and later ship 0.106), or remove the \
          <Environment> element from {}",
-        wxs_path.display()
+        anodizer_core::path_util::display_path(wxs_path)
     ))
 }
 
@@ -728,7 +728,7 @@ fn execute_msi_build(
         log,
         &format!(
             "building {} for crate {crate_name}{}",
-            msi_path.display(),
+            anodizer_core::path_util::display_path(msi_path),
             anodizer_core::target::target_clause(target)
         ),
     )?;
@@ -760,7 +760,7 @@ fn execute_msi_build(
             log,
             &format!(
                 "linking {} for crate {crate_name}{}",
-                msi_path.display(),
+                anodizer_core::path_util::display_path(msi_path),
                 anodizer_core::target::target_clause(target)
             ),
         )?;
@@ -773,7 +773,7 @@ fn execute_msi_build(
         set_file_mtime(msi_path, mtime)?;
         log.status(&format!(
             "applied mod_timestamp={ts} to {}",
-            msi_path.display()
+            anodizer_core::path_util::display_path(msi_path)
         ));
     }
 

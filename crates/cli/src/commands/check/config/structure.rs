@@ -175,6 +175,25 @@ pub(super) fn crate_has_active_cargo_publisher(c: &CrateConfig) -> bool {
         .is_some_and(|cargo| !cargo.skip.as_ref().is_some_and(|s| s.as_bool()))
 }
 
+/// A crate whose Cargo layout cargo refuses is an error, the text `tag`,
+/// `bump` and `release` stop with: the crate, the manifest, the `cargo
+/// metadata` command and cargo's own message. Crates of one refused
+/// workspace share one error.
+pub(super) fn check_cargo_layouts(config: &Config, base_dir: &Path, errors: &mut Vec<String>) {
+    for c in config.crate_universe() {
+        if let Err(e) = crate::commands::tag::refuse_a_layout_cargo_refuses(
+            base_dir,
+            [c],
+            "tag, bump or release",
+        ) {
+            let message = format!("{e:#}");
+            if !errors.contains(&message) {
+                errors.push(message);
+            }
+        }
+    }
+}
+
 /// FAILS when a real on-disk Cargo workspace member is an intra-workspace
 /// dependency (per its `Cargo.toml [dependencies]`) of a crate in `crates:`,
 /// but is itself absent from `crates:` — the exact v0.19.0 class of failure

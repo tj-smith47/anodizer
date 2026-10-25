@@ -144,13 +144,13 @@ pub(crate) fn handle_dry_run(
             if let Some(name) = custom_name {
                 log.status(&format!(
                     "(dry-run) would upload artifact {} (as '{}')",
-                    path.display(),
+                    anodizer_core::path_util::display_path(path),
                     name,
                 ));
             } else {
                 log.status(&format!(
                     "(dry-run) would upload artifact {}",
-                    path.display()
+                    anodizer_core::path_util::display_path(path)
                 ));
             }
         }

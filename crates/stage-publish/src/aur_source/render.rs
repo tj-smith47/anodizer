@@ -164,8 +164,14 @@ fn resolve_source_archive(
     let sha256 = match archive {
         Some(a) => match a.metadata.get("sha256") {
             Some(sum) if !sum.is_empty() => sum.clone(),
-            _ if a.path.is_file() => anodizer_core::hashing::sha256_file(&a.path)
-                .with_context(|| format!("{label}: checksum {}", a.path.display()))?,
+            _ if a.path.is_file() => {
+                anodizer_core::hashing::sha256_file(&a.path).with_context(|| {
+                    format!(
+                        "{label}: checksum {}",
+                        anodizer_core::path_util::display_path(&a.path)
+                    )
+                })?
+            }
             _ => "SKIP".to_string(),
         },
         None => "SKIP".to_string(),

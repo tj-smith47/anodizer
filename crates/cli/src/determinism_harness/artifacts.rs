@@ -142,9 +142,12 @@ pub(super) fn discover_artifacts(worktree_path: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn visit_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in
-        std::fs::read_dir(dir).with_context(|| format!("reading directory {}", dir.display()))?
-    {
+    for entry in std::fs::read_dir(dir).with_context(|| {
+        format!(
+            "reading directory {}",
+            anodizer_core::path_util::display_path(dir)
+        )
+    })? {
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_dir() {
@@ -187,7 +190,14 @@ fn collect_raw_binaries(target_root: &Path, out: &mut Vec<PathBuf>) -> Result<()
     let entries = match std::fs::read_dir(target_root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", target_root.display())),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading {}",
+                    anodizer_core::path_util::display_path(target_root)
+                )
+            });
+        }
     };
     // First pass: collect every per-triple `<triple>/release/` binary and
     // note whether any per-triple build is present. The bare host
@@ -233,9 +243,12 @@ fn collect_raw_binaries(target_root: &Path, out: &mut Vec<PathBuf>) -> Result<()
 }
 
 fn push_release_dir_files(release_dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in std::fs::read_dir(release_dir)
-        .with_context(|| format!("reading {}", release_dir.display()))?
-    {
+    for entry in std::fs::read_dir(release_dir).with_context(|| {
+        format!(
+            "reading {}",
+            anodizer_core::path_util::display_path(release_dir)
+        )
+    })? {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
             continue;
@@ -278,8 +291,12 @@ pub(super) fn hash_artifacts(
     let mut out = BTreeMap::new();
     let target_root = worktree_path.join(".det-tmp").join("target");
     for p in paths {
-        let bytes =
-            std::fs::read(p).with_context(|| format!("reading artifact {}", p.display()))?;
+        let bytes = std::fs::read(p).with_context(|| {
+            format!(
+                "reading artifact {}",
+                anodizer_core::path_util::display_path(p)
+            )
+        })?;
         // Bytes are already in memory (head/tail samples + size below need
         // them), so hash the one-shot buffer rather than re-opening the
         // file via `core::hashing::sha256_file`. Format through the shared
@@ -394,14 +411,18 @@ pub(super) fn copy_artifacts_to_dump(
         };
         let dest = dump_root.join(dest_rel);
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating dump parent {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "creating dump parent {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
         if let Err(e) = std::fs::copy(p, &dest) {
             log.warn(&format!(
                 "drift-bin dump failed for {} → {}: {}",
-                p.display(),
-                dest.display(),
+                anodizer_core::path_util::display_path(p),
+                anodizer_core::path_util::display_path(&dest),
                 e
             ));
         }

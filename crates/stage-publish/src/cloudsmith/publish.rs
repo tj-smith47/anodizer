@@ -276,7 +276,10 @@ pub(crate) fn publish_to_cloudsmith_into(
         for artifact in &artifacts {
             let path = &artifact.path;
             if !path.exists() {
-                bail!("cloudsmith: artifact file not found: {}", path.display());
+                bail!(
+                    "cloudsmith: artifact file not found: {}",
+                    anodizer_core::path_util::display_path(path)
+                );
             }
 
             let art_name = artifact.name();
@@ -304,8 +307,12 @@ pub(crate) fn publish_to_cloudsmith_into(
                 slugs
             };
 
-            let file_bytes = std::fs::read(path)
-                .with_context(|| format!("cloudsmith: failed to read '{}'", path.display()))?;
+            let file_bytes = std::fs::read(path).with_context(|| {
+                format!(
+                    "cloudsmith: failed to read '{}'",
+                    anodizer_core::path_util::display_path(path)
+                )
+            })?;
             let size_bytes = file_bytes.len();
 
             // Cloudsmith's files/create API wants a hex-lowercase md5 of

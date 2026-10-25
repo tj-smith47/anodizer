@@ -34,9 +34,9 @@ pub use commits::{
     has_changes_since_in, has_commits_since_tag_in, head_commit_hash_in, is_branchlike,
     log_subjects_for_range, messages_with_squashed, parse_commit_output,
     parse_commit_output_with_files, paths_changed_since_tag_in, push_branch_in,
-    release_bump_subject, release_bump_subject_prefix, reset_hard_in, resolve_rollback_identity,
-    rev_parse_in, rev_verify_commit_in, revert_commit_in, short_commit_str, squashed_subjects,
-    stage_and_commit_in,
+    release_bump_subject, release_bump_subject_prefix, release_bump_summary, reset_hard_in,
+    resolve_rollback_identity, rev_parse_in, rev_verify_commit_in, revert_commit_in,
+    short_commit_str, squashed_subjects, stage_and_commit_in,
 };
 pub use conventional::{ConventionalLevel, classify_commit};
 pub use detect::{

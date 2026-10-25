@@ -164,16 +164,21 @@ pub fn oci_build_fixture(
     let log = &log.with_child_env(&cmd);
     limit
         .checked(&mut cmd, log, &format!("building {image_tag}"))
-        .with_context(|| format!("`docker buildx build` failed in {}", context_dir.display()))?;
+        .with_context(|| {
+            format!(
+                "`docker buildx build` failed in {}",
+                crate::path_util::display_path(context_dir)
+            )
+        })?;
 
     anyhow::ensure!(
         oci_tar.exists(),
         "buildx exited 0 but no OCI tarball at {}",
-        oci_tar.display()
+        crate::path_util::display_path(&oci_tar)
     );
 
-    let bytes =
-        std::fs::read(&oci_tar).with_context(|| format!("reading {}", oci_tar.display()))?;
+    let bytes = std::fs::read(&oci_tar)
+        .with_context(|| format!("reading {}", crate::path_util::display_path(&oci_tar)))?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let oci_tar_sha256 = format!("sha256:{}", hex_lower(&hasher.finalize()));

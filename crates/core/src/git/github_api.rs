@@ -529,7 +529,7 @@ fn gh_output(cmd: &mut std::process::Command, gh_binary: &Path) -> Result<std::p
     crate::run::run_capture_timeout(
         cmd,
         &quiet,
-        &format!("gh CLI ({})", gh_binary.display()),
+        &format!("gh CLI ({})", crate::path_util::display_path(gh_binary)),
         GH_API_TIMEOUT,
     )
 }

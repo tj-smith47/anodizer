@@ -156,7 +156,7 @@ impl SourceStage {
                                 // source set. Name it so the loss is visible.
                                 log.warn(&format!(
                                     "extra file pattern {pattern:?}: could not read {} ({})",
-                                    e.path().display(),
+                                    anodizer_core::path_util::display_path(e.path()),
                                     e.error()
                                 ));
                                 continue;

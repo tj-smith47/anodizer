@@ -37,7 +37,7 @@ fn changelog_provenance_marker_binds_to_its_crate_and_version() {
     std::fs::write(tmp.path().join("CHANGELOG.md"), "notes").unwrap();
     let msg = format!(
         "{}\n\n{}",
-        release_bump_subject("core→0.12.0", ""),
+        release_bump_subject("core → 0.12.0", ""),
         changelog_regenerated_marker("core", "0.12.0")
     );
     stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg).unwrap();
@@ -61,7 +61,7 @@ fn changelog_provenance_scopes_to_the_probed_changelog_path() {
     std::fs::write(tmp.path().join("crates/core/CHANGELOG.md"), "notes").unwrap();
     let msg = format!(
         "{}\n\n{}",
-        release_bump_subject("core→0.2.0", ""),
+        release_bump_subject("core → 0.2.0", ""),
         changelog_regenerated_marker("core", "0.2.0")
     );
     stage_and_commit_in(tmp.path(), &["crates/core/CHANGELOG.md"], &msg).unwrap();
@@ -83,7 +83,7 @@ fn changelog_provenance_superseded_by_a_later_hand_edit() {
     std::fs::write(tmp.path().join("CHANGELOG.md"), "notes").unwrap();
     let msg = format!(
         "{}\n\n{}",
-        release_bump_subject("core→0.2.0", ""),
+        release_bump_subject("core → 0.2.0", ""),
         changelog_regenerated_marker("core", "0.2.0")
     );
     stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg).unwrap();
@@ -1873,4 +1873,32 @@ fn file_names_and_empty_messages_survive_the_commit_record_read() {
 
     let messages = get_commit_messages_between_in(dir, &base, "HEAD", false).unwrap();
     assert_eq!(messages, ["", "feat: odd names"]);
+}
+
+/// Every bump commit subject is spelled through `release_bump_summary`, so
+/// `tag`, `tag --crate` and `bump --commit` name a bumped crate alike in
+/// every config mode.
+#[test]
+fn every_bump_subject_spells_its_crates_through_the_one_summary() {
+    let mut raw = Vec::new();
+    for source in crate::test_helpers::test_sources::production_corpus() {
+        let path = source.path.to_string_lossy().replace('\\', "/");
+        if path.ends_with("git/commits/subjects.rs") {
+            continue;
+        }
+        for body in &source.bodies {
+            if body.contains("release_bump_subject(") && !body.contains("release_bump_summary(") {
+                raw.push(path.clone());
+            }
+        }
+    }
+    assert!(
+        raw.is_empty(),
+        "these build a bump subject without release_bump_summary:\n{}",
+        raw.join("\n")
+    );
+    assert_eq!(
+        release_bump_summary([("core", "0.2.0"), ("cli", "0.3.0")]),
+        "core → 0.2.0, cli → 0.3.0"
+    );
 }

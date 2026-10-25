@@ -116,6 +116,15 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         &log,
     )?;
 
+    // Every input file and flag value is read before the no-op exit below, so a
+    // missing `--release-notes` file fails the run whether or not HEAD carries a
+    // release tag.
+    check_release_notes_file(&opts)?;
+    let release_notes_path = read_release_notes_template(&opts)?;
+    let simulate_failure_publishers = resolve_simulate_failure(&mut opts.simulate_failure)?;
+    let runtime_nondeterministic_allowlist =
+        parse_allow_nondeterministic(&opts.allow_nondeterministic)?;
+
     // Tags-at-HEAD default path: when no --crate and no --all were given and
     // HEAD has no matching tags, this is a no-op (the push that triggered this
     // run didn't include any release tags).
@@ -123,6 +132,16 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
         log.status("no release tags at HEAD — nothing to do");
         return Ok(());
     }
+
+    // A crate whose Cargo layout cargo refuses is refused before any stage
+    // writes, with cargo's own message.
+    crate::commands::tag::refuse_a_layout_cargo_refuses(
+        &selection_root,
+        all_known_crates
+            .iter()
+            .filter(|c| anodizer_core::config::crate_is_selected(&selected_sorted, &c.name)),
+        "release",
+    )?;
 
     // --host-targets: resolve the configured target union for the selected
     // crates down to the host-buildable subset, then feed it through the same
@@ -136,12 +155,6 @@ pub(crate) fn run(mut opts: ReleaseOpts) -> Result<()> {
 
     let skip_stages = compute_skip_stages(opts.skip.clone(), &workspace_skip.tokens, opts.snapshot);
     let workspace_run_skip = helpers::workspace_run_skip(workspace_skip, &opts.skip);
-
-    check_release_notes_file(&opts)?;
-    let release_notes_path = read_release_notes_template(&opts)?;
-    let simulate_failure_publishers = resolve_simulate_failure(&mut opts.simulate_failure)?;
-    let runtime_nondeterministic_allowlist =
-        parse_allow_nondeterministic(&opts.allow_nondeterministic)?;
 
     // Group the pre-pipeline setup (config-root resolution, env, git
     // context, `before:` hooks, snapshot/nightly notes, deprecation

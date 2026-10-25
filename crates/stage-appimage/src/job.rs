@@ -207,8 +207,8 @@ pub(crate) fn execute_appimage_job(
             .with_context(|| {
                 format!(
                     "appimage: move {} → {}",
-                    built.display(),
-                    job.output_path.display()
+                    anodizer_core::path_util::display_path(&built),
+                    anodizer_core::path_util::display_path(&job.output_path)
                 )
             })?;
     }
@@ -237,7 +237,7 @@ pub(crate) fn execute_appimage_job(
         std::fs::remove_dir_all(&job.appdir_root).with_context(|| {
             format!(
                 "appimage: removing AppDir scaffolding {}",
-                job.appdir_root.display()
+                anodizer_core::path_util::display_path(&job.appdir_root)
             )
         })?;
     }
@@ -321,9 +321,12 @@ pub(crate) fn locate_built_appimage(
 ) -> Result<PathBuf> {
     let search_dir = appdir_root.parent().unwrap_or(appdir_root);
     let mut candidates: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(search_dir)
-        .with_context(|| format!("appimage: scan {} for output", search_dir.display()))?
-    {
+    for entry in std::fs::read_dir(search_dir).with_context(|| {
+        format!(
+            "appimage: scan {} for output",
+            anodizer_core::path_util::display_path(search_dir)
+        )
+    })? {
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) == Some("AppImage") {
             candidates.push(path);
@@ -346,7 +349,7 @@ pub(crate) fn locate_built_appimage(
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "appimage: linuxdeploy reported success but no .AppImage was found in {}",
-                search_dir.display()
+                anodizer_core::path_util::display_path(search_dir)
             )
         })
 }
@@ -374,7 +377,7 @@ pub(crate) fn pin_zsync_mtime(
         .with_context(|| {
             format!(
                 "appimage: non-UTF8 AppImage name {}",
-                src_appimage.display()
+                anodizer_core::path_util::display_path(src_appimage)
             )
         })?;
     let final_name = final_appimage
@@ -383,7 +386,7 @@ pub(crate) fn pin_zsync_mtime(
         .with_context(|| {
             format!(
                 "appimage: non-UTF8 AppImage name {}",
-                final_appimage.display()
+                anodizer_core::path_util::display_path(final_appimage)
             )
         })?;
 
@@ -396,8 +399,12 @@ pub(crate) fn pin_zsync_mtime(
         format!("appimage: SOURCE_DATE_EPOCH {epoch} out of range for zsync MTime")
     })?;
 
-    let bytes = std::fs::read(&zsync_src)
-        .with_context(|| format!("appimage: read zsync {}", zsync_src.display()))?;
+    let bytes = std::fs::read(&zsync_src).with_context(|| {
+        format!(
+            "appimage: read zsync {}",
+            anodizer_core::path_util::display_path(&zsync_src)
+        )
+    })?;
     // The header is newline-separated text terminated by a blank line
     // (`\n\n`); everything after that is the binary block-checksum table.
     let boundary = bytes
@@ -406,11 +413,15 @@ pub(crate) fn pin_zsync_mtime(
         .with_context(|| {
             format!(
                 "appimage: {} has no zsync header terminator",
-                zsync_src.display()
+                anodizer_core::path_util::display_path(&zsync_src)
             )
         })?;
-    let header = std::str::from_utf8(&bytes[..boundary])
-        .with_context(|| format!("appimage: {} header is not UTF8", zsync_src.display()))?;
+    let header = std::str::from_utf8(&bytes[..boundary]).with_context(|| {
+        format!(
+            "appimage: {} header is not UTF8",
+            anodizer_core::path_util::display_path(&zsync_src)
+        )
+    })?;
     let body = &bytes[boundary..];
 
     let rename = src_name != final_name;
@@ -434,8 +445,12 @@ pub(crate) fn pin_zsync_mtime(
     new_bytes.extend_from_slice(body);
 
     let zsync_dst = final_appimage.with_file_name(format!("{final_name}.zsync"));
-    std::fs::write(&zsync_dst, &new_bytes)
-        .with_context(|| format!("appimage: write zsync {}", zsync_dst.display()))?;
+    std::fs::write(&zsync_dst, &new_bytes).with_context(|| {
+        format!(
+            "appimage: write zsync {}",
+            anodizer_core::path_util::display_path(&zsync_dst)
+        )
+    })?;
     if zsync_dst != zsync_src {
         std::fs::remove_file(&zsync_src).ok();
     }

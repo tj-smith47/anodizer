@@ -396,9 +396,12 @@ async fn upload_via_package_registry(
         version,
     } = *pkg;
     let api = api_url.trim_end_matches('/');
-    let data = tokio::fs::read(file_path)
-        .await
-        .with_context(|| format!("gitlab: read file {}", file_path.display()))?;
+    let data = tokio::fs::read(file_path).await.with_context(|| {
+        format!(
+            "gitlab: read file {}",
+            anodizer_core::path_util::display_path(file_path)
+        )
+    })?;
 
     let upload_url = format!(
         "{}/projects/{}/packages/generic/{}/{}/{}",
@@ -461,9 +464,12 @@ async fn upload_via_project_uploads(
     deadline: Option<std::time::Instant>,
     log: &anodizer_core::log::StageLogger,
 ) -> Result<String> {
-    let data = tokio::fs::read(file_path)
-        .await
-        .with_context(|| format!("gitlab: read file {}", file_path.display()))?;
+    let data = tokio::fs::read(file_path).await.with_context(|| {
+        format!(
+            "gitlab: read file {}",
+            anodizer_core::path_util::display_path(file_path)
+        )
+    })?;
 
     let upload_url = format!("{}/projects/{}/uploads", api, encoded_project_id);
     let send_deadline = client.deadline_for(data.len() as u64);

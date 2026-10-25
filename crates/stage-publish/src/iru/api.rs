@@ -208,11 +208,15 @@ impl<'a> IruApi<'a> {
             self.deadline,
             |_| {
                 let file = std::fs::File::open(path)
-                    .with_context(|| format!("open {}", path.display()))
+                    .with_context(|| {
+                        format!("open {}", anodizer_core::path_util::display_path(path))
+                    })
                     .map_err(ControlFlow::Break)?;
                 let len = file
                     .metadata()
-                    .with_context(|| format!("stat {}", path.display()))
+                    .with_context(|| {
+                        format!("stat {}", anodizer_core::path_util::display_path(path))
+                    })
                     .map_err(ControlFlow::Break)?
                     .len();
                 let mut form = reqwest::blocking::multipart::Form::new();

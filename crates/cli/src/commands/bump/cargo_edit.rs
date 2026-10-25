@@ -61,17 +61,25 @@ pub struct WorkspaceInfo {
 /// Every path is spelled under `dir` as the caller wrote it, so a symlinked
 /// directory (macOS `$TMPDIR`) still strips against the caller's root.
 pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
-    let Some(found_root) = anodizer_core::config::cargo_lock_root(dir) else {
+    let Some(cargo_ws) = anodizer_core::config::cargo_workspace(dir)? else {
         return Ok(None);
     };
+    let found_root = cargo_ws.root;
     let base = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let workspace_root = respelled_under(&base, &found_root);
     let root_manifest = workspace_root.join("Cargo.toml");
-    let root_text = std::fs::read_to_string(&root_manifest)
-        .with_context(|| format!("failed to read {}", root_manifest.display()))?;
-    let root_doc = root_text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", root_manifest.display()))?;
+    let root_text = std::fs::read_to_string(&root_manifest).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(&root_manifest)
+        )
+    })?;
+    let root_doc = root_text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(&root_manifest)
+        )
+    })?;
 
     let workspace_package_version = root_doc
         .get("workspace")
@@ -81,8 +89,8 @@ pub fn load_workspace(dir: &Path) -> Result<Option<WorkspaceInfo>> {
         .map(|s| s.to_string());
 
     let mut members = Vec::new();
-    for member_dir in anodizer_core::config::cargo_workspace_members(&found_root)? {
-        let manifest = respelled_under(&base, &member_dir).join("Cargo.toml");
+    for member_dir in &cargo_ws.members {
+        let manifest = respelled_under(&base, member_dir).join("Cargo.toml");
         if let Some(info) = parse_member_manifest(&manifest)? {
             members.push(info);
         }
@@ -117,11 +125,18 @@ fn respelled_under(base: &Path, path: &Path) -> PathBuf {
 /// The `[package]` facts one workspace member's manifest declares, or `None`
 /// when the manifest declares no package at all (a virtual manifest).
 pub(crate) fn parse_member_manifest(manifest_path: &Path) -> Result<Option<MemberInfo>> {
-    let text = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-    let doc = text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
+    let text = std::fs::read_to_string(manifest_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
+    let doc = text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
 
     let pkg = match doc.get("package").and_then(|p| p.as_table()) {
         Some(p) => p,
@@ -132,7 +147,12 @@ pub(crate) fn parse_member_manifest(manifest_path: &Path) -> Result<Option<Membe
         .get("name")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .with_context(|| format!("missing [package].name in {}", manifest_path.display()))?;
+        .with_context(|| {
+            format!(
+                "missing [package].name in {}",
+                anodizer_core::path_util::display_path(manifest_path)
+            )
+        })?;
 
     let publish_false = pkg
         .get("publish")
@@ -188,8 +208,12 @@ pub fn apply_plan(
 ) -> Result<Vec<PathBuf>> {
     // Group rows into two buckets: root-rewrite (inheriting workspace version)
     // and member-rewrite (own version).
-    let ws = load_workspace(workspace_root)?
-        .with_context(|| format!("no Cargo workspace at {}", workspace_root.display()))?;
+    let ws = load_workspace(workspace_root)?.with_context(|| {
+        format!(
+            "no Cargo workspace at {}",
+            anodizer_core::path_util::display_path(workspace_root)
+        )
+    })?;
     let workspace_root = ws.root.as_path();
     let member_index: BTreeMap<String, &MemberInfo> =
         ws.members.iter().map(|m| (m.name.clone(), m)).collect();
@@ -268,18 +292,34 @@ pub fn apply_plan(
 }
 
 fn rewrite_package_version(manifest_path: &Path, new_version: &str) -> Result<()> {
-    let text = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-    let mut doc = text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
+    let text = std::fs::read_to_string(manifest_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
+    let mut doc = text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
     let pkg = doc
         .get_mut("package")
         .and_then(|p| p.as_table_mut())
-        .with_context(|| format!("missing [package] table in {}", manifest_path.display()))?;
+        .with_context(|| {
+            format!(
+                "missing [package] table in {}",
+                anodizer_core::path_util::display_path(manifest_path)
+            )
+        })?;
     pkg["version"] = toml_edit::value(new_version);
-    std::fs::write(manifest_path, doc.to_string())
-        .with_context(|| format!("failed to write {}", manifest_path.display()))?;
+    std::fs::write(manifest_path, doc.to_string()).with_context(|| {
+        format!(
+            "failed to write {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
     Ok(())
 }
 
@@ -288,11 +328,18 @@ pub(crate) fn rewrite_workspace_package_version(
     root_manifest: &Path,
     new_version: &str,
 ) -> Result<()> {
-    let text = std::fs::read_to_string(root_manifest)
-        .with_context(|| format!("failed to read {}", root_manifest.display()))?;
-    let mut doc = text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", root_manifest.display()))?;
+    let text = std::fs::read_to_string(root_manifest).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(root_manifest)
+        )
+    })?;
+    let mut doc = text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(root_manifest)
+        )
+    })?;
     let ws = doc
         .get_mut("workspace")
         .and_then(|w| w.as_table_mut())
@@ -302,8 +349,12 @@ pub(crate) fn rewrite_workspace_package_version(
         .and_then(|p| p.as_table_mut())
         .context("root Cargo.toml has no [workspace.package] table")?;
     pkg["version"] = toml_edit::value(new_version);
-    std::fs::write(root_manifest, doc.to_string())
-        .with_context(|| format!("failed to write {}", root_manifest.display()))?;
+    std::fs::write(root_manifest, doc.to_string()).with_context(|| {
+        format!(
+            "failed to write {}",
+            anodizer_core::path_util::display_path(root_manifest)
+        )
+    })?;
     Ok(())
 }
 
@@ -316,11 +367,18 @@ fn rewrite_member_dependencies(
     if bumped.is_empty() {
         return Ok(false);
     }
-    let text = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-    let mut doc = text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
+    let text = std::fs::read_to_string(manifest_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
+    let mut doc = text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
     let mut changed = false;
     for section in DEP_SECTIONS {
         if let Some(tbl) = doc.get_mut(section).and_then(|i| i.as_table_mut()) {
@@ -331,7 +389,7 @@ fn rewrite_member_dependencies(
                         section,
                         dep_name,
                         new_ver,
-                        manifest_path.display()
+                        anodizer_core::path_util::display_path(manifest_path)
                     ));
                     changed = true;
                 }
@@ -351,7 +409,7 @@ fn rewrite_member_dependencies(
                                     section,
                                     dep_name,
                                     new_ver,
-                                    manifest_path.display()
+                                    anodizer_core::path_util::display_path(manifest_path)
                                 ));
                                 changed = true;
                             }
@@ -362,8 +420,12 @@ fn rewrite_member_dependencies(
         }
     }
     if changed {
-        std::fs::write(manifest_path, doc.to_string())
-            .with_context(|| format!("failed to write {}", manifest_path.display()))?;
+        std::fs::write(manifest_path, doc.to_string()).with_context(|| {
+            format!(
+                "failed to write {}",
+                anodizer_core::path_util::display_path(manifest_path)
+            )
+        })?;
     }
     Ok(changed)
 }
@@ -377,11 +439,18 @@ fn rewrite_workspace_dependencies(
     if bumped.is_empty() {
         return Ok(false);
     }
-    let text = std::fs::read_to_string(root_manifest)
-        .with_context(|| format!("failed to read {}", root_manifest.display()))?;
-    let mut doc = text
-        .parse::<DocumentMut>()
-        .with_context(|| format!("failed to parse {}", root_manifest.display()))?;
+    let text = std::fs::read_to_string(root_manifest).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(root_manifest)
+        )
+    })?;
+    let mut doc = text.parse::<DocumentMut>().with_context(|| {
+        format!(
+            "failed to parse {}",
+            anodizer_core::path_util::display_path(root_manifest)
+        )
+    })?;
     let Some(ws_deps) = doc
         .get_mut("workspace")
         .and_then(|w| w.as_table_mut())
@@ -401,8 +470,12 @@ fn rewrite_workspace_dependencies(
         }
     }
     if changed {
-        std::fs::write(root_manifest, doc.to_string())
-            .with_context(|| format!("failed to write {}", root_manifest.display()))?;
+        std::fs::write(root_manifest, doc.to_string()).with_context(|| {
+            format!(
+                "failed to write {}",
+                anodizer_core::path_util::display_path(root_manifest)
+            )
+        })?;
     }
     Ok(changed)
 }
@@ -741,11 +814,18 @@ pub(crate) fn heal_dep_minimums(
         if !manifest.is_file() {
             continue;
         }
-        let text = std::fs::read_to_string(&manifest)
-            .with_context(|| format!("failed to read {}", manifest.display()))?;
-        let mut doc = text
-            .parse::<DocumentMut>()
-            .with_context(|| format!("failed to parse {}", manifest.display()))?;
+        let text = std::fs::read_to_string(&manifest).with_context(|| {
+            format!(
+                "failed to read {}",
+                anodizer_core::path_util::display_path(&manifest)
+            )
+        })?;
+        let mut doc = text.parse::<DocumentMut>().with_context(|| {
+            format!(
+                "failed to parse {}",
+                anodizer_core::path_util::display_path(&manifest)
+            )
+        })?;
         let scope = HealScope {
             resolved: &resolved,
             dirs: &dirs,
@@ -790,8 +870,12 @@ pub(crate) fn heal_dep_minimums(
             continue;
         }
         if !dry_run {
-            std::fs::write(&manifest, doc.to_string())
-                .with_context(|| format!("failed to write {}", manifest.display()))?;
+            std::fs::write(&manifest, doc.to_string()).with_context(|| {
+                format!(
+                    "failed to write {}",
+                    anodizer_core::path_util::display_path(&manifest)
+                )
+            })?;
         }
         healed.push(manifest);
     }
@@ -812,11 +896,10 @@ mod tests {
 
     /// Write a workspace root plus `crates/<name>/Cargo.toml` for each member.
     fn write_workspace(dir: &Path, root: &str, members: &[(&str, &str)]) {
-        std::fs::write(dir.join("Cargo.toml"), root).unwrap();
+        use anodizer_core::test_helpers::cargo_fixture::write_manifest;
+        write_manifest(&dir.join("Cargo.toml"), root);
         for (name, body) in members {
-            let crate_dir = dir.join("crates").join(name);
-            std::fs::create_dir_all(&crate_dir).unwrap();
-            std::fs::write(crate_dir.join("Cargo.toml"), body).unwrap();
+            write_manifest(&dir.join("crates").join(name).join("Cargo.toml"), body);
         }
     }
 
@@ -1133,21 +1216,24 @@ mod tests {
     #[test]
     fn heal_dep_minimums_ignores_path_dep_outside_workspace() {
         let dir = tmpdir();
+        let ws = dir.path().join("ws");
         let outside = dir.path().join("elsewhere/b");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("Cargo.toml"), pkg("b", "0.1.0")).unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &outside.join("Cargo.toml"),
+            &pkg("b", "0.1.0"),
+        );
         let c_manifest = format!(
-            "{}\n[dependencies]\nb = {{ path = \"../../elsewhere/b\", version = \"0.1.0\" }}\n",
+            "{}\n[dependencies]\nb = {{ path = \"../../../elsewhere/b\", version = \"0.1.0\" }}\n",
             pkg("c", "0.1.0")
         );
         write_workspace(
-            dir.path(),
+            &ws,
             &ws_root(&["b", "c"]),
             &[("b", &pkg("b", "0.7.0")), ("c", &c_manifest)],
         );
         assert!(
             heal_dep_minimums(
-                dir.path(),
+                &ws,
                 Propagated::EveryTable(&no_pending()),
                 false,
                 &quiet_log()
@@ -1156,7 +1242,7 @@ mod tests {
             .is_empty()
         );
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("crates/c/Cargo.toml")).unwrap(),
+            std::fs::read_to_string(ws.join("crates/c/Cargo.toml")).unwrap(),
             c_manifest
         );
     }
@@ -1414,8 +1500,11 @@ mod tests {
         );
     }
 
+    /// cargo refuses a requirement it cannot parse before the heal reads it,
+    /// so the bump stops with cargo's own message and the manifest is left
+    /// as written.
     #[test]
-    fn heal_dep_minimums_warns_on_unparseable_requirement() {
+    fn heal_dep_minimums_stops_on_a_requirement_cargo_cannot_parse() {
         let dir = tmpdir();
         let c_manifest = format!(
             "{}\n[dependencies]\nb = {{ path = \"../b\", version = \"not-a-version\" }}\n",
@@ -1426,22 +1515,19 @@ mod tests {
             &ws_root(&["b", "c"]),
             &[("b", &pkg("b", "0.7.0")), ("c", &c_manifest)],
         );
-        let (log, capture) = StageLogger::with_capture("tag", anodizer_core::log::Verbosity::Quiet);
+        let err = heal_dep_minimums(
+            dir.path(),
+            Propagated::EveryTable(&no_pending()),
+            false,
+            &quiet_log(),
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
         assert!(
-            heal_dep_minimums(
-                dir.path(),
-                Propagated::EveryTable(&no_pending()),
-                false,
-                &log
-            )
-            .unwrap()
-            .is_empty()
-        );
-        assert_eq!(
-            capture.warn_messages(),
-            vec![
-                "unparseable version requirement b = \"not-a-version\" in crates/c/Cargo.toml; dependency minimum left unchanged"
-            ]
+            text.contains(
+                "failed to parse the version requirement `not-a-version` for dependency `b`"
+            ),
+            "{text}"
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("crates/c/Cargo.toml")).unwrap(),
@@ -1560,6 +1646,7 @@ mod tests {
             "[package]\nname = \"b\"\nversion = \"0.9.0\"\n",
         )
         .unwrap();
+        anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(dir.path());
         let ws = load_workspace(dir.path())
             .unwrap()
             .expect("a workspace with a root Cargo.toml is present");

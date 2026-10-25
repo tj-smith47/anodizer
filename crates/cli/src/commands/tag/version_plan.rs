@@ -313,7 +313,7 @@ pub(crate) fn bump_repo_level(
 
     // A bumped Cargo.toml beside a stale Cargo.lock dirties the tree the moment
     // anything cargo-shaped runs against the tagged commit.
-    let lockfile = super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log);
+    let lockfile = super::refresh_cargo_lock(root, &root.join(bump.manifest_dir), log)?;
 
     let mut staged: Vec<&str> = vec![&manifest_rel];
     if let Some(lockfile) = lockfile.as_deref() {
@@ -326,7 +326,7 @@ pub(crate) fn bump_repo_level(
         root,
         &staged,
         &git::release_bump_subject(
-            &format!("{} → {}", bump.project_name, bump.new_version),
+            &git::release_bump_summary([(bump.project_name, bump.new_version)]),
             bump.skip_ci_suffix,
         ),
     )?;

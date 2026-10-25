@@ -105,7 +105,12 @@ pub fn package_workspace(
     }
     let log = &log.with_child_env(&cmd);
     crate::run::run_checked_timeout(&mut cmd, log, "cargo package", CARGO_PACKAGE_TIMEOUT)
-        .with_context(|| format!("`cargo package` failed in {}", manifest_dir.display()))?;
+        .with_context(|| {
+            format!(
+                "`cargo package` failed in {}",
+                crate::path_util::display_path(manifest_dir)
+            )
+        })?;
     Ok(())
 }
 
@@ -151,7 +156,7 @@ pub fn package_one(
         .with_context(|| {
             format!(
                 "`cargo package -p {crate_name}` failed in {}",
-                manifest_dir.display()
+                crate::path_util::display_path(manifest_dir)
             )
         })?;
     Ok(())

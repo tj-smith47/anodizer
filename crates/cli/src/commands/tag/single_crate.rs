@@ -189,7 +189,7 @@ pub(crate) fn commit_single_crate_bump(
     // The lockfile is refreshed so the tagged commit's Cargo.lock matches its
     // manifests; a stale one is rewritten by the first `cargo test` of a
     // before hook and dirties the tree.
-    let lockfile = refresh_cargo_lock(root, &root.join(path), log);
+    let lockfile = refresh_cargo_lock(root, &root.join(path), log)?;
     let cargo_toml = format!("{path}/Cargo.toml");
     let mut files_to_stage: Vec<&str> = vec![&cargo_toml];
     files_to_stage.extend(lockfile.as_deref());
@@ -205,7 +205,7 @@ pub(crate) fn commit_single_crate_bump(
         &files_to_stage,
         &crate::commands::changelog_sync::commit_message_with_markers(
             git::release_bump_subject(
-                &format!("{} → {new_version}", crate_name.as_deref().unwrap_or(owner)),
+                &git::release_bump_summary([(crate_name.as_deref().unwrap_or(owner), new_version)]),
                 skip_ci_suffix,
             ),
             &cl_markers,

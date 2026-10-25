@@ -1919,11 +1919,10 @@ mod tests {
                 .unwrap();
                 for name in ["core", "tools"] {
                     std::fs::create_dir_all(repo.path().join(name)).unwrap();
-                    std::fs::write(
-                        repo.path().join(name).join("Cargo.toml"),
-                        format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
-                    )
-                    .unwrap();
+                    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+                        &repo.path().join(name).join("Cargo.toml"),
+                        &format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
+                    );
                 }
                 let mut core = crate_with_make_latest("core", "v{{ Version }}", own.clone());
                 core.path = "core".to_string();

@@ -266,7 +266,7 @@ pub(super) fn merge_preserved_contexts(
                  anchored at {}. A multi-shard preserved dist must come from a single \
                  release attempt; mixing bytes from different commits would publish \
                  signatures whose determinism-verified state is split.",
-                path.display(),
+                anodizer_core::path_util::display_path(path),
                 short_commit_str(&ctx_entry.commit),
                 short_commit_str(&merged.commit),
             );
@@ -281,7 +281,7 @@ pub(super) fn merge_preserved_contexts(
                  anchored at {}. A multi-shard preserved dist must come from a single \
                  release attempt; mixing bytes across versions would publish \
                  signatures whose determinism-verified state is split.",
-                path.display(),
+                anodizer_core::path_util::display_path(path),
                 ctx_entry.version,
                 merged.version,
             );
@@ -302,15 +302,19 @@ pub(super) fn load_preserved_context(path: &Path) -> Result<PreservedDistContext
             "publish-only: missing {}. Run `anodizer check determinism \
              --preserve-dist=<dist-dir>` on a determinism check that passed first, or use \
              `anodizer publish` (no sign step) if you only need the publisher pass.",
-            path.display(),
+            anodizer_core::path_util::display_path(path),
         );
     }
-    let bytes =
-        std::fs::read(path).with_context(|| format!("publish-only: read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| {
+        format!(
+            "publish-only: read {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     let ctx: PreservedDistContext = serde_json::from_slice(&bytes).with_context(|| {
         format!(
             "publish-only: parse {} as PreservedDistContext",
-            path.display()
+            anodizer_core::path_util::display_path(path)
         )
     })?;
     Ok(ctx)
@@ -481,7 +485,7 @@ pub(super) fn cleanup_shard_manifests(dist: &Path, log: &StageLogger) {
                 log.warn(&format!(
                     "failed to remove shard manifest {}: {} \
                      (a retry may trip the unsuffixed-vs-suffixed collision check)",
-                    path.display(),
+                    anodizer_core::path_util::display_path(&path),
                     e
                 ));
             }

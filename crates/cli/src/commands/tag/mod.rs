@@ -35,7 +35,7 @@ use anodizer_core::hooks::{HookRunContext, run_hooks};
 use anodizer_core::log::{StageLogger, Verbosity};
 use anodizer_core::template::TemplateVars;
 use anodizer_core::version_files::FileRewrite;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
@@ -227,54 +227,71 @@ fn warn_cargo_lock_stale(log: &StageLogger, cause: &str) {
 ///
 /// The lockfile is the one cargo writes for the bumped manifest's directory
 /// `dir` ([`anodizer_core::config::cargo_lock_root`]): beside the root
-/// manifest of the Cargo workspace `dir` belongs to, else beside the nearest
-/// `Cargo.toml` at or above `dir` inside its checkout, so a crate that is no
-/// workspace member refreshes its own lockfile. A config below its
-/// workspace (`crates/.anodizer.yaml`) still refreshes the workspace's
-/// lockfile, and a crate below a manifest that does not list it refreshes its
-/// own.
+/// manifest of the Cargo workspace cargo reads for `dir`, which is the
+/// crate's own directory when it stands alone. A config below its workspace
+/// (`crates/.anodizer.yaml`) still refreshes the workspace's lockfile.
 ///
 /// The gate is that lockfile exists: a repo that commits no lockfile has
 /// nothing to go stale, and `cargo update --workspace` there would CREATE a
 /// lockfile the release never asked for and the bump commit would then carry.
 /// Every bump path uses that one gate.
 ///
-/// A lockfile outside the checkout holding `root` (a `package.workspace` key
-/// naming a workspace above the repository) is neither refreshed nor staged:
-/// the bump commit cannot carry it, and `cargo update` would rewrite a file
-/// the repository does not own. The run warns naming it.
+/// A lockfile outside the checkout holding `root` (a workspace above the
+/// repository) is neither refreshed nor staged: the bump commit cannot carry
+/// it, and `cargo update` would rewrite a file the repository does not own.
+/// The run warns naming it.
 ///
-/// Failure is warn-and-continue by design: a missing or broken `cargo` on PATH
-/// must not block tagging, and [`warn_cargo_lock_stale`] names the consequence.
-pub(crate) fn refresh_cargo_lock(root: &Path, dir: &Path, log: &StageLogger) -> Option<String> {
-    let lock_dir = anodizer_core::config::cargo_lock_root(dir)?;
+/// A `cargo update` that exits non-zero, or runs past its limit, stops the
+/// run before the bump commit, quoting cargo: a commit beside a stale lock
+/// fails `cargo publish --locked` later. Only a missing `cargo` on `PATH`
+/// warns and goes on ([`warn_cargo_lock_stale`] names the consequence). A
+/// layout cargo refuses was already refused before any write
+/// ([`refuse_a_layout_cargo_refuses`]).
+pub(crate) fn refresh_cargo_lock(
+    root: &Path,
+    dir: &Path,
+    log: &StageLogger,
+) -> Result<Option<String>> {
+    let Some(lock_dir) = anodizer_core::config::cargo_lock_root(dir) else {
+        return Ok(None);
+    };
     let lockfile = lock_dir.join("Cargo.lock");
     if !lockfile.is_file() {
-        return None;
+        return Ok(None);
     }
-    let checkout = anodizer_core::config::cargo_search_bound(root);
+    let checkout = anodizer_core::config::checkout_root(root);
     if !lock_dir.starts_with(&checkout) {
         log.warn(&format!(
             "Cargo.lock at {} is outside the repository at {}; it is not refreshed or staged",
-            lockfile.display(),
-            checkout.display()
+            anodizer_core::path_util::display_path(&lockfile),
+            anodizer_core::path_util::display_path(&checkout)
         ));
-        return None;
+        return Ok(None);
     }
-    match anodizer_core::cargo_lock::cargo_update_workspace(Some(&lock_dir)) {
-        Ok(true) => {}
-        Ok(false) => warn_cargo_lock_stale(
-            log,
-            "`cargo update --workspace` exited non-zero after version sync",
+    let shown = anodizer_core::path_util::display_path(&lockfile);
+    match anodizer_core::cargo_lock::cargo_update_workspace(&lock_dir) {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => bail!(
+            "`cargo update --workspace` failed to refresh {shown} after the version \
+             writeback, so the bump is not committed (the rewritten manifests are left \
+             in the working tree):\n{message}"
         ),
-        Err(e) => warn_cargo_lock_stale(
+        Err(e) if anodizer_core::cargo_lock::is_program_missing(&e) => warn_cargo_lock_stale(
             log,
-            &format!("`cargo update --workspace` did not run to the end: {e:#}"),
+            &format!("`cargo update --workspace` did not run: {e:#}"),
         ),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "`cargo update --workspace` did not refresh {shown} after the version \
+                     writeback, so the bump is not committed"
+                )
+            });
+        }
     }
-    Some(anodizer_core::path_util::display_under_root(
+    Ok(Some(anodizer_core::path_util::display_under_root(
         root, &lockfile,
-    ))
+    )))
 }
 
 /// `[skip ci]` suffix appended to a bump-commit subject, or empty when
@@ -355,7 +372,10 @@ fn load_config_at(opts: &TagOpts, root: &Path) -> Result<anodizer_core::config::
             // operator error, not a silent fall-through to the repo config
             // (which would read a DIFFERENT config than the one named).
             if !p.exists() {
-                anyhow::bail!("--config path does not exist: {}", p.display());
+                anyhow::bail!(
+                    "--config path does not exist: {}",
+                    anodizer_core::path_util::display_path(p)
+                );
             }
             crate::pipeline::load_config(p)
         }

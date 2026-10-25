@@ -318,8 +318,12 @@ fn publish_optional_deps(
         // tool, one per command for a multi-command `bins:` package.
         let mut embedded: Vec<(String, Vec<u8>, u32)> = Vec::with_capacity(plat.binaries.len());
         for b in &plat.binaries {
-            let binary = fs::read(&b.src)
-                .with_context(|| format!("npm: read binary {}", b.src.display()))?;
+            let binary = fs::read(&b.src).with_context(|| {
+                format!(
+                    "npm: read binary {}",
+                    anodizer_core::path_util::display_path(&b.src)
+                )
+            })?;
             embedded.push((b.subpath.clone(), binary, 0o755u32));
         }
         crate::util::guard_no_unrendered(
@@ -858,7 +862,7 @@ pub(crate) fn run_npm_publish(
         let log = redacting_registry(&log.with_child_env(&cmd), registry);
         log.verbose(&log.redact(&format!(
             "running npm publish {} --registry {} --tag {}",
-            tarball.display(),
+            anodizer_core::path_util::display_path(tarball),
             registry.display(),
             dist_tag
         )));
@@ -867,7 +871,7 @@ pub(crate) fn run_npm_publish(
             Err(e) => {
                 return Err(ControlFlow::Break(anyhow::Error::from(e).context(format!(
                     "npm: invoke `npm publish` for {}",
-                    tarball.display()
+                    anodizer_core::path_util::display_path(tarball)
                 ))));
             }
         };

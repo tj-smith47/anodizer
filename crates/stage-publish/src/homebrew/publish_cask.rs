@@ -262,14 +262,21 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
         format!(
             "homebrew cask: create {} dir {}",
             directory,
-            casks_dir.display()
+            anodizer_core::path_util::display_path(&casks_dir)
         )
     })?;
 
     let cask_path = casks_dir.join(format!("{}.rb", cask_result.cask_name));
-    std::fs::write(&cask_path, &cask_result.content)
-        .with_context(|| format!("homebrew cask: write cask file {}", cask_path.display()))?;
-    log.status(&format!("wrote Homebrew cask {}", cask_path.display()));
+    std::fs::write(&cask_path, &cask_result.content).with_context(|| {
+        format!(
+            "homebrew cask: write cask file {}",
+            anodizer_core::path_util::display_path(&cask_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote Homebrew cask {}",
+        anodizer_core::path_util::display_path(&cask_path)
+    ));
 
     // `alternative_names:` versioned-file emission. Each entry that
     // renders to a token containing `@` (e.g. `myapp@1.2.3`) becomes its
@@ -282,10 +289,13 @@ pub fn publish_cask(ctx: &mut Context, crate_name: &str, log: &StageLogger) -> R
         std::fs::write(&alt_path, body).with_context(|| {
             format!(
                 "homebrew cask: write versioned cask file {}",
-                alt_path.display()
+                anodizer_core::path_util::display_path(&alt_path)
             )
         })?;
-        log.status(&format!("wrote Homebrew cask {}", alt_path.display()));
+        log.status(&format!(
+            "wrote Homebrew cask {}",
+            anodizer_core::path_util::display_path(&alt_path)
+        ));
         written_paths.push(alt_path);
     }
 

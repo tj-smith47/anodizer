@@ -238,8 +238,12 @@ fn stage_docker_context(
     use anodizer_core::target::map_target;
 
     let _ = std::fs::remove_dir_all(context_dir);
-    std::fs::create_dir_all(context_dir)
-        .with_context(|| format!("creating docker staging dir {}", context_dir.display()))?;
+    std::fs::create_dir_all(context_dir).with_context(|| {
+        format!(
+            "creating docker staging dir {}",
+            anodizer_core::path_util::display_path(context_dir)
+        )
+    })?;
 
     let mut staged = 0usize;
     for (triple, bin_path) in discover_per_triple_binaries(worktree_path)? {
@@ -249,15 +253,24 @@ fn stage_docker_context(
             .map(std::ffi::OsStr::to_os_string)
             .unwrap_or_else(|| std::ffi::OsString::from("anodizer"));
         let dest_dir = context_dir.join(&os).join(&arch);
-        std::fs::create_dir_all(&dest_dir)
-            .with_context(|| format!("creating staging platform dir {}", dest_dir.display()))?;
+        std::fs::create_dir_all(&dest_dir).with_context(|| {
+            format!(
+                "creating staging platform dir {}",
+                anodizer_core::path_util::display_path(&dest_dir)
+            )
+        })?;
         let dest = dest_dir.join(&file_name);
-        std::fs::copy(&bin_path, &dest)
-            .with_context(|| format!("staging {} → {}", bin_path.display(), dest.display()))?;
+        std::fs::copy(&bin_path, &dest).with_context(|| {
+            format!(
+                "staging {} → {}",
+                anodizer_core::path_util::display_path(&bin_path),
+                anodizer_core::path_util::display_path(&dest)
+            )
+        })?;
         log.verbose(&format!(
             "staged {} → {}",
-            bin_path.display(),
-            dest.display()
+            anodizer_core::path_util::display_path(&bin_path),
+            anodizer_core::path_util::display_path(&dest)
         ));
         staged += 1;
     }
@@ -306,7 +319,14 @@ fn discover_per_triple_binaries(worktree_path: &Path) -> Result<Vec<(String, Pat
     let entries = match std::fs::read_dir(&target_root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", target_root.display())),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading {}",
+                    anodizer_core::path_util::display_path(&target_root)
+                )
+            });
+        }
     };
     let mut out = Vec::new();
     for entry in entries {
@@ -325,9 +345,12 @@ fn discover_per_triple_binaries(worktree_path: &Path) -> Result<Vec<(String, Pat
         if !release_dir.is_dir() {
             continue;
         }
-        for bin in std::fs::read_dir(&release_dir)
-            .with_context(|| format!("reading {}", release_dir.display()))?
-        {
+        for bin in std::fs::read_dir(&release_dir).with_context(|| {
+            format!(
+                "reading {}",
+                anodizer_core::path_util::display_path(&release_dir)
+            )
+        })? {
             let bin = bin?;
             if !bin.file_type()?.is_file() {
                 continue;

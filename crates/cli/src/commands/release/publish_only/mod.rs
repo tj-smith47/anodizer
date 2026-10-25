@@ -85,7 +85,7 @@ pub(super) fn detect_dist_layout(dist: &Path, log: &StageLogger) -> Result<DistL
                 // PerCrate choice isn't left guessing why an entry was skipped.
                 log.verbose(&format!(
                     "stat of dist entry {} failed: {e}; treating as non-directory",
-                    entry.path().display()
+                    anodizer_core::path_util::display_path(&entry.path())
                 ));
                 false
             }

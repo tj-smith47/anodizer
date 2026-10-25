@@ -896,7 +896,7 @@ fn lockstep_without_a_workspace_version_names_the_repo_relative_root() {
     write(
         root,
         "crates/app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion.workspace = true\nedition = \"2024\"\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     );
     write(root, "crates/app/src/lib.rs", "");
     write(root, "Chart.yaml", "appVersion: v0.1.0\n");

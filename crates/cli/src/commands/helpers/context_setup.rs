@@ -58,13 +58,37 @@ pub fn enter_config_root(config: Option<std::path::PathBuf>) -> Result<Option<st
     if !path.is_file() {
         return Ok(Some(path));
     }
-    let absolute = std::path::absolute(&path)
-        .with_context(|| format!("resolve the config path {}", path.display()))?;
+    let absolute = std::path::absolute(&path).with_context(|| {
+        format!(
+            "resolve the config path {}",
+            anodizer_core::path_util::display_as_typed(&path)
+        )
+    })?;
+    // `other/../s1/.anodizer.yaml` enters `s1`, never `other/../s1`, so every
+    // path printed under the config's directory reads without the detour. A
+    // `..` past a symlink names another directory by text than on disk; then
+    // the path the filesystem resolves is entered.
+    let normal = anodizer_core::path_util::lexically_normal(&absolute);
+    let same_file = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
+    let absolute = if same_file(&normal, &absolute) {
+        normal
+    } else {
+        std::fs::canonicalize(&absolute).with_context(|| {
+            format!(
+                "resolve the config path {}",
+                anodizer_core::path_util::display_as_typed(&path)
+            )
+        })?
+    };
     if let Some(dir) = absolute.parent() {
         anodizer_core::path_util::record_caller_dir();
         anodizer_core::path_util::record_entered_dir(dir);
-        std::env::set_current_dir(dir)
-            .with_context(|| format!("enter the config's directory {}", dir.display()))?;
+        std::env::set_current_dir(dir).with_context(|| {
+            format!(
+                "enter the config's directory {}",
+                anodizer_core::path_util::display_as_typed(dir)
+            )
+        })?;
     }
     Ok(Some(absolute))
 }
@@ -588,16 +612,25 @@ pub fn load_artifacts_from_manifest(
     if !manifest_path.exists() {
         anyhow::bail!(
             "no artifacts manifest found at {} (under {}). Run a full release or merge first.",
-            manifest_path.display(),
+            anodizer_core::path_util::display_path(manifest_path),
             anodizer_core::path_util::display_as_typed(dist)
         );
     }
 
-    let content = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("read {}", manifest_path.display()))?;
+    let content = std::fs::read_to_string(manifest_path).with_context(|| {
+        format!(
+            "read {}",
+            anodizer_core::path_util::display_path(manifest_path)
+        )
+    })?;
 
     let artifacts = anodizer_core::artifact::ArtifactRegistry::from_artifacts_json(&content)
-        .with_context(|| format!("parse {}", manifest_path.display()))?;
+        .with_context(|| {
+            format!(
+                "parse {}",
+                anodizer_core::path_util::display_path(manifest_path)
+            )
+        })?;
 
     for a in artifacts {
         // Re-anchor `./dist/<rel>` / `dist/<rel>` paths onto the caller-

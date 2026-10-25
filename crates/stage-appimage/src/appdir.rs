@@ -20,8 +20,12 @@ pub(crate) struct AppDirEntry {
 /// end up inside the AppDir (linuxdeploy is pointed at the in-tree copies so a
 /// per-run worktree prefix never leaks into its argv).
 pub(crate) fn assemble_appdir(appdir: &Path, job: &AppImageJob) -> Result<(PathBuf, PathBuf)> {
-    std::fs::create_dir_all(appdir)
-        .with_context(|| format!("appimage: create AppDir {}", appdir.display()))?;
+    std::fs::create_dir_all(appdir).with_context(|| {
+        format!(
+            "appimage: create AppDir {}",
+            anodizer_core::path_util::display_path(appdir)
+        )
+    })?;
 
     // Binary → AppDir/usr/bin/<name>.
     let bin_dst = appdir.join("usr").join("bin").join(&job.binary_name);
@@ -31,8 +35,8 @@ pub(crate) fn assemble_appdir(appdir: &Path, job: &AppImageJob) -> Result<(PathB
     std::fs::copy(&job.binary_src, &bin_dst).with_context(|| {
         format!(
             "appimage: copy binary {} → {}",
-            job.binary_src.display(),
-            bin_dst.display()
+            anodizer_core::path_util::display_path(&job.binary_src),
+            anodizer_core::path_util::display_path(&bin_dst)
         )
     })?;
 
@@ -42,8 +46,8 @@ pub(crate) fn assemble_appdir(appdir: &Path, job: &AppImageJob) -> Result<(PathB
     std::fs::copy(&job.desktop_src, &desktop_dst).with_context(|| {
         format!(
             "appimage: copy desktop file {} → {}",
-            job.desktop_src.display(),
-            desktop_dst.display()
+            anodizer_core::path_util::display_path(&job.desktop_src),
+            anodizer_core::path_util::display_path(&desktop_dst)
         )
     })?;
 
@@ -70,15 +74,15 @@ pub(crate) fn assemble_appdir(appdir: &Path, job: &AppImageJob) -> Result<(PathB
     std::fs::create_dir_all(&theme_apps_dir).with_context(|| {
         format!(
             "appimage: create icon theme dir {}",
-            theme_apps_dir.display()
+            anodizer_core::path_util::display_path(&theme_apps_dir)
         )
     })?;
     let theme_icon = theme_apps_dir.join(&icon_file);
     std::fs::copy(&job.icon_src, &theme_icon).with_context(|| {
         format!(
             "appimage: copy icon {} → {}",
-            job.icon_src.display(),
-            theme_icon.display()
+            anodizer_core::path_util::display_path(&job.icon_src),
+            anodizer_core::path_util::display_path(&theme_icon)
         )
     })?;
 
@@ -88,8 +92,8 @@ pub(crate) fn assemble_appdir(appdir: &Path, job: &AppImageJob) -> Result<(PathB
     std::fs::copy(&job.icon_src, &icon_dst).with_context(|| {
         format!(
             "appimage: copy icon {} → {}",
-            job.icon_src.display(),
-            icon_dst.display()
+            anodizer_core::path_util::display_path(&job.icon_src),
+            anodizer_core::path_util::display_path(&icon_dst)
         )
     })?;
 
@@ -177,8 +181,8 @@ fn copy_entry_into_appdir(appdir: &Path, entry: &AppDirEntry) -> Result<()> {
         anodizer_core::util::copy_dir_tree(&entry.src, &dst).with_context(|| {
             format!(
                 "appimage: copy dir {} → {}",
-                entry.src.display(),
-                dst.display()
+                anodizer_core::path_util::display_path(&entry.src),
+                anodizer_core::path_util::display_path(&dst)
             )
         })?;
     } else {
@@ -188,8 +192,8 @@ fn copy_entry_into_appdir(appdir: &Path, entry: &AppDirEntry) -> Result<()> {
         std::fs::copy(&entry.src, &dst).with_context(|| {
             format!(
                 "appimage: copy file {} → {}",
-                entry.src.display(),
-                dst.display()
+                anodizer_core::path_util::display_path(&entry.src),
+                anodizer_core::path_util::display_path(&dst)
             )
         })?;
     }
@@ -208,17 +212,26 @@ fn copy_entry_into_appdir(appdir: &Path, entry: &AppDirEntry) -> Result<()> {
 pub(crate) fn pin_appdir_mtimes(dir: &Path, epoch_secs: i64) -> Result<()> {
     let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
     while let Some(p) = stack.pop() {
-        for entry in std::fs::read_dir(&p)
-            .with_context(|| format!("appimage: read_dir {} for mtime pin", p.display()))?
-        {
+        for entry in std::fs::read_dir(&p).with_context(|| {
+            format!(
+                "appimage: read_dir {} for mtime pin",
+                anodizer_core::path_util::display_path(&p)
+            )
+        })? {
             let entry = entry?;
             let path = entry.path();
             let ft = entry.file_type()?;
             if ft.is_dir() {
                 stack.push(path);
             } else if ft.is_file() {
-                anodizer_core::util::set_file_mtime_epoch(&path, epoch_secs)
-                    .with_context(|| format!("appimage: pin mtime on {}", path.display()))?;
+                anodizer_core::util::set_file_mtime_epoch(&path, epoch_secs).with_context(
+                    || {
+                        format!(
+                            "appimage: pin mtime on {}",
+                            anodizer_core::path_util::display_path(&path)
+                        )
+                    },
+                )?;
             }
         }
     }

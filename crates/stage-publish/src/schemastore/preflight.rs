@@ -160,7 +160,7 @@ fn preflight_vendor(
             return Some(PreflightCheck::Blocker(format!(
                 "{}: cannot read schema_file `{}` ({e})",
                 entry_label(&entry.name),
-                path.display()
+                anodizer_core::path_util::display_path(&path)
             )));
         }
     };
@@ -171,7 +171,7 @@ fn preflight_vendor(
             return Some(PreflightCheck::Blocker(format!(
                 "{}: schema_file `{}` is not valid JSON ({e})",
                 entry_label(&entry.name),
-                path.display()
+                anodizer_core::path_util::display_path(&path)
             )));
         }
     };

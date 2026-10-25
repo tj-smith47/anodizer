@@ -214,16 +214,24 @@ pub fn publish_to_krew(
 
     // Write plugin manifest under plugins/<name>.yaml.
     let plugins_dir = repo_path.join("plugins");
-    std::fs::create_dir_all(&plugins_dir)
-        .with_context(|| format!("krew: create plugins dir {}", plugins_dir.display()))?;
+    std::fs::create_dir_all(&plugins_dir).with_context(|| {
+        format!(
+            "krew: create plugins dir {}",
+            anodizer_core::path_util::display_path(&plugins_dir)
+        )
+    })?;
 
     let manifest_file = plugins_dir.join(format!("{}.yaml", plugin_name));
-    std::fs::write(&manifest_file, &manifest)
-        .with_context(|| format!("krew: write manifest {}", manifest_file.display()))?;
+    std::fs::write(&manifest_file, &manifest).with_context(|| {
+        format!(
+            "krew: write manifest {}",
+            anodizer_core::path_util::display_path(&manifest_file)
+        )
+    })?;
 
     log.status(&format!(
         "wrote Krew plugin manifest {}",
-        manifest_file.display()
+        anodizer_core::path_util::display_path(&manifest_file)
     ));
 
     let commit_msg = crate::homebrew::render_commit_msg(

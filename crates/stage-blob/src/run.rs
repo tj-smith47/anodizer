@@ -663,7 +663,7 @@ impl BlobStage {
                             );
                             log.status(&format!(
                                 "(dry-run) would upload {} → {}",
-                                local_path.display(),
+                                anodizer_core::path_util::display_path(local_path),
                                 remote,
                             ));
                         }
@@ -683,7 +683,11 @@ impl BlobStage {
                             &rendered_directory,
                             remote_key,
                         );
-                        log.verbose(&format!("uploading {} → {}", local_path.display(), remote));
+                        log.verbose(&format!(
+                            "uploading {} → {}",
+                            anodizer_core::path_util::display_path(local_path),
+                            remote
+                        ));
                     }
 
                     let store: Arc<dyn ObjectStore> = Arc::from(
@@ -890,8 +894,12 @@ fn validate_kms_item_sizes(kms_key: &str, items: &[(PathBuf, String)]) -> Result
     for (path, _) in items {
         if let Ok(meta) = std::fs::metadata(path) {
             let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-            crate::kms::validate_kms_plaintext_size(kms_key, size)
-                .with_context(|| format!("blobs: cannot upload {}", path.display()))?;
+            crate::kms::validate_kms_plaintext_size(kms_key, size).with_context(|| {
+                format!(
+                    "blobs: cannot upload {}",
+                    anodizer_core::path_util::display_path(path)
+                )
+            })?;
         }
     }
     Ok(())

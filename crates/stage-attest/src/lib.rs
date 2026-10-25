@@ -198,7 +198,7 @@ fn resolve_sha256(artifact: &Artifact, dry_run: bool) -> Result<String> {
     anodizer_core::hashing::sha256_file(&artifact.path).with_context(|| {
         format!(
             "attest: hashing {} (no sha256 in artifact metadata)",
-            artifact.path.display()
+            anodizer_core::path_util::display_path(&artifact.path)
         )
     })
 }
@@ -504,10 +504,19 @@ fn write_output(path: &Path, bytes: &[u8], dry_run: bool) -> Result<bool> {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("attest: create parent {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "attest: create parent {}",
+                anodizer_core::path_util::display_path(parent)
+            )
+        })?;
     }
-    std::fs::write(path, bytes).with_context(|| format!("attest: write {}", path.display()))?;
+    std::fs::write(path, bytes).with_context(|| {
+        format!(
+            "attest: write {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     Ok(true)
 }
 

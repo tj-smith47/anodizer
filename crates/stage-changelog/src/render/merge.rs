@@ -83,8 +83,12 @@ pub(crate) fn merge_into_changelog(args: MergeArgs<'_>) -> Result<String> {
     if !file_path.is_file() {
         return Ok(format!("{}{}", header, new_section));
     }
-    let existing = std::fs::read_to_string(file_path)
-        .with_context(|| format!("failed to read {}", file_path.display()))?;
+    let existing = std::fs::read_to_string(file_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(file_path)
+        )
+    })?;
 
     if existing.lines().any(is_unreleased_heading) {
         return roll_keep_a_changelog(KacRollArgs {

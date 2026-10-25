@@ -108,7 +108,7 @@ pub(crate) fn keyless_cosign_host_locks(
             roots.len(),
             roots
                 .iter()
-                .map(|r| r.display().to_string())
+                .map(|r| anodizer_core::path_util::display_path(r))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -142,10 +142,18 @@ fn distinct_cache_roots(job_envs: &[&[(String, String)]], env: &dyn EnvSource) -
 /// Create the TUF cache directory (and parents) if needed and resolve it to
 /// its canonical form.
 fn canonical_cache_dir(cache_dir: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(cache_dir)
-        .with_context(|| format!("creating sigstore TUF cache dir {}", cache_dir.display()))?;
-    std::fs::canonicalize(cache_dir)
-        .with_context(|| format!("resolving sigstore TUF cache dir {}", cache_dir.display()))
+    std::fs::create_dir_all(cache_dir).with_context(|| {
+        format!(
+            "creating sigstore TUF cache dir {}",
+            anodizer_core::path_util::display_path(cache_dir)
+        )
+    })?;
+    std::fs::canonicalize(cache_dir).with_context(|| {
+        format!(
+            "resolving sigstore TUF cache dir {}",
+            anodizer_core::path_util::display_path(cache_dir)
+        )
+    })
 }
 
 /// Lock one resolved TUF cache directory, probing before blocking.
@@ -173,7 +181,7 @@ fn host_lock_for_dir(dir: &Path, log: &StageLogger) -> Option<TufInitLock> {
             log.verbose(&format!(
                 "could not acquire host-level TUF init lock on {} ({err:#}); \
                  keyless cosign runs unserialized across processes",
-                sentinel.display()
+                anodizer_core::path_util::display_path(&sentinel)
             ));
             None
         }
@@ -207,7 +215,12 @@ impl TufInitLock {
             .truncate(false)
             .write(true)
             .open(&path)
-            .with_context(|| format!("opening TUF init lock sentinel {}", path.display()))?;
+            .with_context(|| {
+                format!(
+                    "opening TUF init lock sentinel {}",
+                    anodizer_core::path_util::display_path(&path)
+                )
+            })?;
         Ok((file, path))
     }
 
@@ -221,8 +234,12 @@ impl TufInitLock {
         // Explicit trait call: on toolchains ≥1.89 `std::fs::File` grew an
         // inherent `lock` that would otherwise shadow the fs4 method; on the
         // 1.87 MSRV only the fs4 method exists.
-        fs4::FileExt::lock(&file)
-            .with_context(|| format!("locking TUF init sentinel {}", sentinel.display()))?;
+        fs4::FileExt::lock(&file).with_context(|| {
+            format!(
+                "locking TUF init sentinel {}",
+                anodizer_core::path_util::display_path(&sentinel)
+            )
+        })?;
         Ok(Self { file, sentinel })
     }
 
@@ -236,7 +253,7 @@ impl TufInitLock {
     fn noted(self, log: &StageLogger) -> Self {
         log.verbose(&format!(
             "holding the host-level TUF init lock {}",
-            self.sentinel().display()
+            anodizer_core::path_util::display_path(self.sentinel())
         ));
         self
     }

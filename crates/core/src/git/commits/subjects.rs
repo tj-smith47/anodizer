@@ -22,6 +22,26 @@ pub fn release_bump_subject(summary: &str, suffix: &str) -> String {
     format!("{}{summary}{suffix}", release_bump_subject_prefix())
 }
 
+/// The `<name> → <version>` list a bump commit subject carries, one entry per
+/// bumped crate (or `workspace` for a shared version), joined by `, `. Every
+/// bump path (`tag` in each config mode, `bump --commit`) spells its subject
+/// through this, so one crate bumped by `tag` and by `tag --crate` reads the
+/// same.
+///
+/// ```
+/// assert_eq!(
+///     anodizer_core::git::release_bump_summary([("core", "0.2.0"), ("cli", "0.3.0")]),
+///     "core → 0.2.0, cli → 0.3.0"
+/// );
+/// ```
+pub fn release_bump_summary<'a>(bumps: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    bumps
+        .into_iter()
+        .map(|(name, version)| format!("{name} → {version}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Prefix of the changelog-provenance marker lines the `tag` and
 /// `bump --commit` commands record in the version-bump commit body when their
 /// `--changelog` refresh regenerates on-disk `CHANGELOG.md` files.

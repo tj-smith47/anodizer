@@ -107,7 +107,7 @@ fn render_templated_extra_files(
             format!(
                 "{}: write templated file '{}'",
                 stage_name,
-                output_path.display()
+                crate::path_util::display_path(&output_path)
             )
         })?;
 
@@ -118,7 +118,11 @@ fn render_templated_extra_files(
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&output_path, std::fs::Permissions::from_mode(mode_val))
                     .with_context(|| {
-                    format!("{}: set mode on '{}'", stage_name, output_path.display())
+                    format!(
+                        "{}: set mode on '{}'",
+                        stage_name,
+                        crate::path_util::display_path(&output_path)
+                    )
                 })?;
             } else {
                 bail!(

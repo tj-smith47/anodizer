@@ -467,17 +467,25 @@ pub(crate) fn stage_work_dir(
     manifest: &Manifest,
     app_id: &str,
 ) -> Result<(Option<std::time::SystemTime>, Option<String>)> {
-    fs::create_dir_all(work_dir)
-        .with_context(|| format!("create Flatpak work dir: {}", work_dir.display()))?;
-    fs::create_dir_all(output_dir)
-        .with_context(|| format!("create Flatpak output dir: {}", output_dir.display()))?;
+    fs::create_dir_all(work_dir).with_context(|| {
+        format!(
+            "create Flatpak work dir: {}",
+            anodizer_core::path_util::display_path(work_dir)
+        )
+    })?;
+    fs::create_dir_all(output_dir).with_context(|| {
+        format!(
+            "create Flatpak output dir: {}",
+            anodizer_core::path_util::display_path(output_dir)
+        )
+    })?;
 
     let staged_binary = work_dir.join(binary_name);
     fs::copy(binary_path, &staged_binary).with_context(|| {
         format!(
             "copy binary {} to {}",
-            binary_path.display(),
-            staged_binary.display()
+            anodizer_core::path_util::display_path(binary_path),
+            anodizer_core::path_util::display_path(&staged_binary)
         )
     })?;
 
@@ -490,7 +498,7 @@ pub(crate) fn stage_work_dir(
         std::fs::set_permissions(&staged_binary, perms).with_context(|| {
             format!(
                 "flatpak: set executable permission on {}",
-                staged_binary.display()
+                anodizer_core::path_util::display_path(&staged_binary)
             )
         })?;
     }
@@ -498,16 +506,24 @@ pub(crate) fn stage_work_dir(
     if let Some(extra_files) = &flatpak_cfg.extra_files {
         for (entry, dst_name) in resolve_extra_file_specs(extra_files, log) {
             let dst = work_dir.join(&dst_name);
-            fs::copy(&entry, &dst)
-                .with_context(|| format!("copy extra file {} to work dir", entry.display()))?;
+            fs::copy(&entry, &dst).with_context(|| {
+                format!(
+                    "copy extra file {} to work dir",
+                    anodizer_core::path_util::display_path(&entry)
+                )
+            })?;
         }
     }
 
     let manifest_json =
         serde_json::to_string_pretty(manifest).context("flatpak: serialize manifest JSON")?;
     let manifest_path = work_dir.join(format!("{app_id}.json"));
-    fs::write(&manifest_path, &manifest_json)
-        .with_context(|| format!("flatpak: write manifest to {}", manifest_path.display()))?;
+    fs::write(&manifest_path, &manifest_json).with_context(|| {
+        format!(
+            "flatpak: write manifest to {}",
+            anodizer_core::path_util::display_path(&manifest_path)
+        )
+    })?;
 
     if let Some(ref ts_tmpl) = flatpak_cfg.mod_timestamp {
         let ts = ctx
@@ -575,7 +591,7 @@ pub(crate) fn run_flatpak_job(
     if let Err(e) = std::fs::remove_dir_all(&job.work_dir) {
         thread_log.verbose(&format!(
             "flatpak: could not remove build scratch {}: {e}",
-            job.work_dir.display()
+            anodizer_core::path_util::display_path(&job.work_dir)
         ));
     }
 
@@ -585,7 +601,7 @@ pub(crate) fn run_flatpak_job(
         anodizer_core::util::set_file_mtime(&job.output_path, mtime)?;
         thread_log.status(&format!(
             "applied mod_timestamp={repr} to {}",
-            job.output_path.display()
+            anodizer_core::path_util::display_path(&job.output_path)
         ));
     }
 

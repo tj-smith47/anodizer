@@ -386,7 +386,11 @@ pub fn add_path_in(workspace_root: &std::path::Path, rel: &std::path::Path) -> R
         .context("failed to invoke git add")?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
-        let raw = format!("git add {} failed: {}", rel.display(), stderr_raw.trim());
+        let raw = format!(
+            "git add {} failed: {}",
+            crate::path_util::display_path(rel),
+            stderr_raw.trim()
+        );
         bail!("{}", crate::redact::redact_process_env(&raw));
     }
     Ok(())

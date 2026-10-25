@@ -187,8 +187,12 @@ pub(super) fn write_flake(repo_path: &Path, attr: &str, nix_path: &str) -> Resul
 
     let flake = generate_flake(&packages)?;
     let flake_path = repo_path.join("flake.nix");
-    std::fs::write(&flake_path, &flake)
-        .with_context(|| format!("nix: write {}", flake_path.display()))?;
+    std::fs::write(&flake_path, &flake).with_context(|| {
+        format!(
+            "nix: write {}",
+            anodizer_core::path_util::display_path(&flake_path)
+        )
+    })?;
     Ok("flake.nix")
 }
 

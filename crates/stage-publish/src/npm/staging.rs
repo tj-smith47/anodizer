@@ -159,8 +159,12 @@ fn copy_extra_files(root: &Path, cfg: &NpmConfig, pkg_dir: &Path) -> Result<()> 
             // A file matched the declared extra_files glob but can't be read:
             // publishing without it would silently drop a declared
             // README/LICENSE, so report the failure.
-            let bytes = fs::read(&entry)
-                .with_context(|| format!("npm: read extra_files entry '{}'", entry.display()))?;
+            let bytes = fs::read(&entry).with_context(|| {
+                format!(
+                    "npm: read extra_files entry '{}'",
+                    anodizer_core::path_util::display_path(&entry)
+                )
+            })?;
             write_deterministic(&dst, &bytes)?;
         }
     }
@@ -225,13 +229,25 @@ pub(super) fn write_deterministic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Write `bytes` to `path` with an explicit unix mode.
 fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("npm: create parent of {}", path.display()))?;
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "npm: create parent of {}",
+                anodizer_core::path_util::display_path(path)
+            )
+        })?;
     }
-    let mut f =
-        fs::File::create(path).with_context(|| format!("npm: create {}", path.display()))?;
-    f.write_all(bytes)
-        .with_context(|| format!("npm: write {}", path.display()))?;
+    let mut f = fs::File::create(path).with_context(|| {
+        format!(
+            "npm: create {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
+    f.write_all(bytes).with_context(|| {
+        format!(
+            "npm: write {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     drop(f);
     #[cfg(unix)]
     {
@@ -269,14 +285,22 @@ fn pack_tarball(
     collect_files(pkg_dir, pkg_dir, &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let f = fs::File::create(tarball_path)
-        .with_context(|| format!("npm: create tarball {}", tarball_path.display()))?;
+    let f = fs::File::create(tarball_path).with_context(|| {
+        format!(
+            "npm: create tarball {}",
+            anodizer_core::path_util::display_path(tarball_path)
+        )
+    })?;
     let enc = GzEncoder::new(f, Compression::default());
     let mut builder = tar::Builder::new(enc);
 
     for (rel, abs) in &files {
-        let bytes =
-            fs::read(abs).with_context(|| format!("npm: read staged file {}", abs.display()))?;
+        let bytes = fs::read(abs).with_context(|| {
+            format!(
+                "npm: read staged file {}",
+                anodizer_core::path_util::display_path(abs)
+            )
+        })?;
         let mode = if executables.contains(rel) || rel.ends_with(".js") {
             0o755
         } else {
@@ -305,14 +329,25 @@ fn pack_tarball(
 /// Recursively collect every regular file under `dir`, pushing
 /// `(relative-to-`base`-forward-slash path, absolute path)` pairs onto `out`.
 fn collect_files(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
-    for entry in
-        fs::read_dir(dir).with_context(|| format!("npm: read staging dir {}", dir.display()))?
-    {
-        let entry = entry.with_context(|| format!("npm: read entry in {}", dir.display()))?;
+    for entry in fs::read_dir(dir).with_context(|| {
+        format!(
+            "npm: read staging dir {}",
+            anodizer_core::path_util::display_path(dir)
+        )
+    })? {
+        let entry = entry.with_context(|| {
+            format!(
+                "npm: read entry in {}",
+                anodizer_core::path_util::display_path(dir)
+            )
+        })?;
         let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .with_context(|| format!("npm: stat {}", path.display()))?;
+        let file_type = entry.file_type().with_context(|| {
+            format!(
+                "npm: stat {}",
+                anodizer_core::path_util::display_path(&path)
+            )
+        })?;
         if file_type.is_dir() {
             collect_files(base, &path, out)?;
         } else if file_type.is_file() {

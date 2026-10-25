@@ -229,13 +229,17 @@ impl Stage for ChecksumStage {
                         anodizer_core::path_util::display_path(&dist)
                     )
                 })?;
-                std::fs::write(path, shared.content())
-                    .with_context(|| format!("checksum: write combined file {}", path.display()))?;
+                std::fs::write(path, shared.content()).with_context(|| {
+                    format!(
+                        "checksum: write combined file {}",
+                        anodizer_core::path_util::display_path(path)
+                    )
+                })?;
             }
             log.status(&format!(
                 "{}combined checksums → {}",
                 if dry_run { "(dry-run) " } else { "" },
-                path.display()
+                anodizer_core::path_util::display_path(path)
             ));
         }
 
@@ -478,7 +482,7 @@ fn compute_artifact_hash(
     if dry_run && !artifact.path.exists() {
         log.verbose(&format!(
             "(dry-run) skipped hash — non-existent {}",
-            artifact.path.display()
+            anodizer_core::path_util::display_path(&artifact.path)
         ));
         let hash_len = hash_hex_len(algorithm);
         Ok("0".repeat(hash_len))
@@ -486,7 +490,7 @@ fn compute_artifact_hash(
         hash_file(&artifact.path, algorithm).with_context(|| {
             format!(
                 "checksum: hashing {} for crate {crate_name}",
-                artifact.path.display()
+                anodizer_core::path_util::display_path(&artifact.path)
             )
         })
     }
@@ -539,7 +543,7 @@ fn resolve_sidecar_path(
         let rendered = anodizer_core::template::render(tmpl, &vars).with_context(|| {
             format!(
                 "checksum: render split name_template for {}",
-                artifact.path.display()
+                anodizer_core::path_util::display_path(&artifact.path)
             )
         })?;
         Ok(dist.join(rendered))
@@ -650,7 +654,7 @@ fn hash_and_emit_sidecars(
             log.verbose(&format!(
                 "{}{} → {} ({})",
                 if dry_run { "(dry-run) " } else { "" },
-                artifact.path.display(),
+                anodizer_core::path_util::display_path(&artifact.path),
                 anodizer_core::path_util::display_path(&sidecar_path),
                 resolved.algorithm
             ));
@@ -893,13 +897,25 @@ pub fn refresh_combined_checksums(ctx: &mut Context, dry_run: bool) -> Result<()
 
         let content: String = lines.iter().map(|l| format!("{l}\n")).collect();
         if let Some(parent) = checksum_path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("refresh checksum: create parent {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "refresh checksum: create parent {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
-        let mut f = File::create(&checksum_path)
-            .with_context(|| format!("refresh checksum: create {}", checksum_path.display()))?;
-        write!(f, "{content}")
-            .with_context(|| format!("refresh checksum: write {}", checksum_path.display()))?;
+        let mut f = File::create(&checksum_path).with_context(|| {
+            format!(
+                "refresh checksum: create {}",
+                anodizer_core::path_util::display_path(&checksum_path)
+            )
+        })?;
+        write!(f, "{content}").with_context(|| {
+            format!(
+                "refresh checksum: write {}",
+                anodizer_core::path_util::display_path(&checksum_path)
+            )
+        })?;
     }
 
     Ok(())

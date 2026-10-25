@@ -189,15 +189,10 @@ pub fn derive_depends_on_from_cargo_toml(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use tempfile::tempdir;
 
     fn write(dir: &Path, rel: &str, body: &str) {
-        let path = dir.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, body).unwrap();
+        crate::test_helpers::cargo_fixture::write_manifest(&dir.join(rel), body);
     }
 
     #[test]

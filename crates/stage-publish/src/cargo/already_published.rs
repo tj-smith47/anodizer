@@ -356,9 +356,12 @@ pub(crate) fn read_crate_entries(
             .context("publish: read .crate entry path")?
             .into_owned();
         let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("publish: read .crate entry '{}'", path.display()))?;
+        entry.read_to_end(&mut bytes).with_context(|| {
+            format!(
+                "publish: read .crate entry '{}'",
+                anodizer_core::path_util::display_path(&path)
+            )
+        })?;
         entries.insert(path, bytes);
     }
     Ok(entries)

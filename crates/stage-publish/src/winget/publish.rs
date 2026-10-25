@@ -136,7 +136,7 @@ pub(crate) fn submit_winget_manifests(
 
     log.status(&format!(
         "wrote WinGet manifests to {}",
-        manifest_dir.display()
+        anodizer_core::path_util::display_path(&manifest_dir)
     ));
 
     let commit_msg = render_winget_commit_msg(

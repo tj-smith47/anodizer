@@ -128,16 +128,27 @@ pub fn publish_to_scoop(ctx: &mut Context, crate_name: &str, log: &StageLogger) 
         repo_path.to_path_buf()
     } else {
         let d = repo_path.join(dir);
-        std::fs::create_dir_all(&d)
-            .with_context(|| format!("scoop: create directory {}", d.display()))?;
+        std::fs::create_dir_all(&d).with_context(|| {
+            format!(
+                "scoop: create directory {}",
+                anodizer_core::path_util::display_path(&d)
+            )
+        })?;
         d
     };
 
     let manifest_path = manifest_dir.join(format!("{}.json", manifest_name));
-    std::fs::write(&manifest_path, &manifest)
-        .with_context(|| format!("scoop: write manifest {}", manifest_path.display()))?;
+    std::fs::write(&manifest_path, &manifest).with_context(|| {
+        format!(
+            "scoop: write manifest {}",
+            anodizer_core::path_util::display_path(&manifest_path)
+        )
+    })?;
 
-    log.status(&format!("wrote Scoop manifest {}", manifest_path.display()));
+    log.status(&format!(
+        "wrote Scoop manifest {}",
+        anodizer_core::path_util::display_path(&manifest_path)
+    ));
 
     // A same-named manifest previously published at the repo ROOT is dead
     // weight once the subdirectory exists (scoop no longer resolves it) and
@@ -147,12 +158,16 @@ pub fn publish_to_scoop(ctx: &mut Context, crate_name: &str, log: &StageLogger) 
         .then(|| repo_path.join(format!("{}.json", manifest_name)))
         .filter(|p| p.is_file());
     if let Some(stale) = &stale_root_manifest {
-        std::fs::remove_file(stale)
-            .with_context(|| format!("scoop: remove stale root manifest {}", stale.display()))?;
+        std::fs::remove_file(stale).with_context(|| {
+            format!(
+                "scoop: remove stale root manifest {}",
+                anodizer_core::path_util::display_path(stale)
+            )
+        })?;
         log.status(&format!(
             "removed stale root-level Scoop manifest {} (superseded by {})",
-            stale.display(),
-            manifest_path.display()
+            anodizer_core::path_util::display_path(stale),
+            anodizer_core::path_util::display_path(&manifest_path)
         ));
     }
 

@@ -253,8 +253,12 @@ fn persist_update(
                 return Ok(());
             }
             if let Some(parent) = update.file_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create {}", parent.display()))?;
+                std::fs::create_dir_all(parent).with_context(|| {
+                    format!(
+                        "failed to create {}",
+                        anodizer_core::path_util::display_path(parent)
+                    )
+                })?;
             }
             std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
                 format!(
@@ -387,8 +391,12 @@ fn collect_refresh(
     let rel = rel_display(workspace_root, &update.file_path);
     if write {
         if let Some(parent) = update.file_path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "failed to create {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
         std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
             format!(
@@ -684,7 +692,7 @@ mod tests {
     #[test]
     fn commit_message_with_markers_appends_body_lines() {
         let msg = commit_message_with_markers(
-            "chore(release): bump core→0.2.0, cli→0.3.0".to_string(),
+            "chore(release): bump core → 0.2.0, cli → 0.3.0".to_string(),
             &[
                 anodizer_core::git::changelog_regenerated_marker("core", "0.2.0"),
                 anodizer_core::git::changelog_regenerated_marker("cli", "0.3.0"),
@@ -692,7 +700,7 @@ mod tests {
         );
         assert_eq!(
             msg,
-            "chore(release): bump core→0.2.0, cli→0.3.0\n\n\
+            "chore(release): bump core → 0.2.0, cli → 0.3.0\n\n\
              changelog regenerated for core@0.2.0\n\
              changelog regenerated for cli@0.3.0"
         );

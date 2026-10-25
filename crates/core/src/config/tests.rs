@@ -5389,7 +5389,7 @@ crates: []
 // YAML wins, then Cargo.toml-derived, then None.
 
 fn write_cargo(dir: &std::path::Path, body: &str) {
-    std::fs::write(dir.join("Cargo.toml"), body).unwrap();
+    crate::test_helpers::cargo_fixture::write_manifest(&dir.join("Cargo.toml"), body);
 }
 
 #[test]
@@ -5559,11 +5559,14 @@ fn write_workspace_root(base: &std::path::Path, members: &[&str]) {
         .map(|m| format!("\"{m}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    std::fs::write(
-        base.join("Cargo.toml"),
-        format!("[workspace]\nmembers = [{list}]\n"),
-    )
-    .unwrap();
+    let deps: String = members
+        .iter()
+        .map(|m| format!("{m} = {{ path = \"{m}\" }}\n"))
+        .collect();
+    crate::test_helpers::cargo_fixture::write_manifest(
+        &base.join("Cargo.toml"),
+        &format!("[workspace]\nmembers = [{list}]\n\n[workspace.dependencies]\n{deps}"),
+    );
 }
 
 #[test]
@@ -7357,11 +7360,22 @@ fn cargo_workspace_dir(workspace_package_version: Option<&str>) -> tempfile::Tem
     let package = workspace_package_version
         .map(|v| format!("\n[workspace.package]\nversion = \"{v}\"\n"))
         .unwrap_or_default();
-    std::fs::write(
-        dir.path().join("Cargo.toml"),
-        format!("[workspace]\nmembers = [\"crates/core\", \"crates/cli\"]\n{package}"),
-    )
-    .expect("write Cargo.toml");
+    use crate::test_helpers::cargo_fixture::write_manifest;
+    write_manifest(
+        &dir.path().join("Cargo.toml"),
+        &format!("[workspace]\nmembers = [\"crates/core\", \"crates/cli\"]\n{package}"),
+    );
+    let version = if workspace_package_version.is_some() {
+        "version.workspace = true"
+    } else {
+        "version = \"0.1.0\""
+    };
+    for name in ["core", "cli"] {
+        write_manifest(
+            &dir.path().join("crates").join(name).join("Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\n{version}\n"),
+        );
+    }
     dir
 }
 

@@ -35,7 +35,7 @@ fn write_crate(
             body.push_str(&format!("{d} = {{ version = \"{dv}\" }}\n"));
         }
     }
-    std::fs::write(dir.join("Cargo.toml"), body).expect("write manifest");
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(&dir.join("Cargo.toml"), &body);
     dir.display().to_string()
 }
 
@@ -191,21 +191,19 @@ fn guard_ignores_dev_dependencies() {
 fn guard_resolves_workspace_inherited_dep_version() {
     let tmp = tempfile::tempdir().expect("tempdir");
     // Workspace root with a `[workspace.dependencies]` pinning lib@0.7.0.
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\", \"lib\"]\n\n\
              [workspace.dependencies]\nlib = { path = \"lib\", version = \"0.7.0\" }\n",
-    )
-    .expect("write workspace root");
+    );
     // app inherits lib via `lib.workspace = true` (no literal pin).
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
-    std::fs::write(
-        app_dir.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &app_dir.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.7.0\"\n\n\
              [dependencies]\nlib.workspace = true\n",
-    )
-    .expect("write app manifest");
+    );
     let lib_path = write_crate(tmp.path(), "lib", "0.7.0", &[], &[]);
     let all = vec![
         crate_cfg("app", &app_dir.display().to_string(), &["lib"]),
@@ -248,12 +246,11 @@ fn guard_resolves_package_renamed_dep() {
     // Crate with a renamed dep: key is "core", real name is "anodizer-core".
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
-    std::fs::write(
-        app_dir.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &app_dir.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.8.0\"\n\n\
              [dependencies]\ncore = { package = \"anodizer-core\", version = \"0.8.0\" }\n",
-    )
-    .expect("write app manifest");
+    );
 
     let core_path = write_crate(tmp.path(), "anodizer-core", "0.8.0", &[], &[]);
     let all = vec![
@@ -297,12 +294,11 @@ fn guard_does_not_match_alias_key_as_crate_name() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
-    std::fs::write(
-        app_dir.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &app_dir.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.8.0\"\n\n\
              [dependencies]\ncore = { package = \"anodizer-core\", version = \"0.8.0\" }\n",
-    )
-    .expect("write app manifest");
+    );
 
     // A workspace member that shares the alias's name, plus the real dep.
     let alias_twin_path = write_crate(tmp.path(), "core", "0.8.0", &[], &[]);
@@ -349,28 +345,25 @@ fn guard_does_not_match_alias_key_as_crate_name() {
 #[test]
 fn guard_resolves_workspace_inherited_renamed_dep() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        tmp.path().join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &tmp.path().join("Cargo.toml"),
         "[workspace]\nmembers = [\"app\", \"core\"]\n\n\
              [workspace.dependencies]\n\
              core = { path = \"core\", version = \"0.8.0\", package = \"anodizer-core\" }\n",
-    )
-    .expect("write workspace root");
+    );
     let app_dir = tmp.path().join("app");
     std::fs::create_dir_all(&app_dir).expect("mkdir app");
-    std::fs::write(
-        app_dir.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &app_dir.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.8.0\"\n\n\
              [dependencies]\ncore.workspace = true\n",
-    )
-    .expect("write app manifest");
+    );
     let core_dir = tmp.path().join("core");
     std::fs::create_dir_all(&core_dir).expect("mkdir core");
-    std::fs::write(
-        core_dir.join("Cargo.toml"),
+    anodizer_core::test_helpers::cargo_fixture::write_manifest(
+        &core_dir.join("Cargo.toml"),
         "[package]\nname = \"anodizer-core\"\nversion = \"0.8.0\"\n",
-    )
-    .expect("write core manifest");
+    );
     let all = vec![
         crate_cfg("app", &app_dir.display().to_string(), &[]),
         crate_cfg("anodizer-core", &core_dir.display().to_string(), &[]),

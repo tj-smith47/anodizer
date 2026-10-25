@@ -74,7 +74,10 @@ impl SchemaPlan {
             None => "register/refresh",
         };
         let vendor = match &self.vendor_path {
-            Some(p) => format!(", vendor file {}", p.display()),
+            Some(p) => format!(
+                ", vendor file {}",
+                anodizer_core::path_util::display_path(p)
+            ),
             None => String::new(),
         };
         format!(

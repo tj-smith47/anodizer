@@ -592,7 +592,7 @@ fn collect_run_summaries(
             Ok(summary) => out.push(summary),
             Err(e) => log.warn(&format!(
                 "ignoring unreadable run summary {}: {e}",
-                path.display()
+                anodizer_core::path_util::display_path(&path)
             )),
         }
     }

@@ -317,7 +317,7 @@ pub fn run_publishers_in_crate_scopes(
                 &log.with_job_env(rendered_env.iter().cloned())
                     .redact(&run_line(
                         label,
-                        &artifact.path.display().to_string(),
+                        &anodizer_core::path_util::display_path(&artifact.path),
                         &full_cmd,
                         dry_run,
                     )),

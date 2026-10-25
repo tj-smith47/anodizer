@@ -100,14 +100,18 @@ pub(crate) fn add_artifact(
         let flat_path = dist_dir.join(&file_name);
         if !dry_run {
             if let Some(parent) = flat_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create dist dir: {}", parent.display()))?;
+                std::fs::create_dir_all(parent).with_context(|| {
+                    format!(
+                        "failed to create dist dir: {}",
+                        anodizer_core::path_util::display_path(parent)
+                    )
+                })?;
             }
             if job_bin_path.exists() {
                 std::fs::copy(job_bin_path, &flat_path).with_context(|| {
                     format!(
                         "no_unique_dist_dir: failed to copy {} → {}",
-                        job_bin_path.display(),
+                        anodizer_core::path_util::display_path(job_bin_path),
                         anodizer_core::path_util::display_path(&flat_path)
                     )
                 })?;
@@ -358,8 +362,8 @@ pub(crate) fn run_dry_run(
         } else if let Some((ref src, ref dst)) = job.copy_from {
             exec.log.status(&format!(
                 "(dry-run) copy {} → {}",
-                src.display(),
-                dst.display()
+                anodizer_core::path_util::display_path(src),
+                anodizer_core::path_util::display_path(dst)
             ));
         }
         if !job.post_hooks.is_empty() {
@@ -476,7 +480,7 @@ impl IntermediateReaper {
                 log.verbose(&format!(
                     "freed build intermediates ({}) under {}",
                     freed.join(", "),
-                    profile_dir.display()
+                    anodizer_core::path_util::display_path(&profile_dir)
                 ));
             }
         }
@@ -505,7 +509,7 @@ pub(crate) fn run_sequential(
             std::fs::create_dir_all(parent).with_context(|| {
                 format!(
                     "failed to create bin output dir: {} (for pre-hook)",
-                    parent.display()
+                    anodizer_core::path_util::display_path(parent)
                 )
             })?;
         }
@@ -552,7 +556,7 @@ pub(crate) fn run_sequential(
             anyhow::bail!(
                 "build succeeded but binary not found at {} (also checked workspace root): \
                  check that the binary name matches your Cargo.toml [bin] section",
-                job.bin_path.display()
+                anodizer_core::path_util::display_path(&job.bin_path)
             );
         }
 
@@ -577,7 +581,7 @@ pub(crate) fn run_sequential(
             anodizer_core::util::set_file_mtime(&resolved_bin, mtime)?;
             exec.log.verbose(&child_log.redact(&format!(
                 "applied mod_timestamp={rendered_ts} to {}",
-                resolved_bin.display()
+                anodizer_core::path_util::display_path(&resolved_bin)
             )));
         }
 
@@ -693,7 +697,7 @@ pub(crate) fn run_parallel(
                             std::fs::create_dir_all(parent).with_context(|| {
                                 format!(
                                     "failed to create bin output dir: {} (for pre-hook)",
-                                    parent.display()
+                                    anodizer_core::path_util::display_path(parent)
                                 )
                             })?;
                         }
@@ -732,7 +736,7 @@ pub(crate) fn run_parallel(
                             anyhow::bail!(
                                 "build succeeded but binary not found at {} (also checked workspace root): \
                                  check that the binary name matches your Cargo.toml [bin] section",
-                                bin_path.display()
+                                anodizer_core::path_util::display_path(&bin_path)
                             );
                         }
 
@@ -758,7 +762,7 @@ pub(crate) fn run_parallel(
                             anodizer_core::util::set_file_mtime(&bin_path, mtime)?;
                             thread_log.verbose(&child_log.redact(&format!(
                                 "applied mod_timestamp={rendered_ts} to {}",
-                                bin_path.display()
+                                anodizer_core::path_util::display_path(&bin_path)
                             )));
                         }
 
@@ -3345,7 +3349,10 @@ mod run_exec_tests {
         // planned RELATIVE `target/<triple>/release/app` does not exist here
         // and resolution falls back to the workspace-root absolute path.
         let member = ws_root.join("member");
-        std::fs::create_dir_all(&member).unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &member.join("Cargo.toml"),
+            "[package]\nname = \"member\"\n",
+        );
 
         // Stub writes the binary at the ABSOLUTE workspace-root location.
         let bin_abs = ws_profile.join("app");

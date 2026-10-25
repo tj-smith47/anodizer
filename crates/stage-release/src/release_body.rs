@@ -297,7 +297,7 @@ pub(crate) fn collect_extra_files(
                                             format!(
                                             "release: render extra_files name_template '{}' for '{}'",
                                             tmpl,
-                                            entry.display()
+                                            anodizer_core::path_util::display_path(&entry)
                                         )
                                         },
                                     )?,

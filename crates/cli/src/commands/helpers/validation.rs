@@ -57,7 +57,7 @@ where
     }
     let summary = duplicates
         .iter()
-        .map(|(p, n)| format!("{} ({}×)", p.display(), n))
+        .map(|(p, n)| format!("{} ({}×)", anodizer_core::path_util::display_path(p), n))
         .collect::<Vec<_>>()
         .join(", ");
     anyhow::bail!(

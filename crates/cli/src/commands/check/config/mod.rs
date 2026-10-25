@@ -20,7 +20,10 @@ pub(crate) fn run(
     let log = StageLogger::new("check", Verbosity::from_flags(quiet, verbose, debug));
 
     let path = pipeline::find_config_with_logger(config_override, Some(&log))?;
-    log.verbose(&format!("loading config from {}", path.display()));
+    log.verbose(&format!(
+        "loading config from {}",
+        anodizer_core::path_util::display_path(&path)
+    ));
     let mut config = pipeline::load_config_logged(&path, &log)?;
 
     // The checkout the checks read (tags, manifests, the remote) is the one
@@ -131,6 +134,7 @@ pub fn run_checks_in(
     check_announce_secret_exposure(config, &mut warnings);
     check_checksum_skip_conflicts(config, &mut warnings);
     check_crate_paths(config, &mut errors);
+    check_cargo_layouts(config, base_dir, &mut errors);
     check_workspace_membership(config, base_dir, &all_crate_names, &mut errors);
     check_sign_artifact_filters(config, &mut warnings);
     check_sign_asset_name_templates(config, &mut warnings);

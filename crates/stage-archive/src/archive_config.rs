@@ -136,7 +136,7 @@ pub(crate) fn write_crate_archives(
                         anyhow::bail!(
                             "binary artifact missing: {} (expected at {})",
                             b.binary_name().unwrap_or_default(),
-                            b.path.display()
+                            anodizer_core::path_util::display_path(&b.path)
                         );
                     }
                     binary_paths.push(b.path.clone());
@@ -455,9 +455,15 @@ pub(crate) fn write_crate_archives(
                             ));
                         }
                         if dry_run {
-                            log.status(&format!("(dry-run) would create {}", out.dest.display()));
+                            log.status(&format!(
+                                "(dry-run) would create {}",
+                                anodizer_core::path_util::display_path(&out.dest)
+                            ));
                         } else {
-                            log.status(&format!("creating {}", out.dest.display()));
+                            log.status(&format!(
+                                "creating {}",
+                                anodizer_core::path_util::display_path(&out.dest)
+                            ));
                             formats::copy_binary(&out.bin.path, &out.dest)?;
                         }
                     }
@@ -471,11 +477,14 @@ pub(crate) fn write_crate_archives(
                     if dry_run {
                         log.status(&format!(
                             "(dry-run) would create {} with {}",
-                            archive_path.display(),
+                            anodizer_core::path_util::display_path(archive_path),
                             anodizer_core::text::count_noun(all_entries.len(), "file", "files")
                         ));
                     } else {
-                        log.status(&format!("creating {}", archive_path.display()));
+                        log.status(&format!(
+                            "creating {}",
+                            anodizer_core::path_util::display_path(archive_path)
+                        ));
                         write_archive_in_format(
                             format,
                             archive_path,

@@ -1569,8 +1569,10 @@ fn the_prefetch_warms_the_cargo_lock_root_of_each_configured_crate() {
         ("ws/c", "[package]\nname = \"c\"\n"),
         ("ws/d", "[package]\nname = \"d\"\n"),
     ] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-        std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &root.join(dir).join("Cargo.toml"),
+            manifest,
+        );
     }
     std::fs::create_dir(root.join("docs")).unwrap();
     let canon = |p: &str| std::fs::canonicalize(root.join(p)).unwrap();

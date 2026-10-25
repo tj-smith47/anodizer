@@ -19,14 +19,14 @@ pub(crate) fn check_one_package_libc(
             log.verbose(&format!(
                 "skipped libc check for crate '{crate_name}' {} — \
                  has no inspectable ELF",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
             return false;
         }
         Err(e) => {
             issues.push(format!(
                 "could not read {} of crate '{crate_name}' for the libc check: {e:#}",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
             return true;
         }
@@ -36,26 +36,26 @@ pub(crate) fn check_one_package_libc(
             log.verbose(&format!(
                 "crate '{crate_name}' {} has no glibc requirement \
                  (static/musl) — skipped",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
         }
         Ok(LibcCheckOutcome::WithinCeiling { max }) => {
             log.verbose(&format!(
                 "crate '{crate_name}' {} requires glibc {max} (<= {ceiling})",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
         }
         Ok(LibcCheckOutcome::ExceedsCeiling { max, ceiling }) => {
             issues.push(format!(
                 "{} of crate '{crate_name}' requires glibc {max}, exceeding the \
                  configured ceiling {ceiling}",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
         }
         Err(e) => {
             issues.push(format!(
                 "libc check failed for {} of crate '{crate_name}': {e:#}",
-                pkg_path.display()
+                anodizer_core::path_util::display_path(&pkg_path)
             ));
         }
     }

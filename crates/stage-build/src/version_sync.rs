@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 
 use anodizer_core::log::StageLogger;
-use anodizer_core::path_util::display_under_root;
+use anodizer_core::path_util::display_in_project;
 
 /// Synchronize the `[package].version` field in a crate's Cargo.toml to the
 /// given version string.  Skips writing if the version already matches, and
@@ -23,7 +23,7 @@ pub fn sync_version(
     log: &StageLogger,
 ) -> Result<()> {
     let cargo_toml_path = root.join(crate_path).join("Cargo.toml");
-    let shown = display_under_root(root, &cargo_toml_path);
+    let shown = display_in_project(root, &cargo_toml_path);
     let content = std::fs::read_to_string(&cargo_toml_path)
         .with_context(|| format!("failed to read {shown}"))?;
 
@@ -68,7 +68,7 @@ pub fn sync_version(
     if current_version == version {
         log.verbose(&format!(
             "{} already at version {}",
-            display_under_root(root, &root.join(crate_path)),
+            display_in_project(root, &root.join(crate_path)),
             version
         ));
         return Ok(());
@@ -119,7 +119,7 @@ pub fn read_cargo_version(root: &Path, crate_path: &str) -> Result<String> {
 pub fn read_cargo_version_opt(root: &Path, crate_path: &str) -> Result<Option<String>> {
     let crate_dir = root.join(crate_path);
     let cargo_toml_path = crate_dir.join("Cargo.toml");
-    let shown = display_under_root(root, &cargo_toml_path);
+    let shown = display_in_project(root, &cargo_toml_path);
     // Read and parse here only to report a missing or malformed manifest BY
     // PATH — `check version-files` prints these strings to a human, and the
     // shared reader answers `None` for both cases instead. The version itself
@@ -133,59 +133,25 @@ pub fn read_cargo_version_opt(root: &Path, crate_path: &str) -> Result<Option<St
     Ok(anodizer_core::config::package_version(&crate_dir))
 }
 
-/// Recursively find all Cargo.toml files, excluding root and target dirs.
-///
-/// A nested directory containing a `Cargo.toml` with a `[workspace]` table is
-/// treated as an INDEPENDENT Cargo workspace root and its subtree is NOT
-/// descended into: path-dep version pins only resolve within a single Cargo
-/// workspace, so a bump in this workspace must never rewrite a pin owned by a
-/// sibling workspace on its own release cadence. The starting `root` itself is
-/// always descended (its own `[workspace]` is the boundary being scoped to).
-fn find_cargo_tomls(
-    repo_root: &Path,
-    dir: &Path,
-    root_toml: &Path,
-    out: &mut Vec<std::path::PathBuf>,
-    log: &StageLogger,
-) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            // An unreadable subtree may hold a member whose stale path-dep pin
-            // this scan exists to rewrite; pruning it silently is the exact
-            // drift the function prevents (a stale pin breaks cargo publish /
-            // lockstep). Report it like the manifest-read path below.
-            log.warn(&format!(
-                "version sync: skipping unreadable directory {}: {e}",
-                display_under_root(repo_root, dir)
-            ));
-            return;
-        }
+/// The manifest of every member of the Cargo workspace that owns `crate_dir`,
+/// as cargo lists them ([`anodizer_core::config::cargo_workspace`]), inside
+/// `repo_root`. A crate the workspace excludes, a test fixture with a
+/// `Cargo.toml` of its own and a nested workspace are no members, so their
+/// manifests are never rewritten; a manifest outside the repository is never
+/// written either, since the tag commit could not hold it.
+fn member_manifests(repo_root: &Path, crate_dir: &Path) -> Result<Vec<PathBuf>> {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let repo = canonical(repo_root);
+    let Some(workspace) = anodizer_core::config::cargo_workspace(crate_dir)? else {
+        return Ok(Vec::new());
     };
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.is_dir() {
-            let name = path.file_name().unwrap_or_default();
-            if name == "target" || name == ".git" || name == "dist" {
-                continue;
-            }
-            // A subdirectory that is itself a Cargo workspace root delimits a
-            // separate release group; do not cross the boundary.
-            if dir_is_workspace_root(&path) {
-                continue;
-            }
-            find_cargo_tomls(repo_root, &path, root_toml, out, log);
-        } else if path.file_name().map(|n| n == "Cargo.toml").unwrap_or(false) && path != root_toml
-        {
-            out.push(path);
-        }
-    }
-}
-
-/// Returns true when `dir/Cargo.toml` declares a `[workspace]` table, marking
-/// `dir` as an independent Cargo workspace root.
-fn dir_is_workspace_root(dir: &Path) -> bool {
-    anodizer_core::config::workspace_table(dir).is_some()
+    Ok(workspace
+        .members
+        .iter()
+        .map(|m| canonical(m))
+        .filter(|m| m.starts_with(&repo))
+        .map(|m| m.join("Cargo.toml"))
+        .collect())
 }
 
 /// Resolve the Cargo workspace root that owns `crate_dir`, found the way cargo
@@ -208,9 +174,9 @@ pub fn cargo_workspace_root_for(repo_root: &Path, crate_dir: &Path) -> PathBuf {
 
 /// Update intra-workspace dependency version specs for a given crate name.
 ///
-/// The scan is confined to the Cargo workspace that owns `crate_dir` — the
-/// nearest ancestor (bounded by `repo_root`) whose `Cargo.toml` declares a
-/// `[workspace]` table. Within that scope, every `[dependencies]`,
+/// The scan reads the members of the Cargo workspace that owns `crate_dir`,
+/// as cargo lists them, inside `repo_root`. In each member's manifest every
+/// `[dependencies]`,
 /// `[dev-dependencies]`, and `[build-dependencies]` entry that references
 /// `crate_name` with a `path` key (a workspace-local dep) has its `version`
 /// field updated to match the new version.
@@ -230,18 +196,7 @@ pub fn sync_workspace_deps(
     log: &StageLogger,
 ) -> Result<Vec<String>> {
     let mut modified = Vec::new();
-    let scope_root = cargo_workspace_root_for(repo_root, crate_dir);
-
-    // Find all Cargo.toml files under the owning workspace root, stopping at
-    // any nested independent workspace boundary.
-    let mut cargo_tomls = Vec::new();
-    find_cargo_tomls(
-        repo_root,
-        &scope_root,
-        &scope_root.join("Cargo.toml"),
-        &mut cargo_tomls,
-        log,
-    );
+    let cargo_tomls = member_manifests(repo_root, crate_dir)?;
 
     for path in &cargo_tomls {
         let content = match std::fs::read_to_string(path) {
@@ -251,7 +206,7 @@ pub fn sync_workspace_deps(
                 // crate; skipping it silently would ship a stale version pin.
                 log.warn(&format!(
                     "version sync: skipping unreadable manifest {}: {e}",
-                    display_under_root(repo_root, path)
+                    display_in_project(repo_root, path)
                 ));
                 continue;
             }
@@ -261,7 +216,7 @@ pub fn sync_workspace_deps(
             Err(e) => {
                 log.warn(&format!(
                     "version sync: skipping unparseable manifest {}: {e}",
-                    display_under_root(repo_root, path)
+                    display_in_project(repo_root, path)
                 ));
                 continue;
             }
@@ -297,16 +252,16 @@ pub fn sync_workspace_deps(
                 log.status(&format!(
                     "(dry-run) would sync {} dep version in {}",
                     crate_name,
-                    display_under_root(repo_root, path)
+                    display_in_project(repo_root, path)
                 ));
             } else {
                 std::fs::write(path, doc.to_string()).with_context(|| {
-                    format!("failed to write {}", display_under_root(repo_root, path))
+                    format!("failed to write {}", display_in_project(repo_root, path))
                 })?;
                 log.status(&format!(
                     "updated {} dep in {}",
                     crate_name,
-                    display_under_root(repo_root, path)
+                    display_in_project(repo_root, path)
                 ));
             }
             modified.push(path_str);
@@ -336,12 +291,10 @@ mod tests {
             "[workspace]\nmembers = [\"crates/core\"]\n\n[workspace.package]\nversion = \"2.4.6\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("crates/core")).unwrap();
-        std::fs::write(
-            tmp.path().join("crates/core/Cargo.toml"),
+        write_toml(
+            &tmp.path().join("crates/core/Cargo.toml"),
             "[package]\nname = \"core\"\nversion.workspace = true\n",
-        )
-        .unwrap();
+        );
 
         assert_eq!(
             read_cargo_version_opt(tmp.path(), "crates/core").unwrap(),
@@ -369,9 +322,8 @@ mod tests {
                 "[workspace]\nmembers = [\"crates/core\"]\n[workspace.package]\nversion = \"1.3.0\"\n",
             )
             .unwrap();
-            std::fs::create_dir_all(root.join("crates/core")).unwrap();
             let manifest = format!("[package]\nname = \"core\"\n{form}\n");
-            std::fs::write(root.join("crates/core/Cargo.toml"), &manifest).unwrap();
+            write_toml(&root.join("crates/core/Cargo.toml"), &manifest);
             for dry_run in [false, true] {
                 sync_version(root, "crates/core", "1.3.0", dry_run, &test_logger()).unwrap();
                 assert_eq!(
@@ -395,9 +347,8 @@ mod tests {
             let workspace =
                 "[workspace]\nmembers = [\"core\"]\n[workspace.package]\nversion = \"0.1.0\"\n";
             std::fs::write(root.join("Cargo.toml"), workspace).unwrap();
-            std::fs::create_dir_all(root.join("core")).unwrap();
             let manifest = format!("[package]\nname = \"core\"\n{form}\n");
-            std::fs::write(root.join("core/Cargo.toml"), &manifest).unwrap();
+            write_toml(&root.join("core/Cargo.toml"), &manifest);
             for dry_run in [false, true] {
                 let err = sync_version(root, "core", "0.1.1", dry_run, &test_logger()).unwrap_err();
                 assert_eq!(
@@ -531,23 +482,18 @@ edition = "2024"
     fn sync_workspace_deps_messages_are_repo_relative() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::create_dir_all(root.join("core")).unwrap();
-        std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::write(
-            root.join("Cargo.toml"),
+        write_toml(
+            &root.join("Cargo.toml"),
             "[workspace]\nmembers = [\"core\", \"app\"]\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("core/Cargo.toml"),
+        );
+        write_toml(
+            &root.join("core/Cargo.toml"),
             "[package]\nname = \"core\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("app/Cargo.toml"),
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n             [dependencies]\ncore = { path = \"../core\", version = \"0.1.0\" }\n",
-        )
-        .unwrap();
+        );
+        write_toml(
+            &root.join("app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncore = { path = \"../core\", version = \"0.1.0\" }\n",
+        );
 
         for (dry_run, expected) in [
             (
@@ -612,9 +558,9 @@ edition = "2024"
         );
     }
 
+    /// Writes a manifest; a package gets a `src/lib.rs` so cargo reads it.
     fn write_toml(path: &Path, body: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(path, body);
     }
 
     fn version_of_dep(manifest: &Path, section: &str, dep: &str) -> Option<String> {
@@ -737,23 +683,32 @@ edition = "2024"
         );
     }
 
-    /// Mutation-effective guard for the `find_cargo_tomls` boundary-stop:
-    /// a nested INDEPENDENT workspace under the bumped crate's own workspace
-    /// root. Here `cargo_workspace_root_for` resolves to the root workspace, so
-    /// the scan reads the whole root tree and DOES encounter `nested/` — only
-    /// the boundary-stop (`if dir_is_workspace_root(&path) { continue; }`)
-    /// prevents the nested workspace's pin from being rewritten. Without that
-    /// line this test fails (the nested pin gets clobbered).
+    /// The manifests rewritten are the members cargo lists for the bumped
+    /// crate's workspace. A nested independent workspace, a crate the root
+    /// excludes and a test fixture sit inside the root's directory tree and
+    /// path-depend on the bumped crate, and none of them is a member, so
+    /// none of their pins is rewritten.
     #[test]
     fn test_sync_workspace_deps_prunes_nested_workspace() {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
 
-        // Root workspace: core + app, plus a nested member glob.
         write_toml(
             &root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"core\", \"app\", \"nested/n\"]\n",
+            "[workspace]\nmembers = [\"core\", \"app\"]\nexclude = [\"excluded\"]\n",
         );
+        for dir in ["excluded", "tests/fixtures/x"] {
+            write_toml(
+                &root.join(dir).join("Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{}\"\nversion = \"1.0.0\"\n\n\
+                     [dependencies]\nr-core = {{ path = \"{}core\", version = \"0.1.0\" }}\n\n\
+                     [workspace]\n",
+                    dir.replace('/', "-"),
+                    "../".repeat(dir.matches('/').count() + 1),
+                ),
+            );
+        }
         write_toml(
             &root.join("core/Cargo.toml"),
             "[package]\nname = \"r-core\"\nversion = \"0.1.0\"\n",
@@ -788,12 +743,20 @@ edition = "2024"
             "same-workspace dependent's pin must be propagated"
         );
 
-        // Nested independent workspace's pin is PRUNED by the boundary-stop.
+        // Nested independent workspace's pin is left alone.
         assert_eq!(
             version_of_dep(&root.join("nested/n/Cargo.toml"), "dependencies", "r-core").as_deref(),
             Some("0.1.0"),
-            "nested independent workspace's pin must NOT be rewritten (boundary-stop)"
+            "nested independent workspace's pin must NOT be rewritten"
         );
+        for dir in ["excluded", "tests/fixtures/x"] {
+            assert_eq!(
+                version_of_dep(&root.join(dir).join("Cargo.toml"), "dependencies", "r-core")
+                    .as_deref(),
+                Some("0.1.0"),
+                "{dir} is no member, so its pin must NOT be rewritten"
+            );
+        }
 
         // modified paths use the host separator; compare slash-normalized.
         let fwd = |m: &str| m.replace('\\', "/");

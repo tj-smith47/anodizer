@@ -622,8 +622,12 @@ pub(crate) fn publish_to_iru(
 
     let mut hashed = Vec::with_capacity(jobs.len());
     for job in &jobs {
-        let sha = anodizer_core::hashing::sha256_file(&job.path)
-            .with_context(|| format!("could not read {}", job.path.display()))?;
+        let sha = anodizer_core::hashing::sha256_file(&job.path).with_context(|| {
+            format!(
+                "could not read {}",
+                anodizer_core::path_util::display_path(&job.path)
+            )
+        })?;
         hashed.push((job.clone(), sha));
     }
 

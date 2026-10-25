@@ -324,8 +324,12 @@ pub(super) fn run_real(
     sync_to_upstream(repo_path, log)?;
 
     let catalog_abs = repo_path.join(CATALOG_PATH);
-    let mut catalog_json = std::fs::read_to_string(&catalog_abs)
-        .with_context(|| format!("schemastore: read {}", catalog_abs.display()))?;
+    let mut catalog_json = std::fs::read_to_string(&catalog_abs).with_context(|| {
+        format!(
+            "schemastore: read {}",
+            anodizer_core::path_util::display_path(&catalog_abs)
+        )
+    })?;
 
     let project_root = ctx.project_dir();
 
@@ -383,8 +387,12 @@ pub(super) fn run_real(
         return Ok(PublishEvidence::new("schemastore"));
     }
 
-    std::fs::write(&catalog_abs, &catalog_json)
-        .with_context(|| format!("schemastore: write {}", catalog_abs.display()))?;
+    std::fs::write(&catalog_abs, &catalog_json).with_context(|| {
+        format!(
+            "schemastore: write {}",
+            anodizer_core::path_util::display_path(&catalog_abs)
+        )
+    })?;
 
     let branch = schemastore_branch(&ctx.version());
     // Pending-PR idempotency: if a fork→upstream PR on this branch is already
@@ -519,7 +527,7 @@ pub(super) fn read_local_vendor_schema(
         format!(
             "{}: read schema_file {}",
             entry_label(&entry.name),
-            src.display()
+            anodizer_core::path_util::display_path(&src)
         )
     })?;
     manifest::format_vendor_schema(&raw)
@@ -560,15 +568,23 @@ pub(super) fn write_vendor_schema(
         .ok_or_else(|| anyhow::anyhow!("{}: vendor plan has no path", entry_label(&entry.name)))?;
     let dest = repo_path.join(vendor_rel);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("schemastore: mkdir {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "schemastore: mkdir {}",
+                anodizer_core::path_util::display_path(parent)
+            )
+        })?;
     }
-    std::fs::write(&dest, formatted)
-        .with_context(|| format!("schemastore: write {}", dest.display()))?;
+    std::fs::write(&dest, formatted).with_context(|| {
+        format!(
+            "schemastore: write {}",
+            anodizer_core::path_util::display_path(&dest)
+        )
+    })?;
     log.status(&format!(
         "vendored schemastore `{}` → {}",
         plan.name,
-        vendor_rel.display()
+        anodizer_core::path_util::display_path(vendor_rel)
     ));
 
     // Two `schema-validation.jsonc` obligations end up in this same PR, or
@@ -585,7 +601,12 @@ pub(super) fn write_vendor_schema(
         return Ok(());
     }
 
-    let mut jsonc = jsonc.with_context(|| format!("schemastore: read {}", allow_abs.display()))?;
+    let mut jsonc = jsonc.with_context(|| {
+        format!(
+            "schemastore: read {}",
+            anodizer_core::path_util::display_path(&allow_abs)
+        )
+    })?;
     // SchemaStore matches both maps against `path.basename(schemaPath)`
     // (cli.js: `highSchemaVersion.includes(schema.name)`), i.e. the vendored
     // file's basename WITH `.json` (`cfgd-module.json`, `cfgd-module-0.4.2.json`)
@@ -603,8 +624,12 @@ pub(super) fn write_vendor_schema(
                 format!("schemastore: write validator options for schema `{allow_name}`")
             })?;
     }
-    std::fs::write(&allow_abs, &jsonc)
-        .with_context(|| format!("schemastore: write {}", allow_abs.display()))?;
+    std::fs::write(&allow_abs, &jsonc).with_context(|| {
+        format!(
+            "schemastore: write {}",
+            anodizer_core::path_util::display_path(&allow_abs)
+        )
+    })?;
     if dialect == Dialect::TooHigh {
         log.status(&format!(
             "allowlisted high-dialect schema `{allow_name}` in {DIALECT_ALLOWLIST_PATH}"
@@ -655,7 +680,7 @@ pub(super) fn allowlist_name_for(plan: &SchemaPlan) -> anyhow::Result<String> {
             anyhow::anyhow!(
                 "{}: vendor path `{}` has no file name for allowlist key",
                 plan.name,
-                vendor_rel.display()
+                anodizer_core::path_util::display_path(vendor_rel)
             )
         })
 }

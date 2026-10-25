@@ -76,16 +76,24 @@ fn clone_tap_and_write_formula(
     } else {
         tap.repo_path.join(&directory)
     };
-    std::fs::create_dir_all(&formula_dir)
-        .with_context(|| format!("homebrew: create formula dir {}", formula_dir.display()))?;
+    std::fs::create_dir_all(&formula_dir).with_context(|| {
+        format!(
+            "homebrew: create formula dir {}",
+            anodizer_core::path_util::display_path(&formula_dir)
+        )
+    })?;
 
     let formula_path = formula_dir.join(format!("{}.rb", formula_name));
-    std::fs::write(&formula_path, formula)
-        .with_context(|| format!("homebrew: write formula {}", formula_path.display()))?;
+    std::fs::write(&formula_path, formula).with_context(|| {
+        format!(
+            "homebrew: write formula {}",
+            anodizer_core::path_util::display_path(&formula_path)
+        )
+    })?;
 
     log.status(&format!(
         "wrote Homebrew formula {}",
-        formula_path.display()
+        anodizer_core::path_util::display_path(&formula_path)
     ));
     Ok(formula_path)
 }
@@ -168,14 +176,21 @@ fn maybe_write_cask_into_tap(
         format!(
             "homebrew cask: create {} dir {}",
             directory,
-            casks_dir.display()
+            anodizer_core::path_util::display_path(&casks_dir)
         )
     })?;
 
     let cask_path = casks_dir.join(format!("{}.rb", cask_result.cask_name));
-    std::fs::write(&cask_path, &cask_result.content)
-        .with_context(|| format!("homebrew cask: write cask file {}", cask_path.display()))?;
-    log.status(&format!("wrote Homebrew cask {}", cask_path.display()));
+    std::fs::write(&cask_path, &cask_result.content).with_context(|| {
+        format!(
+            "homebrew cask: write cask file {}",
+            anodizer_core::path_util::display_path(&cask_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote Homebrew cask {}",
+        anodizer_core::path_util::display_path(&cask_path)
+    ));
 
     // Versioned alt-name files. Each emits a sibling `.rb` so users can
     // `brew install <pkg>@<version>` for a pinned/downgrade install path.
@@ -185,10 +200,13 @@ fn maybe_write_cask_into_tap(
         std::fs::write(&alt_path, body).with_context(|| {
             format!(
                 "homebrew cask: write versioned cask file {}",
-                alt_path.display()
+                anodizer_core::path_util::display_path(&alt_path)
             )
         })?;
-        log.status(&format!("wrote Homebrew cask {}", alt_path.display()));
+        log.status(&format!(
+            "wrote Homebrew cask {}",
+            anodizer_core::path_util::display_path(&alt_path)
+        ));
         versioned_paths.push(alt_path);
     }
 

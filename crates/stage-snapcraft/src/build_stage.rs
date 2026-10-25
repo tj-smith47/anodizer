@@ -53,7 +53,7 @@ fn clear_snapcraft_cache(xdg_cache_home: Option<&str>, home: Option<&str>, log: 
     }
     log.verbose(&format!(
         "clearing stale download cache at {} (works around snapcraft ≤8.14.5 import-time os.makedirs crash)",
-        cache.display()
+        anodizer_core::path_util::display_path(&cache)
     ));
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -91,15 +91,19 @@ pub(crate) fn copy_snap_icon(
         .and_then(|e| e.to_str())
         .unwrap_or("png");
     let gui_dir = meta_dir.join("gui");
-    fs::create_dir_all(&gui_dir)
-        .with_context(|| format!("snapcraft: create meta/gui dir: {}", gui_dir.display()))?;
+    fs::create_dir_all(&gui_dir).with_context(|| {
+        format!(
+            "snapcraft: create meta/gui dir: {}",
+            anodizer_core::path_util::display_path(&gui_dir)
+        )
+    })?;
     let dest_name = format!("{}.{}", snap_name, ext);
     let icon_dest = gui_dir.join(&dest_name);
     fs::copy(icon_src, &icon_dest).with_context(|| {
         format!(
             "snapcraft: copy icon {} to {}",
-            icon_src.display(),
-            icon_dest.display()
+            anodizer_core::path_util::display_path(icon_src),
+            anodizer_core::path_util::display_path(&icon_dest)
         )
     })?;
     Ok(format!("meta/gui/{}", dest_name))
@@ -410,7 +414,7 @@ fn process_snap_target(
     if dry_run {
         log.status(&format!(
             "(dry-run) would run: snapcraft pack --output {} for crate {}{}",
-            snap_path.display(),
+            anodizer_core::path_util::display_path(&snap_path),
             crate_name,
             anodizer_core::target::target_clause(target.as_deref()),
         ));
@@ -498,7 +502,10 @@ fn run_snap_jobs(
         job.limit.checked(
             &mut command,
             &thread_log,
-            &format!("packing {}", job.snap_path.display()),
+            &format!(
+                "packing {}",
+                anodizer_core::path_util::display_path(&job.snap_path)
+            ),
         )?;
 
         let snap_name = job

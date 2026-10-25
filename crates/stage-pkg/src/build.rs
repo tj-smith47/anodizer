@@ -14,22 +14,33 @@ use anyhow::{Context as _, Result};
 /// wall-clock would leak non-reproducible bytes into the cpio Payload.
 fn apply_mtime_recursive(root: &std::path::Path, mtime: std::time::SystemTime) -> Result<()> {
     let ft_time = filetime::FileTime::from_system_time(mtime);
-    for entry in
-        fs::read_dir(root).with_context(|| format!("read pkgroot dir {}", root.display()))?
-    {
+    for entry in fs::read_dir(root).with_context(|| {
+        format!(
+            "read pkgroot dir {}",
+            anodizer_core::path_util::display_path(root)
+        )
+    })? {
         let entry = entry?;
         let path = entry.path();
         if entry.file_type()?.is_dir() {
             apply_mtime_recursive(&path, mtime)?;
         }
-        filetime::set_file_mtime(&path, ft_time)
-            .with_context(|| format!("set mtime on {}", path.display()))?;
+        filetime::set_file_mtime(&path, ft_time).with_context(|| {
+            format!(
+                "set mtime on {}",
+                anodizer_core::path_util::display_path(&path)
+            )
+        })?;
     }
     // Stamp `root` itself last: the cpio archive includes the payload root as
     // its `.` entry, whose mtime must be stamped too or the Payload (and the
     // .pkg) drifts by the directory's wall-clock creation time every build.
-    filetime::set_file_mtime(root, ft_time)
-        .with_context(|| format!("set mtime on {}", root.display()))?;
+    filetime::set_file_mtime(root, ft_time).with_context(|| {
+        format!(
+            "set mtime on {}",
+            anodizer_core::path_util::display_path(root)
+        )
+    })?;
     Ok(())
 }
 
@@ -43,15 +54,18 @@ fn apply_mtime_recursive(root: &std::path::Path, mtime: std::time::SystemTime) -
 /// corrupt install with no error.
 pub(crate) fn collect_find_paths(root: &std::path::Path) -> Result<Vec<String>> {
     fn walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) -> Result<()> {
-        for entry in
-            fs::read_dir(dir).with_context(|| format!("read pkgroot dir {}", dir.display()))?
-        {
+        for entry in fs::read_dir(dir).with_context(|| {
+            format!(
+                "read pkgroot dir {}",
+                anodizer_core::path_util::display_path(dir)
+            )
+        })? {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_str().with_context(|| {
                 format!(
                     "payload path {} is not valid UTF-8; cpio cannot archive it reproducibly",
-                    entry.path().display()
+                    anodizer_core::path_util::display_path(&entry.path())
                 )
             })?;
             let rel = format!("{prefix}/{name}");
@@ -74,9 +88,12 @@ pub(crate) fn collect_find_paths(root: &std::path::Path) -> Result<Vec<String>> 
 fn payload_stats(root: &std::path::Path) -> Result<(u64, u64)> {
     let mut files = 0u64;
     let mut bytes = 0u64;
-    for entry in
-        fs::read_dir(root).with_context(|| format!("stat pkgroot dir {}", root.display()))?
-    {
+    for entry in fs::read_dir(root).with_context(|| {
+        format!(
+            "stat pkgroot dir {}",
+            anodizer_core::path_util::display_path(root)
+        )
+    })? {
         let entry = entry?;
         let ft = entry.file_type()?;
         if ft.is_dir() {
@@ -151,22 +168,41 @@ fn cpio_gzip_archive(
         &mut cmd,
         name_list.as_bytes(),
         log,
-        &format!("archiving {}", src_root.display()),
+        &format!(
+            "archiving {}",
+            anodizer_core::path_util::display_path(src_root)
+        ),
     )?;
     cpio.check_output(log, output)?;
-    let raw = fs::read(&archive)
-        .with_context(|| format!("read the cpio archive of {}", src_root.display()))?;
+    let raw = fs::read(&archive).with_context(|| {
+        format!(
+            "read the cpio archive of {}",
+            anodizer_core::path_util::display_path(src_root)
+        )
+    })?;
     let normalized = normalize_odc_cpio(&raw);
 
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write as _;
-    let file =
-        fs::File::create(dest).with_context(|| format!("create Payload {}", dest.display()))?;
+    let file = fs::File::create(dest).with_context(|| {
+        format!(
+            "create Payload {}",
+            anodizer_core::path_util::display_path(dest)
+        )
+    })?;
     let mut enc = GzEncoder::new(file, Compression::best());
-    enc.write_all(&normalized)
-        .with_context(|| format!("gzip Payload {}", dest.display()))?;
-    enc.finish()
-        .with_context(|| format!("finalize Payload {}", dest.display()))?;
+    enc.write_all(&normalized).with_context(|| {
+        format!(
+            "gzip Payload {}",
+            anodizer_core::path_util::display_path(dest)
+        )
+    })?;
+    enc.finish().with_context(|| {
+        format!(
+            "finalize Payload {}",
+            anodizer_core::path_util::display_path(dest)
+        )
+    })?;
     Ok(())
 }
 
@@ -253,8 +289,12 @@ pub fn build_flat_pkg_linux(
     let pkgroot = work.path().join("pkgroot");
     let flatdir = work.path().join("flat");
     let component = flatdir.join("base.pkg");
-    fs::create_dir_all(&component)
-        .with_context(|| format!("create flat component dir {}", component.display()))?;
+    fs::create_dir_all(&component).with_context(|| {
+        format!(
+            "create flat component dir {}",
+            anodizer_core::path_util::display_path(&component)
+        )
+    })?;
 
     // Mirror `--root <staging> --install-location <loc>`: the payload must live
     // UNDER the install location inside pkgroot so Bom/Payload carry the real
@@ -265,20 +305,32 @@ pub fn build_flat_pkg_linux(
     } else {
         pkgroot.join(rel_install)
     };
-    fs::create_dir_all(&payload_dest)
-        .with_context(|| format!("create payload dest {}", payload_dest.display()))?;
+    fs::create_dir_all(&payload_dest).with_context(|| {
+        format!(
+            "create payload dest {}",
+            anodizer_core::path_util::display_path(&payload_dest)
+        )
+    })?;
 
-    for entry in fs::read_dir(staging_dir)
-        .with_context(|| format!("read staging dir {}", staging_dir.display()))?
-    {
+    for entry in fs::read_dir(staging_dir).with_context(|| {
+        format!(
+            "read staging dir {}",
+            anodizer_core::path_util::display_path(staging_dir)
+        )
+    })? {
         let entry = entry?;
         let src = entry.path();
         let dst = payload_dest.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             anodizer_core::util::copy_dir_tree(&src, &dst)?;
         } else {
-            fs::copy(&src, &dst)
-                .with_context(|| format!("copy payload {} -> {}", src.display(), dst.display()))?;
+            fs::copy(&src, &dst).with_context(|| {
+                format!(
+                    "copy payload {} -> {}",
+                    anodizer_core::path_util::display_path(&src),
+                    anodizer_core::path_util::display_path(&dst)
+                )
+            })?;
         }
     }
 
@@ -312,7 +364,10 @@ pub fn build_flat_pkg_linux(
     limit.for_tool("mkbom").checked(
         &mut cmd,
         log,
-        &format!("writing the Bom of {}", pkgroot.display()),
+        &format!(
+            "writing the Bom of {}",
+            anodizer_core::path_util::display_path(&pkgroot)
+        ),
     )?;
 
     // Scripts: cpio.gz of the scripts dir, referenced from PackageInfo. pkgbuild
@@ -377,8 +432,12 @@ pub fn build_flat_pkg_linux(
         .with_context(|| "write Distribution".to_string())?;
 
     if let Some(parent) = pkg_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create pkg output dir {}", parent.display()))?;
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "create pkg output dir {}",
+                anodizer_core::path_util::display_path(parent)
+            )
+        })?;
     }
 
     // Flatten: xar --compression none so the only compression is the inner
@@ -395,9 +454,14 @@ pub fn build_flat_pkg_linux(
         .arg(&pkg_abs)
         .args(["Distribution", "base.pkg"])
         .current_dir(&flatdir);
-    limit
-        .for_tool("xar")
-        .checked(&mut cmd, log, &format!("flattening {}", pkg_abs.display()))?;
+    limit.for_tool("xar").checked(
+        &mut cmd,
+        log,
+        &format!(
+            "flattening {}",
+            anodizer_core::path_util::display_path(&pkg_abs)
+        ),
+    )?;
 
     // The xar TOC embeds wall-clock per-file ctime/mtime/atime, the live
     // inode, and an archive-level creation-time that msitools' xar fills from
@@ -408,7 +472,7 @@ pub fn build_flat_pkg_linux(
     normalize_xar_toc(&pkg_abs, stamp_epoch).with_context(|| {
         format!(
             "normalize xar TOC for reproducibility: {}",
-            pkg_abs.display()
+            anodizer_core::path_util::display_path(&pkg_abs)
         )
     })?;
 
@@ -455,9 +519,13 @@ pub(crate) fn normalize_xar_toc(path: &std::path::Path, epoch_secs: i64) -> Resu
     use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
     use std::io::{Read as _, Write as _};
 
-    let data = fs::read(path).with_context(|| format!("read pkg {}", path.display()))?;
+    let data = fs::read(path)
+        .with_context(|| format!("read pkg {}", anodizer_core::path_util::display_path(path)))?;
     if data.len() < 28 || &data[0..4] != b"xar!" {
-        anyhow::bail!("not a xar archive (bad magic): {}", path.display());
+        anyhow::bail!(
+            "not a xar archive (bad magic): {}",
+            anodizer_core::path_util::display_path(path)
+        );
     }
     let header_size = u16::from_be_bytes([data[4], data[5]]) as usize;
     let toc_len_comp = u64::from_be_bytes(data[8..16].try_into().unwrap()) as usize;
@@ -469,11 +537,14 @@ pub(crate) fn normalize_xar_toc(path: &std::path::Path, epoch_secs: i64) -> Resu
         anyhow::bail!(
             "unexpected xar checksum algorithm {cksum_alg} (expected 1=SHA-1); \
              refusing to reseal {}",
-            path.display()
+            anodizer_core::path_util::display_path(path)
         );
     }
     if header_size + toc_len_comp > data.len() {
-        anyhow::bail!("truncated xar archive: {}", path.display());
+        anyhow::bail!(
+            "truncated xar archive: {}",
+            anodizer_core::path_util::display_path(path)
+        );
     }
     let comp_toc = &data[header_size..header_size + toc_len_comp];
     let heap = &data[header_size + toc_len_comp..];
@@ -482,7 +553,10 @@ pub(crate) fn normalize_xar_toc(path: &std::path::Path, epoch_secs: i64) -> Resu
     // the rest is the file-data body, copied through verbatim.
     const SHA1_LEN: usize = 20;
     if heap.len() < SHA1_LEN {
-        anyhow::bail!("xar heap too small for checksum: {}", path.display());
+        anyhow::bail!(
+            "xar heap too small for checksum: {}",
+            anodizer_core::path_util::display_path(path)
+        );
     }
     let heap_body = &heap[SHA1_LEN..];
 
@@ -514,7 +588,12 @@ pub(crate) fn normalize_xar_toc(path: &std::path::Path, epoch_secs: i64) -> Resu
     out.extend_from_slice(&new_cksum);
     out.extend_from_slice(heap_body);
 
-    fs::write(path, &out).with_context(|| format!("rewrite pkg {}", path.display()))?;
+    fs::write(path, &out).with_context(|| {
+        format!(
+            "rewrite pkg {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     Ok(())
 }
 

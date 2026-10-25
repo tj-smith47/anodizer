@@ -38,11 +38,17 @@ pub(crate) fn run(
     // The config is the one `-f` names, else the one found at that root.
     let config = match config_override {
         Some(p) => {
-            log.verbose(&format!("loading config from {}", p.display()));
+            log.verbose(&format!(
+                "loading config from {}",
+                anodizer_core::path_util::display_path(p)
+            ));
             pipeline::load_config(p)?
         }
         None => {
-            log.verbose(&format!("loading config from {}", repo_root.display()));
+            log.verbose(&format!(
+                "loading config from {}",
+                anodizer_core::path_util::display_path(&repo_root)
+            ));
             pipeline::load_repo_config(&repo_root)?
         }
     };
@@ -173,7 +179,7 @@ fn unit_reference_version(
             .with_context(|| {
                 format!(
                     "lockstep workspace at {} has no [workspace.package].version",
-                    anodizer_core::path_util::display_under_root(repo_root, &unit_dir)
+                    anodizer_core::path_util::display_in_project(repo_root, &unit_dir)
                 )
             });
     }

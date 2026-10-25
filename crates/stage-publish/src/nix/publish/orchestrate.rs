@@ -110,16 +110,27 @@ pub fn publish_to_nix(ctx: &mut Context, crate_name: &str, log: &StageLogger) ->
     let nix_file = repo_path.join(&nix_path);
 
     if let Some(parent) = nix_file.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("nix: create dir {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "nix: create dir {}",
+                anodizer_core::path_util::display_path(parent)
+            )
+        })?;
     }
 
-    std::fs::write(&nix_file, &nix_expr)
-        .with_context(|| format!("nix: write {}", nix_file.display()))?;
+    std::fs::write(&nix_file, &nix_expr).with_context(|| {
+        format!(
+            "nix: write {}",
+            anodizer_core::path_util::display_path(&nix_file)
+        )
+    })?;
 
     run_formatter(nix_cfg, &nix_file, log)?;
 
-    log.status(&format!("wrote Nix expression {}", nix_file.display()));
+    log.status(&format!(
+        "wrote Nix expression {}",
+        anodizer_core::path_util::display_path(&nix_file)
+    ));
 
     // (Re)generate the root `flake.nix`, merging this package into the
     // set recovered from any prior committed flake. Without a root flake
@@ -133,7 +144,7 @@ pub fn publish_to_nix(ctx: &mut Context, crate_name: &str, log: &StageLogger) ->
     let flake_rel = super::super::flake::write_flake(repo_path, name, &nix_path)?;
     log.status(&format!(
         "wrote root flake {}",
-        repo_path.join(flake_rel).display()
+        anodizer_core::path_util::display_path(&repo_path.join(flake_rel))
     ));
 
     finalize_publish(

@@ -604,8 +604,12 @@ pub(super) fn stage_package(
     let tmp_dir = tempfile::tempdir().context("chocolatey: create temp dir")?;
     let pkg_dir: &Path = tmp_dir.path();
     let nuspec_path = pkg_dir.join(format!("{}.nuspec", pkg_name));
-    std::fs::write(&nuspec_path, nuspec)
-        .with_context(|| format!("chocolatey: write nuspec {}", nuspec_path.display()))?;
+    std::fs::write(&nuspec_path, nuspec).with_context(|| {
+        format!(
+            "chocolatey: write nuspec {}",
+            anodizer_core::path_util::display_path(&nuspec_path)
+        )
+    })?;
 
     let tools_dir = pkg_dir.join("tools");
     std::fs::create_dir_all(&tools_dir).context("chocolatey: create tools dir")?;
@@ -614,24 +618,27 @@ pub(super) fn stage_package(
     std::fs::write(&install_path, install_script).with_context(|| {
         format!(
             "chocolatey: write install script {}",
-            install_path.display()
+            anodizer_core::path_util::display_path(&install_path)
         )
     })?;
 
     log.status(&format!(
         "wrote Chocolatey nuspec {}",
-        nuspec_path.display()
+        anodizer_core::path_util::display_path(&nuspec_path)
     ));
     log.status(&format!(
         "wrote Chocolatey install script {}",
-        install_path.display()
+        anodizer_core::path_util::display_path(&install_path)
     ));
 
     // Create .nupkg natively (OPC/ZIP format) — no `choco` CLI dependency.
     // A nupkg is a ZIP containing the nuspec, tools/, and OPC metadata files.
     let nupkg_path = pkg_dir.join(format!("{}.{}.nupkg", pkg_name, version));
     create_nupkg(pkg_name, &nuspec_path, &tools_dir, &nupkg_path)?;
-    log.status(&format!("created nupkg {}", nupkg_path.display()));
+    log.status(&format!(
+        "created nupkg {}",
+        anodizer_core::path_util::display_path(&nupkg_path)
+    ));
 
     Ok(StagedPackage {
         _tmp_dir: tmp_dir,

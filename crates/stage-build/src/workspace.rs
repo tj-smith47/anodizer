@@ -127,8 +127,8 @@ pub(crate) fn resolve_copy_from(
     std::fs::copy(&resolved_src, dst).with_context(|| {
         format!(
             "copy_from: failed to copy {} → {}",
-            resolved_src.display(),
-            dst.display()
+            anodizer_core::path_util::display_path(&resolved_src),
+            anodizer_core::path_util::display_path(dst)
         )
     })?;
     Ok(())
@@ -207,7 +207,7 @@ pub(crate) fn ensure_targets_installed(
             Ok(o) if o.status.success() => {
                 log.verbose(&format!(
                     "ensured rustup target {rustup_target} is installed in {}",
-                    dir.display()
+                    anodizer_core::path_util::display_path(dir)
                 ));
             }
             Ok(o) => {

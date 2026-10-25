@@ -268,12 +268,20 @@ pub(crate) fn stage_binary_into(
 ) -> Result<std::path::PathBuf> {
     let staged_binary = staging_dir.join(binary_name);
     if use_mode == "appbundle" {
-        anodizer_core::util::copy_dir_tree(binary_path, &staged_binary)
-            .with_context(|| format!("copy app bundle {} to staging dir", binary_path.display()))?;
+        anodizer_core::util::copy_dir_tree(binary_path, &staged_binary).with_context(|| {
+            format!(
+                "copy app bundle {} to staging dir",
+                anodizer_core::path_util::display_path(binary_path)
+            )
+        })?;
         return Ok(staged_binary);
     }
-    std::fs::copy(binary_path, &staged_binary)
-        .with_context(|| format!("copy binary {} to staging dir", binary_path.display()))?;
+    std::fs::copy(binary_path, &staged_binary).with_context(|| {
+        format!(
+            "copy binary {} to staging dir",
+            anodizer_core::path_util::display_path(binary_path)
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -281,7 +289,7 @@ pub(crate) fn stage_binary_into(
         std::fs::set_permissions(&staged_binary, perms).with_context(|| {
             format!(
                 "dmg: set executable permission on {}",
-                staged_binary.display()
+                anodizer_core::path_util::display_path(&staged_binary)
             )
         })?;
     }
@@ -310,7 +318,7 @@ pub(crate) fn maybe_create_applications_symlink(
     std::os::unix::fs::symlink("/Applications", &link_path).with_context(|| {
         format!(
             "dmg: create /Applications symlink at {}",
-            link_path.display()
+            anodizer_core::path_util::display_path(&link_path)
         )
     })
 }
@@ -731,7 +739,10 @@ impl Stage for DmgStage {
                                     .unwrap_or_else(|| "extra".to_string());
                                 let dst = staging_dir.join(&dst_name);
                                 fs::copy(&rf.path, &dst).with_context(|| {
-                                    format!("copy extra file {} to staging dir", rf.path.display())
+                                    format!(
+                                        "copy extra file {} to staging dir",
+                                        anodizer_core::path_util::display_path(&rf.path)
+                                    )
                                 })?;
                             }
                         }
@@ -790,7 +801,7 @@ impl Stage for DmgStage {
                             &limit,
                             &format!(
                                 "creating {} for crate {}{}",
-                                dmg_path.display(),
+                                anodizer_core::path_util::display_path(&dmg_path),
                                 krate.name,
                                 anodizer_core::target::target_clause(target.as_deref())
                             ),

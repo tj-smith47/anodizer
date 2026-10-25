@@ -260,7 +260,7 @@ fn git_succeeds(repo_path: &Path, args: &[&str]) -> Result<bool> {
             format!(
                 "git_revert: git {} in {}",
                 args.join(" "),
-                repo_path.display()
+                anodizer_core::path_util::display_path(repo_path)
             )
         })?;
     Ok(status.status.success())
@@ -275,14 +275,14 @@ fn git_stdout(repo_path: &Path, args: &[&str]) -> Result<String> {
             format!(
                 "git_revert: git {} in {}",
                 args.join(" "),
-                repo_path.display()
+                anodizer_core::path_util::display_path(repo_path)
             )
         })?;
     if !output.status.success() {
         anyhow::bail!(
             "git_revert: git {} failed in {} ({})\nstderr: {}",
             args.join(" "),
-            repo_path.display(),
+            anodizer_core::path_util::display_path(repo_path),
             anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr),
         );
@@ -312,11 +312,16 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
         .args(["status", "--porcelain"])
         .current_dir(path)
         .recorded_output()
-        .with_context(|| format!("git_revert: git status in {}", path.display()))?;
+        .with_context(|| {
+            format!(
+                "git_revert: git status in {}",
+                anodizer_core::path_util::display_path(path)
+            )
+        })?;
     if !status.status.success() {
         anyhow::bail!(
             "git_revert: git status failed in {} ({})\nstderr: {}",
-            path.display(),
+            anodizer_core::path_util::display_path(path),
             anodizer_core::text::exit_text(status.status.code()),
             String::from_utf8_lossy(&status.stderr),
         );
@@ -324,7 +329,7 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
     if !status.stdout.is_empty() {
         anyhow::bail!(
             "git_revert: refusing to revert in a dirty working tree at {}\nstatus:\n{}",
-            path.display(),
+            anodizer_core::path_util::display_path(path),
             String::from_utf8_lossy(&status.stdout),
         );
     }
@@ -338,7 +343,12 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
         .env("GIT_COMMITTER_NAME", &author_name)
         .env("GIT_COMMITTER_EMAIL", &author_email)
         .recorded_output()
-        .with_context(|| format!("git_revert: git revert in {}", path.display()))?;
+        .with_context(|| {
+            format!(
+                "git_revert: git revert in {}",
+                anodizer_core::path_util::display_path(path)
+            )
+        })?;
     if !output.status.success() {
         // Best effort: a conflicted revert leaves the clone mid-revert, and
         // the temp dir is removed anyway.
@@ -348,7 +358,7 @@ fn revert_commit_in(path: &Path, commit: &str, source_root: &Path) -> Result<()>
             .recorded_output();
         anyhow::bail!(
             "git_revert: git revert {commit} failed in {} ({})\nstderr: {}",
-            path.display(),
+            anodizer_core::path_util::display_path(path),
             anodizer_core::text::exit_text(output.status.code()),
             String::from_utf8_lossy(&output.stderr),
         );
@@ -388,7 +398,12 @@ fn push_after_revert(
             deadline,
         },
     )
-    .with_context(|| format!("git_revert: git push in {}", path.display()))
+    .with_context(|| {
+        format!(
+            "git_revert: git push in {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })
 }
 
 #[cfg(test)]

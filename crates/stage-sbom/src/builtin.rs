@@ -236,6 +236,6 @@ pub fn find_cargo_lock(start_dir: &Path) -> Result<PathBuf> {
     }
     bail!(
         "sbom: Cargo.lock not found starting from '{}' or any parent directory",
-        start_dir.display()
+        anodizer_core::path_util::display_path(start_dir)
     )
 }

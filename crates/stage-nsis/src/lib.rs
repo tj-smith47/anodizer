@@ -470,7 +470,10 @@ impl Stage for NsisStage {
                         // Copy binary into staging dir
                         let staged_binary = staging_dir.join(binary_name);
                         fs::copy(binary_path, &staged_binary).with_context(|| {
-                            format!("copy binary {} to staging dir", binary_path.display())
+                            format!(
+                                "copy binary {} to staging dir",
+                                anodizer_core::path_util::display_path(binary_path)
+                            )
                         })?;
 
                         // Copy extra files into staging dir via the canonical
@@ -491,7 +494,10 @@ impl Stage for NsisStage {
                                     .unwrap_or_else(|| "extra".to_string());
                                 let dst = staging_dir.join(&dst_name);
                                 fs::copy(&rf.path, &dst).with_context(|| {
-                                    format!("copy extra file {} to staging dir", rf.path.display())
+                                    format!(
+                                        "copy extra file {} to staging dir",
+                                        anodizer_core::path_util::display_path(&rf.path)
+                                    )
                                 })?;
                             }
                         }
@@ -548,7 +554,7 @@ impl Stage for NsisStage {
                         fs::write(&nsi_script_path, &rendered_script).with_context(|| {
                             format!(
                                 "nsis: write rendered script to {}",
-                                nsi_script_path.display()
+                                anodizer_core::path_util::display_path(&nsi_script_path)
                             )
                         })?;
 
@@ -598,7 +604,7 @@ impl Stage for NsisStage {
                             &log,
                             &format!(
                                 "building {} for crate {}{}",
-                                exe_path.display(),
+                                anodizer_core::path_util::display_path(&exe_path),
                                 krate.name,
                                 anodizer_core::target::target_clause(target.as_deref())
                             ),
@@ -615,7 +621,7 @@ impl Stage for NsisStage {
                             anodizer_core::util::set_file_mtime(&exe_path, mtime)?;
                             log.status(&format!(
                                 "applied mod_timestamp={ts} to {}",
-                                exe_path.display()
+                                anodizer_core::path_util::display_path(&exe_path)
                             ));
                         }
 
@@ -2285,7 +2291,7 @@ SectionEnd
             .tool("makensis")
             .script(format!(
                 "stat -c %Y \"$(dirname \"$1\")\"/* > '{}'",
-                record.display()
+                anodizer_core::path_util::display_path(&record)
             ))
             .install();
         let _g = tools.activate();

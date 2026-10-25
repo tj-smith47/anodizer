@@ -154,8 +154,14 @@ fn describe_slice(a: &Artifact) -> String {
         .map(String::as_str)
         .or_else(|| a.target.as_deref()?.starts_with("x86_64-").then_some("v1"));
     match level {
-        Some(level) => format!("{} (id {id}, amd64 {level})", a.path.display()),
-        None => format!("{} (id {id})", a.path.display()),
+        Some(level) => format!(
+            "{} (id {id}, amd64 {level})",
+            anodizer_core::path_util::display_path(&a.path)
+        ),
+        None => format!(
+            "{} (id {id})",
+            anodizer_core::path_util::display_path(&a.path)
+        ),
     }
 }
 
@@ -237,9 +243,9 @@ pub(crate) fn build_universal_binary(
     if dry_run {
         log.status(&format!(
             "(dry-run) lipo -create -output {} {} {}",
-            out_path.display(),
-            arm64_path.display(),
-            x86_64_path.display()
+            anodizer_core::path_util::display_path(&out_path),
+            anodizer_core::path_util::display_path(&arm64_path),
+            anodizer_core::path_util::display_path(&x86_64_path)
         ));
     } else {
         // Check lipo is available — this is an error since the user
@@ -261,9 +267,9 @@ pub(crate) fn build_universal_binary(
 
         log.status(&format!(
             "lipo -create -output {} {} {}",
-            out_path.display(),
-            arm64_path.display(),
-            x86_64_path.display()
+            anodizer_core::path_util::display_path(&out_path),
+            anodizer_core::path_util::display_path(&arm64_path),
+            anodizer_core::path_util::display_path(&x86_64_path)
         ));
 
         let output = Command::new("lipo")
@@ -310,7 +316,7 @@ pub(crate) fn build_universal_binary(
         anodizer_core::util::set_file_mtime(&out_path, mtime)?;
         log.verbose(&format!(
             "applied mod_timestamp={rendered_ts} to {}",
-            out_path.display()
+            anodizer_core::path_util::display_path(&out_path)
         ));
     }
 

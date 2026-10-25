@@ -191,7 +191,7 @@ pub(crate) fn write_archive_in_format(
             if path_refs.len() > 1 {
                 bail!(
                     "xz: failed to add {}, only one file can be archived in xz format",
-                    path_refs[1].display()
+                    anodizer_core::path_util::display_path(path_refs[1])
                 );
             }
             create_xz(path_refs[0], archive_path)?;
@@ -278,11 +278,19 @@ pub(crate) fn render_archive_templated_files(
             continue;
         }
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("{label}: create parent dir '{}'", parent.display()))?;
+            fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "{label}: create parent dir '{}'",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
-        fs::write(&out_path, &render.rendered_contents)
-            .with_context(|| format!("{label}: write '{}'", out_path.display()))?;
+        fs::write(&out_path, &render.rendered_contents).with_context(|| {
+            format!(
+                "{label}: write '{}'",
+                anodizer_core::path_util::display_path(&out_path)
+            )
+        })?;
 
         out.push(ArchiveEntry {
             src: out_path,

@@ -206,8 +206,12 @@ pub(crate) fn build_nfpm_job(
 ) -> Result<NfpmJob> {
     let tmp_dir = tempfile::tempdir().context("create temp dir for nfpm config")?;
     let config_path = tmp_dir.path().join("nfpm.yaml");
-    fs::write(&config_path, yaml_content)
-        .with_context(|| format!("write nfpm config to {}", config_path.display()))?;
+    fs::write(&config_path, yaml_content).with_context(|| {
+        format!(
+            "write nfpm config to {}",
+            anodizer_core::path_util::display_path(&config_path)
+        )
+    })?;
 
     let cmd_args = nfpm_command(
         &config_path.to_string_lossy(),
@@ -345,13 +349,13 @@ pub(crate) fn execute_nfpm_jobs(
             anodizer_core::util::set_file_mtime(&job.pkg_path, mt).with_context(|| {
                 format!(
                     "nfpm: apply reproducible mtime to {}",
-                    job.pkg_path.display()
+                    anodizer_core::path_util::display_path(&job.pkg_path)
                 )
             })?;
             if let Some(ref repr) = job.mtime_repr {
                 thread_log.verbose(&thread_log.redact(&format!(
                     "applied mtime={repr} to {}",
-                    job.pkg_path.display()
+                    anodizer_core::path_util::display_path(&job.pkg_path)
                 )));
             }
         }

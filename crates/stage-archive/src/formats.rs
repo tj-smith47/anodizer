@@ -72,8 +72,12 @@ pub(crate) fn append_tar_entry<W: std::io::Write>(
     file_info: Option<&anodizer_core::config::ArchiveFileInfo>,
 ) -> Result<()> {
     if mtime.is_some() || file_info.is_some() {
-        let metadata =
-            fs::metadata(src).with_context(|| format!("read metadata: {}", src.display()))?;
+        let metadata = fs::metadata(src).with_context(|| {
+            format!(
+                "read metadata: {}",
+                anodizer_core::path_util::display_path(src)
+            )
+        })?;
         let mut header = tar::Header::new_gnu();
         header.set_metadata(&metadata);
         if let Some(ts) = mtime {
@@ -86,19 +90,33 @@ pub(crate) fn append_tar_entry<W: std::io::Write>(
         if let Some(info) = file_info {
             apply_file_info_to_header(&mut header, info)?;
         }
-        header
-            .set_path(archive_name)
-            .with_context(|| format!("set tar path: {}", archive_name.display()))?;
+        header.set_path(archive_name).with_context(|| {
+            format!(
+                "set tar path: {}",
+                anodizer_core::path_util::display_path(archive_name)
+            )
+        })?;
         header.set_cksum();
-        let mut file = File::open(src).with_context(|| format!("open: {}", src.display()))?;
+        let mut file = File::open(src)
+            .with_context(|| format!("open: {}", anodizer_core::path_util::display_path(src)))?;
         let mut data = Vec::new();
         file.read_to_end(&mut data)
-            .with_context(|| format!("read: {}", src.display()))?;
+            .with_context(|| format!("read: {}", anodizer_core::path_util::display_path(src)))?;
         tar.append_data(&mut header, archive_name, data.as_slice())
-            .with_context(|| format!("tar append: {}", archive_name.display()))?;
+            .with_context(|| {
+                format!(
+                    "tar append: {}",
+                    anodizer_core::path_util::display_path(archive_name)
+                )
+            })?;
     } else {
         tar.append_path_with_name(src, archive_name)
-            .with_context(|| format!("tar append: {}", archive_name.display()))?;
+            .with_context(|| {
+                format!(
+                    "tar append: {}",
+                    anodizer_core::path_util::display_path(archive_name)
+                )
+            })?;
     }
     Ok(())
 }
@@ -123,8 +141,8 @@ pub(crate) fn write_tar_entries<W: std::io::Write>(
         append_tar_entry(tar, src, &archive_name, mtime, file_info).with_context(|| {
             format!(
                 "{label}: adding {} as {}",
-                src.display(),
-                archive_name.display()
+                anodizer_core::path_util::display_path(src),
+                anodizer_core::path_util::display_path(&archive_name)
             )
         })?;
     }
@@ -138,8 +156,12 @@ pub(crate) fn write_tar_entries<W: std::io::Write>(
 /// full disk or an NFS write-back reports, so a truncated archive would be
 /// published as a success.
 pub(crate) fn finish_archive_file(file: File, label: &str, output: &Path) -> Result<()> {
-    file.sync_all()
-        .with_context(|| format!("{label}: failed to close archive file {}", output.display()))
+    file.sync_all().with_context(|| {
+        format!(
+            "{label}: failed to close archive file {}",
+            anodizer_core::path_util::display_path(output)
+        )
+    })
 }
 
 // tar / zip container open + close
@@ -203,8 +225,12 @@ pub(crate) fn write_tar_archive<E: TarEntries>(
     output: &Path,
     entries: E,
 ) -> Result<()> {
-    let out_file =
-        File::create(output).with_context(|| format!("create {format}: {}", output.display()))?;
+    let out_file = File::create(output).with_context(|| {
+        format!(
+            "create {format}: {}",
+            anodizer_core::path_util::display_path(output)
+        )
+    })?;
     match format {
         "tar.gz" => close_tar(
             format,
@@ -259,8 +285,12 @@ pub(crate) fn write_zip_archive(
     output: &Path,
     entries: impl FnOnce(&mut zip::ZipWriter<File>) -> Result<()>,
 ) -> Result<()> {
-    let out_file =
-        File::create(output).with_context(|| format!("create zip: {}", output.display()))?;
+    let out_file = File::create(output).with_context(|| {
+        format!(
+            "create zip: {}",
+            anodizer_core::path_util::display_path(output)
+        )
+    })?;
     let mut zip = zip::ZipWriter::new(out_file);
     entries(&mut zip)?;
     let out_file = zip.finish().context("zip: finish")?;
@@ -397,12 +427,20 @@ pub fn create_tar(
 /// multiple files without tar).
 pub fn create_gz(file: &Path, output: &Path) -> Result<()> {
     if !file.exists() {
-        bail!("gz: source file does not exist: {}", file.display());
+        bail!(
+            "gz: source file does not exist: {}",
+            anodizer_core::path_util::display_path(file)
+        );
     }
-    let out_file =
-        File::create(output).with_context(|| format!("create gz: {}", output.display()))?;
+    let out_file = File::create(output).with_context(|| {
+        format!(
+            "create gz: {}",
+            anodizer_core::path_util::display_path(output)
+        )
+    })?;
     let mut enc = GzEncoder::new(out_file, Compression::best());
-    let data = fs::read(file).with_context(|| format!("gz: read {}", file.display()))?;
+    let data = fs::read(file)
+        .with_context(|| format!("gz: read {}", anodizer_core::path_util::display_path(file)))?;
     enc.write_all(&data).context("gz: write compressed data")?;
     let out_file = enc.finish().context("gz: finish")?;
     finish_archive_file(out_file, "gz", output)
@@ -419,12 +457,20 @@ pub fn create_gz(file: &Path, output: &Path) -> Result<()> {
 /// compressible than upstream and decodes interchangeably.
 pub fn create_xz(file: &Path, output: &Path) -> Result<()> {
     if !file.exists() {
-        bail!("xz: source file does not exist: {}", file.display());
+        bail!(
+            "xz: source file does not exist: {}",
+            anodizer_core::path_util::display_path(file)
+        );
     }
-    let out_file =
-        File::create(output).with_context(|| format!("create xz: {}", output.display()))?;
+    let out_file = File::create(output).with_context(|| {
+        format!(
+            "create xz: {}",
+            anodizer_core::path_util::display_path(output)
+        )
+    })?;
     let mut enc = xz2::write::XzEncoder::new(out_file, 9);
-    let data = fs::read(file).with_context(|| format!("xz: read {}", file.display()))?;
+    let data = fs::read(file)
+        .with_context(|| format!("xz: read {}", anodizer_core::path_util::display_path(file)))?;
     enc.write_all(&data).context("xz: write compressed data")?;
     let out_file = enc.finish().context("xz: finish")?;
     finish_archive_file(out_file, "xz", output)
@@ -465,7 +511,9 @@ pub fn create_zip(
             };
             zip.start_file(&name, options)
                 .with_context(|| format!("zip: start_file {name}"))?;
-            let data = fs::read(src).with_context(|| format!("zip: read {}", src.display()))?;
+            let data = fs::read(src).with_context(|| {
+                format!("zip: read {}", anodizer_core::path_util::display_path(src))
+            })?;
             zip.write_all(&data)
                 .with_context(|| format!("zip: write {name}"))?;
         }
@@ -478,9 +526,18 @@ pub fn create_zip(
 /// so each build target's copy ends up at its own path.
 pub fn copy_binary(src: &Path, output: &Path) -> Result<()> {
     if !src.exists() {
-        anyhow::bail!("binary: source does not exist: {}", src.display());
+        anyhow::bail!(
+            "binary: source does not exist: {}",
+            anodizer_core::path_util::display_path(src)
+        );
     }
-    let ctx = || format!("binary: copy {} → {}", src.display(), output.display());
+    let ctx = || {
+        format!(
+            "binary: copy {} → {}",
+            anodizer_core::path_util::display_path(src),
+            anodizer_core::path_util::display_path(output)
+        )
+    };
     let mut reader = File::open(src).with_context(ctx)?;
     let mut writer = File::create(output).with_context(ctx)?;
     std::io::copy(&mut reader, &mut writer).with_context(ctx)?;

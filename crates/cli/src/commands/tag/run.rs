@@ -14,6 +14,7 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // share the same parse (eliminates the previous triple workspace-file
     // read on lockstep repos).
     let loaded_config: anodizer_core::config::Config = load_config_at(&opts, &workspace_root_path)?;
+    refuse_a_layout_cargo_refuses(&workspace_root_path, loaded_config.crate_universe(), "tag")?;
     let loaded_workspace: Option<WorkspaceInfo> = load_workspace(&workspace_root_path)?;
     refuse_a_workspace_version_above_the_root(
         &workspace_root_path,
@@ -92,6 +93,28 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
     // fallback, and the per-crate engine) so no dispatch shape can diverge.
     let effective_sign = resolve_effective_sign(&opts, tag_config.sign);
 
+    // Repo shape drives every multi-crate decision below — the
+    // custom-tag/--version validation errors, the `release_branches`
+    // guard's output dialect, and the per-crate dispatch itself. Resolve
+    // it ONCE, and fold it into the ONE dispatch decision
+    // (`dispatch_groups`), so those paths always agree.
+    let repo_shape = detect_repo_shape(
+        &workspace_root_path,
+        Some(&loaded_config),
+        loaded_workspace.as_ref(),
+    );
+
+    // A one-entry `crates:` repo is that crate: a plain `tag` resolves it
+    // exactly as `tag --crate <name>` does (its tag family, its path, its
+    // `version_sync` and `version_files`), so both spellings write the same
+    // manifest, make the same bump commit and cut the same tag.
+    if opts.crate_name.is_none()
+        && matches!(repo_shape, RepoShape::Single)
+        && let [only] = loaded_config.crate_universe().as_slice()
+    {
+        opts.crate_name = Some(only.name.clone());
+    }
+
     // When --crate is given, look up the crate in config and derive the tag
     // prefix from its tag_template.  Also capture the crate path to
     // scope change detection to only that directory.
@@ -122,32 +145,6 @@ pub(crate) fn run(mut opts: TagOpts) -> Result<()> {
         crate_path = Some(info.path);
         version_sync_enabled = info.version_sync;
         crate_version_files = info.version_files;
-    }
-
-    // Repo shape drives every multi-crate decision below — the
-    // custom-tag/--version validation errors, the `release_branches`
-    // guard's output dialect, and the per-crate dispatch itself. Resolve
-    // it ONCE, and fold it into the ONE dispatch decision
-    // (`dispatch_groups`), so those paths always agree.
-    let repo_shape = detect_repo_shape(
-        &workspace_root_path,
-        Some(&loaded_config),
-        loaded_workspace.as_ref(),
-    );
-
-    // A one-entry `crates:` repo tags in that crate's OWN family. Without
-    // this the repo-level path issued `v<version>` from `tag.tag_prefix`'s
-    // default while `bump`, `changelog`, `--crate <name>` and the release
-    // stage all resolved the crate's `tag_family_template()` — one crate with
-    // two answers, so the tag `tag` cut was in a family nothing else scanned.
-    // An explicit `tag.tag_prefix` still wins where it is the family: the
-    // config-load fold already wrote it into a crate that declares no template
-    // of its own, and a crate that declares one outranks it there too.
-    if opts.crate_name.is_none()
-        && matches!(repo_shape, RepoShape::Single)
-        && let [only] = loaded_config.crate_universe().as_slice()
-    {
-        cfg.tag_prefix = git::per_crate_tag_prefix(&only.name, &only.tag_family_template());
     }
 
     // A lockstep workspace cuts its one version in every tag family its

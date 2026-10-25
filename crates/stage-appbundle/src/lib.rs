@@ -135,7 +135,11 @@ fn copy_extra_files(
                                 .unwrap_or("extra");
                             let dst = app_dir.join("Contents/Resources").join(dst_name);
                             fs::copy(&entry, &dst).with_context(|| {
-                                format!("copy extra file {} to {}", entry.display(), dst.display())
+                                format!(
+                                    "copy extra file {} to {}",
+                                    anodizer_core::path_util::display_path(&entry),
+                                    anodizer_core::path_util::display_path(&dst)
+                                )
                             })?;
                         }
                     }
@@ -240,7 +244,7 @@ fn copy_extra_files(
                                     fs::create_dir_all(parent).with_context(|| {
                                         format!(
                                             "create parent directory for extra file: {}",
-                                            parent.display()
+                                            anodizer_core::path_util::display_path(parent)
                                         )
                                     })?;
                                 }
@@ -248,8 +252,8 @@ fn copy_extra_files(
                                 fs::copy(&entry, &dst_path).with_context(|| {
                                     format!(
                                         "copy extra file {} to {}",
-                                        entry.display(),
-                                        dst_path.display()
+                                        anodizer_core::path_util::display_path(&entry),
+                                        anodizer_core::path_util::display_path(&dst_path)
                                     )
                                 })?;
                                 // Per-file mtime wins over the bundle-level mod_timestamp
@@ -572,7 +576,10 @@ impl Stage for AppBundleStage {
                         // Create Contents/MacOS/ directory
                         let macos_dir = app_dir.join("Contents/MacOS");
                         fs::create_dir_all(&macos_dir).with_context(|| {
-                            format!("create app bundle MacOS dir: {}", macos_dir.display())
+                            format!(
+                                "create app bundle MacOS dir: {}",
+                                anodizer_core::path_util::display_path(&macos_dir)
+                            )
                         })?;
 
                         // Create Contents/Resources/ directory
@@ -580,7 +587,7 @@ impl Stage for AppBundleStage {
                         fs::create_dir_all(&resources_dir).with_context(|| {
                             format!(
                                 "create app bundle Resources dir: {}",
-                                resources_dir.display()
+                                anodizer_core::path_util::display_path(&resources_dir)
                             )
                         })?;
 
@@ -589,8 +596,8 @@ impl Stage for AppBundleStage {
                         fs::copy(binary_path, &staged_binary).with_context(|| {
                             format!(
                                 "copy binary {} to {}",
-                                binary_path.display(),
-                                staged_binary.display()
+                                anodizer_core::path_util::display_path(binary_path),
+                                anodizer_core::path_util::display_path(&staged_binary)
                             )
                         })?;
 
@@ -602,7 +609,7 @@ impl Stage for AppBundleStage {
                             std::fs::set_permissions(&staged_binary, perms).with_context(|| {
                                 format!(
                                     "appbundle: set executable permission on {}",
-                                    staged_binary.display()
+                                    anodizer_core::path_util::display_path(&staged_binary)
                                 )
                             })?;
                         }
@@ -615,8 +622,8 @@ impl Stage for AppBundleStage {
                             fs::copy(&icon_src, &icon_dst).with_context(|| {
                                 format!(
                                     "copy icon {} to {}",
-                                    icon_src.display(),
-                                    icon_dst.display()
+                                    anodizer_core::path_util::display_path(&icon_src),
+                                    anodizer_core::path_util::display_path(&icon_dst)
                                 )
                             })?;
                         }
@@ -632,7 +639,10 @@ impl Stage for AppBundleStage {
                         );
                         let plist_path = app_dir.join("Contents/Info.plist");
                         fs::write(&plist_path, &plist_content).with_context(|| {
-                            format!("write Info.plist to {}", plist_path.display())
+                            format!(
+                                "write Info.plist to {}",
+                                anodizer_core::path_util::display_path(&plist_path)
+                            )
                         })?;
 
                         // Copy extra files, capturing any per-file mtime overrides so

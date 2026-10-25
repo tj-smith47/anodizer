@@ -355,8 +355,12 @@ pub(crate) fn run(
     let report = harness.run()?;
 
     if let Some(parent) = report_path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating report directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "creating report directory {}",
+                anodizer_core::path_util::display_path(parent)
+            )
+        })?;
     }
     let json =
         serde_json::to_string_pretty(&report).context("serializing determinism report to JSON")?;
@@ -452,8 +456,8 @@ fn refuse_a_config_the_rebuild_cannot_find(
         _ => anyhow::bail!(
             "check determinism: each rebuild reads the config the search finds in {}, not {}; \
              name the config with a file name the search finds ({})",
-            root.display(),
-            path.display(),
+            anodizer_core::path_util::display_path(root),
+            anodizer_core::path_util::display_path(path),
             anodizer_core::config::CONFIG_CANDIDATES.join(", ")
         ),
     }

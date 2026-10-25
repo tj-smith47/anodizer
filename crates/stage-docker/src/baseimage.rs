@@ -393,8 +393,12 @@ pub fn get_base_image(
     dry_run: bool,
     log: &StageLogger,
 ) -> Result<Option<BaseImage>> {
-    let content = fs::read_to_string(dockerfile)
-        .with_context(|| format!("read dockerfile {}", dockerfile.display()))?;
+    let content = fs::read_to_string(dockerfile).with_context(|| {
+        format!(
+            "read dockerfile {}",
+            anodizer_core::path_util::display_path(dockerfile)
+        )
+    })?;
     let base = parse_base_image(&content, build_args);
     if base.is_empty() || base.eq_ignore_ascii_case("scratch") {
         return Ok(None);

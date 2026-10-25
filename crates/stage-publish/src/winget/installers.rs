@@ -91,7 +91,7 @@ pub(crate) fn build_archive_installer(
              and be rejected by winget validation. \
              Ensure the checksum stage runs before winget, or that \
              the publish flow seeds sha256 onto downloaded assets.",
-            a.path.display()
+            anodizer_core::path_util::display_path(&a.path)
         );
     }
     let wrap_in_directory = a.metadata.get("wrap_in_directory").cloned();
@@ -168,7 +168,7 @@ pub(crate) fn build_executable_installer(
              and be rejected by winget validation. \
              Ensure the checksum stage runs before winget, or that \
              the publish flow seeds sha256 onto downloaded assets.",
-            a.path.display()
+            anodizer_core::path_util::display_path(&a.path)
         );
     }
     Ok(WingetInstallerItem {
@@ -205,7 +205,7 @@ pub(crate) fn build_portable_installer(
              and be rejected by winget validation. \
              Ensure the checksum stage runs before winget, or that \
              the publish flow seeds sha256 onto downloaded assets.",
-            a.path.display()
+            anodizer_core::path_util::display_path(&a.path)
         );
     }
     let cmd = a.binary_name().unwrap_or_else(|| name.to_string());

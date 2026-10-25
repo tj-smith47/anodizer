@@ -475,7 +475,7 @@ pub(crate) fn run_per_crate_tag(
             )?;
             log.status(&format!(
                 "set [workspace.package].version → {version} in {}",
-                anodizer_core::path_util::display_under_root(&workspace_root, root_manifest)
+                anodizer_core::path_util::display_in_project(&workspace_root, root_manifest)
             ));
         }
         // Apply version bumps across all changed crates in a single commit.
@@ -555,10 +555,14 @@ pub(crate) fn run_per_crate_tag(
             .collect();
         lock_dirs.sort();
         lock_dirs.dedup();
-        let lockfiles: Vec<String> = lock_dirs
-            .iter()
-            .filter_map(|dir| super::refresh_cargo_lock(workspace_root.as_path(), dir, log))
-            .collect();
+        let mut lockfiles: Vec<String> = Vec::new();
+        for dir in &lock_dirs {
+            lockfiles.extend(super::refresh_cargo_lock(
+                workspace_root.as_path(),
+                dir,
+                log,
+            )?);
+        }
 
         // Stage all bumped Cargo.toml files + intra-workspace dep rewrites +
         // Cargo.lock.
@@ -605,18 +609,18 @@ pub(crate) fn run_per_crate_tag(
         }
         let staged_refs: Vec<&str> = files_to_stage.iter().map(|s| s.as_str()).collect();
 
-        // Build per-crate version arrows for the commit subject so each
-        // crate's new version is visible (core→1.1.0, cli→2.1.0) instead of
-        // using a single version that may only be correct for one group.
-        let version_arrows: Vec<String> = tag_results
-            .iter()
-            .flat_map(|r| r.crate_names.iter().zip(r.version_updates.iter()))
-            .map(|(name, (_, ver))| format!("{name}→{ver}"))
-            .collect();
-        let bump_summary = if version_arrows.is_empty() {
+        // Each crate's new version is in the subject (core → 1.1.0, cli →
+        // 2.1.0): one version may be correct for only one group.
+        let bump_summary = git::release_bump_summary(
+            tag_results
+                .iter()
+                .flat_map(|r| r.crate_names.iter().zip(r.version_updates.iter()))
+                .map(|(name, (_, ver))| (name.as_str(), ver.as_str())),
+        );
+        let bump_summary = if bump_summary.is_empty() {
             all_tagged_crates.join(", ")
         } else {
-            version_arrows.join(", ")
+            bump_summary
         };
         // Markers derived from the actually-written paths per REAL crate: a
         // crate earns one only when its own crate-root CHANGELOG.md was
@@ -674,7 +678,7 @@ pub(crate) fn run_per_crate_tag(
         for (root_manifest, version) in &workspace_version_bumps {
             log.status(&format!(
                 "(dry-run) would set [workspace.package].version → {version} in {}",
-                anodizer_core::path_util::display_under_root(&workspace_root, root_manifest)
+                anodizer_core::path_util::display_in_project(&workspace_root, root_manifest)
             ));
         }
         rewrite_and_stage_version_files(&workspace_root, &vf_plan, true, log)?;

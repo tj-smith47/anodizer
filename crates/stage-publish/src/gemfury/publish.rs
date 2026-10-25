@@ -415,8 +415,12 @@ pub(super) fn push_one_artifact<E: anodizer_core::EnvSource + ?Sized>(
         art_name, job.format, push_url, account
     ));
 
-    let file_bytes = std::fs::read(job.path)
-        .with_context(|| format!("gemfury: read '{}'", job.path.display()))?;
+    let file_bytes = std::fs::read(job.path).with_context(|| {
+        format!(
+            "gemfury: read '{}'",
+            anodizer_core::path_util::display_path(job.path)
+        )
+    })?;
 
     // Idempotent pushes keep a minimum transient-error retry budget even when a
     // stateful mode (`--publish-only`) resolves `max_attempts` to 1.
@@ -688,7 +692,7 @@ pub(crate) fn publish_crate_to_gemfury(
             if !path.exists() {
                 bail!(
                     "gemfury: artifact file not found: {} (account '{}')",
-                    path.display(),
+                    anodizer_core::path_util::display_path(path),
                     account
                 );
             }

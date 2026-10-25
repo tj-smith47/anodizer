@@ -2845,11 +2845,10 @@ fn a_lockstep_workspace_gives_latest_to_the_owners_family_only() {
             ),
         ] {
             std::fs::create_dir_all(repo.path().join(name)).unwrap();
-            std::fs::write(
-                repo.path().join(name).join("Cargo.toml"),
-                format!("[package]\nname = \"{name}\"\n{version}\n"),
-            )
-            .unwrap();
+            anodizer_core::test_helpers::cargo_fixture::write_manifest(
+                &repo.path().join(name).join("Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\n{version}\n"),
+            );
         }
         let yaml = format!(
             "project_name: proj\ncrates:\n  - name: core\n    path: core\n    tag_template: \"v{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n      draft: false\n      make_latest: auto\n  - name: tools\n    path: tools\n    tag_template: \"tools-v{{{{ Version }}}}\"\n    release:\n      github: {{ owner: o, name: r }}\n      draft: false\n{make_latest}"
@@ -2945,11 +2944,10 @@ fn a_lockstep_owner_whose_release_is_skipped_hands_latest_to_the_next_family() {
         .unwrap();
         for name in ["core", "tools"] {
             std::fs::create_dir_all(repo.path().join(name)).unwrap();
-            std::fs::write(
-                repo.path().join(name).join("Cargo.toml"),
-                format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
-            )
-            .unwrap();
+            anodizer_core::test_helpers::cargo_fixture::write_manifest(
+                &repo.path().join(name).join("Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion.workspace = true\n"),
+            );
         }
         let pad = |field: &str| {
             field
@@ -3618,11 +3616,10 @@ fn inherited_tag_ctx(
         ("app", "version = \"0.5.0\""),
     ] {
         std::fs::create_dir_all(root.join(name)).unwrap();
-        std::fs::write(
-            root.join(name).join("Cargo.toml"),
-            format!("[package]\nname = \"{name}\"\n{version}\n"),
-        )
-        .unwrap();
+        anodizer_core::test_helpers::cargo_fixture::write_manifest(
+            &root.join(name).join("Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\n{version}\n"),
+        );
     }
     let config = Config {
         project_name: "proj".into(),

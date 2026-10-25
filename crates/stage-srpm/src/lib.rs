@@ -401,7 +401,7 @@ impl Stage for SrpmStage {
         fs::copy(generated_path, &srpm_path).with_context(|| {
             format!(
                 "srpm: copy {} → {}",
-                generated_path.display(),
+                anodizer_core::path_util::display_path(generated_path),
                 anodizer_core::path_util::display_path(&srpm_path)
             )
         })?;

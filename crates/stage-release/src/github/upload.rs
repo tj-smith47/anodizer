@@ -291,7 +291,7 @@ pub(crate) async fn upload_release_asset(
                     Ok(d) => d,
                     Err(e) => {
                         return Step::Fail(UploadFailure::Fatal(anyhow::Error::new(e).context(
-                            format!("release: read artifact {}", path.display()),
+                            format!("release: read artifact {}", anodizer_core::path_util::display_path(path)),
                         )));
                     }
                 };
@@ -379,7 +379,7 @@ pub(crate) async fn upload_release_asset(
                             Err(e) => {
                                 return Step::Fail(UploadFailure::Fatal(e.context(format!(
                                     "release: hash artifact {} for already-exists comparison",
-                                    path.display()
+                                    anodizer_core::path_util::display_path(path)
                                 ))));
                             }
                         };
@@ -456,7 +456,7 @@ pub(crate) async fn upload_release_asset(
                                         return Step::Fail(UploadFailure::Fatal(
                                             anyhow::Error::new(e).context(format!(
                                                 "release: read artifact {}",
-                                                path.display()
+                                                anodizer_core::path_util::display_path(path)
                                             )),
                                         ));
                                     }

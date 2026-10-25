@@ -409,7 +409,8 @@ enum Layout {
     /// below it, so they belong to the root's.
     NestedExclude,
     /// No `[workspace]` in the repository; the directory above it holds one
-    /// whose `members` do not list the crates (cargo refuses that layout).
+    /// whose `members` do not list the crates. cargo refuses that layout, so
+    /// every command stops with cargo's message before it writes anything.
     UnlistedAncestor,
     /// Each crate names the root through `package.workspace`, past a
     /// `[workspace]` in `pkgs/` that does not list it.
@@ -571,8 +572,8 @@ fn cargo_layout(outer: &Path, layout: Layout, mode: Mode) -> std::path::PathBuf 
 /// Every Cargo workspace shape, through `tag`, `bump`, `check config`, a
 /// release dry run, the determinism harness and a real `tag`, in a single
 /// crate, a lockstep pair and per-crate tags. Each reads the workspace cargo
-/// resolves, and none reads or writes the files of a workspace above the
-/// repository that does not list its crates. Lockstep needs a
+/// resolves; under a workspace above the repository that does not list its
+/// crates, each stops with cargo's refusal and writes nothing. Lockstep needs a
 /// `[workspace.package].version`, so the layouts without a workspace run the
 /// single-crate and per-crate modes.
 #[test]
@@ -607,6 +608,10 @@ fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mo
             } else {
                 &["tag"]
             };
+            if matches!(layout, Layout::UnlistedAncestor) {
+                unlisted_ancestor_stops_every_command(outer.path(), &dir, mode, tag_args, &shape);
+                continue;
+            }
             let mut dry = tag_args.to_vec();
             dry.push("--dry-run");
             let (ok, out) = anodizer(&dir, &dry);
@@ -680,21 +685,11 @@ fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mo
             };
             let changed = git_out(&dir, &["show", "--name-only", "--format=", "HEAD"]);
             let lock = std::fs::read_to_string(dir.join(&lock_rel)).unwrap();
-            if matches!(layout, Layout::UnlistedAncestor) {
-                // cargo refuses to update a lockfile below a workspace that
-                // does not list the package, so the tag says the lock is stale.
-                assert!(out.contains("Cargo.lock is now stale"), "{shape}: {out}");
-                assert!(
-                    !changed.lines().any(|l| l == lock_rel),
-                    "{shape}: {changed}"
-                );
-            } else {
-                assert!(changed.lines().any(|l| l == lock_rel), "{shape}: {changed}");
-                assert!(
-                    lock.contains("name = \"a\"\nversion = \"1.1.0\""),
-                    "{shape}: {lock}"
-                );
-            }
+            assert!(changed.lines().any(|l| l == lock_rel), "{shape}: {changed}");
+            assert!(
+                lock.contains("name = \"a\"\nversion = \"1.1.0\""),
+                "{shape}: {lock}"
+            );
             let subject = git_out(&dir, &["log", "-1", "--format=%s"]);
             assert!(
                 !subject.contains(" . ") && !subject.contains(" ./"),
@@ -705,20 +700,6 @@ fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mo
                     assert!(text.contains("9.9.9"), "{shape}: {decoy} {text}");
                 }
             }
-            if matches!(layout, Layout::UnlistedAncestor) {
-                assert_eq!(
-                    std::fs::read_to_string(outer.path().join("Cargo.toml")).unwrap(),
-                    OUTER_MANIFEST,
-                    "{shape}"
-                );
-                assert_eq!(
-                    std::fs::read_to_string(outer.path().join("Cargo.lock")).unwrap(),
-                    OUTER_LOCK,
-                    "{shape}"
-                );
-                assert!(!out.contains(&outer.path().join("Cargo.lock").display().to_string()));
-            }
-
             let report = outer.path().join("det.json");
             let report_arg = report.to_str().unwrap();
             let host = host_triple();
@@ -735,20 +716,77 @@ fn every_command_reads_the_cargo_workspace_cargo_resolves_in_every_layout_and_mo
                 report_arg,
             ];
             let (ok, out) = anodizer(&dir, &det);
-            if matches!(layout, Layout::UnlistedAncestor) {
-                // cargo itself refuses to build a package below a workspace
-                // that does not list it; the harness passes its refusal on.
-                assert!(!ok, "{shape}: {out}");
-                assert!(
-                    out.contains("current package believes it's in a workspace when it's not"),
-                    "{shape}: {out}"
-                );
-            } else {
-                assert!(ok, "{shape}: {out}");
-            }
+            assert!(ok, "{shape}: {out}");
             assert!(!out.contains("9.9.9"), "{shape}: {out}");
         }
     }
+}
+
+/// In a layout cargo refuses, `tag` (dry and real), `bump`, `check config`,
+/// a release dry run and the determinism harness each stop with cargo's
+/// message, and nothing is written: no tag, no commit, no edit in the
+/// repository, and the workspace above it untouched.
+fn unlisted_ancestor_stops_every_command(
+    outer: &Path,
+    dir: &Path,
+    mode: Mode,
+    tag_args: &[&str],
+    shape: &str,
+) {
+    const REFUSAL: &str = "current package believes it's in a workspace when it's not";
+    let head = git_out(dir, &["rev-parse", "HEAD"]);
+    let tags = git_out(dir, &["tag", "--list"]);
+    let mut dry = tag_args.to_vec();
+    dry.push("--dry-run");
+    let mut release = vec![
+        "release",
+        "--dry-run",
+        "--skip=build,archive,checksum,sign,sbom,publish,announce,verify-release",
+    ];
+    if mode == Mode::PerCrate {
+        release.extend(["--crate", "a"]);
+    }
+    let report = outer.join("det.json");
+    let host = host_triple();
+    let det = vec![
+        "check",
+        "determinism",
+        "--runs",
+        "2",
+        "--stages",
+        "build",
+        "--targets",
+        &host,
+        "--report",
+        report.to_str().unwrap(),
+    ];
+    let commands: [&[&str]; 6] = [
+        &dry,
+        &["bump", "--dry-run", "--workspace"],
+        &["check", "config"],
+        &release,
+        tag_args,
+        &det,
+    ];
+    for args in commands {
+        let (ok, out) = anodizer(dir, args);
+        assert!(!ok, "{shape} {args:?}: {out}");
+        assert!(out.contains(REFUSAL), "{shape} {args:?}: {out}");
+        assert!(!out.contains("9.9.9"), "{shape} {args:?}: {out}");
+    }
+    assert_eq!(git_out(dir, &["rev-parse", "HEAD"]), head, "{shape}");
+    assert_eq!(git_out(dir, &["tag", "--list"]), tags, "{shape}");
+    assert_eq!(git_out(dir, &["status", "--porcelain"]), "", "{shape}");
+    assert_eq!(
+        std::fs::read_to_string(outer.join("Cargo.toml")).unwrap(),
+        OUTER_MANIFEST,
+        "{shape}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(outer.join("Cargo.lock")).unwrap(),
+        OUTER_LOCK,
+        "{shape}"
+    );
 }
 
 /// `check config` reads a crate's workspace members from the workspace cargo

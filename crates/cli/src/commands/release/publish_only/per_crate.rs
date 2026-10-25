@@ -477,7 +477,7 @@ pub(super) fn run_one_crate_dist(
                 "publish-only: failed to load {} from {}. The preserve-dist \
                  flow normally copies these from the harness's worktree post-pipeline; \
                  if any is missing the preserved dist is incomplete.",
-                manifest_path.display(),
+                anodizer_core::path_util::display_path(manifest_path),
                 anodizer_core::path_util::display_path(&dist)
             )
         })?;
@@ -721,7 +721,7 @@ pub(super) fn strip_ephemeral_signatures(ctx: &mut Context, log: &StageLogger) {
             Err(e) => log.warn(&format!(
                 "failed to delete stale signature {}: {} \
                  (continuing; SignStage will overwrite or fail loudly)",
-                p.display(),
+                anodizer_core::path_util::display_path(p),
                 e
             )),
         }

@@ -193,8 +193,12 @@ pub(crate) fn read_existing(file_path: &std::path::Path) -> Result<Option<String
     if !file_path.is_file() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(file_path)
-        .with_context(|| format!("failed to read {}", file_path.display()))?;
+    let text = std::fs::read_to_string(file_path).with_context(|| {
+        format!(
+            "failed to read {}",
+            anodizer_core::path_util::display_path(file_path)
+        )
+    })?;
     Ok(Some(text))
 }
 

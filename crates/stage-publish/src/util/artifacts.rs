@@ -118,7 +118,7 @@ fn artifact_to_os_artifact(
                  — ensure the release stage ran and uploaded artifacts before \
                  the publish stage, or pass --dist pointing to a dist with \
                  uploaded artifacts",
-                a.path.display(),
+                anodizer_core::path_util::display_path(&a.path),
                 a.target.as_deref().unwrap_or("<none>"),
             ));
         }
@@ -128,7 +128,7 @@ fn artifact_to_os_artifact(
         bail!(
             "artifact '{}' (target={}) has missing sha256 metadata \
              — ensure the checksum stage runs before publish",
-            a.path.display(),
+            anodizer_core::path_util::display_path(&a.path),
             a.target.as_deref().unwrap_or("<none>"),
         );
     }

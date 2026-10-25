@@ -548,8 +548,8 @@ mod tests {
             calls,
             vec![format!(
                 "--verify {}.sig {}",
-                payload.display(),
-                payload.display()
+                anodizer_core::path_util::display_path(&payload),
+                anodizer_core::path_util::display_path(&payload)
             )],
             "gpg must be invoked with the signature paired to ITS payload"
         );
@@ -692,7 +692,10 @@ mod tests {
         );
         assert_eq!(
             calls(&state),
-            vec![format!("--verify {p}.sig-1.0.0 {p}", p = payload.display())]
+            vec![format!(
+                "--verify {p}.sig-1.0.0 {p}",
+                p = anodizer_core::path_util::display_path(&payload)
+            )]
         );
     }
 
@@ -756,7 +759,10 @@ mod tests {
         );
         assert_eq!(
             calls(&state),
-            vec![format!("--verify {p}.sig {p}", p = a_payload.display())],
+            vec![format!(
+                "--verify {p}.sig {p}",
+                p = anodizer_core::path_util::display_path(&a_payload)
+            )],
             "only crate-a's payload may be verified in crate-a's pass"
         );
     }
@@ -1046,7 +1052,10 @@ mod tests {
         );
         assert_eq!(
             calls(&state),
-            vec![format!("--verify {p}.sig {p}", p = payload.display())],
+            vec![format!(
+                "--verify {p}.sig {p}",
+                p = anodizer_core::path_util::display_path(&payload)
+            )],
             "the verifier must actually have run"
         );
     }
@@ -1108,7 +1117,11 @@ mod tests {
             calls[0]
         );
         assert!(
-            calls[0].ends_with(&format!("--bundle {} {}", sig.display(), payload.display())),
+            calls[0].ends_with(&format!(
+                "--bundle {} {}",
+                anodizer_core::path_util::display_path(&sig),
+                anodizer_core::path_util::display_path(&payload)
+            )),
             "bundle argv expected, got: {}",
             calls[0]
         );

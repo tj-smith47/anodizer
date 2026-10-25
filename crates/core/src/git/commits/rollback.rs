@@ -128,7 +128,12 @@ pub fn revert_commit_in(
         .args(["status", "--porcelain", "--untracked-files=no"])
         .current_dir(cwd)
         .recorded_output()
-        .with_context(|| format!("revert_commit_in: git status in {}", cwd.display()))?;
+        .with_context(|| {
+            format!(
+                "revert_commit_in: git status in {}",
+                crate::path_util::display_path(cwd)
+            )
+        })?;
     if !status.status.success() {
         let stderr_raw = String::from_utf8_lossy(&status.stderr);
         let raw = format!("git status failed: {}", stderr_raw.trim());
@@ -137,7 +142,7 @@ pub fn revert_commit_in(
     if !status.stdout.is_empty() {
         bail!(
             "refusing to revert in a dirty working tree at {}\nstatus:\n{}",
-            cwd.display(),
+            crate::path_util::display_path(cwd),
             String::from_utf8_lossy(&status.stdout),
         );
     }
@@ -147,9 +152,12 @@ pub fn revert_commit_in(
         .current_dir(cwd)
         .args(["revert", "--no-edit", sha]);
     identity.apply_to(&mut revert_cmd);
-    let out = revert_cmd
-        .recorded_output()
-        .with_context(|| format!("revert_commit_in: git revert in {}", cwd.display()))?;
+    let out = revert_cmd.recorded_output().with_context(|| {
+        format!(
+            "revert_commit_in: git revert in {}",
+            crate::path_util::display_path(cwd)
+        )
+    })?;
     if !out.status.success() {
         let stderr_raw = String::from_utf8_lossy(&out.stderr);
         // Restore the working tree before bubbling — otherwise the dirty-tree
@@ -173,7 +181,10 @@ pub fn revert_commit_in(
             .args(["commit", "--amend", "-m", msg]);
         identity.apply_to(&mut amend_cmd);
         let out = amend_cmd.recorded_output().with_context(|| {
-            format!("revert_commit_in: git commit --amend in {}", cwd.display())
+            format!(
+                "revert_commit_in: git commit --amend in {}",
+                crate::path_util::display_path(cwd)
+            )
         })?;
         if !out.status.success() {
             let stderr_raw = String::from_utf8_lossy(&out.stderr);

@@ -238,12 +238,15 @@ pub(crate) fn upload_single_artifact_prepared(
     let url = url.as_str();
     let path = &artifact.path;
     if !path.exists() {
-        bail!("{publisher}: artifact file not found: {}", path.display());
+        bail!(
+            "{publisher}: artifact file not found: {}",
+            anodizer_core::path_util::display_path(path)
+        );
     }
     if path.is_dir() {
         bail!(
             "{publisher}: upload failed: the asset to upload can't be a directory: {}",
-            path.display()
+            anodizer_core::path_util::display_path(path)
         );
     }
 
@@ -282,8 +285,12 @@ pub(crate) fn upload_single_artifact_prepared(
     }
 
     // Read file body
-    let body = fs::read(path)
-        .with_context(|| format!("{publisher}: failed to read '{}'", path.display()))?;
+    let body = fs::read(path).with_context(|| {
+        format!(
+            "{publisher}: failed to read '{}'",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
 
     log.verbose(&format!(
         "uploading {} ({} bytes) to {}",

@@ -135,6 +135,7 @@ every process it started and fails with an error naming the call.
 | `GIT_FETCH_UPSTREAM_TIMEOUT` | 5m | the `git fetch upstream` that syncs a fork |
 | `SSH_PROBE_TIMEOUT` | 25s | the `ssh -T` probe of a publisher's SSH key |
 | `CARGO_UPDATE_TIMEOUT` | 10m | `cargo update --workspace` after a version bump |
+| `CARGO_METADATA_TIMEOUT` | 2m | `cargo metadata --no-deps --offline`, the read of the Cargo workspace a crate belongs to |
 | `CARGO_PACKAGE_TIMEOUT` | 10m | `cargo package` in `check determinism` and the cargo reconcile |
 | `PREFETCH_ATTEMPT_TIMEOUT` | 30m | each `cargo fetch` attempt of `check determinism` |
 | `CARGO_YANK_TIMEOUT` | 5m | each `cargo yank` of a rollback |

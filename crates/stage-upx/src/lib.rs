@@ -273,7 +273,7 @@ impl Stage for UpxStage {
                     Err(e) => {
                         anyhow::bail!(
                             "upx: cannot stat artifact {} before compressing: {e}",
-                            artifact_path.display()
+                            anodizer_core::path_util::display_path(artifact_path)
                         );
                     }
                 };
@@ -281,7 +281,7 @@ impl Stage for UpxStage {
                     anyhow::bail!(
                         "upx: artifact {} has zero bytes — refusing to compress \
                          (would emit a misleading 100% ratio)",
-                        artifact_path.display()
+                        anodizer_core::path_util::display_path(artifact_path)
                     );
                 }
 
@@ -349,14 +349,14 @@ impl Stage for UpxStage {
                         Err(e) => {
                             anyhow::bail!(
                                 "upx: cannot stat artifact {} after compressing: {e}",
-                                artifact_path.display()
+                                anodizer_core::path_util::display_path(artifact_path)
                             );
                         }
                     };
                     let ratio = (size_after * 100) / size_before;
                     thread_log.status(&format!(
                         "compressed {} ({} → {}, {}%)",
-                        artifact_path.display(),
+                        anodizer_core::path_util::display_path(artifact_path),
                         format_size(size_before),
                         format_size(size_after),
                         ratio,

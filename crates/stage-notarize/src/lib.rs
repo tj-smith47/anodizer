@@ -1585,7 +1585,10 @@ crates: []
         let args = vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("echo x >> '{}'; sleep 30", tally.display()),
+            format!(
+                "echo x >> '{}'; sleep 30",
+                anodizer_core::path_util::display_path(&tally)
+            ),
         ];
         let limit = anodizer_core::run::ToolLimit::new(
             "rcodesign",

@@ -188,7 +188,7 @@ pub(crate) fn plan_prebuilt_build(
                 crate_cfg.name,
                 binary_name,
                 target,
-                staged_path.display()
+                anodizer_core::path_util::display_path(&staged_path)
             ));
         } else {
             log.status(&format!(
@@ -196,7 +196,7 @@ pub(crate) fn plan_prebuilt_build(
                 crate_cfg.name,
                 binary_name,
                 target,
-                staged_path.display()
+                anodizer_core::path_util::display_path(&staged_path)
             ));
         }
     }

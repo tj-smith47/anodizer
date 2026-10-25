@@ -60,20 +60,20 @@ pub fn render_templated_file_entry(
     let src_bytes = std::fs::read(&src_path).with_context(|| {
         format!(
             "{label_prefix}: source file '{}' not found",
-            src_path.display()
+            crate::path_util::display_path(&src_path)
         )
     })?;
     let src_contents = std::str::from_utf8(&src_bytes).map_err(|_| {
         anyhow::anyhow!(
             "{label_prefix}: source file '{}' is not valid UTF-8 — \
              templated files must be text. Use a `files:` entry for binary contents.",
-            src_path.display()
+            crate::path_util::display_path(&src_path)
         )
     })?;
     let rendered_contents = ctx.render_template(src_contents).with_context(|| {
         format!(
             "{label_prefix}: render contents of '{}'",
-            src_path.display()
+            crate::path_util::display_path(&src_path)
         )
     })?;
 

@@ -48,7 +48,7 @@ pub(crate) fn load_changelog_config(
         .with_context(|| {
             format!(
                 "failed to deserialize changelog config from {}",
-                cfg_path.display()
+                anodizer_core::path_util::display_path(&cfg_path)
             )
         })?;
     Ok(Some(cfg))

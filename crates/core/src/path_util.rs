@@ -94,35 +94,81 @@ fn caller_dir() -> Option<&'static Path> {
 /// assert_eq!(anodizer_core::path_util::display_as_typed(&p), "notes.md");
 /// ```
 pub fn absolute_from_caller(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match caller_dir() {
+            Some(dir) => dir.join(path),
+            None => path.to_path_buf(),
+        }
+    };
+    if let Ok(mut typed) = TYPED.lock() {
+        typed.push((absolute.clone(), path.as_os_str().to_os_string()));
     }
-    match caller_dir() {
-        Some(dir) => dir.join(path),
-        None => path.to_path_buf(),
-    }
+    absolute
+}
+
+/// Every path [`absolute_from_caller`] made, beside the text it was typed as.
+static TYPED: std::sync::Mutex<Vec<(PathBuf, std::ffi::OsString)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The typed text of the longest path [`absolute_from_caller`] made that
+/// `path` starts with at a separator, followed by the rest of `path`.
+fn typed_spelling(path: &Path) -> Option<String> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let is_sep = |b: u8| b == b'/' || (cfg!(windows) && b == b'\\');
+    let typed = TYPED.lock().ok()?;
+    typed
+        .iter()
+        .filter_map(|(absolute, written)| {
+            let prefix = absolute.as_os_str().as_encoded_bytes();
+            let rest = bytes.strip_prefix(prefix)?;
+            let at_boundary =
+                rest.is_empty() || is_sep(rest[0]) || prefix.last().copied().is_some_and(is_sep);
+            at_boundary.then_some((prefix.len(), written, rest))
+        })
+        .max_by_key(|(len, _, _)| *len)
+        .map(|(_, written, rest)| {
+            let mut shown = written.to_string_lossy().into_owned();
+            shown.push_str(&String::from_utf8_lossy(rest));
+            shown
+        })
 }
 
 /// A path made by [`absolute_from_caller`], printed as the operator typed it:
-/// relative to the directory the command was started from when it lies
-/// under it, whole otherwise.
-///
-/// A trailing separator the operator typed (`--dist out/`) is kept.
+/// the typed text exactly (`./o/../x`, `out/`, `out\`, an absolute path),
+/// followed by whatever the run joined under it. Any other path prints
+/// relative to the directory the command was started from when it lies under
+/// it, whole otherwise.
 pub fn display_as_typed(path: &Path) -> String {
-    let typed = caller_dir()
-        .and_then(|dir| path.strip_prefix(dir).ok())
-        .filter(|rest| !rest.as_os_str().is_empty());
-    match typed {
-        Some(rest) => {
-            let mut shown = rest.display().to_string();
-            let written = path.as_os_str().to_string_lossy();
-            if written.ends_with('/') || (cfg!(windows) && written.ends_with('\\')) {
-                shown.push(std::path::MAIN_SEPARATOR);
-            }
-            shown
-        }
-        None => path.display().to_string(),
+    if let Some(shown) = typed_spelling(path) {
+        return shown;
     }
+    caller_dir()
+        .and_then(|dir| path.strip_prefix(dir).ok())
+        .filter(|rest| !rest.as_os_str().is_empty())
+        .map_or_else(
+            || path.display().to_string(),
+            |rest| rest.display().to_string(),
+        )
+}
+
+/// `path` with its `.` and `..` components resolved by text: `a/./b/../c`
+/// is `a/c`. A `..` past a symlink names another directory than the
+/// filesystem does, so a caller compares the result with the path it came
+/// from before trusting it.
+pub fn lexically_normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The directory a `-f` run moved into, recorded by [`record_entered_dir`].
@@ -175,6 +221,20 @@ pub fn display_path(path: &Path) -> String {
         }
         None => path.display().to_string(),
     }
+}
+
+/// A path under the project root `root` printed in a message: its
+/// [`display_under_root`] spelling (`crates/app/Cargo.toml`) read through
+/// [`display_path`], so a `-f` run started in another directory names it
+/// absolute. [`display_under_root`] alone is the git pathspec spelling.
+///
+/// ```
+/// let root = std::path::Path::new("/work/repo");
+/// let shown = anodizer_core::path_util::display_in_project(root, &root.join("crates/app/Cargo.toml"));
+/// assert_eq!(shown, "crates/app/Cargo.toml");
+/// ```
+pub fn display_in_project(root: &Path, path: &Path) -> String {
+    display_path(Path::new(&display_under_root(root, path)))
 }
 
 /// `path` rendered with `/` between components on every platform: the
@@ -251,90 +311,229 @@ mod tests {
     use super::*;
     use crate::MapEnvSource;
 
-    /// A name, or the value its last `let` binds, that reads a path under
-    /// dist, a run record or a changelog file.
-    const PROJECT_PATH_ORIGIN: &str =
-        r"dist|run_dir\(|summary_path\(|rollback_path\(|report_path\(|changelog|CHANGELOG";
+    /// The messages a `.display()` is read in: a log line, an error's
+    /// context, an error macro, and a `format!` whose first literal holds a
+    /// space (prose; a `format!` with no space builds a path, a glob or an
+    /// argument).
+    const MESSAGE_OPENER: &str = r"\.(?:status|verbose|warn|error|context|with_context)\(|\b(?:bail|anyhow|ensure|panic|format)!\(";
 
-    /// The prints of a project path in `body` that do not go through
-    /// [`display_path`]: each `<name>.display()` whose name, or the value
-    /// its last `let` before the use binds, matches [`PROJECT_PATH_ORIGIN`].
-    /// A `.display().to_string()` is a value (an asset's fallback name),
-    /// not a message.
-    fn raw_project_path_prints(body: &str) -> Vec<String> {
-        use crate::test_helpers::test_sources::cached_regex;
-        let origin = cached_regex(PROJECT_PATH_ORIGIN);
-        cached_regex(r"([A-Za-z_][\w.]*)\.display\(\)")
-            .captures_iter(body)
-            .filter_map(|c| {
-                let whole = c.get(0)?;
-                if body[whole.end()..].starts_with(".to_string()") {
-                    return None;
+    /// Each `.display()` printed in a message of `text` (see
+    /// [`MESSAGE_OPENER`]), by its receiver. A message spells a path through
+    /// [`display_path`] (or [`display_in_project`]), which return a `String`,
+    /// so a `.display()` left in one is a `Path` printed raw or another type's
+    /// own `display` (`RenderedUrl`), which [`NOT_A_PATH`] names.
+    fn raw_path_prints(text: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, literal_spans, without_comments};
+        let code = without_comments(text);
+        let literals = literal_spans(&code);
+        let literal_at = |i: usize| literals.iter().find(|r| r.contains(&i)).cloned();
+        let bytes = code.as_bytes();
+        let mut found = std::collections::BTreeMap::new();
+        for opener in cached_regex(MESSAGE_OPENER).find_iter(&code) {
+            if literal_at(opener.start()).is_some() {
+                continue;
+            }
+            if opener.as_str() == "format!(" {
+                let first = code[opener.end()..].len() - code[opener.end()..].trim_start().len();
+                match literal_at(opener.end() + first) {
+                    Some(lit) if code[lit.clone()].contains(' ') => {}
+                    _ => continue,
                 }
-                let name = &c[1];
-                let last = name.rsplit('.').next().unwrap_or(name);
-                let binding = cached_regex(format!(
-                    r"let\s+(?:mut\s+)?{}\s*(?::[^=;]+)?=([^;]*);",
-                    regex::escape(last)
-                ))
-                .captures_iter(&body[..whole.start()])
-                .last()
-                .map(|b| b[1].to_string())
-                .unwrap_or_default();
-                origin
-                    .is_match(&format!("{name} {binding}"))
-                    .then(|| name.to_string())
-            })
-            .collect()
+            }
+            let (mut i, mut depth) = (opener.end(), 1usize);
+            while i < bytes.len() && depth > 0 {
+                if let Some(lit) = literal_at(i) {
+                    i = lit.end;
+                    continue;
+                }
+                match bytes[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    _ => {}
+                }
+                if code[i..].starts_with(".display()") {
+                    found.entry(i).or_insert_with(|| receiver(&code, i));
+                }
+                i += 1;
+            }
+        }
+        found.into_values().collect()
     }
 
+    /// The expression before the `.display()` at `at`: names, paths, fields
+    /// and calls with their arguments.
+    fn receiver(code: &str, at: usize) -> String {
+        let bytes = code.as_bytes();
+        let mut j = at;
+        while j > 0 {
+            match bytes[j - 1] {
+                b')' | b']' => {
+                    let mut depth = 0usize;
+                    let mut k = j - 1;
+                    loop {
+                        match bytes[k] {
+                            b')' | b']' => depth += 1,
+                            b'(' | b'[' => depth -= 1,
+                            _ => {}
+                        }
+                        if depth == 0 || k == 0 {
+                            break;
+                        }
+                        k -= 1;
+                    }
+                    j = k;
+                }
+                c if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':') => j -= 1,
+                _ => break,
+            }
+        }
+        code[j..at].to_string()
+    }
+
+    /// Files whose messages print a `.display()` that is no `Path`: each
+    /// receiver is a `RenderedUrl` (`http/display.rs`), whose `display`
+    /// prints a URL with any secret in it held back. The count is exact, so
+    /// a `Path` printed raw beside them fails.
+    const NOT_A_PATH: &[(&str, usize)] = &[
+        ("crates/stage-blob/src/preflight.rs", 1),
+        ("crates/stage-blob/src/upload.rs", 1),
+        ("crates/stage-publish/src/artifactory/upload.rs", 2),
+        ("crates/stage-publish/src/iru/publish.rs", 4),
+        ("crates/stage-publish/src/iru/publisher.rs", 3),
+        ("crates/stage-publish/src/mcp/auth.rs", 3),
+        ("crates/stage-publish/src/mcp/mod.rs", 6),
+        ("crates/stage-publish/src/mcp/publisher.rs", 2),
+        ("crates/stage-publish/src/npm/auth.rs", 2),
+        ("crates/stage-publish/src/npm/publish.rs", 4),
+        ("crates/stage-publish/src/npm/publisher.rs", 3),
+        ("crates/stage-publish/src/npm/unpublish.rs", 3),
+        ("crates/stage-publish/src/pypi/oidc.rs", 1),
+        ("crates/stage-publish/src/pypi/publisher.rs", 5),
+        ("crates/stage-publish/src/uploads.rs", 2),
+    ];
+
     #[test]
-    fn a_project_path_print_is_told_from_a_display_path_one() {
+    fn a_path_printed_in_a_message_is_found_by_its_display_call() {
         assert_eq!(
-            raw_project_path_prints(
-                "fn f(dist: &Path) { let p = dist.join(\"a\"); log.status(&format!(\"wrote {}\", p.display())); \
-                 bail!(\"{}\", ctx.config.dist.display()); let o = rollback_path(ctx, id); o.display(); }"
+            raw_path_prints(
+                "fn f(p: &Path) { log.status(&format!(\"wrote {}\", out.join(\"a\").display())); \
+                 bail!(\"{}\", self.dir.display()); \
+                 let m = format!(\"cannot read {}: {e}\", cfg_path.display()); \
+                 x.with_context(|| format!(\"open {}\", f(a, b).display())); \
+                 log.verbose(&roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(\", \")); }"
             ),
-            ["p", "ctx.config.dist", "o"]
+            ["out.join(\"a\")", "self.dir", "cfg_path", "f(a, b)", "r"]
         );
         assert!(
-            raw_project_path_prints(
-                "fn f(dist: &Path) { let p = dist.join(\"a\"); display_path(&p); \
-                 let n = p.display().to_string(); let q = tmp.path(); q.display(); }"
+            raw_path_prints(
+                "fn f(p: &Path) { log.status(&format!(\"wrote {}\", display_path(&p))); \
+                 let glob = format!(\"{}/*.bin\", dir.display()); \
+                 let arg = p.display().to_string(); \
+                 // log.warn(&format!(\"old {}\", p.display()));\n \
+                 log.status(\"a .display() in a literal\"); }"
             )
             .is_empty()
         );
     }
 
-    /// Every message that names a path under dist, a run record or a
-    /// changelog file spells it through [`display_path`], so a `-f` run
-    /// started in another directory names each one the same way.
+    /// Every message that prints a path spells it through [`display_path`]
+    /// (or [`display_in_project`]), so a `-f` run started in another
+    /// directory names each one so it can be found from there; a raw
+    /// `.display()` in a message is found by the call, whatever the binding
+    /// is named.
     #[test]
-    fn every_message_naming_a_project_path_spells_it_through_display_path() {
-        let mut raw = Vec::new();
+    fn every_message_naming_a_path_spells_it_through_display_path() {
+        let mut found = std::collections::BTreeMap::<String, Vec<String>>::new();
         let mut through_helper = 0;
         for source in crate::test_helpers::test_sources::production_corpus() {
             let path = source.path.to_string_lossy().replace('\\', "/");
-            if path.contains("/test_helpers/") {
+            // xtask runs in this repository only, never under `-f`.
+            if path.contains("/test_helpers/") || path.contains("crates/xtask/") {
                 continue;
             }
-            for body in &source.bodies {
-                through_helper += body.matches("display_path(&").count();
-                for name in raw_project_path_prints(body) {
-                    let key = path.find("crates/").map_or(path.as_str(), |at| &path[at..]);
-                    raw.push(format!("{key}: {name}.display()"));
-                }
+            through_helper += source.text.matches("display_path(").count();
+            let prints = raw_path_prints(&source.text);
+            if !prints.is_empty() {
+                let key = path.find("crates/").map_or(path.as_str(), |at| &path[at..]);
+                found.insert(key.to_string(), prints);
+            }
+        }
+        let mut problems = Vec::new();
+        for (file, prints) in &found {
+            match NOT_A_PATH.iter().find(|(f, _)| f == file) {
+                Some((_, n)) if *n == prints.len() => {}
+                Some((_, n)) => problems.push(format!(
+                    "{file}: {} `.display()` in messages, NOT_A_PATH says {n}: {}",
+                    prints.len(),
+                    prints.join(", ")
+                )),
+                None => problems.push(format!("{file}: {}", prints.join(", "))),
+            }
+        }
+        for (file, _) in NOT_A_PATH {
+            if !found.contains_key(*file) {
+                problems.push(format!("{file}: stale NOT_A_PATH entry"));
             }
         }
         assert!(
-            raw.is_empty(),
-            "these print a project path without path_util::display_path:\n{}",
-            raw.join("\n")
+            problems.is_empty(),
+            "these messages print a path without path_util::display_path:\n{}",
+            problems.join("\n")
         );
         assert!(
-            through_helper >= 100,
+            through_helper >= 500,
             "only {through_helper} prints go through display_path; the scan read too little"
         );
+    }
+
+    /// A path flag prints the bytes typed: a `.`/`..` detour, an absolute
+    /// path under the caller's directory, and the paths a run joins under it.
+    #[test]
+    fn a_typed_path_prints_as_typed_and_so_does_a_path_joined_under_it() {
+        assert_eq!(
+            display_as_typed(&absolute_from_caller(Path::new("./o/../x"))),
+            "./o/../x"
+        );
+        let under = std::env::current_dir().unwrap().join("typed-absolute");
+        assert_eq!(
+            display_as_typed(&absolute_from_caller(&under)),
+            under.display().to_string()
+        );
+        let dist = absolute_from_caller(Path::new("joined-out/"));
+        assert_eq!(
+            display_as_typed(&dist.join("report.json")),
+            "joined-out/report.json"
+        );
+        let plain = absolute_from_caller(Path::new("joined-plain"));
+        assert_eq!(
+            display_path(&plain.join("a")),
+            format!("joined-plain{}a", std::path::MAIN_SEPARATOR)
+        );
+    }
+
+    /// Windows keeps the separator typed: `out\` and `out/` each print as
+    /// written.
+    #[cfg(windows)]
+    #[test]
+    fn a_typed_windows_separator_is_kept_in_the_form_typed() {
+        assert_eq!(
+            display_as_typed(&absolute_from_caller(Path::new("win-out\\"))),
+            "win-out\\"
+        );
+        assert_eq!(
+            display_as_typed(&absolute_from_caller(Path::new("win-slash/"))),
+            "win-slash/"
+        );
+    }
+
+    #[test]
+    fn a_project_path_prints_relative_to_its_root_when_the_run_did_not_move() {
+        let root = Path::new("/work/repo");
+        assert_eq!(
+            display_in_project(root, &root.join("crates/app/Cargo.toml")),
+            "crates/app/Cargo.toml"
+        );
+        assert_eq!(display_in_project(root, root), ".");
     }
 
     #[test]

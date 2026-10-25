@@ -35,7 +35,10 @@ pub(crate) fn stage_artifacts_v2(
             .join(staging_platform_dir(platform).replace('/', std::path::MAIN_SEPARATOR_STR));
         if !dry_run {
             fs::create_dir_all(&platform_dir).with_context(|| {
-                format!("dockers_v2: create platform dir {}", platform_dir.display())
+                format!(
+                    "dockers_v2: create platform dir {}",
+                    anodizer_core::path_util::display_path(&platform_dir)
+                )
             })?;
         }
 
@@ -61,20 +64,20 @@ pub(crate) fn stage_artifacts_v2(
                 if dry_run {
                     log.status(&format!(
                         "(dry-run) would copy {} → {}",
-                        artifact.path.display(),
-                        dest.display()
+                        anodizer_core::path_util::display_path(&artifact.path),
+                        anodizer_core::path_util::display_path(&dest)
                     ));
                 } else {
                     log.status(&format!(
                         "staging {} → {}",
-                        artifact.path.display(),
-                        dest.display()
+                        anodizer_core::path_util::display_path(&artifact.path),
+                        anodizer_core::path_util::display_path(&dest)
                     ));
                     fs::copy(&artifact.path, &dest).with_context(|| {
                         format!(
                             "dockers_v2: copy {} to {}",
-                            artifact.path.display(),
-                            dest.display()
+                            anodizer_core::path_util::display_path(&artifact.path),
+                            anodizer_core::path_util::display_path(&dest)
                         )
                     })?;
                     // fs::copy preserves the source mode, and CI artifact
@@ -88,7 +91,10 @@ pub(crate) fn stage_artifacts_v2(
                         use std::os::unix::fs::PermissionsExt;
                         fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))
                             .with_context(|| {
-                                format!("dockers_v2: chmod 0755 {}", dest.display())
+                                format!(
+                                    "dockers_v2: chmod 0755 {}",
+                                    anodizer_core::path_util::display_path(&dest)
+                                )
                             })?;
                     }
                 }
@@ -126,21 +132,21 @@ pub fn copy_dockerfile(
     if dry_run {
         log.status(&format!(
             "(dry-run) would copy Dockerfile {} → {}",
-            dockerfile_src.display(),
-            dockerfile_dest.display()
+            anodizer_core::path_util::display_path(&dockerfile_src),
+            anodizer_core::path_util::display_path(&dockerfile_dest)
         ));
     } else {
         log.status(&format!(
             "copying Dockerfile {} → {}",
-            dockerfile_src.display(),
-            dockerfile_dest.display()
+            anodizer_core::path_util::display_path(&dockerfile_src),
+            anodizer_core::path_util::display_path(&dockerfile_dest)
         ));
         fs::copy(&dockerfile_src, &dockerfile_dest).with_context(|| {
             format!(
                 "{}: copy Dockerfile from {} to {}",
                 prefix,
-                dockerfile_src.display(),
-                dockerfile_dest.display()
+                anodizer_core::path_util::display_path(&dockerfile_src),
+                anodizer_core::path_util::display_path(&dockerfile_dest)
             )
         })?;
     }
@@ -236,8 +242,8 @@ pub fn stage_extra_files(
         if dry_run {
             log.status(&format!(
                 "(dry-run) would copy extra file {} → {}",
-                src.display(),
-                dest.display()
+                anodizer_core::path_util::display_path(&src),
+                anodizer_core::path_util::display_path(&dest)
             ));
         } else {
             if let Some(parent) = dest.parent() {
@@ -245,21 +251,21 @@ pub fn stage_extra_files(
                     format!(
                         "{}: create parent dirs for extra file {}",
                         prefix,
-                        dest.display()
+                        anodizer_core::path_util::display_path(&dest)
                     )
                 })?;
             }
             log.status(&format!(
                 "copying extra file {} → {}",
-                src.display(),
-                dest.display()
+                anodizer_core::path_util::display_path(&src),
+                anodizer_core::path_util::display_path(&dest)
             ));
             fs::copy(&src, &dest).with_context(|| {
                 format!(
                     "{}: copy extra file {} to {}",
                     prefix,
-                    src.display(),
-                    dest.display()
+                    anodizer_core::path_util::display_path(&src),
+                    anodizer_core::path_util::display_path(&dest)
                 )
             })?;
         }

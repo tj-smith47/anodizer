@@ -436,7 +436,7 @@ impl TagFamily {
         if tags.is_empty() {
             bail!(
                 "{what}: {} holds no tag of the family; {remedy}",
-                cwd.display()
+                anodizer_core::path_util::display_path(&cwd)
             );
         }
         Ok(tags

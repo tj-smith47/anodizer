@@ -57,20 +57,32 @@ pub fn toml_value_to_yaml(
 /// [`Config`]: crate::config::Config
 pub fn load_raw_config_value(path: &Path) -> Result<serde_yaml_ng::Value> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
+        .with_context(|| format!("failed to read {}", crate::path_util::display_path(path)))?;
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "yaml" | "yml" => serde_yaml_ng::from_str(&text)
-            .with_context(|| format!("failed to parse YAML at {}", path.display())),
+        "yaml" | "yml" => serde_yaml_ng::from_str(&text).with_context(|| {
+            format!(
+                "failed to parse YAML at {}",
+                crate::path_util::display_path(path)
+            )
+        }),
         "toml" => {
-            let value: toml::Value = toml::from_str(&text)
-                .with_context(|| format!("failed to parse TOML at {}", path.display()))?;
-            toml_value_to_yaml(&value)
-                .with_context(|| format!("failed to convert TOML at {}", path.display()))
+            let value: toml::Value = toml::from_str(&text).with_context(|| {
+                format!(
+                    "failed to parse TOML at {}",
+                    crate::path_util::display_path(path)
+                )
+            })?;
+            toml_value_to_yaml(&value).with_context(|| {
+                format!(
+                    "failed to convert TOML at {}",
+                    crate::path_util::display_path(path)
+                )
+            })
         }
         other => bail!(
             "unsupported config format '{}' at {}",
             other,
-            path.display()
+            crate::path_util::display_path(path)
         ),
     }
 }

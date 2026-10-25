@@ -159,8 +159,12 @@ fn resolve_packaging_date_with_env<E: anodizer_core::env_source::EnvSource + ?Si
 /// `size_bytes` field that artifacts.json carries for the `.run` artifact.
 /// Setting every file's mtime to `SOURCE_DATE_EPOCH` removes the drift.
 fn pin_workdir_mtimes(dir: &Path, epoch_secs: i64) -> Result<()> {
-    anodizer_core::util::pin_dir_mtimes_epoch(dir, epoch_secs)
-        .with_context(|| format!("makeself: set staging mtimes under {}", dir.display()))
+    anodizer_core::util::pin_dir_mtimes_epoch(dir, epoch_secs).with_context(|| {
+        format!(
+            "makeself: set staging mtimes under {}",
+            anodizer_core::path_util::display_path(dir)
+        )
+    })
 }
 
 /// Reject duplicate makeself config IDs (per-id `default` collapses unkeyed
@@ -310,8 +314,12 @@ fn execute_makeself_job(
 ) -> Result<Artifact> {
     let thread_log = anodizer_core::log::StageLogger::new("makeself", verbosity);
 
-    fs::create_dir_all(&job.work_dir)
-        .with_context(|| format!("makeself: create dir {}", job.work_dir.display()))?;
+    fs::create_dir_all(&job.work_dir).with_context(|| {
+        format!(
+            "makeself: create dir {}",
+            anodizer_core::path_util::display_path(&job.work_dir)
+        )
+    })?;
 
     for (src, name) in &job.binaries {
         let dst = job.work_dir.join(name);
@@ -321,8 +329,8 @@ fn execute_makeself_job(
         fs::copy(src, &dst).with_context(|| {
             format!(
                 "makeself: copy binary {} → {}",
-                src.display(),
-                dst.display()
+                anodizer_core::path_util::display_path(src),
+                anodizer_core::path_util::display_path(&dst)
             )
         })?;
     }
@@ -333,15 +341,27 @@ fn execute_makeself_job(
             fs::create_dir_all(parent)?;
         }
         fs::copy(src, &dst).with_context(|| {
-            format!("makeself: copy file {} → {}", src.display(), dst.display())
+            format!(
+                "makeself: copy file {} → {}",
+                anodizer_core::path_util::display_path(src),
+                anodizer_core::path_util::display_path(&dst)
+            )
         })?;
     }
 
-    fs::copy(&job.script_src, job.work_dir.join(&job.script_basename))
-        .with_context(|| format!("makeself: copy script {}", job.script_src.display()))?;
+    fs::copy(&job.script_src, job.work_dir.join(&job.script_basename)).with_context(|| {
+        format!(
+            "makeself: copy script {}",
+            anodizer_core::path_util::display_path(&job.script_src)
+        )
+    })?;
 
-    fs::write(job.work_dir.join("package.lsm"), &job.lsm_text)
-        .with_context(|| format!("makeself: write LSM file in {}", job.work_dir.display()))?;
+    fs::write(job.work_dir.join("package.lsm"), &job.lsm_text).with_context(|| {
+        format!(
+            "makeself: write LSM file in {}",
+            anodizer_core::path_util::display_path(&job.work_dir)
+        )
+    })?;
 
     // Set every file's mtime to SOURCE_DATE_EPOCH so tar embeds the same
     // per-file timestamps across runs. Without this, fs::copy stamps the
@@ -379,8 +399,8 @@ fn execute_makeself_job(
         .with_context(|| {
             format!(
                 "makeself: move {} → {}",
-                built_path.display(),
-                job.output_path.display()
+                anodizer_core::path_util::display_path(&built_path),
+                anodizer_core::path_util::display_path(&job.output_path)
             )
         })?;
 

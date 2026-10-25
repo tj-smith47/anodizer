@@ -1499,3 +1499,130 @@ fn tag_sign_with_git_api_tagging_pushed_is_rejected() {
         "the rejected run must create no tag; tags present: {tags:?}"
     );
 }
+
+/// A repository in one config mode with `version_sync` on and a `feat:`
+/// commit after its first tag, and the name `tag --crate` takes there.
+fn version_sync_repo(mode: &str) -> (TempDir, &'static str) {
+    let work = TempDir::new().unwrap();
+    let dir = work.path();
+    let package = |path: &str, name: &str, version: &str| {
+        fs::create_dir_all(dir.join(path).join("src")).unwrap();
+        fs::write(
+            dir.join(path).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(path).join("src/lib.rs"), "").unwrap();
+    };
+    let (config, tags): (&str, &[&str]) = match mode {
+        "single crate" => {
+            package(".", "app", "version = \"0.1.0\"");
+            (
+                "crates:\n  - name: app\n    path: .\n    tag_template: \"v{{ .Version }}\"\n    version_sync:\n      enabled: true\n",
+                &["v0.1.0"],
+            )
+        }
+        "lockstep" => {
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"app\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            package("app", "app", "version.workspace = true");
+            (
+                "crates:\n  - name: app\n    path: app\n    version_sync:\n      enabled: true\n",
+                &["v0.1.0"],
+            )
+        }
+        "per-crate" => {
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"app\", \"core\"]\nresolver = \"2\"\n",
+            )
+            .unwrap();
+            package("app", "app", "version = \"0.1.0\"");
+            package("core", "core", "version = \"0.1.0\"");
+            (
+                "crates:\n  - name: app\n    path: app\n    tag_template: \"app-v{{ .Version }}\"\n    version_sync:\n      enabled: true\n  - name: core\n    path: core\n    tag_template: \"core-v{{ .Version }}\"\n    version_sync:\n      enabled: true\n",
+                &["app-v0.1.0", "core-v0.1.0"],
+            )
+        }
+        other => panic!("no config mode {other}"),
+    };
+    fs::write(dir.join(".anodizer.yaml"), config).unwrap();
+    fs::write(dir.join(".gitignore"), "target/\ndist/\n").unwrap();
+    git_init(dir);
+    git_add_commit(dir, "feat: first");
+    for tag in tags {
+        run_git(dir, &["tag", tag]);
+    }
+    let changed = if mode == "single crate" {
+        "src/lib.rs"
+    } else {
+        "app/src/lib.rs"
+    };
+    fs::write(dir.join(changed), "pub fn added() {}\n").unwrap();
+    git_add_commit(dir, "feat: add a function");
+    (work, "app")
+}
+
+/// What a tag run left: the tags, the bump commit's subject and files, and
+/// every manifest's text.
+fn tag_run_result(dir: &Path) -> (String, String, String, Vec<String>) {
+    let manifests = ["Cargo.toml", "app/Cargo.toml", "core/Cargo.toml"]
+        .iter()
+        .filter_map(|m| fs::read_to_string(dir.join(m)).ok())
+        .collect();
+    (
+        git_out(dir, &["tag", "--list", "--points-at", "HEAD"]),
+        git_out(dir, &["log", "-1", "--format=%s"]),
+        git_out(dir, &["show", "--name-only", "--format=", "HEAD"]),
+        manifests,
+    )
+}
+
+/// `tag` and `tag --crate app` take one path for a crate with `version_sync`:
+/// the same manifest written, the same bump commit, the same tag, in every
+/// config mode.
+#[test]
+fn a_plain_tag_and_a_crate_tag_cut_the_same_commit_and_tag_in_every_config_mode() {
+    for mode in ["single crate", "lockstep", "per-crate"] {
+        let (plain, name) = version_sync_repo(mode);
+        let (named, _) = version_sync_repo(mode);
+        for (work, args) in [
+            (&plain, vec!["tag"]),
+            (&named, vec!["tag", "--crate", name]),
+        ] {
+            let out = anodizer()
+                .current_dir(work.path())
+                .args(&args)
+                .env_remove("CI")
+                .env_remove("GITHUB_ACTIONS")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{mode} {args:?}: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let plain_result = tag_run_result(plain.path());
+        assert_eq!(
+            plain_result,
+            tag_run_result(named.path()),
+            "{mode}: both spellings cut the same commit and tag"
+        );
+        assert!(
+            plain_result.0.contains("0.2.0"),
+            "{mode}: the feat commit cuts 0.2.0: {plain_result:?}"
+        );
+        assert!(
+            plain_result
+                .3
+                .iter()
+                .any(|m| m.contains("version = \"0.2.0\"")),
+            "{mode}: the manifest carries the new version: {plain_result:?}"
+        );
+    }
+}

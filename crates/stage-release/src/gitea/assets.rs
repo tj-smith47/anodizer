@@ -36,9 +36,12 @@ pub(crate) async fn gitea_upload_asset(
         api, enc_owner, enc_repo, release_id, enc_filename
     );
 
-    let data = tokio::fs::read(file_path)
-        .await
-        .with_context(|| format!("gitea: read file {}", file_path.display()))?;
+    let data = tokio::fs::read(file_path).await.with_context(|| {
+        format!(
+            "gitea: read file {}",
+            anodizer_core::path_util::display_path(file_path)
+        )
+    })?;
 
     let send_deadline = client.deadline_for(data.len() as u64);
 

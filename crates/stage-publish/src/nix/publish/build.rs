@@ -418,9 +418,12 @@ pub(super) fn detect_dynamically_linked(ctx: &Context, crate_name: &str) -> anyh
         // A registered binary that cannot be inspected must fail the nix
         // publish, not silently drop autoPatchelfHook and ship a broken
         // derivation.
-        if is_dynamically_linked(&a.path)
-            .with_context(|| format!("inspecting {} for ELF dynamic linking", a.path.display()))?
-        {
+        if is_dynamically_linked(&a.path).with_context(|| {
+            format!(
+                "inspecting {} for ELF dynamic linking",
+                anodizer_core::path_util::display_path(&a.path)
+            )
+        })? {
             return Ok(true);
         }
     }
@@ -479,7 +482,7 @@ pub(super) fn run_formatter(nix_cfg: &NixConfig, nix_file: &Path, log: &StageLog
         anyhow::bail!(
             "nix: {formatter} formatting failed for {} ({code}); \
              refusing to push an unformatted derivation\n{stderr}{stdout}",
-            nix_file.display()
+            anodizer_core::path_util::display_path(nix_file)
         );
     }
     log.status(&format!("formatted nix derivation with {formatter}"));

@@ -2207,7 +2207,10 @@ crates:
         // A post-hook that writes ArtifactPath into a temp file, so the
         // render can be asserted.
         let marker = tmp.path().join("artifact_path.txt");
-        let hook_cmd = format!("echo '{{{{ ArtifactPath }}}}' > {}", marker.display());
+        let hook_cmd = format!(
+            "echo '{{{{ ArtifactPath }}}}' > {}",
+            anodizer_core::path_util::display_path(&marker)
+        );
 
         let msi_cfg = MsiConfig {
             wxs: Some(wxs_path.to_string_lossy().into_owned()),
@@ -2468,7 +2471,10 @@ crates:
 
         // Path contains a template var — rendered it should resolve to the
         // actual file; unrendered it would produce "no such file".
-        let wxs_template = format!("{}/{{{{ ProjectName }}}}.wxs", tmp.path().display());
+        let wxs_template = format!(
+            "{}/{{{{ ProjectName }}}}.wxs",
+            anodizer_core::path_util::display_path(tmp.path())
+        );
 
         let msi_cfg = MsiConfig {
             wxs: Some(wxs_template),

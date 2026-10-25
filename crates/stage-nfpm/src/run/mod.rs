@@ -100,7 +100,7 @@ impl PlannedOutputs {
                 .unwrap_or("an earlier job");
             bail!(
                 "{e:#} The two jobs are {prior} and {owner}, both writing '{}'.",
-                path.display()
+                anodizer_core::path_util::display_path(&path)
             );
         }
         self.owners.insert(path, owner);

@@ -329,7 +329,10 @@ pub(crate) fn pass_for_crates(
     let out_path = rollback_path(ctx, run_id);
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create rollback output dir {}", parent.display())
+            format!(
+                "failed to create rollback output dir {}",
+                anodizer_core::path_util::display_path(parent)
+            )
         })?;
     }
     let rollback_text =
@@ -473,8 +476,13 @@ pub(crate) fn load_prior_state(
         (report, "prior report", false)
     };
 
-    let report_text = fs::read_to_string(&path)
-        .with_context(|| format!("failed to read {} at {}", source_label, path.display()))?;
+    let report_text = fs::read_to_string(&path).with_context(|| {
+        format!(
+            "failed to read {} at {}",
+            source_label,
+            anodizer_core::path_util::display_path(&path)
+        )
+    })?;
     serde_json::from_str(&report_text).with_context(|| {
         // For the rollback-state branch specifically, bake the recovery
         // hint into the error so the operator doesn't have to dig into
@@ -486,10 +494,10 @@ pub(crate) fn load_prior_state(
             format!(
                 "failed to parse {} at {}; delete the file to force a full re-roll from report.json",
                 source_label,
-                path.display(),
+                anodizer_core::path_util::display_path(&path),
             )
         } else {
-            format!("failed to parse {} at {}", source_label, path.display())
+            format!("failed to parse {} at {}", source_label, anodizer_core::path_util::display_path(&path))
         }
     })
 }

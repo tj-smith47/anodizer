@@ -461,16 +461,16 @@ impl Stage for PkgStage {
                                 .with_context(|| {
                                     format!(
                                         "pkg: copy app bundle {} to staging dir {}",
-                                        binary_path.display(),
-                                        staging_dir.display()
+                                        anodizer_core::path_util::display_path(binary_path),
+                                        anodizer_core::path_util::display_path(staging_dir)
                                     )
                                 })?;
                         } else {
                             fs::copy(binary_path, &staged_binary).with_context(|| {
                                 format!(
                                     "pkg: copy binary {} to staging dir {}",
-                                    binary_path.display(),
-                                    staging_dir.display()
+                                    anodizer_core::path_util::display_path(binary_path),
+                                    anodizer_core::path_util::display_path(staging_dir)
                                 )
                             })?;
                         }
@@ -501,7 +501,7 @@ impl Stage for PkgStage {
                                     fs::copy(&src, &dst).with_context(|| {
                                         format!(
                                             "pkg: copy extra file {} to staging dir",
-                                            src.display()
+                                            anodizer_core::path_util::display_path(&src)
                                         )
                                     })?;
                                 }
@@ -563,7 +563,7 @@ impl Stage for PkgStage {
                                     &log,
                                     &format!(
                                         "building {} for crate {}{}",
-                                        pkg_path.display(),
+                                        anodizer_core::path_util::display_path(&pkg_path),
                                         krate.name,
                                         anodizer_core::target::target_clause(target.as_deref())
                                     ),

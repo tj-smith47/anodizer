@@ -50,11 +50,19 @@ pub(super) fn create_nupkg(
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    let nuspec_content = std::fs::read(nuspec_path)
-        .with_context(|| format!("chocolatey: read nuspec {}", nuspec_path.display()))?;
+    let nuspec_content = std::fs::read(nuspec_path).with_context(|| {
+        format!(
+            "chocolatey: read nuspec {}",
+            anodizer_core::path_util::display_path(nuspec_path)
+        )
+    })?;
 
-    let file = std::fs::File::create(output_path)
-        .with_context(|| format!("chocolatey: create nupkg {}", output_path.display()))?;
+    let file = std::fs::File::create(output_path).with_context(|| {
+        format!(
+            "chocolatey: create nupkg {}",
+            anodizer_core::path_util::display_path(output_path)
+        )
+    })?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
@@ -79,8 +87,12 @@ pub(super) fn create_nupkg(
                 .unwrap_or(&entry);
             // Use forward slashes in ZIP paths (per ZIP spec and NuGet convention)
             let zip_path = rel_path.to_string_lossy().replace('\\', "/");
-            let content = std::fs::read(&entry)
-                .with_context(|| format!("chocolatey: read {}", entry.display()))?;
+            let content = std::fs::read(&entry).with_context(|| {
+                format!(
+                    "chocolatey: read {}",
+                    anodizer_core::path_util::display_path(&entry)
+                )
+            })?;
             zip.start_file(&zip_path, options)?;
             zip.write_all(&content)?;
         }
@@ -93,7 +105,7 @@ pub(super) fn create_nupkg(
     if metadata.len() == 0 {
         anyhow::bail!(
             "chocolatey: generated nupkg is empty: {}",
-            output_path.display()
+            anodizer_core::path_util::display_path(output_path)
         );
     }
 
@@ -103,9 +115,12 @@ pub(super) fn create_nupkg(
 /// Recursively collect all files in a directory.
 fn walkdir(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
     let mut files = Vec::new();
-    for entry in
-        std::fs::read_dir(dir).with_context(|| format!("chocolatey: read dir {}", dir.display()))?
-    {
+    for entry in std::fs::read_dir(dir).with_context(|| {
+        format!(
+            "chocolatey: read dir {}",
+            anodizer_core::path_util::display_path(dir)
+        )
+    })? {
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
@@ -316,8 +331,12 @@ pub(super) fn compute_nupkg_hash(path: &std::path::Path, algorithm: &str) -> Res
     use base64::Engine as _;
     use sha2::Digest as _;
 
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("chocolatey: read nupkg {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| {
+        format!(
+            "chocolatey: read nupkg {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
 
     let digest: Vec<u8> = match algorithm.to_ascii_uppercase().as_str() {
         "SHA512" => sha2::Sha512::digest(&bytes).to_vec(),
@@ -381,8 +400,12 @@ fn push_nupkg_with(
         .and_then(|n| n.to_str())
         .unwrap_or("package.nupkg")
         .to_string();
-    let nupkg_data = std::fs::read(nupkg_path)
-        .with_context(|| format!("chocolatey: read nupkg {}", nupkg_path.display()))?;
+    let nupkg_data = std::fs::read(nupkg_path).with_context(|| {
+        format!(
+            "chocolatey: read nupkg {}",
+            anodizer_core::path_util::display_path(nupkg_path)
+        )
+    })?;
 
     // Normalize source URL and construct push endpoint.
     let base = source.trim_end_matches('/');

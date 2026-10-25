@@ -87,6 +87,13 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
     // Reject an incoherent flat-aggregate config (members sharing one tag prefix
     // but disagreeing on `[package].version`) before any work, identically to
     // `tag` and `changelog`.
+    if let Some(ref cfg) = bump_config {
+        crate::commands::tag::refuse_a_layout_cargo_refuses(
+            &workspace_root,
+            cfg.crate_universe(),
+            "bump",
+        )?;
+    }
     let bump_workspace = cargo_edit::load_workspace(&workspace_root)?;
     crate::commands::tag::refuse_a_workspace_version_above_the_root(
         &workspace_root,
@@ -356,15 +363,12 @@ fn commit_plan(
 }
 
 fn default_commit_message(rows: &[PlanRow]) -> String {
-    let summary = if rows.len() == 1 {
-        let r = &rows[0];
-        format!("{} → {}", r.crate_name, r.next)
-    } else {
+    let next: Vec<String> = rows.iter().map(|r| r.next.to_string()).collect();
+    let summary = anodizer_core::git::release_bump_summary(
         rows.iter()
-            .map(|r| format!("{} → {}", r.crate_name, r.next))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+            .zip(&next)
+            .map(|(r, v)| (r.crate_name.as_str(), v.as_str())),
+    );
     anodizer_core::git::release_bump_subject(&summary, "")
 }
 
@@ -391,7 +395,10 @@ fn load_bump_config(
     let cfg_path = match opts.config_override.as_deref() {
         Some(p) => {
             if !p.is_file() {
-                bail!("config file not found: {}", p.display());
+                bail!(
+                    "config file not found: {}",
+                    anodizer_core::path_util::display_path(p)
+                );
             }
             p.to_path_buf()
         }
@@ -407,7 +414,12 @@ fn load_bump_config(
     };
     crate::pipeline::load_config(&cfg_path)
         .map(Some)
-        .with_context(|| format!("failed to load {}", cfg_path.display()))
+        .with_context(|| {
+            format!(
+                "failed to load {}",
+                anodizer_core::path_util::display_path(&cfg_path)
+            )
+        })
 }
 
 /// Validate the plan against `crates[*].version` pins in `.anodizer.yaml`.

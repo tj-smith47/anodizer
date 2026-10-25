@@ -306,8 +306,12 @@ fn render_harvest_command(
 /// ([`anodizer_core::tool_detect::shell_command`]), populating
 /// `harvest_dir` (created beforehand).
 fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLogger) -> Result<()> {
-    std::fs::create_dir_all(harvest_dir)
-        .with_context(|| format!("appimage: create harvest dir {}", harvest_dir.display()))?;
+    std::fs::create_dir_all(harvest_dir).with_context(|| {
+        format!(
+            "appimage: create harvest dir {}",
+            anodizer_core::path_util::display_path(harvest_dir)
+        )
+    })?;
     let mut command = anodizer_core::tool_detect::shell_command(cmd, None)
         .context("appimage: write the runtime_harvest command's script for cmd.exe")?;
     let shell = command.shell();
@@ -326,7 +330,7 @@ fn run_harvest(cmd: &str, harvest_dir: &Path, log: &anodizer_core::log::StageLog
     }
     log.status(&format!(
         "harvested AppImage runtime into {}",
-        harvest_dir.display()
+        anodizer_core::path_util::display_path(harvest_dir)
     ));
     Ok(())
 }

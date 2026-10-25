@@ -195,8 +195,12 @@ pub(crate) fn write_winget_manifests_to_disk(
             .join(package_id.replace('.', "/"))
             .join(version)
     };
-    std::fs::create_dir_all(&manifest_dir)
-        .with_context(|| format!("winget: create manifest dir {}", manifest_dir.display()))?;
+    std::fs::create_dir_all(&manifest_dir).with_context(|| {
+        format!(
+            "winget: create manifest dir {}",
+            anodizer_core::path_util::display_path(&manifest_dir)
+        )
+    })?;
 
     let ver_path = manifest_dir.join(format!("{}.yaml", package_id));
     let inst_path = manifest_dir.join(format!("{}.installer.yaml", package_id));

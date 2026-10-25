@@ -2810,7 +2810,9 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     std::fs::create_dir_all(bare.path().join("src")).unwrap();
     std::fs::write(bare.path().join("src/lib.rs"), "").unwrap();
     assert!(
-        refresh_cargo_lock(bare.path(), bare.path(), &log).is_none(),
+        refresh_cargo_lock(bare.path(), bare.path(), &log)
+            .unwrap()
+            .is_none(),
         "a repo with no lockfile has none to stage"
     );
     assert!(
@@ -2832,7 +2834,10 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     )
     .unwrap();
     assert!(
-        refresh_cargo_lock(locked.path(), locked.path(), &log).as_deref() == Some("Cargo.lock"),
+        refresh_cargo_lock(locked.path(), locked.path(), &log)
+            .unwrap()
+            .as_deref()
+            == Some("Cargo.lock"),
         "a committed lockfile must be refreshed and staged"
     );
 
@@ -2854,7 +2859,9 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     )
     .unwrap();
     assert_eq!(
-        refresh_cargo_lock(repo.path(), &a, &log).as_deref(),
+        refresh_cargo_lock(repo.path(), &a, &log)
+            .unwrap()
+            .as_deref(),
         Some("a/Cargo.lock")
     );
     assert!(
@@ -2862,6 +2869,37 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
             .unwrap()
             .contains("name = \"a\"\nversion = \"1.1.0\""),
         "the crate's own lockfile carries the bumped version"
+    );
+}
+
+/// A `cargo update` that fails after the version writeback stops the bump
+/// before its commit, naming the lockfile and carrying cargo's message, so a
+/// tag never records a lockfile cargo did not refresh.
+#[test]
+fn a_lock_refresh_cargo_refuses_stops_the_bump_with_cargos_message() {
+    let log = StageLogger::new("tag", Verbosity::Normal);
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ngone = { path = \"../gone\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let err = refresh_cargo_lock(repo.path(), repo.path(), &log)
+        .expect_err("a refused refresh must stop the bump");
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("`cargo update --workspace` failed to refresh")
+            && text.contains("so the bump is not committed")
+            && text.contains("gone"),
+        "{text}"
     );
 }
 

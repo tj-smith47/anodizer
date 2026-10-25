@@ -19,14 +19,14 @@ const STREAM_BUF_LEN: usize = 64 * 1024;
 
 /// Open a file, feed its bytes through any `Digest` hasher, return hex.
 pub fn hash_file_with<D: Digest>(path: &Path, algo_name: &str) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("{algo_name}: open {}", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("{algo_name}: open {}", crate::path_util::display_path(path)))?;
     let mut hasher = D::new();
     let mut buf = [0u8; STREAM_BUF_LEN];
     loop {
-        let n = file
-            .read(&mut buf)
-            .with_context(|| format!("{algo_name}: read {}", path.display()))?;
+        let n = file.read(&mut buf).with_context(|| {
+            format!("{algo_name}: read {}", crate::path_util::display_path(path))
+        })?;
         if n == 0 {
             break;
         }
@@ -60,13 +60,13 @@ pub fn hash_file_streaming<F: FnMut(&[u8])>(
     algo_name: &str,
     mut update: F,
 ) -> Result<()> {
-    let mut file =
-        File::open(path).with_context(|| format!("{algo_name}: open {}", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("{algo_name}: open {}", crate::path_util::display_path(path)))?;
     let mut buf = [0u8; STREAM_BUF_LEN];
     loop {
-        let n = file
-            .read(&mut buf)
-            .with_context(|| format!("{algo_name}: read {}", path.display()))?;
+        let n = file.read(&mut buf).with_context(|| {
+            format!("{algo_name}: read {}", crate::path_util::display_path(path))
+        })?;
         if n == 0 {
             break;
         }

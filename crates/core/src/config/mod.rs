@@ -741,8 +741,9 @@ pub use snapshot_nightly::*;
 
 mod cargo_workspace;
 pub use cargo_workspace::{
-    WorkspaceTable, cargo_lock_root, cargo_manifest_dir, cargo_search_bound,
-    cargo_workspace_members, cargo_workspace_root, workspace_table,
+    CargoWorkspace, WorkspaceTable, cargo_lock_root, cargo_manifest_dir, cargo_workspace,
+    cargo_workspace_members, cargo_workspace_root, check_cargo_layout, checkout_root,
+    workspace_table,
 };
 
 mod cargo_metadata;

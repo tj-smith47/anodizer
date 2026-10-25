@@ -26,7 +26,10 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
     let file_name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("atomic_write: path has no file name: {}", path.display()),
+            format!(
+                "atomic_write: path has no file name: {}",
+                crate::path_util::display_path(path)
+            ),
         )
     })?;
 

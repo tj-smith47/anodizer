@@ -188,8 +188,12 @@ pub(crate) fn aur_resolve_output_dir(
     if let Some(ref dir) = aur_cfg.directory {
         let rendered_dir = util::render_or_warn(ctx, log, "aur.directory", dir)?;
         let d = repo_path.join(&rendered_dir);
-        std::fs::create_dir_all(&d)
-            .with_context(|| format!("aur: create directory {}", d.display()))?;
+        std::fs::create_dir_all(&d).with_context(|| {
+            format!(
+                "aur: create directory {}",
+                anodizer_core::path_util::display_path(&d)
+            )
+        })?;
         Ok(d)
     } else {
         Ok(repo_path.to_path_buf())
@@ -210,25 +214,43 @@ pub(crate) fn aur_write_package_files(
     log: &StageLogger,
 ) -> Result<()> {
     let pkgbuild_path = output_dir.join("PKGBUILD");
-    std::fs::write(&pkgbuild_path, pkgbuild)
-        .with_context(|| format!("aur: write PKGBUILD {}", pkgbuild_path.display()))?;
-    log.status(&format!("wrote AUR PKGBUILD {}", pkgbuild_path.display()));
+    std::fs::write(&pkgbuild_path, pkgbuild).with_context(|| {
+        format!(
+            "aur: write PKGBUILD {}",
+            anodizer_core::path_util::display_path(&pkgbuild_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote AUR PKGBUILD {}",
+        anodizer_core::path_util::display_path(&pkgbuild_path)
+    ));
 
     if let Some(content) = install_content {
         let install_path = output_dir.join(install_filename);
         std::fs::write(&install_path, content).with_context(|| {
-            format!("aur: write {} {}", install_filename, install_path.display())
+            format!(
+                "aur: write {} {}",
+                install_filename,
+                anodizer_core::path_util::display_path(&install_path)
+            )
         })?;
         log.status(&format!(
             "wrote AUR install file {}",
-            install_path.display()
+            anodizer_core::path_util::display_path(&install_path)
         ));
     }
 
     let srcinfo_path = output_dir.join(".SRCINFO");
-    std::fs::write(&srcinfo_path, srcinfo)
-        .with_context(|| format!("aur: write .SRCINFO {}", srcinfo_path.display()))?;
-    log.status(&format!("wrote AUR .SRCINFO {}", srcinfo_path.display()));
+    std::fs::write(&srcinfo_path, srcinfo).with_context(|| {
+        format!(
+            "aur: write .SRCINFO {}",
+            anodizer_core::path_util::display_path(&srcinfo_path)
+        )
+    })?;
+    log.status(&format!(
+        "wrote AUR .SRCINFO {}",
+        anodizer_core::path_util::display_path(&srcinfo_path)
+    ));
 
     Ok(())
 }

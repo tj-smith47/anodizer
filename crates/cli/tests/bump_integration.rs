@@ -2,8 +2,9 @@
 //!
 //! Each test builds a minimal cargo workspace inside a `TempDir`, initializes
 //! a git repo, and shells out to the compiled `anodizer` binary via
-//! `CARGO_BIN_EXE_anodizer`. Workspaces only contain manifests (no sources) —
-//! `bump` never invokes cargo, it only reads/writes `Cargo.toml`.
+//! `CARGO_BIN_EXE_anodizer`. A package gets an empty `src/lib.rs` before each
+//! commit, since `bump` reads the Cargo workspace through `cargo metadata`,
+//! which refuses a package with no target.
 #![cfg_attr(
     test,
     allow(
@@ -45,6 +46,7 @@ fn git_init(dir: &Path) {
 }
 
 fn git_add_commit(dir: &Path, message: &str) {
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(dir);
     run_git(dir, &["add", "-A"]);
     run_git(dir, &["commit", "-q", "-m", message]);
 }
@@ -55,6 +57,7 @@ fn git_commit_empty_on_path(dir: &Path, relpath: &str, content: &str, message: &
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(&full, content).unwrap();
+    anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(dir);
     run_git(dir, &["add", "-A"]);
     run_git(dir, &["commit", "-q", "-m", message]);
 }

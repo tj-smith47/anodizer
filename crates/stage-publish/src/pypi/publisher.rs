@@ -407,8 +407,12 @@ pub(crate) fn publish_to_pypi(
                     art.name
                 );
             }
-            let bytes = std::fs::read(&art.path)
-                .with_context(|| format!("pypi: read binary '{}'", art.path.display()))?;
+            let bytes = std::fs::read(&art.path).with_context(|| {
+                format!(
+                    "pypi: read binary '{}'",
+                    anodizer_core::path_util::display_path(&art.path)
+                )
+            })?;
             let traits = inspect_binary(&bytes, *universal)?;
             // A per-target override wins verbatim over binary inspection: the
             // configured tag is used exactly as written, skipping glibc-minimum

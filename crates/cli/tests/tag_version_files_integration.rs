@@ -788,16 +788,21 @@ fn unmatched_anchor_names_the_repo_relative_path() {
         !message.contains(&root.to_string_lossy().into_owned()),
         "error leaked the resolved absolute path: {message}"
     );
-    // Not just this line: NOTHING the bump printed may name the absolute tree —
-    // the version_sync manifest lines sit directly above these and used to.
-    let leaked: Vec<&str> = stderr
+    // The run started in crates/app and moved into the config's directory, so
+    // a manifest it names prints whole: `crates/app/Cargo.toml` would not be
+    // found from where the command was typed.
+    let manifest = root.join("crates/app/Cargo.toml");
+    let synced = stderr
         .lines()
         .chain(std::str::from_utf8(&out.stdout).unwrap_or_default().lines())
-        .filter(|l| l.contains(&root.to_string_lossy().into_owned()))
-        .collect();
+        .find(|l| l.contains("updated ") && l.contains("Cargo.toml"))
+        .unwrap_or_else(|| panic!("no manifest sync line: {stderr}"));
     assert!(
-        leaked.is_empty(),
-        "absolute paths leaked into the run: {leaked:?}"
+        synced.contains(&format!(
+            "updated {} from 0.1.0 to 0.1.1",
+            manifest.display()
+        )),
+        "the manifest must be named so it is found from crates/app: {synced}"
     );
 }
 

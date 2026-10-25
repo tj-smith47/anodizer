@@ -417,11 +417,19 @@ pub(crate) fn build_wheel(
     ];
     entries.sort_by_key(|(p, _, _)| *p);
 
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("pypi: create wheel staging dir {}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).with_context(|| {
+        format!(
+            "pypi: create wheel staging dir {}",
+            anodizer_core::path_util::display_path(out_dir)
+        )
+    })?;
     let out_path = out_dir.join(spec.filename());
-    let file = std::fs::File::create(&out_path)
-        .with_context(|| format!("pypi: create {}", out_path.display()))?;
+    let file = std::fs::File::create(&out_path).with_context(|| {
+        format!(
+            "pypi: create {}",
+            anodizer_core::path_util::display_path(&out_path)
+        )
+    })?;
     let mut zip = zip::ZipWriter::new(file);
     let mut base = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);

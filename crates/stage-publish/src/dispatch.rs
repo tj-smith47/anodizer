@@ -169,7 +169,11 @@ fn ledger_fast_path(
                 .all(|(name, digest)| current_digests.get(name).is_some_and(|cur| cur == digest));
             if all_match {
                 return Some(ReconcileState::Complete {
-                    note: format!("ledger: {} ({})", path.display(), result.status),
+                    note: format!(
+                        "ledger: {} ({})",
+                        anodizer_core::path_util::display_path(&path),
+                        result.status
+                    ),
                 });
             }
         }

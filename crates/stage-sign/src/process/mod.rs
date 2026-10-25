@@ -224,7 +224,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
                 job_log.redact(&format!(
                     "{}: create output directory {} for {}",
                     job.entry_label,
-                    parent.display(),
+                    anodizer_core::path_util::display_path(parent),
                     job.artifact_display
                 ))
             })?;
@@ -343,8 +343,8 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
             format!(
                 "{}: failed to move signed temp {} over {}",
                 job.entry_label,
-                from.display(),
-                to.display()
+                anodizer_core::path_util::display_path(from),
+                anodizer_core::path_util::display_path(to)
             )
         });
     }
@@ -359,7 +359,7 @@ fn execute_sign_job(job: &SignJob, log: &StageLogger) -> Result<()> {
             log.warn(&format!(
                 "{}: the signer exited 0 but did not write {}",
                 job.entry_label,
-                produced.path.display()
+                anodizer_core::path_util::display_path(&produced.path)
             ));
         }
     }

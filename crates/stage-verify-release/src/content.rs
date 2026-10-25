@@ -209,7 +209,7 @@ pub(crate) fn verify_published_contents(
             Err(e) => {
                 log.verbose(&format!(
                     "local file {} for asset '{name}' unreadable ({e}) — name-only check",
-                    path.display()
+                    anodizer_core::path_util::display_path(path)
                 ));
                 continue;
             }
@@ -223,7 +223,7 @@ pub(crate) fn verify_published_contents(
                 Err(e) => {
                     issues.push(format!(
                         "could not hash local file {} for asset '{name}' of crate '{}': {e:#}",
-                        path.display(),
+                        anodizer_core::path_util::display_path(path),
                         crate_cfg.name
                     ));
                     summary.issue_count += 1;

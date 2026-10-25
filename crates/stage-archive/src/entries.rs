@@ -35,9 +35,9 @@ pub(crate) fn deduplicate_entries(entries: Vec<ArchiveEntry>) -> Vec<ArchiveEntr
         if let Some(first_src) = seen.get(&entry.archive_name) {
             archive_log().warn(&format!(
                 "file '{}' already exists in archive as '{}' — '{}' will be ignored",
-                entry.archive_name.display(),
-                first_src.display(),
-                entry.src.display(),
+                anodizer_core::path_util::display_path(&entry.archive_name),
+                anodizer_core::path_util::display_path(first_src),
+                anodizer_core::path_util::display_path(&entry.src),
             ));
         } else {
             seen.insert(entry.archive_name.clone(), entry.src.clone());
@@ -70,7 +70,7 @@ pub(crate) fn write_archive_entries<W: std::io::Write>(
             // ship a truncated archive as success; hard-fail under `--strict`.
             let msg = format!(
                 "{label}: '{}' no longer exists — omitted from the archive",
-                entry.src.display()
+                anodizer_core::path_util::display_path(&entry.src)
             );
             if strict {
                 anyhow::bail!("{msg} (strict mode)");
@@ -88,8 +88,8 @@ pub(crate) fn write_archive_entries<W: std::io::Write>(
         .with_context(|| {
             format!(
                 "{label}: adding {} as {}",
-                entry.src.display(),
-                entry.archive_name.display()
+                anodizer_core::path_util::display_path(&entry.src),
+                anodizer_core::path_util::display_path(&entry.archive_name)
             )
         })?;
     }
@@ -127,7 +127,7 @@ pub(crate) fn write_zip_entries<W: std::io::Write + std::io::Seek>(
             // ship a truncated archive as success; hard-fail under `--strict`.
             let msg = format!(
                 "zip archive: '{}' no longer exists — omitted from the archive",
-                entry.src.display()
+                anodizer_core::path_util::display_path(&entry.src)
             );
             if strict {
                 anyhow::bail!("{msg} (strict mode)");
@@ -144,8 +144,12 @@ pub(crate) fn write_zip_entries<W: std::io::Write + std::io::Seek>(
         let name = entry.archive_name.to_string_lossy().to_string();
         zip.start_file(&name, options)
             .with_context(|| format!("zip: start_file {name}"))?;
-        let data =
-            fs::read(&entry.src).with_context(|| format!("zip: read {}", entry.src.display()))?;
+        let data = fs::read(&entry.src).with_context(|| {
+            format!(
+                "zip: read {}",
+                anodizer_core::path_util::display_path(&entry.src)
+            )
+        })?;
         zip.write_all(&data)
             .with_context(|| format!("zip: write {name}"))?;
     }

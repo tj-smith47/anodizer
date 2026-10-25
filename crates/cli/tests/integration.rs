@@ -6971,6 +6971,9 @@ crates:
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
+        // The release reads the Cargo workspace through `$CARGO`; with HOME
+        // moved, rustup's `cargo` on PATH finds no toolchain.
+        .env("CARGO", env!("CARGO"))
         .output()
         .unwrap()
 }

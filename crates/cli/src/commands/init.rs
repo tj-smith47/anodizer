@@ -103,10 +103,18 @@ fn gitignore_ignores_dist(gitignore: &str) -> bool {
 pub fn generate_config(root: &str) -> Result<String> {
     let root_path = Path::new(root);
     let cargo_path = root_path.join("Cargo.toml");
-    let cargo_content = std::fs::read_to_string(&cargo_path)
-        .with_context(|| format!("cannot read {}", cargo_path.display()))?;
-    let root_cargo: CargoToml = toml::from_str(&cargo_content)
-        .with_context(|| format!("cannot parse {}", cargo_path.display()))?;
+    let cargo_content = std::fs::read_to_string(&cargo_path).with_context(|| {
+        format!(
+            "cannot read {}",
+            anodizer_core::path_util::display_path(&cargo_path)
+        )
+    })?;
+    let root_cargo: CargoToml = toml::from_str(&cargo_content).with_context(|| {
+        format!(
+            "cannot parse {}",
+            anodizer_core::path_util::display_path(&cargo_path)
+        )
+    })?;
 
     let crates = if root_cargo.workspace.is_some() {
         discover_workspace_crates(root)?
@@ -169,15 +177,27 @@ pub fn generate_config(root: &str) -> Result<String> {
 /// root package and path dependencies inside the root).
 fn discover_workspace_crates(root: &str) -> Result<Vec<CrateInfo>> {
     let root_path = Path::new(root);
-    let canonical_root = std::fs::canonicalize(root_path)
-        .with_context(|| format!("cannot resolve {}", root_path.display()))?;
+    let canonical_root = std::fs::canonicalize(root_path).with_context(|| {
+        format!(
+            "cannot resolve {}",
+            anodizer_core::path_util::display_path(root_path)
+        )
+    })?;
     let mut members = Vec::new();
     for dir in anodizer_core::config::cargo_workspace_members(root_path)? {
         let cargo_path = dir.join("Cargo.toml");
-        let content = std::fs::read_to_string(&cargo_path)
-            .with_context(|| format!("cannot read {}", cargo_path.display()))?;
-        let cargo: CargoToml = toml::from_str(&content)
-            .with_context(|| format!("cannot parse {}", cargo_path.display()))?;
+        let content = std::fs::read_to_string(&cargo_path).with_context(|| {
+            format!(
+                "cannot read {}",
+                anodizer_core::path_util::display_path(&cargo_path)
+            )
+        })?;
+        let cargo: CargoToml = toml::from_str(&content).with_context(|| {
+            format!(
+                "cannot parse {}",
+                anodizer_core::path_util::display_path(&cargo_path)
+            )
+        })?;
         let Some(name) = cargo.package.as_ref().and_then(|p| p.name.clone()) else {
             continue;
         };
@@ -895,6 +915,9 @@ mylib = { path = "../mylib" }
 "#,
         );
 
+        write_file(tmp.path(), "crates/mybin/src/main.rs", "fn main() {}\n");
+        anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
+
         let yaml = generate_config(tmp.path().to_str().unwrap()).unwrap();
         assert!(yaml.contains("project_name: myproject"));
         // mylib is a library: should have publish.cargo
@@ -962,6 +985,9 @@ build-helper = { path = "../build-helper" }
 "#,
         );
 
+        write_file(tmp.path(), "crates/mybin/src/main.rs", "fn main() {}\n");
+        anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
+
         let yaml = generate_config(tmp.path().to_str().unwrap()).unwrap();
         assert!(yaml.contains("depends_on:"));
         assert!(yaml.contains("- build-helper"));
@@ -1009,6 +1035,9 @@ name = "beta"
 path = "src/main.rs"
 "#,
         );
+
+        write_file(tmp.path(), "crates/beta/src/main.rs", "fn main() {}\n");
+        anodizer_core::test_helpers::cargo_fixture::give_every_package_a_target(tmp.path());
 
         let yaml = generate_config(tmp.path().to_str().unwrap()).unwrap();
         assert!(yaml.contains("name: alpha"));

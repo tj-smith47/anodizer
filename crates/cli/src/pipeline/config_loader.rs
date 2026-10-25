@@ -80,7 +80,7 @@ pub fn find_config_with_logger(
         }
         return Err(anodizer_core::error_class::deterministic_msg(format!(
             "config file not found: {}",
-            path.display()
+            anodizer_core::path_util::display_path(path)
         )));
     }
     // An empty base joins to the bare candidate names, so core's shared scan
@@ -124,7 +124,7 @@ pub fn find_config_in(base: &Path) -> Result<PathBuf> {
     }
     Err(anodizer_core::error_class::deterministic_msg(format!(
         "no anodizer config file found under {} (tried: {}). Run `anodizer init` to generate one.",
-        base.display(),
+        anodizer_core::path_util::display_path(base),
         CONFIG_CANDIDATES.join(", ")
     )))
 }
@@ -176,8 +176,12 @@ pub fn load_config(path: &Path) -> Result<Config> {
         return Ok(Config::default());
     }
 
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read config file: {}", path.display()))?;
+    let content = std::fs::read_to_string(path).with_context(|| {
+        format!(
+            "failed to read config file: {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     load_config_from_str(path, &content)
 }
 
@@ -473,7 +477,12 @@ fn normalize_crate_commit_author(crate_cfg: &mut anodizer_core::config::CrateCon
 /// - `from_url:` mappings with a `url` key and optional `headers`
 fn load_yaml_config_with_includes(path: &Path, content: &str) -> Result<Config> {
     let base: serde_yaml_ng::Value = serde_yaml_ng::from_str(content)
-        .with_context(|| format!("failed to parse YAML config: {}", path.display()))
+        .with_context(|| {
+            format!(
+                "failed to parse YAML config: {}",
+                anodizer_core::path_util::display_path(path)
+            )
+        })
         .map_err(anodizer_core::error_class::deterministic)?;
 
     let include_entries: Vec<serde_yaml_ng::Value> = base
@@ -524,7 +533,12 @@ fn load_yaml_config_with_includes(path: &Path, content: &str) -> Result<Config> 
 fn load_toml_config_with_includes(path: &Path, content: &str) -> Result<Config> {
     // Parse the base TOML to a generic toml::Value first to extract includes.
     let base_toml: toml::Value = toml::from_str(content)
-        .with_context(|| format!("failed to parse TOML config: {}", path.display()))
+        .with_context(|| {
+            format!(
+                "failed to parse TOML config: {}",
+                anodizer_core::path_util::display_path(path)
+            )
+        })
         .map_err(anodizer_core::error_class::deterministic)?;
 
     let include_entries: Vec<toml::Value> = base_toml
@@ -633,7 +647,7 @@ fn fetch_url_as_yaml(
             format!(
                 "failed to fetch include URL '{}' (referenced from {})",
                 shown,
-                config_path.display()
+                anodizer_core::path_util::display_path(config_path)
             )
         })?;
 
@@ -642,7 +656,7 @@ fn fetch_url_as_yaml(
             "include URL '{}' returned HTTP {} (referenced from {})",
             shown,
             response.status(),
-            config_path.display()
+            anodizer_core::path_util::display_path(config_path)
         );
     }
 
@@ -655,7 +669,7 @@ fn fetch_url_as_yaml(
             shown,
             content_length,
             MAX_INCLUDE_BODY_SIZE,
-            config_path.display()
+            anodizer_core::path_util::display_path(config_path)
         );
     }
 
@@ -666,7 +680,7 @@ fn fetch_url_as_yaml(
             format!(
                 "failed to read response body from include URL '{}' (referenced from {})",
                 shown,
-                config_path.display()
+                anodizer_core::path_util::display_path(config_path)
             )
         })?;
 
@@ -677,7 +691,7 @@ fn fetch_url_as_yaml(
             shown,
             body.len(),
             MAX_INCLUDE_BODY_SIZE,
-            config_path.display()
+            anodizer_core::path_util::display_path(config_path)
         );
     }
 
@@ -694,14 +708,14 @@ fn fetch_url_as_yaml(
             format!(
                 "failed to parse TOML from include URL '{}' (referenced from {})",
                 shown,
-                config_path.display()
+                anodizer_core::path_util::display_path(config_path)
             )
         })?;
         anodizer_core::config::toml_value_to_yaml(&toml_val).with_context(|| {
             format!(
                 "failed to convert TOML to YAML from include URL '{}' (referenced from {})",
                 shown,
-                config_path.display()
+                anodizer_core::path_util::display_path(config_path)
             )
         })
     } else {
@@ -709,7 +723,7 @@ fn fetch_url_as_yaml(
             format!(
                 "failed to parse YAML from include URL '{}' (referenced from {})",
                 shown,
-                config_path.display()
+                anodizer_core::path_util::display_path(config_path)
             )
         })
     }
@@ -773,11 +787,15 @@ fn resolve_include_recursive(
         bail!(
             "includes: depth limit ({}) exceeded (referenced from {})",
             MAX_INCLUDE_DEPTH,
-            config_path.display(),
+            anodizer_core::path_util::display_path(config_path),
         );
     }
-    let spec: IncludeSpec = serde_yaml_ng::from_value(entry.clone())
-        .with_context(|| format!("includes: invalid entry in {}", config_path.display()))?;
+    let spec: IncludeSpec = serde_yaml_ng::from_value(entry.clone()).with_context(|| {
+        format!(
+            "includes: invalid entry in {}",
+            anodizer_core::path_util::display_path(config_path)
+        )
+    })?;
 
     // Resolve to (canonical key, raw YAML value, child base_dir, child config_path,
     // the key as it may be printed)
@@ -822,7 +840,7 @@ fn resolve_include_recursive(
         bail!(
             "includes: self-cycle detected at '{}' (referenced from {})",
             shown_key,
-            config_path.display(),
+            anodizer_core::path_util::display_path(config_path),
         );
     }
 
@@ -837,7 +855,7 @@ fn resolve_include_recursive(
             bail!(
                 "includes: cycle detected at '{}' (referenced from {})",
                 shown_key,
-                config_path.display(),
+                anodizer_core::path_util::display_path(config_path),
             );
         }
         // Top-level dedup: an earlier sibling already loaded this
@@ -894,7 +912,7 @@ fn resolve_file_include_value(
         bail!(
             "includes: absolute paths are not allowed (got '{}' in {})",
             path_str,
-            config_path.display()
+            anodizer_core::path_util::display_path(config_path)
         );
     } else {
         base_dir.join(&expanded)
@@ -902,8 +920,8 @@ fn resolve_file_include_value(
     let include_content = std::fs::read_to_string(&include_path).with_context(|| {
         format!(
             "failed to read include file '{}' (referenced from {})",
-            include_path.display(),
-            config_path.display()
+            anodizer_core::path_util::display_path(&include_path),
+            anodizer_core::path_util::display_path(config_path)
         )
     })?;
     let value = load_include_as_yaml(&include_path, &include_content)?;
@@ -929,19 +947,25 @@ fn load_include_as_yaml(
     match ext {
         "toml" => {
             let toml_val: toml::Value = toml::from_str(include_content).with_context(|| {
-                format!("failed to parse include file: {}", include_path.display())
+                format!(
+                    "failed to parse include file: {}",
+                    anodizer_core::path_util::display_path(include_path)
+                )
             })?;
             anodizer_core::config::toml_value_to_yaml(&toml_val).with_context(|| {
                 format!(
                     "failed to convert TOML include to YAML: {}",
-                    include_path.display()
+                    anodizer_core::path_util::display_path(include_path)
                 )
             })
         }
         _ => {
             // Default: parse as YAML (works for .yaml, .yml, and extensionless)
             serde_yaml_ng::from_str(include_content).with_context(|| {
-                format!("failed to parse include file: {}", include_path.display())
+                format!(
+                    "failed to parse include file: {}",
+                    anodizer_core::path_util::display_path(include_path)
+                )
             })
         }
     }

@@ -166,7 +166,7 @@ pub(crate) fn apply_workspace_bump(
     // dep-spec propagation, so the real path needs no separate sweep.
     apply_plan(workspace_root, &rows, false, log)?;
 
-    let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log);
+    let lockfile = super::refresh_cargo_lock(workspace_root, workspace_root, log)?;
 
     let mut staged: Vec<PathBuf> = Vec::new();
     let root_manifest = ws.root.join("Cargo.toml");
@@ -247,7 +247,7 @@ pub(crate) fn apply_workspace_bump(
         &staged_refs,
         &crate::commands::changelog_sync::commit_message_with_markers(
             git::release_bump_subject(
-                &format!("workspace → {}", new_version),
+                &git::release_bump_summary([("workspace", new_version)]),
                 skip_ci_suffix(skip_ci_on_bump),
             ),
             &cl_markers,
@@ -266,6 +266,27 @@ pub(crate) fn apply_workspace_bump(
     Ok(true)
 }
 
+/// Refuse a run over crates whose Cargo layout cargo refuses, before anything
+/// is written.
+///
+/// cargo is asked for each crate's workspace
+/// ([`anodizer_core::config::check_cargo_layout`]); a layout it refuses (a
+/// package an ancestor `[workspace]` neither lists nor excludes, a
+/// `package.workspace` naming no workspace, a member manifest that does not
+/// load) would leave a version writeback beside a lockfile cargo cannot
+/// refresh, so the run stops naming the crate, then cargo's own message.
+pub(crate) fn refuse_a_layout_cargo_refuses<'a>(
+    root: &Path,
+    crates: impl IntoIterator<Item = &'a CrateConfig>,
+    verb: &str,
+) -> Result<()> {
+    for c in crates {
+        anodizer_core::config::check_cargo_layout(&root.join(&c.path))
+            .with_context(|| format!("cannot {verb} crate '{}'", c.name))?;
+    }
+    Ok(())
+}
+
 /// Refuse a config whose crates take `[workspace.package].version` from a
 /// Cargo workspace above the directory the command rewrites.
 ///
@@ -279,14 +300,18 @@ pub(crate) fn refuse_a_workspace_version_above_the_root(
     workspace: Option<&WorkspaceInfo>,
     verb: &str,
 ) -> Result<()> {
-    // The refused case is a config directory that is itself a package
-    // inheriting from a workspace above it. A config directory holding no
-    // manifest of its own, below the workspace root, releases that
-    // workspace and bumps its shared version.
+    // The refused cases are a config directory that is itself a package
+    // inheriting from a workspace above it, and a workspace whose root lies
+    // outside the git checkout, whose manifest the bump commit cannot hold.
+    // A config directory holding no manifest of its own, below a workspace
+    // root inside the checkout, releases that workspace and bumps its shared
+    // version.
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let nearest_manifest = anodizer_core::config::cargo_manifest_dir(&canonical_root);
+    let checkout = anodizer_core::config::checkout_root(&canonical_root);
     if workspace.is_some_and(|ws| {
         ws.workspace_package_version.is_some()
+            && ws.root.starts_with(&checkout)
             && (ws.root.starts_with(&canonical_root)
                 || nearest_manifest.as_deref() == Some(ws.root.as_path()))
     }) {

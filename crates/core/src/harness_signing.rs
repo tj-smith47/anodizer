@@ -246,8 +246,12 @@ fn provision_cosign(tmpdir: &Path) -> Result<String> {
         );
     }
     let key_path = tmpdir.join("cosign.key");
-    let contents = std::fs::read_to_string(&key_path)
-        .with_context(|| format!("harness signing: read cosign key at {}", key_path.display()))?;
+    let contents = std::fs::read_to_string(&key_path).with_context(|| {
+        format!(
+            "harness signing: read cosign key at {}",
+            crate::path_util::display_path(&key_path)
+        )
+    })?;
     Ok(contents)
 }
 
@@ -299,7 +303,7 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
         let meta = std::fs::metadata(&key_path).with_context(|| {
             format!(
                 "harness signing: stat ephemeral apk key {}",
-                key_path.display()
+                crate::path_util::display_path(&key_path)
             )
         })?;
         let mut perms = meta.permissions();
@@ -307,7 +311,7 @@ fn provision_apk(tmpdir: &Path) -> Result<Option<PathBuf>> {
         std::fs::set_permissions(&key_path, perms).with_context(|| {
             format!(
                 "harness signing: restrict permissions on ephemeral apk key {}",
-                key_path.display()
+                crate::path_util::display_path(&key_path)
             )
         })?;
     }
@@ -422,7 +426,7 @@ fn provision_gpg(tmpdir: &Path, sde: i64) -> Result<(PathBuf, String, PathBuf)> 
     std::fs::write(&gpg_key_path, &export_out.stdout).with_context(|| {
         format!(
             "harness signing: write exported secret key to {}",
-            gpg_key_path.display()
+            crate::path_util::display_path(&gpg_key_path)
         )
     })?;
     #[cfg(unix)]

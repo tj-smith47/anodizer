@@ -55,10 +55,16 @@ pub(crate) fn list_staging_dir_recursive(
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
         if path.is_dir() {
-            log.warn(&format!("  {}/ (directory)", rel.display()));
+            log.warn(&format!(
+                "  {}/ (directory)",
+                anodizer_core::path_util::display_path(rel)
+            ));
             list_staging_dir_recursive(&path, root, log);
         } else {
-            log.warn(&format!("  {}", rel.display()));
+            log.warn(&format!(
+                "  {}",
+                anodizer_core::path_util::display_path(rel)
+            ));
         }
     }
 }
@@ -558,7 +564,7 @@ fn push_podman_tags(
             }
             _ => log.verbose(&job_log.redact(&format!(
                 "podman wrote no digest for {tag} at {}",
-                digest_file.display()
+                anodizer_core::path_util::display_path(&digest_file)
             ))),
         }
     }

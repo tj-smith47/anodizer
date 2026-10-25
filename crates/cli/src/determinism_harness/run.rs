@@ -236,7 +236,7 @@ impl Harness {
                     "free-space probe unavailable on {} — determinism disk-headroom guard \
                      disabled for this invocation (a permanently-failing probe would otherwise \
                      silently skip the guard for an entire CI history)",
-                    worktree_root.display()
+                    anodizer_core::path_util::display_path(&worktree_root)
                 ));
                 probe_gap_warned = true;
             }
@@ -335,7 +335,7 @@ impl Harness {
                         inject_drift_byte(victim).with_context(|| {
                             format!(
                                 "injecting drift byte into {} on run {}",
-                                victim.display(),
+                                anodizer_core::path_util::display_path(victim),
                                 run_idx
                             )
                         })?;
@@ -347,7 +347,7 @@ impl Harness {
                                 let s = p.to_string_lossy();
                                 format!(
                                     "  {} → {}",
-                                    p.display(),
+                                    anodizer_core::path_util::display_path(p),
                                     artifacts::infer_stage_from_path(&s)
                                 )
                             })
@@ -377,7 +377,7 @@ impl Harness {
                     .with_context(|| {
                         format!(
                             "dumping artifacts to {} for determinism run {}",
-                            dump_root.display(),
+                            anodizer_core::path_util::display_path(&dump_root),
                             run_idx
                         )
                     })?;
@@ -399,8 +399,8 @@ impl Harness {
                 preserve_dist_tree(worktree.path(), dest).with_context(|| {
                     format!(
                         "preserving run-0 dist tree from {} to {}",
-                        worktree.path().join("dist").display(),
-                        dest.display()
+                        anodizer_core::path_util::display_path(&worktree.path().join("dist")),
+                        anodizer_core::path_util::display_path(dest)
                     )
                 })?;
                 // Mirror raw cargo binaries under `<dest>/bin/<triple>/`
@@ -412,8 +412,8 @@ impl Harness {
                 preserve_raw_binaries(worktree.path(), dest, &log).with_context(|| {
                     format!(
                         "preserving raw binaries from {} into {}",
-                        worktree.path().display(),
-                        dest.display()
+                        anodizer_core::path_util::display_path(worktree.path()),
+                        anodizer_core::path_util::display_path(dest)
                     )
                 })?;
                 // No `preserved_dist_filled` flag needed: any error in
@@ -446,7 +446,7 @@ impl Harness {
             if let Some(after) = anodizer_core::disk::available_bytes(&worktree_root) {
                 log.verbose(&format!(
                     "disk free {}: {} after run {} (worktree reclaimed)",
-                    worktree_root.display(),
+                    anodizer_core::path_util::display_path(&worktree_root),
                     anodizer_core::disk::format_gib(after),
                     run_idx + 1
                 ));
@@ -490,7 +490,7 @@ impl Harness {
                 .with_context(|| {
                     format!(
                         "writing context.json under preserved dist {}",
-                        dest.display()
+                        anodizer_core::path_util::display_path(dest)
                     )
                 })?;
             }
@@ -534,7 +534,7 @@ impl Harness {
         };
         log.verbose(&format!(
             "disk free {}: {} before run {}{}",
-            vol.display(),
+            anodizer_core::path_util::display_path(vol),
             format_gib(free),
             run_idx + 1,
             mounts
@@ -667,18 +667,28 @@ impl Harness {
             // "nothing exercised".
             return Ok(());
         }
-        for entry in
-            std::fs::read_dir(&source).with_context(|| format!("reading {}", source.display()))?
-        {
+        for entry in std::fs::read_dir(&source).with_context(|| {
+            format!(
+                "reading {}",
+                anodizer_core::path_util::display_path(&source)
+            )
+        })? {
             let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) == Some("crate") {
-                let name = path
-                    .file_name()
-                    .with_context(|| format!("crate path lacks filename: {}", path.display()))?;
+                let name = path.file_name().with_context(|| {
+                    format!(
+                        "crate path lacks filename: {}",
+                        anodizer_core::path_util::display_path(&path)
+                    )
+                })?;
                 let target = dest.join(name);
                 std::fs::copy(&path, &target).with_context(|| {
-                    format!("copying {} → {}", path.display(), target.display())
+                    format!(
+                        "copying {} → {}",
+                        anodizer_core::path_util::display_path(&path),
+                        anodizer_core::path_util::display_path(&target)
+                    )
                 })?;
             }
         }

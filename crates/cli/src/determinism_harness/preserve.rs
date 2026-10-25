@@ -220,16 +220,24 @@ pub(super) fn preserve_dist_tree(worktree_path: &Path, dest: &Path) -> Result<()
                 let name = entry.file_name();
                 let src_path = entry.path();
                 let dst_path = dest.join(&name);
-                let ft = entry
-                    .file_type()
-                    .with_context(|| format!("stat {}", src_path.display()))?;
+                let ft = entry.file_type().with_context(|| {
+                    format!("stat {}", anodizer_core::path_util::display_path(&src_path))
+                })?;
                 if ft.is_dir() {
                     copy_dir_recursive(&src_path, &dst_path).with_context(|| {
-                        format!("copying {} → {}", src_path.display(), dst_path.display())
+                        format!(
+                            "copying {} → {}",
+                            anodizer_core::path_util::display_path(&src_path),
+                            anodizer_core::path_util::display_path(&dst_path)
+                        )
                     })?;
                 } else {
                     std::fs::copy(&src_path, &dst_path).with_context(|| {
-                        format!("copying {} → {}", src_path.display(), dst_path.display())
+                        format!(
+                            "copying {} → {}",
+                            anodizer_core::path_util::display_path(&src_path),
+                            anodizer_core::path_util::display_path(&dst_path)
+                        )
                     })?;
                 }
             }
@@ -378,20 +386,24 @@ pub(super) fn preserve_raw_binaries(
                  Disambiguate via the `builds[].binary` name in your config.",
                 triple,
                 basename,
-                dst_abs.display(),
+                anodizer_core::path_util::display_path(&dst_abs),
                 prior_src,
-                src.display()
+                anodizer_core::path_util::display_path(&src)
             );
         }
         if let Some(parent) = dst_abs.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating preserved bin dir {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "creating preserved bin dir {}",
+                    anodizer_core::path_util::display_path(parent)
+                )
+            })?;
         }
         std::fs::copy(&src, &dst_abs).with_context(|| {
             format!(
                 "copying raw binary {} → {}",
-                src.display(),
-                dst_abs.display()
+                anodizer_core::path_util::display_path(&src),
+                anodizer_core::path_util::display_path(&dst_abs)
             )
         })?;
         copied.insert(key, src.display().to_string());
@@ -412,12 +424,16 @@ pub(super) fn preserve_raw_binaries(
     let json = serde_json::to_string_pretty(&manifest)
         .context("re-serializing artifacts.json after raw-binary path rewrite")?;
     let tmp_path = manifest_path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, &json)
-        .with_context(|| format!("writing rewritten manifest tmp to {}", tmp_path.display()))?;
+    std::fs::write(&tmp_path, &json).with_context(|| {
+        format!(
+            "writing rewritten manifest tmp to {}",
+            anodizer_core::path_util::display_path(&tmp_path)
+        )
+    })?;
     std::fs::rename(&tmp_path, &manifest_path).with_context(|| {
         format!(
             "atomically renaming {} → {}",
-            tmp_path.display(),
+            anodizer_core::path_util::display_path(&tmp_path),
             anodizer_core::path_util::display_path(&manifest_path)
         )
     })?;
@@ -453,11 +469,18 @@ fn is_preservable_raw_kind(kind: Option<&str>) -> bool {
 /// dereferenced (harness output should not contain symlinks; this is
 /// defensive).
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)
-        .with_context(|| format!("creating destination dir {}", dst.display()))?;
-    for entry in
-        std::fs::read_dir(src).with_context(|| format!("reading source dir {}", src.display()))?
-    {
+    std::fs::create_dir_all(dst).with_context(|| {
+        format!(
+            "creating destination dir {}",
+            anodizer_core::path_util::display_path(dst)
+        )
+    })?;
+    for entry in std::fs::read_dir(src).with_context(|| {
+        format!(
+            "reading source dir {}",
+            anodizer_core::path_util::display_path(src)
+        )
+    })? {
         let entry = entry?;
         let ft = entry.file_type()?;
         let src_path = entry.path();
@@ -469,7 +492,11 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
             // follows symlinks and copies content, which is what a hermetic
             // preserved artifact set needs.
             std::fs::copy(&src_path, &dst_path).with_context(|| {
-                format!("copying {} → {}", src_path.display(), dst_path.display())
+                format!(
+                    "copying {} → {}",
+                    anodizer_core::path_util::display_path(&src_path),
+                    anodizer_core::path_util::display_path(&dst_path)
+                )
             })?;
         }
     }
@@ -600,12 +627,16 @@ pub(super) fn write_preserved_dist_context(
     // mis-deserialize into `Default::default()`-shaped values.
     let ctx_path = dest.join(anodizer_core::dist::CONTEXT_JSON);
     let tmp_path = ctx_path.with_extension("json.tmp");
-    std::fs::write(&tmp_path, &json)
-        .with_context(|| format!("writing context.json tmp to {}", tmp_path.display()))?;
+    std::fs::write(&tmp_path, &json).with_context(|| {
+        format!(
+            "writing context.json tmp to {}",
+            anodizer_core::path_util::display_path(&tmp_path)
+        )
+    })?;
     std::fs::rename(&tmp_path, &ctx_path).with_context(|| {
         format!(
             "atomically renaming {} → {}",
-            tmp_path.display(),
+            anodizer_core::path_util::display_path(&tmp_path),
             anodizer_core::path_util::display_path(&ctx_path)
         )
     })?;
@@ -629,7 +660,7 @@ fn read_optional_json(path: &Path, log: &StageLogger) -> Option<serde_json::Valu
                 log.warn(&format!(
                     "preserved-dist {} present but malformed ({}); \
                      proceeding with harness-supplied defaults",
-                    path.display(),
+                    anodizer_core::path_util::display_path(path),
                     e
                 ));
                 None
@@ -640,7 +671,7 @@ fn read_optional_json(path: &Path, log: &StageLogger) -> Option<serde_json::Valu
             log.warn(&format!(
                 "preserved-dist {} unreadable ({}); proceeding with \
                  harness-supplied defaults",
-                path.display(),
+                anodizer_core::path_util::display_path(path),
                 e
             ));
             None
@@ -654,9 +685,12 @@ fn collect_preserved_entries(
     report_by_rel_path: &HashMap<String, &anodizer_core::ArtifactRow>,
     out: &mut Vec<PreservedArtifact>,
 ) -> Result<()> {
-    for entry in std::fs::read_dir(dir)
-        .with_context(|| format!("reading preserved-dist dir {}", dir.display()))?
-    {
+    for entry in std::fs::read_dir(dir).with_context(|| {
+        format!(
+            "reading preserved-dist dir {}",
+            anodizer_core::path_util::display_path(dir)
+        )
+    })? {
         let entry = entry?;
         let path = entry.path();
         let ft = entry.file_type()?;
@@ -739,7 +773,12 @@ fn hash_file_streaming(path: &Path) -> Result<(String, u64)> {
         Digest::update(&mut hasher, chunk);
         total += chunk.len() as u64;
     })
-    .with_context(|| format!("hashing preserved artifact {}", path.display()))?;
+    .with_context(|| {
+        format!(
+            "hashing preserved artifact {}",
+            anodizer_core::path_util::display_path(path)
+        )
+    })?;
     Ok((
         format!(
             "sha256:{}",

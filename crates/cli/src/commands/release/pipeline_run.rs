@@ -51,7 +51,7 @@ pub(crate) fn render_release_notes_tmpl(
         let rendered = template::render(&raw_content, ctx.template_vars()).with_context(|| {
             format!(
                 "failed to render release notes template: {}",
-                tmpl_path.display()
+                anodizer_core::path_util::display_path(&tmpl_path)
             )
         })?;
         let dist = &config.dist;

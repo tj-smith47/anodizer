@@ -119,7 +119,7 @@ pub fn run_build_pipeline_subprocess(spec: &ChildInvocation<'_>) -> Result<()> {
     anyhow::ensure!(
         status.success(),
         "harness build pipeline failed in worktree {} ({})",
-        spec.worktree_path.display(),
+        crate::path_util::display_path(spec.worktree_path),
         crate::text::exit_text(status.code())
     );
     Ok(())
@@ -409,7 +409,7 @@ fn prefetch_deps_with(
     anyhow::bail!(
         "determinism prefetch `cargo fetch` failed after {} in {}: {}",
         crate::text::count_noun(attempts as usize, "attempt", "attempts"),
-        manifest_dir.display(),
+        crate::path_util::display_path(manifest_dir),
         last.unwrap_or_default()
     )
 }
