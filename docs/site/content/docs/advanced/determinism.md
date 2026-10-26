@@ -120,7 +120,7 @@ anodizer check determinism \
 | `--runs=<N>` | `2` | Number of from-clean rebuilds to diff against each other. |
 | `--stages=<subset>` | host-OS partition | Absent or empty resolves to every produce-stage the host can natively build, intersected with the producers your config configures: the always-on `build,archive,sbom,sign,checksum` plus the OS-native installer/package formats. Pass a comma-separated subset (e.g. `build,archive,sbom,sign,checksum`) to restrict. An explicitly typed stage hard-fails on a missing tool; host-default stages warn-skip. |
 | `--targets=<csv>` | (all) | Restrict the harness to a comma-separated subset of configured target triples (forwarded to the child `anodizer release` subprocess). Used by the sharded release matrix so each runner only validates targets it can natively build. |
-| `--report=<path>` | `./dist/run-<id>/determinism.json` | JSON report destination. |
+| `--report=<path>` | `<dist>/run-<id>/determinism.json`, under the configured dist (`./dist` by default) | JSON report destination. |
 | `--preserve-dist=<path>` | off | On passing, copy run-0's `<worktree>/dist/**` to `<path>` and emit `<path>/context.json`. The release workflow's `release --publish-only` step consumes this directly — eliminating a separate recompile job. See [Preserved raw binaries layout](#preserved-raw-binaries-layout) for how `binary_signs:` source binaries are mirrored alongside dist. |
 | `--snapshot` / `--no-snapshot` | auto | Force snapshot mode on or off for the child release subprocess. Default: auto — `--no-snapshot` when HEAD is at a tag (`git describe --tags --exact-match HEAD` succeeds), `--snapshot` otherwise. Mutually exclusive. |
 
@@ -160,7 +160,8 @@ heuristic that names the first offset where the head sample diverges
 (e.g. `"first diff at offset 0x108 (run0=0xd6, run1=0x51)"`).
 
 When drift is detected, the harness also dumps the full drifted binaries
-from both runs to `./dist/run-<id>/drift-bins/run-<N>/<artifact>`. In CI,
+from both runs to `drift-bins/run-<N>/<artifact>` beside the report
+(`<dist>/run-<id>/drift-bins/…`, under the configured dist, `./dist` by default). In CI,
 the release workflow uploads this tree alongside the JSON report so
 operators can `gh run download` the actual bytes and run external diff
 tools (`cmp -l`, `xxd`, etc.) without re-running the harness.
@@ -257,7 +258,7 @@ places so a consumer cannot miss it:
 1. **Run summary JSON** (`--summary-json=<path>`). The `determinism_allowlist`
    key contains `compile_time` and `runtime` arrays.
 
-2. **Determinism report** (`./dist/run-<id>/determinism.json`). The `allowlist`
+2. **Determinism report** (`<dist>/run-<id>/determinism.json`). The `allowlist`
    key contains the same two arrays plus the per-artifact decision under
    `artifacts[]`.
 
@@ -276,7 +277,9 @@ places so a consumer cannot miss it:
 
 ## The determinism report
 
-The report lives at `./dist/run-<id>/determinism.json` (single dist namespace
+The report lives at `<dist>/run-<id>/determinism.json`, under the configured
+dist (`./dist` by default; `dist: out` writes `out/run-<id>/determinism.json`),
+unless `--report` names another path (single dist namespace
 shared with the failure-handling run report). Shape:
 
 ```json

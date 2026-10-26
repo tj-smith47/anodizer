@@ -74,7 +74,7 @@ pub(super) fn probe_release_for_tag<G: anodizer_core::git::GhProgram + ?Sized>(
 /// for those hosts.
 ///
 /// The refusal names the evidence that would settle the question: the
-/// Release workflow uploads each run's `dist/run-*/summary.json` as the
+/// Release workflow uploads each run's `./dist/run-*/summary.json` as the
 /// artifact `run-summary-<sha>` (`sha` = the commit the tag points at),
 /// so the operator can fetch it into `dist` and retry instead of
 /// reaching for `--force`.

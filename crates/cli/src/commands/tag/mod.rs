@@ -231,10 +231,12 @@ fn warn_cargo_lock_stale(log: &StageLogger, cause: &str) {
 /// crate's own directory when it stands alone. A config below its workspace
 /// (`crates/.anodizer.yaml`) still refreshes the workspace's lockfile.
 ///
-/// The lockfile is staged only when git tracks it. An ignored or untracked
-/// lockfile is still refreshed, so the build after the bump reads the new
-/// versions, and is left out of the commit with a verbose line; a refresh
-/// that fails puts it back like every other file the writeback wrote.
+/// The lockfile is returned whenever it was refreshed; the bump commit
+/// ([`git::stage_and_commit_in`]) stages it only when git tracks it, and
+/// leaves an ignored or untracked one out with a verbose line. Either way
+/// it is refreshed, so the build after the bump reads the new versions, and
+/// a refresh that fails puts it back like every other file the writeback
+/// wrote.
 ///
 /// The gate is that lockfile exists: a repo that commits no lockfile has
 /// nothing to go stale, and `cargo update --workspace` there would CREATE a
@@ -274,8 +276,7 @@ pub(crate) fn refresh_cargo_lock(
         return Ok(None);
     }
     let shown = anodizer_core::path_util::display_resolved(&lockfile);
-    let state = git::path_state_in(&lock_dir, "Cargo.lock")?;
-    git::record_before_write(&lockfile);
+    git::record_before_write(&lockfile)?;
     match anodizer_core::cargo_lock::cargo_update_workspace(&lock_dir) {
         Ok(Ok(())) => {}
         Ok(Err(message)) => bail!(
@@ -295,23 +296,9 @@ pub(crate) fn refresh_cargo_lock(
             });
         }
     }
-    match state {
-        git::PathState::Tracked => Ok(Some(anodizer_core::path_util::display_under_root(
-            root, &lockfile,
-        ))),
-        git::PathState::Ignored => {
-            log.verbose(&format!(
-                "refreshed {shown}; git ignores it, so the bump commit leaves it out"
-            ));
-            Ok(None)
-        }
-        git::PathState::Untracked => {
-            log.verbose(&format!(
-                "refreshed {shown}; the repository does not track it, so the bump commit leaves it out"
-            ));
-            Ok(None)
-        }
-    }
+    Ok(Some(anodizer_core::path_util::display_under_root(
+        root, &lockfile,
+    )))
 }
 
 /// Run a version writeback that ends in its bump commit; when it stops

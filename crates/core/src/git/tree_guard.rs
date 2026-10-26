@@ -35,20 +35,37 @@ enum Before {
 struct Entry {
     path: PathBuf,
     before: Before,
+    /// The file differed from `HEAD` (staged or not) when it was recorded,
+    /// so a commit of it would carry edits the writeback did not make.
+    edited: bool,
+}
+
+/// One index entry of a path: an unmerged path has one per stage, and an
+/// intent-to-add entry (`git add -N`) is restored with `git add -N`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexEntry {
+    mode: String,
+    oid: String,
+    stage: String,
+    intent_to_add: bool,
 }
 
 /// The checkout holding the guard's directory and its index, read at the
 /// first recorded write.
 struct Checkout {
     top: PathBuf,
-    /// `git ls-files -s` of the whole index: path → (mode, object id).
-    index: BTreeMap<String, (String, String)>,
+    /// The whole index: path → its entries, every stage.
+    index: BTreeMap<String, Vec<IndexEntry>>,
 }
 
 struct Journal {
     dir: PathBuf,
     checkout: Option<Option<Checkout>>,
     entries: Vec<Entry>,
+    /// Set by the put-back: no write is recorded or made after it, so a
+    /// writeback still running as the run ends cannot write over a file
+    /// the exit path has just put back.
+    closed: bool,
 }
 
 thread_local! {
@@ -70,6 +87,7 @@ impl TreeGuard {
             dir: dir.to_path_buf(),
             checkout: None,
             entries: Vec::new(),
+            closed: false,
         }));
         CURRENT.with(|c| c.borrow_mut().push(journal.clone()));
         let mut open = lock(&OPEN);
@@ -121,39 +139,122 @@ impl Drop for TreeGuard {
     }
 }
 
+/// The error a write gets once the guard was put back.
+fn ended() -> std::io::Error {
+    std::io::Error::other(
+        "the run is ending and has put back the files it wrote; nothing more is written",
+    )
+}
+
 /// Record the file at `path` in the writeback guard of this thread, if one
-/// is taken, before the writeback writes it: its bytes (or that it does not
-/// exist) and its index entry. A path already recorded keeps its first
-/// record.
-pub fn record_before_write(path: &Path) {
+/// is taken, before the writeback (or a tool it runs) writes it: its bytes
+/// (or that it does not exist), its index entry and whether it differs from
+/// `HEAD`. A path already recorded keeps its first record. Fails once the
+/// guard was put back, so nothing is written after the put-back.
+///
+/// A write made in process goes through [`write_recorded`] or
+/// [`write_recorded_with`], which hold the guard across the write.
+pub fn record_before_write(path: &Path) -> std::io::Result<()> {
     let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
-        return;
+        return Ok(());
     };
-    let mut journal = lock(&journal);
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if journal.entries.iter().any(|e| e.path == path) {
-        return;
-    }
-    if journal.checkout.is_none() {
-        journal.checkout = Some(read_checkout(&journal.dir));
-    }
+    let dir = {
+        let j = lock(&journal);
+        if j.closed {
+            return Err(ended());
+        }
+        if j.entries.iter().any(|e| e.path == path) {
+            return Ok(());
+        }
+        j.checkout.is_none().then(|| j.dir.clone())
+    };
+    // The git reads run outside the lock: the exit path takes it to put the
+    // files back while this thread may be waiting for a spawn it will never
+    // be given.
+    let read = dir.map(|dir| read_checkout(&dir));
+    let top = match &read {
+        Some(checkout) => checkout.as_ref().map(|c| c.top.clone()),
+        None => lock(&journal)
+            .checkout
+            .as_ref()
+            .and_then(|c| c.as_ref().map(|c| c.top.clone())),
+    };
+    let edited = top
+        .as_deref()
+        .is_some_and(|top| differs_from_head(top, &path));
     let before = match std::fs::read(&path) {
         Ok(bytes) => Before::Bytes(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Before::Absent,
         Err(e) => Before::Unreadable(e.to_string()),
     };
-    journal.entries.push(Entry { path, before });
+    let mut j = lock(&journal);
+    if j.closed {
+        return Err(ended());
+    }
+    if j.checkout.is_none() {
+        j.checkout = read;
+    }
+    if !j.entries.iter().any(|e| e.path == path) {
+        j.entries.push(Entry {
+            path,
+            before,
+            edited,
+        });
+    }
+    Ok(())
 }
 
 /// [`record_before_write`], then write `contents` to `path`.
 pub fn write_recorded(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    record_before_write(path);
-    std::fs::write(path, contents)
+    write_recorded_with(path, |p| std::fs::write(p, contents))
+}
+
+/// [`record_before_write`], then run `write` on `path` (an atomic replace,
+/// say) while holding the guard, so the exit path's put-back runs either
+/// before the write, which is then not made, or after it. `write` must not
+/// start a child: the exit path waits for the guard, and no child is
+/// started once it began.
+pub fn write_recorded_with<T>(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    record_before_write(path)?;
+    let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
+        return write(path);
+    };
+    let j = lock(&journal);
+    if j.closed {
+        return Err(ended());
+    }
+    let result = write(path);
+    drop(j);
+    result
+}
+
+/// The files among `paths` that the writeback guard of this thread
+/// recorded while they differed from `HEAD`, staged or not. A commit of
+/// them would carry edits the writeback did not make.
+pub fn recorded_over_uncommitted_edits(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let Some(journal) = CURRENT.with(|c| c.borrow().last().cloned()) else {
+        return Vec::new();
+    };
+    let j = lock(&journal);
+    paths
+        .iter()
+        .filter_map(|p| {
+            let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
+            j.entries
+                .iter()
+                .any(|e| e.edited && e.path == p)
+                .then_some(p)
+        })
+        .collect()
 }
 
 /// Put back every writeback guard still open, as the run ends on a signal.
-/// Called on the exit path once every child has been ended, so no tool
-/// writes after it.
+/// Called on the exit path once every child has been ended; a writeback
+/// thread still running finds its guard closed and writes nothing more.
 pub fn put_back_open_writebacks() {
     let open: Vec<Arc<Mutex<Journal>>> = lock(&OPEN).iter().filter_map(Weak::upgrade).collect();
     for journal in open {
@@ -259,8 +360,14 @@ impl std::error::Error for NoteLink {
 }
 
 fn put_back_journal(journal: &Mutex<Journal>) -> PutBack {
+    // Taking the lock waits out a write [`write_recorded_with`] is making,
+    // and `closed` refuses every later one, so the files are put back over
+    // the writeback's last write. The lock is let go before the git calls:
+    // a put-back on the writeback's own thread may wait there for a spawn
+    // the exit path will never give it.
     let (entries, checkout) = {
         let mut j = lock(journal);
+        j.closed = true;
         (std::mem::take(&mut j.entries), j.checkout.take().flatten())
     };
     let mut outcome = PutBack::default();
@@ -322,22 +429,15 @@ fn restore_index(checkout: &Checkout, paths: &[(PathBuf, String)], outcome: &mut
             continue;
         }
         let result = match was {
-            Some((mode, oid)) => git(
-                &checkout.top,
-                &[
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    &format!("{mode},{oid},{rel}"),
-                ],
-            ),
+            Some(entries) => restore_entries(&checkout.top, rel, entries),
             None => git(
                 &checkout.top,
                 &["update-index", "--force-remove", "--", rel],
-            ),
+            )
+            .map(drop),
         };
         match result {
-            Ok(_) => {
+            Ok(()) => {
                 if !outcome.restored.contains(path) {
                     outcome.restored.push(path.clone());
                 }
@@ -349,6 +449,34 @@ fn restore_index(checkout: &Checkout, paths: &[(PathBuf, String)], outcome: &mut
     }
 }
 
+/// Replace the index entries of `rel` with `entries`: every stage of an
+/// unmerged path through `update-index --index-info`, which takes a mode-0
+/// line to drop what the path holds now, and an intent-to-add entry through
+/// `git add -N`, which `--index-info` cannot write.
+fn restore_entries(top: &Path, rel: &str, entries: &[IndexEntry]) -> Result<(), String> {
+    let zero = "0".repeat(entries.first().map_or(40, |e| e.oid.len()));
+    let mut input = format!("0 {zero}\t{rel}\0");
+    for e in entries.iter().filter(|e| !e.intent_to_add) {
+        input.push_str(&format!("{} {} {}\t{rel}\0", e.mode, e.oid, e.stage));
+    }
+    let mut cmd = super::git_command();
+    cmd.arg("-C")
+        .arg(top)
+        .args(["update-index", "-z", "--index-info"]);
+    let out = crate::run::ending_tool_output_with_input(&mut cmd, input.as_bytes())
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    if entries.iter().any(|e| e.intent_to_add) {
+        git(
+            top,
+            &["add", "-N", "--", &crate::git::literal_pathspec(rel)],
+        )?;
+    }
+    Ok(())
+}
+
 fn read_checkout(dir: &Path) -> Option<Checkout> {
     let top = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     let top = PathBuf::from(String::from_utf8_lossy(&top).trim());
@@ -356,21 +484,89 @@ fn read_checkout(dir: &Path) -> Option<Checkout> {
     Some(Checkout { top, index })
 }
 
-/// `git ls-files -s -z`: every index entry at stage 0, path → (mode, id).
-fn read_index(top: &Path) -> Result<BTreeMap<String, (String, String)>, String> {
-    let out = git(top, &["ls-files", "-s", "-z"])?;
-    let text = String::from_utf8_lossy(&out);
-    let mut index = BTreeMap::new();
-    for record in text.split('\0').filter(|r| !r.is_empty()) {
-        let Some((meta, rel)) = record.split_once('\t') else {
+/// Git's flag for an intent-to-add entry (`CE_INTENT_TO_ADD`, `cache.h`).
+const INTENT_TO_ADD: u32 = 1 << 29;
+
+/// The whole index, every stage, through `git ls-files -s -z --debug`: each
+/// `<mode> <id> <stage>\t<path>` record ends in a NUL and is followed by
+/// its debug lines, the last of them `  size: <n>\tflags: <hex>`.
+fn read_index(top: &Path) -> Result<BTreeMap<String, Vec<IndexEntry>>, String> {
+    let out = git(top, &["ls-files", "-s", "-z", "--debug"])?;
+    Ok(parse_index(&String::from_utf8_lossy(&out)))
+}
+
+fn parse_index(text: &str) -> BTreeMap<String, Vec<IndexEntry>> {
+    let mut index: BTreeMap<String, Vec<IndexEntry>> = BTreeMap::new();
+    let mut pending: Option<(String, IndexEntry)> = None;
+    for chunk in text.split('\0') {
+        // A chunk is the debug lines of the record before it, then the next
+        // record's header (none after the last record).
+        // Debug lines are indented and a record starts with its mode, so a
+        // path holding `flags: ` is never read as one.
+        let debug_at = chunk
+            .starts_with("  ")
+            .then(|| chunk.find("flags: "))
+            .flatten();
+        let header = match debug_at {
+            Some(at) => {
+                let rest = &chunk[at + "flags: ".len()..];
+                let (flags, header) = rest.split_once('\n').unwrap_or((rest, ""));
+                if let Some((rel, mut entry)) = pending.take() {
+                    entry.intent_to_add =
+                        u32::from_str_radix(flags.trim(), 16).is_ok_and(|f| f & INTENT_TO_ADD != 0);
+                    index.entry(rel).or_default().push(entry);
+                }
+                header
+            }
+            None => chunk,
+        };
+        let Some((meta, rel)) = header.split_once('\t') else {
             continue;
         };
         let mut fields = meta.split(' ');
-        if let (Some(mode), Some(oid), Some("0")) = (fields.next(), fields.next(), fields.next()) {
-            index.insert(rel.to_string(), (mode.to_string(), oid.to_string()));
+        if let (Some(mode), Some(oid), Some(stage)) = (fields.next(), fields.next(), fields.next())
+        {
+            pending = Some((
+                rel.to_string(),
+                IndexEntry {
+                    mode: mode.to_string(),
+                    oid: oid.to_string(),
+                    stage: stage.to_string(),
+                    intent_to_add: false,
+                },
+            ));
         }
     }
-    Ok(index)
+    if let Some((rel, entry)) = pending {
+        index.entry(rel).or_default().push(entry);
+    }
+    index
+}
+
+/// Whether `path`, which `HEAD` holds, differs from it in the index or the
+/// working tree. A path `HEAD` does not hold (added, intent-to-add,
+/// untracked) is not an edit of a committed file.
+fn differs_from_head(top: &Path, path: &Path) -> bool {
+    let Some(rel) = rel_in(top, path) else {
+        return false;
+    };
+    let Ok(out) = git(
+        top,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=no",
+            "--",
+            &crate::git::literal_pathspec(&rel),
+        ],
+    ) else {
+        return false;
+    };
+    let status = String::from_utf8_lossy(&out);
+    let code: Vec<char> = status.chars().take(2).collect();
+    code.len() == 2 && !code.contains(&'A')
 }
 
 /// `path` relative to the checkout `top`, in git's `/` spelling.
@@ -387,10 +583,7 @@ fn rel_in(top: &Path, path: &Path) -> Option<String> {
 /// holding the spawn gate starts it directly.
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = super::git_command();
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_LITERAL_PATHSPECS", "1");
+    cmd.arg("-C").arg(dir).args(args);
     let out = crate::run::ending_tool_output(&mut cmd).map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(out.stdout)

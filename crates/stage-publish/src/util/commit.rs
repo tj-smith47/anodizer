@@ -306,7 +306,11 @@ pub(crate) fn commit_and_push_with_opts(
     }
 
     for file in files {
-        run_git_in(repo_path, &["add", file], &format!("{label}: git add"))?;
+        run_git_in(
+            repo_path,
+            &["add", "--", &anodizer_core::git::literal_pathspec(file)],
+            &format!("{label}: git add"),
+        )?;
     }
 
     // Idempotent no-op: if the remote branch's tree matches the freshly

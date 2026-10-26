@@ -37,7 +37,7 @@ use crate::rollback;
 ///
 /// The `"local"` branch is the no-git fallback; for production releases
 /// (which always have a tag or short_commit) it should never fire. Seeing
-/// `dist/run-local/` in a real release is a signal that
+/// `./dist/run-local/` in a real release is a signal that
 /// `ctx.git_info` was not populated upstream and is worth
 /// investigating before invoking `anodizer tag rollback`.
 ///
@@ -110,7 +110,7 @@ pub(crate) fn existing_run_report_path(ctx: &Context) -> Option<PathBuf> {
 ///
 /// Errors when the file is missing or unparseable. The recovery hint
 /// mirrors the message [`rollback::run`] produces because the two
-/// share the same `dist/run-<id>/` contract.
+/// share the same `./dist/run-<id>/` contract.
 pub fn load_prior_report(
     ctx: &Context,
     run_id: &str,
@@ -261,7 +261,7 @@ fn unreadable_aside_path(path: &std::path::Path) -> PathBuf {
 ///
 /// Skipped (no-op) when:
 /// - `ctx.is_snapshot()` or `ctx.is_dry_run()` — these modes are not
-///   real releases and shouldn't pollute `dist/run-*/`.
+///   real releases and shouldn't pollute `./dist/run-*/`.
 /// - `report.results.is_empty()` — no work was done; an empty file
 ///   just clutters `dist/`. BlobStage / SnapcraftPublishStage append to
 ///   `publish_report` independently, so the empty-check correctly
@@ -306,7 +306,7 @@ fn unreadable_aside_path(path: &std::path::Path) -> PathBuf {
 ///
 /// # Retention
 ///
-/// This writer creates one `dist/run-<id>/` directory per release
+/// This writer creates one `./dist/run-<id>/` directory per release
 /// run; the pipeline does NOT auto-prune. Operators own retention and
 /// should periodically clean stale run directories — they hold the
 /// only on-disk state needed for `anodizer tag rollback`

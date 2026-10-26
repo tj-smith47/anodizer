@@ -290,15 +290,32 @@ pub(super) fn spawn_recorded(cmd: &mut Command) -> io::Result<(Child, UntimedChi
 /// thread that took the spawn gate for good: that thread would wait for the
 /// gate it holds, and no child can start after the tool, so the tool is
 /// started directly.
+pub fn ending_tool_output(cmd: &mut Command) -> io::Result<Output> {
+    ending_tool_output_reading(cmd, Stdio::null())
+}
+
+/// [`ending_tool_output`] with `input` as the tool's stdin
+/// (`git update-index --index-info`). The input is read from an unnamed
+/// temporary file, so no thread has to write a pipe while the tool runs.
+pub fn ending_tool_output_with_input(cmd: &mut Command, input: &[u8]) -> io::Result<Output> {
+    use std::io::{Seek as _, Write as _};
+    let mut file = tempfile::tempfile()?;
+    file.write_all(input)?;
+    file.rewind()?;
+    ending_tool_output_reading(cmd, Stdio::from(file))
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "on the thread that holds the spawn gate for good the tool starts directly, as no child can start after it"
 )]
-pub fn ending_tool_output(cmd: &mut Command) -> io::Result<Output> {
+fn ending_tool_output_reading(cmd: &mut Command, stdin: Stdio) -> io::Result<Output> {
+    cmd.stdin(stdin);
     if super::process_tree::holds_the_gate_for_good() {
-        cmd.stdin(Stdio::null()).output()
+        cmd.output()
     } else {
-        cmd.recorded_output()
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.recorded_spawn()?.wait_with_output()
     }
 }
 

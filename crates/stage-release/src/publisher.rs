@@ -50,7 +50,7 @@
 //! `GithubReleaseTarget` stores `(owner, repo, tag, release_id)` only.
 //! Auth tokens are resolved from the live process environment at
 //! `run` / `rollback` time and never persisted into evidence —
-//! `dist/run-<id>/report.json` and the announce-time release-body
+//! `./dist/run-<id>/report.json` and the announce-time release-body
 //! summary carry zero secret material.
 
 use std::collections::HashMap;

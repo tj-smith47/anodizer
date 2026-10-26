@@ -71,8 +71,9 @@ pub struct Offline {
     seen: Arc<Mutex<Vec<String>>>,
 }
 
-/// `program` with the proxy variables pointed at a recording loopback proxy.
-pub fn offline(program: impl AsRef<OsStr>) -> Offline {
+/// A loopback proxy that records the first line of every request it gets
+/// and answers `502`.
+fn recording_proxy() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the recording proxy");
     let proxy = listener.local_addr().expect("the proxy's address");
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -89,6 +90,75 @@ pub fn offline(program: impl AsRef<OsStr>) -> Offline {
             let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         }
     });
+    (proxy, seen)
+}
+
+/// The test process itself behind the recording proxy: every proxy
+/// variable of this process points at it, the loopback hosts stay direct,
+/// and git is refused the transports the proxy cannot see. A reqwest client
+/// built while the guard lives, and every child spawned then (git, a fake
+/// `gh`), sends a request to any host outside loopback to the proxy, and
+/// the guard fails the test on drop naming it.
+///
+/// The variables are process-wide, so the caller holds
+/// [`super::env::env_mutex`] for the guard's life (a
+/// [`super::fake_tool::FakeToolDir`] activation holds it).
+///
+/// ```no_run
+/// use anodizer_core::test_helpers::{env::env_mutex, network_guard::offline_process};
+///
+/// let _lock = env_mutex().lock().unwrap_or_else(|e| e.into_inner());
+/// let guard = offline_process();
+/// // … publish against a loopback forge …
+/// drop(guard); // a request to any other host has failed the test here
+/// ```
+pub struct OfflineProcess {
+    _vars: Vec<super::env::EnvGuard>,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+/// Puts this test process behind the recording proxy; see [`OfflineProcess`].
+pub fn offline_process() -> OfflineProcess {
+    let (proxy, seen) = recording_proxy();
+    let url = format!("http://{proxy}");
+    let mut vars: Vec<super::env::EnvGuard> = PROXY_VARS
+        .iter()
+        // not-path: each name is one of PROXY_VARS
+        .map(|var| super::env::EnvGuard::set(var, &url))
+        .collect();
+    vars.push(super::env::EnvGuard::set("NO_PROXY", LOOPBACK_HOSTS));
+    vars.push(super::env::EnvGuard::set("no_proxy", LOOPBACK_HOSTS));
+    vars.push(super::env::EnvGuard::set(
+        "GIT_ALLOW_PROTOCOL",
+        GIT_PROTOCOLS,
+    ));
+    OfflineProcess { _vars: vars, seen }
+}
+
+impl OfflineProcess {
+    /// The first line of every request the proxy received so far, and
+    /// forgets them, so a test that sends one on purpose passes on drop.
+    pub fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Drop for OfflineProcess {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let seen = self.take_requests();
+        assert!(
+            seen.is_empty(),
+            "the test reached a host outside the loopback stubs: {seen:#?}"
+        );
+    }
+}
+
+/// `program` with the proxy variables pointed at a recording loopback proxy.
+pub fn offline(program: impl AsRef<OsStr>) -> Offline {
+    let (proxy, seen) = recording_proxy();
     let mut guard = Offline {
         cmd: Command::new(program),
         proxy,
@@ -231,6 +301,47 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(text.contains("api.github.com:443"), "{text}");
+    }
+
+    /// A reqwest client built while the process guard lives sends a request
+    /// to a host outside loopback to the proxy, and a loopback request goes
+    /// direct; the variables are put back when the guard drops.
+    #[test]
+    fn a_request_the_test_process_sends_off_the_loopback_is_recorded() {
+        let _lock = crate::test_helpers::env::env_mutex()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var_os("HTTPS_PROXY");
+        let guard = offline_process();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let _ = client.get("http://registry.invalid/v1/crates").send();
+        let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direct = loopback.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Some(Ok(mut s)) = loopback.incoming().next() {
+                let mut line = String::new();
+                let _ = BufReader::new(s.try_clone().unwrap()).read_line(&mut line);
+                let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+            }
+        });
+        let local = client.get(format!("http://{direct}/")).send().unwrap();
+        assert_eq!(local.status().as_u16(), 204);
+        assert_eq!(
+            guard.take_requests(),
+            ["GET http://registry.invalid/v1/crates HTTP/1.1"]
+        );
+        let _ = client.get("https://api.github.com/").send();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(guard)));
+        let message = result.expect_err("a recorded request fails the test");
+        let text = message
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(text.contains("api.github.com:443"), "{text}");
+        assert_eq!(std::env::var_os("HTTPS_PROXY"), before);
     }
 
     /// A command dropped with nothing recorded passes, and `reapply` puts the

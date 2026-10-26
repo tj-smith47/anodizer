@@ -162,7 +162,7 @@ fn is_run_dir(entry: &std::fs::DirEntry) -> bool {
             )
 }
 
-/// Empty `dist`, keeping each run's records: `dist/run-<tag>/{report,rollback,summary}.json`,
+/// Empty `dist`, keeping each run's records: `./dist/run-<tag>/{report,rollback,summary}.json`,
 /// and `dist/<crate>/run-<tag>/…` in a per-crate workspace.
 ///
 /// Those records are the only account of what an earlier run published. A

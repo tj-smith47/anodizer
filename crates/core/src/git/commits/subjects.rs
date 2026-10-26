@@ -95,8 +95,8 @@ pub fn changelog_regenerated_recorded_in(
             "-1",
             "--pretty=format:%B",
             "--",
-            changelog_rel_path,
         ])
+        .arg(crate::git::literal_pathspec(changelog_rel_path))
         .recorded_output()
         .context("failed to invoke git log for the changelog provenance marker")?;
     if !out.status.success() {

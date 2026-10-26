@@ -1125,3 +1125,58 @@ fn each_crates_docker_entries_resolve_under_its_own_version_in_every_config_mode
         assert_eq!(dockerfiles, expected, "{mode}");
     }
 }
+
+/// The default report sits under the configured dist in every config mode:
+/// a single crate, a lockstep pair sharing one tag and per-crate tags.
+#[test]
+fn the_default_report_path_follows_the_configured_dist_in_every_config_mode() {
+    use anodizer_core::config::{Config, CrateConfig};
+    let krate = |name: &str, tag: &str| CrateConfig {
+        name: name.to_string(),
+        path: name.to_string(),
+        tag_template: Some(tag.to_string()),
+        ..Default::default()
+    };
+    let modes = [
+        ("single crate", vec![krate("app", "v{{ Version }}")]),
+        (
+            "lockstep",
+            vec![
+                krate("app", "v{{ Version }}"),
+                krate("lib", "v{{ Version }}"),
+            ],
+        ),
+        (
+            "per-crate",
+            vec![
+                krate("app", "app-v{{ Version }}"),
+                krate("lib", "lib-v{{ Version }}"),
+            ],
+        ),
+    ];
+    let root = std::path::Path::new("/work/repo");
+    for (mode, crates) in modes {
+        let config = Config {
+            dist: std::path::PathBuf::from("out"),
+            crates,
+            ..Default::default()
+        };
+        let path = default_report_path(root, Some(&config), "abcdef123456");
+        assert!(
+            path.ends_with(std::path::Path::new("out/run-abcdef1/determinism.json")),
+            "{mode}: {}",
+            path.display()
+        );
+        assert!(
+            !path.components().any(|c| c.as_os_str() == "dist"),
+            "{mode}: {}",
+            path.display()
+        );
+    }
+    let unread = default_report_path(root, None, "abcdef123456");
+    assert!(
+        unread.ends_with(std::path::Path::new("dist/run-abcdef1/determinism.json")),
+        "{}",
+        unread.display()
+    );
+}

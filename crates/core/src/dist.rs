@@ -22,13 +22,13 @@ pub const ARTIFACTS_JSON: &str = "artifacts.json";
 /// `dist/context.json` — the preserved-dist context the publish-only path reads.
 pub const CONTEXT_JSON: &str = "context.json";
 
-/// `dist/run-<id>/report.json` — the publish run's replay report.
+/// `./dist/run-<id>/report.json` — the publish run's replay report.
 pub const REPORT_JSON: &str = "report.json";
 
-/// `dist/run-<id>/rollback.json` — the rollback replay's updated state.
+/// `./dist/run-<id>/rollback.json` — the rollback replay's updated state.
 pub const ROLLBACK_JSON: &str = "rollback.json";
 
-/// `dist/run-<id>/summary.json` — the per-run publish summary.
+/// `./dist/run-<id>/summary.json` — the per-run publish summary.
 pub const SUMMARY_JSON: &str = "summary.json";
 
 /// `dist/config.yaml` — the effective config every run writes before any stage
@@ -42,7 +42,7 @@ pub const RELEASE_NOTES_MD: &str = "release-notes.md";
 /// `--merge` reconciles each shard against.
 pub const MATRIX_JSON: &str = "matrix.json";
 
-/// Directory-name prefix of the per-run `dist/run-<id>/` subdir. Shared by
+/// Directory-name prefix of the per-run `./dist/run-<id>/` subdir. Shared by
 /// the writer (`run_dir` in the publish stage) and the run-summary scanner
 /// so a prefix rename cannot make the scanner silently return empty — which
 /// would strip `tag rollback`'s published-state guard and every run-summary

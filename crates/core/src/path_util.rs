@@ -1065,53 +1065,308 @@ mod tests {
         );
     }
 
-    /// The roots a `display_in_project(` call may name: the run's root, the
-    /// directory of its config (`ctx.project_dir()`, the commands'
-    /// `config_root`, the tag commands' `workspace_root`, which is
-    /// `project_root_for` of the config), and the `root` parameter of a
-    /// library function whose every caller hands it that root. Any other
-    /// root (a git top level, a Cargo workspace root, a unit directory)
-    /// prints a path relative to a directory the operator did not type, so
-    /// such a call spells the path through [`display_resolved`].
-    const RUN_ROOT_SPELLINGS: &[&str] = &[
-        "root",
-        "workspace_root",
-        "ctx.project_dir()",
-        "config_root",
-        "project_root",
-    ];
+    /// The calls that return the run's own root: the project root a
+    /// context holds (`ctx.project_dir()`), the config's directory a
+    /// command reads before its context exists (`config_root`,
+    /// `config_root_for`, `project_root_for`, the release's
+    /// `resolve_project_root`), and the directory the process entered for
+    /// it (`run_root`).
+    const RUN_ROOT_ORIGINS: &str = r"\.project_dir\s*\(\s*\)|\bconfig_root(?:_for)?\s*\(|\bproject_root_for\s*\(|\brun_root\s*\(\s*\)|\bresolve_project_root\s*\(";
 
-    /// The first argument of each `display_in_project(` call in `text`
-    /// that is not one of [`RUN_ROOT_SPELLINGS`] (a `&` before it dropped).
-    fn display_in_project_off_the_run_root(text: &str) -> Vec<String> {
-        use crate::test_helpers::test_sources::{cached_regex, without_comments_or_literals};
-        let code = without_comments_or_literals(text);
-        let mut found = Vec::new();
-        for m in cached_regex(r"\bdisplay_in_project\s*\(").find_iter(&code) {
-            if code[..m.start()].trim_end().ends_with("fn") {
-                continue;
+    /// One production function for the root scan.
+    struct RootBody {
+        path: String,
+        krate: String,
+        names_crates: std::collections::BTreeSet<String>,
+        /// The impl type it sits in, `""` for a free function.
+        owner: String,
+        name: String,
+        /// Comments and literals emptied.
+        text: String,
+    }
+
+    /// The top-level arguments of the call whose `(` ends at `open`.
+    fn call_args(text: &str, open: usize) -> Vec<String> {
+        let rest = &text[open + 1..];
+        let (mut depth, mut args, mut from) = (0isize, Vec::new(), 0usize);
+        for (i, c) in rest.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    args.push(rest[from..i].trim().to_string());
+                    break;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    args.push(rest[from..i].trim().to_string());
+                    from = i + 1;
+                }
+                _ => {}
             }
-            let rest = &code[m.end()..];
-            let (mut depth, mut end) = (0isize, rest.len());
-            for (i, c) in rest.char_indices() {
-                match c {
-                    '(' | '[' | '{' => depth += 1,
-                    ')' | ']' | '}' if depth == 0 => {
-                        end = i;
-                        break;
-                    }
-                    ')' | ']' | '}' => depth -= 1,
-                    ',' if depth == 0 => {
-                        end = i;
-                        break;
-                    }
-                    _ => {}
+        }
+        args.retain(|a| !a.is_empty());
+        args
+    }
+
+    /// `expr` without the borrows and conversions that keep its value.
+    fn bare_root(expr: &str) -> String {
+        let mut e: String = expr.split_whitespace().collect();
+        loop {
+            let before = e.clone();
+            e = e.trim_start_matches('&').trim_end_matches('?').to_string();
+            // `Path::new(".")` reads as `Path::new("")` here, literals being
+            // emptied: the process directory, which is the config's directory
+            // once `enter_config_root` has run.
+            for tail in [
+                ".as_path()",
+                ".clone()",
+                ".to_path_buf()",
+                ".as_ref()",
+                ".as_deref()",
+                ".to_owned()",
+                ".unwrap_or_else(||std::path::Path::new(\"\"))",
+            ] {
+                if let Some(stripped) = e.strip_suffix(tail) {
+                    e = stripped.to_string();
                 }
             }
-            let first: String = rest[..end].split_whitespace().collect();
-            let first = first.trim_start_matches('&').to_string();
-            if !RUN_ROOT_SPELLINGS.contains(&first.as_str()) {
-                found.push(first);
+            if e == before {
+                return e;
+            }
+        }
+    }
+
+    /// Where the value `expr` at `at` in `bodies[k]` comes from, followed
+    /// through the `let` that bound it and, for a parameter, through every
+    /// caller's argument: `Ok` when every origin is a [`RUN_ROOT_ORIGINS`]
+    /// call, else the first origin that is not.
+    fn root_origin(
+        bodies: &[RootBody],
+        k: usize,
+        expr: &str,
+        at: usize,
+        seen: &mut std::collections::BTreeSet<(usize, String)>,
+    ) -> Result<(), String> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let b = &bodies[k];
+        if cached_regex(RUN_ROOT_ORIGINS).is_match(expr) {
+            return Ok(());
+        }
+        let name = bare_root(expr);
+        if !cached_regex(r"^[a-z_][a-z0-9_]*$").is_match(&name) {
+            return Err(format!("{} {}: {name}", b.path, b.name));
+        }
+        if !seen.insert((k, name.clone())) {
+            return Ok(());
+        }
+        // A field of a struct the body destructures: follow the field to
+        // every literal that builds the struct.
+        let destructure = cached_regex(format!(
+            r"\blet\s+([A-Z][A-Za-z0-9_]*)\s*\{{[^}}]*\b{name}\b[^}}]*\}}\s*="
+        ));
+        if let Some(c) = destructure.captures_iter(&b.text[..at]).last() {
+            return struct_field_origin(bodies, &c[1], &name, seen)
+                .map_err(|e| format!("{e} (field `{name}` of {} in {})", &c[1], b.name));
+        }
+        // A name a `match` arm binds from the matched value
+        // (`match run_root() { Some(root) => … }`).
+        let arm = cached_regex(format!(
+            r"\bmatch\s+([^{{;]*?)\s*\{{[^;]*?\b(?:Some|Ok)\s*\(\s*{name}\s*\)\s*=>"
+        ));
+        if let Some(c) = arm.captures_iter(&b.text[..at]).last() {
+            let scrutinee = c.get(1).map_or("", |m| m.as_str()).to_string();
+            let from = c.get(1).map_or(0, |m| m.start());
+            return root_origin(bodies, k, &scrutinee, from, seen)
+                .map_err(|e| format!("{e} (matched as `{name}` in {})", b.name));
+        }
+        let bind = cached_regex(format!(
+            r"\blet\s+(?:mut\s+)?(?:\(?[^=;]*?\b){name}\b[^=;]*=\s*([^;]*);"
+        ));
+        if let Some(c) = bind
+            .captures_iter(&b.text[..at])
+            .filter(|c| !c[0].contains("=>"))
+            .last()
+        {
+            let init = c.get(1).map_or("", |m| m.as_str()).to_string();
+            let init_at = c.get(1).map_or(0, |m| m.start());
+            return root_origin(bodies, k, &init, init_at, seen)
+                .map_err(|e| format!("{e} (bound to `{name}` in {})", b.name));
+        }
+        // A `let name;` set later by an assignment.
+        let assign = cached_regex(format!(r"(?:^|[;{{}}]\s*){name}\s*=\s*([^=;][^;]*);"));
+        if let Some(c) = assign.captures_iter(&b.text[..at]).last() {
+            let value = c.get(1).map_or("", |m| m.as_str()).to_string();
+            let from = c.get(1).map_or(0, |m| m.start());
+            return root_origin(bodies, k, &value, from, seen)
+                .map_err(|e| format!("{e} (assigned to `{name}` in {})", b.name));
+        }
+        let fn_at = cached_regex(format!(r"\bfn\s+{}\b", b.name))
+            .find(&b.text)
+            .map_or(0, |m| m.end());
+        let sig_end = fn_at + b.text[fn_at..].find('{').unwrap_or(b.text.len() - fn_at);
+        let open = fn_at + b.text[fn_at..sig_end].find('(').unwrap_or(sig_end - fn_at);
+        let params = call_args(&b.text[..sig_end], open);
+        let Some(index) = params
+            .iter()
+            .filter(|p| !p.contains("self"))
+            .position(|p| bare_root(p.split(':').next().unwrap_or_default()) == name)
+        else {
+            return Err(format!("{} {}: {name}", b.path, b.name));
+        };
+        let callee = if b.owner.is_empty() {
+            format!(r"(?:^|[^.\w]){}\s*(?:::<[^>]*>)?\s*\(", b.name)
+        } else {
+            format!(r"\b({}|Self)\s*::\s*{}\s*\(", b.owner, b.name)
+        };
+        let call = cached_regex(callee);
+        let mut callers = 0;
+        for (j, c) in bodies.iter().enumerate() {
+            if !(c.krate == b.krate || c.names_crates.contains(&b.krate)) {
+                continue;
+            }
+            let start = c.text.find('{').unwrap_or(c.text.len());
+            for cap in call.captures_iter(&c.text[start..]) {
+                // `Self::name(` reaches this method only from its own impl.
+                if cap.get(1).is_some_and(|q| q.as_str() == "Self") && c.owner != b.owner {
+                    continue;
+                }
+                let m = cap.get(0).unwrap_or_else(|| unreachable!());
+                let open = start + m.end() - 1;
+                let args = call_args(&c.text, open);
+                let Some(arg) = args.get(index) else {
+                    continue;
+                };
+                callers += 1;
+                root_origin(bodies, j, arg, open, seen)?;
+            }
+        }
+        if callers == 0 {
+            return Err(format!(
+                "{} {}: the parameter `{name}`, which no caller hands in",
+                b.path, b.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// The origin of field `field` in every literal that builds `ty`
+    /// (`Ty { field: expr, .. }`, or the shorthand `Ty { field, .. }`).
+    fn struct_field_origin(
+        bodies: &[RootBody],
+        ty: &str,
+        field: &str,
+        seen: &mut std::collections::BTreeSet<(usize, String)>,
+    ) -> Result<(), String> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let literal = cached_regex(format!(r"(?:^|[^\w]){ty}\s*\{{"));
+        let mut built = 0;
+        for (j, c) in bodies.iter().enumerate() {
+            for m in literal.find_iter(&c.text) {
+                let before = c.text[..m.start() + 1].trim_end();
+                if before.ends_with("let") || before.ends_with("struct") {
+                    continue;
+                }
+                let open = m.end() - 1;
+                let close = open
+                    + c.text[open..]
+                        .char_indices()
+                        .scan(0isize, |depth, (i, ch)| {
+                            match ch {
+                                '{' => *depth += 1,
+                                '}' => *depth -= 1,
+                                _ => {}
+                            }
+                            Some((i, *depth))
+                        })
+                        .find(|&(_, d)| d == 0)
+                        .map_or(c.text.len() - open, |(i, _)| i);
+                let fields = call_args(&format!("({})", &c.text[open + 1..close]), 0);
+                for f in fields {
+                    let (key, value) = f.split_once(':').unwrap_or((f.as_str(), f.as_str()));
+                    if key.trim() == field {
+                        built += 1;
+                        root_origin(bodies, j, value.trim(), open, seen)?;
+                    }
+                }
+            }
+        }
+        if built == 0 {
+            return Err(format!("{ty}.{field}, which no literal builds"));
+        }
+        Ok(())
+    }
+
+    /// Whether the function `body` of `whole` carries a test-only `cfg` in
+    /// the attribute run above its `fn` line, so no production build has it.
+    fn gated_to_tests(whole: &str, body: &str) -> bool {
+        let Some(at) = whole.find(body) else {
+            return false;
+        };
+        whole[..at]
+            .lines()
+            .rev()
+            .map(str::trim)
+            .skip_while(|l| l.is_empty())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
+            .any(crate::test_helpers::test_sources::is_test_only_cfg)
+    }
+
+    /// Each `display_in_project(` call in `sources` whose root is not the
+    /// run's own root ([`RUN_ROOT_ORIGINS`], followed through `let`
+    /// bindings and callers' arguments), as `<path> <function>: <origin>`.
+    fn display_in_project_off_the_run_root(
+        sources: &[(String, String, Vec<String>)],
+    ) -> Vec<String> {
+        use crate::test_helpers::test_sources::{
+            body_impls, cached_regex, impl_blocks, without_comments_or_literals,
+        };
+        let mut bodies = Vec::new();
+        for (path, whole, raw) in sources {
+            let impls = impl_blocks(whole);
+            let owners = body_impls(whole, raw, &impls);
+            let names_crates: std::collections::BTreeSet<String> =
+                cached_regex(r"\banodizer_([a-z0-9_]+)")
+                    .captures_iter(whole)
+                    .map(|c| c[1].replace('_', "-"))
+                    .collect();
+            for (raw, owner) in raw.iter().zip(owners) {
+                if gated_to_tests(whole, raw) {
+                    continue;
+                }
+                let text = without_comments_or_literals(raw);
+                let Some(name) = cached_regex(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+                    .captures(&text)
+                    .map(|c| c[1].to_string())
+                else {
+                    continue;
+                };
+                bodies.push(RootBody {
+                    path: path.clone(),
+                    krate: path.split('/').next().unwrap_or_default().to_string(),
+                    names_crates: names_crates.clone(),
+                    owner: owner.map(|o| o.owner.clone()).unwrap_or_default(),
+                    name,
+                    text,
+                });
+            }
+        }
+        let mut found = Vec::new();
+        for (k, b) in bodies.iter().enumerate() {
+            for m in cached_regex(r"\bdisplay_in_project\s*\(").find_iter(&b.text) {
+                if b.text[..m.start()].trim_end().ends_with("fn") {
+                    continue;
+                }
+                let open = m.end() - 1;
+                let root = call_args(&b.text, open)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                if let Err(origin) = root_origin(&bodies, k, &root, open, &mut Default::default()) {
+                    found.push(format!(
+                        "{} {}: display_in_project({root}, …) from {origin}",
+                        b.path, b.name
+                    ));
+                }
             }
         }
         found
@@ -1119,22 +1374,173 @@ mod tests {
 
     #[test]
     fn a_display_in_project_off_the_run_root_is_found() {
-        assert_eq!(
-            display_in_project_off_the_run_root(
-                "fn f() { a(display_in_project(repo_root, p)); \
-                 b(display_in_project(&scope_root, &m)); \
-                 c(crate::path_util::display_in_project(self.top(), p)); }"
-            ),
-            ["repo_root", "scope_root", "self.top()"]
-        );
-        assert!(
-            display_in_project_off_the_run_root(
-                "pub fn display_in_project(root: &Path, path: &Path) -> String { x } \
-                 fn g() { a(display_in_project(root, p)); b(display_in_project(&workspace_root, m)); \
-                 c(display_in_project(&ctx.project_dir(), p)); // display_in_project(top, p)\n }"
+        let src = |path: &str, bodies: &[&str]| {
+            (
+                path.to_string(),
+                bodies.join("\n"),
+                bodies.iter().map(ToString::to_string).collect::<Vec<_>>(),
             )
-            .is_empty()
+        };
+        let found =
+            |bodies: &[&str]| display_in_project_off_the_run_root(&[src("cli/src/a.rs", bodies)]);
+        // The run's root, bound or handed down.
+        for ok in [
+            &["fn f(ctx: &Context) { a(display_in_project(&ctx.project_dir(), p)); }"][..],
+            &["fn f() { let root = config_root(&cfg); a(display_in_project(&root, p)); }"],
+            &[
+                "fn f() { let workspace_root = helpers::project_root_for(o)?; let r = workspace_root.clone(); a(display_in_project(&r, p)); }",
+            ],
+            &[
+                "fn f() { let root = config_root_for(o); g(&root, 1); }",
+                "fn g(root: &Path, n: u8) { a(display_in_project(root, p)); }",
+            ],
+            &[
+                "fn f(ctx: &Context) { let shown = Manifests::of(&ctx.project_dir(), d); }",
+                "fn of(root: &Path, d: &Path) -> Self { let show = |p: &Path| display_in_project(root, p); }",
+            ],
+            &[
+                "fn f() { match run_root() { Some(root) => display_in_project(root, p), None => x } }",
+            ],
+            &[
+                "fn f() { let r; r = resolve_project_root(&c); a(display_in_project(r.as_deref().unwrap_or_else(|| std::path::Path::new(\".\")), p)); }",
+            ],
+            &[
+                "fn f(ctx: &Context) { let d = Dispatch { groups, workspace_root: ctx.project_dir() }; g(d); }",
+                "fn g(d: Dispatch) { let Dispatch { groups, workspace_root } = d; a(display_in_project(&workspace_root, p)); }",
+            ],
+        ] {
+            let mut sources = vec![src("cli/src/a.rs", ok)];
+            if ok.len() == 2 && ok[1].contains("fn of(") {
+                sources = vec![(
+                    "cli/src/a.rs".to_string(),
+                    format!("{}\nimpl Manifests {{\n{}\n}}\n", ok[0], ok[1]),
+                    ok.iter().map(ToString::to_string).collect(),
+                )];
+            }
+            assert!(
+                display_in_project_off_the_run_root(&sources).is_empty(),
+                "{ok:?}: {:?}",
+                display_in_project_off_the_run_root(&sources)
+            );
+        }
+        // Another directory under a run-root name, a field, a parameter no
+        // caller hands in, and one a caller fills from another directory.
+        for bad in [
+            &["fn f() { let root = git_top_level()?; a(display_in_project(&root, p)); }"][..],
+            &["fn f() { a(display_in_project(self.top(), p)); }"],
+            &["fn f(root: &Path) { a(display_in_project(root, p)); }"],
+            &[
+                "fn f() { let top = git_top_level()?; g(&top, 1); }",
+                "fn g(workspace_root: &Path, n: u8) { a(display_in_project(workspace_root, p)); }",
+            ],
+            &[
+                "fn f(ctx: &Context) { g(&ctx.project_dir(), 1); let unit = unit_dir(); g(&unit, 2); }",
+                "fn g(root: &Path, n: u8) { a(display_in_project(root, p)); }",
+            ],
+            &[
+                "fn f() { match git_top_level() { Ok(root) => display_in_project(root, p), Err(_) => x } }",
+            ],
+            &[
+                "fn f() { let d = Dispatch { workspace_root: git_top_level()? }; g(d); }",
+                "fn g(d: Dispatch) { let Dispatch { workspace_root } = d; a(display_in_project(&workspace_root, p)); }",
+            ],
+        ] {
+            assert_eq!(found(bad).len(), 1, "{bad:?}");
+        }
+        // `Self::of(` in another impl is not a caller, so `of`'s parameter
+        // is filled only by the call that names its type.
+        let other_impl = (
+            "cli/src/a.rs".to_string(),
+            "impl Manifests {\nfn of(root: &Path, d: &Path) -> Self { a(display_in_project(root, p)); }\n}\nimpl Cask {\nfn for_crate(c: &C) -> Self { Self::of(&c.publish) }\n}\nfn f(ctx: &Context) { Manifests::of(&ctx.project_dir(), d); }\n".to_string(),
+            vec![
+                "fn of(root: &Path, d: &Path) -> Self { a(display_in_project(root, p)); }".to_string(),
+                "fn for_crate(c: &C) -> Self { Self::of(&c.publish) }".to_string(),
+                "fn f(ctx: &Context) { Manifests::of(&ctx.project_dir(), d); }".to_string(),
+            ],
         );
+        assert!(display_in_project_off_the_run_root(&[other_impl]).is_empty());
+        // A function only a test build has is no caller.
+        let gated = (
+            "cli/src/a.rs".to_string(),
+            "fn g(root: &Path) { a(display_in_project(root, p)); }\nfn f(ctx: &Context) { g(&ctx.project_dir()); }\n#[cfg(test)]\nfn t(base: &Path) { g(base); }\n".to_string(),
+            vec![
+                "fn g(root: &Path) { a(display_in_project(root, p)); }".to_string(),
+                "fn f(ctx: &Context) { g(&ctx.project_dir()); }".to_string(),
+                "fn t(base: &Path) { g(base); }".to_string(),
+            ],
+        );
+        assert!(display_in_project_off_the_run_root(&[gated]).is_empty());
+        assert!(
+            found(&["pub fn display_in_project(root: &Path, path: &Path) -> String { x }"])
+                .is_empty()
+        );
+    }
+
+    /// A run record's path reads `./dist/run-…` (or `<dist>/run-…` where
+    /// the configured dist is meant) in every production source and every
+    /// docs page, the spelling the run prints.
+    #[test]
+    fn every_run_record_path_is_spelled_from_the_dist_as_the_run_prints_it() {
+        use crate::test_helpers::docs_pages::{docs_dir, docs_pages, other_site_pages, repo_root};
+        let bare = crate::test_helpers::test_sources::cached_regex(BARE_RUN_RECORD);
+        let mut found = Vec::new();
+        let mut read = 0;
+        let mut scan = |name: String, text: &str| {
+            read += 1;
+            for (n, line) in text.lines().enumerate() {
+                if bare.is_match(line) {
+                    found.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        };
+        for s in crate::test_helpers::test_sources::production_corpus().iter() {
+            scan(s.path.display().to_string(), &s.text);
+        }
+        for page in docs_pages() {
+            let path = docs_dir().join(&page);
+            scan(
+                page.display().to_string(),
+                &std::fs::read_to_string(&path).expect("docs page"),
+            );
+        }
+        for page in other_site_pages() {
+            let path = repo_root().join(&page);
+            scan(
+                page.display().to_string(),
+                &std::fs::read_to_string(&path).expect("site page"),
+            );
+        }
+        assert!(read > 800, "the scan read only {read} files");
+        assert!(
+            found.is_empty(),
+            "spell these run-record paths ./dist/run-…:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// `dist/run-` with no `./`, `<dist>/` or path segment before it.
+    const BARE_RUN_RECORD: &str = r"(?:^|[^./A-Za-z0-9_>}-])dist/run-";
+
+    #[test]
+    fn the_run_record_spelling_scan_tells_a_bare_path_from_a_rooted_one() {
+        let bare = crate::test_helpers::test_sources::cached_regex(BARE_RUN_RECORD);
+        for hit in [
+            "see dist/run-v1/report.json",
+            "\"dist/run-\"",
+            "`dist/run-<id>`",
+            "dist/run-x",
+        ] {
+            assert!(bare.is_match(hit), "{hit}");
+        }
+        for miss in [
+            "./dist/run-v1",
+            "<dist>/run-x",
+            "{dist}/run-x",
+            "out/dist/run-x",
+            "my_dist/run-x",
+        ] {
+            assert!(!bare.is_match(miss), "{miss}");
+        }
     }
 
     /// A message names a path under the run's root only through
@@ -1142,18 +1548,23 @@ mod tests {
     /// goes through [`display_resolved`].
     #[test]
     fn every_display_in_project_names_the_run_root() {
-        let mut found = Vec::new();
-        let mut read = 0;
-        for source in crate::test_helpers::test_sources::production_corpus() {
-            let path = source.path.to_string_lossy().replace('\\', "/");
-            if path.contains("/test_helpers/") || path.contains("crates/xtask/") {
-                continue;
-            }
-            read += source.text.matches("display_in_project(").count();
-            for first in display_in_project_off_the_run_root(&source.text) {
-                found.push(format!("{path}: display_in_project({first}, …)"));
-            }
-        }
+        let sources: Vec<(String, String, Vec<String>)> =
+            crate::test_helpers::test_sources::production_corpus()
+                .iter()
+                .filter_map(|s| {
+                    let path = s.path.to_string_lossy().replace('\\', "/");
+                    let rel = path
+                        .rfind("crates/")
+                        .map_or(path.clone(), |i| path[i + "crates/".len()..].to_string());
+                    (!rel.contains("/test_helpers/") && !rel.starts_with("xtask/"))
+                        .then(|| (rel, s.text.clone(), s.bodies.clone()))
+                })
+                .collect();
+        let read: usize = sources
+            .iter()
+            .map(|s| s.1.matches("display_in_project(").count())
+            .sum();
+        let found = display_in_project_off_the_run_root(&sources);
         assert!(
             found.is_empty(),
             "these calls name a path under a root the operator did not type; print it through display_resolved:\n{}",

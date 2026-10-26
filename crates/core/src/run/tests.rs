@@ -1265,7 +1265,7 @@ fn an_exit_import_is_found_in_every_spelling() {
 /// `Command` method, each under `#[expect(clippy::disallowed_methods)]`.
 const RECORDERS: &[(&str, &str)] = &[
     ("core/src/run/untimed.rs", "spawn_recorded"),
-    ("core/src/run/untimed.rs", "ending_tool_output"),
+    ("core/src/run/untimed.rs", "ending_tool_output_reading"),
     ("core/src/run/exec.rs", "capture_inner"),
 ];
 

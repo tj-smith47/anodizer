@@ -12,7 +12,7 @@
 //! Wire format is preserved: `#[serde(untagged)]` on the enum keeps
 //! the rendered JSON identical to the prior free-form
 //! `{ "<publisher>_targets": [...] }` shape, so consumers of
-//! `dist/run-<id>/report.json` and `summary.json` see the same bytes.
+//! `./dist/run-<id>/report.json` and `summary.json` see the same bytes.
 //!
 //! [`extra`]: PublishEvidence::extra
 
@@ -660,7 +660,7 @@ pub struct HomebrewCoreExtra {
 /// Typed `extra` payload for [`PublishEvidence`]. Untagged on the wire —
 /// each variant's JSON shape matches the prior free-form
 /// `serde_json::json!({"<publisher>_targets": [...]})` form so existing
-/// consumers of `dist/run-<id>/report.json` and `summary.json` see no
+/// consumers of `./dist/run-<id>/report.json` and `summary.json` see no
 /// byte-shape change.
 ///
 /// **CREDENTIAL CONTRACT**: every variant's inner struct exposes ONLY
@@ -731,7 +731,7 @@ pub struct PublishEvidence {
     /// Operator-public metadata for the publisher run.
     ///
     /// **CREDENTIAL CONTRACT**: this field is persisted to
-    /// `dist/run-<id>/report.json`, summarised in `summary.json`, and
+    /// `./dist/run-<id>/report.json`, summarised in `summary.json`, and
     /// may be attached to the GitHub Release body via the announce
     /// stage. It carries only operator-public identifiers (URLs,
     /// env-var NAMES, PR numbers, tag strings, branch names). Token

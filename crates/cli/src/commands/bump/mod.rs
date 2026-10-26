@@ -148,11 +148,13 @@ pub(crate) fn run(opts: BumpOpts) -> Result<()> {
 
     crate::commands::tag::guard_the_writeback(&workspace_root, || {
         let dep_edits = cargo_edit::apply_plan(&workspace_root, &rows, opts.exact, &log)?;
+        let lockfiles = refresh_cargo_locks(&workspace_root, &rows, &log)?;
         if opts.commit {
             commit_plan(
                 &workspace_root,
                 &rows,
                 &dep_edits,
+                &lockfiles,
                 &opts,
                 bump_config.as_ref(),
                 bump_workspace.as_ref(),
@@ -174,10 +176,41 @@ fn is_interactive_stdout() -> bool {
     std::io::stdout().is_terminal()
 }
 
+/// Refresh each `Cargo.lock` the bumped manifests resolve to (one per Cargo
+/// workspace, and its own for a crate in none), as `anodizer tag` does, and
+/// return them `workspace_root`-relative for the bump commit, which carries
+/// a lockfile only while git tracks it.
+fn refresh_cargo_locks(
+    workspace_root: &std::path::Path,
+    rows: &[PlanRow],
+    log: &StageLogger,
+) -> Result<Vec<String>> {
+    let mut lock_dirs: Vec<PathBuf> = rows
+        .iter()
+        .filter_map(|r| anodizer_core::config::cargo_lock_root(r.manifest.parent()?))
+        .collect();
+    lock_dirs.sort();
+    lock_dirs.dedup();
+    let mut lockfiles = Vec::new();
+    for dir in &lock_dirs {
+        lockfiles.extend(crate::commands::tag::refresh_cargo_lock(
+            workspace_root,
+            dir,
+            log,
+        )?);
+    }
+    Ok(lockfiles)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct input of the one bump commit"
+)]
 fn commit_plan(
     workspace_root: &std::path::Path,
     rows: &[PlanRow],
     dep_edits: &[PathBuf],
+    lockfiles: &[String],
     opts: &BumpOpts,
     changelog_config: Option<&anodizer_core::config::Config>,
     workspace: Option<&cargo_edit::WorkspaceInfo>,
@@ -339,13 +372,11 @@ fn commit_plan(
         &changelog_paths,
     );
 
-    // A lockfile rides in the commit only when the repository commits it.
-    let lockfile = workspace_root.join("Cargo.lock");
-    if lockfile.is_file()
-        && anodizer_core::git::path_state_in(workspace_root, "Cargo.lock")?
-            == anodizer_core::git::PathState::Tracked
-    {
-        staged.push(lockfile);
+    for rel in lockfiles {
+        let lockfile = workspace_root.join(rel);
+        if !staged.contains(&lockfile) {
+            staged.push(lockfile);
+        }
     }
 
     // Markers append to a user-supplied `--message` too: provenance must

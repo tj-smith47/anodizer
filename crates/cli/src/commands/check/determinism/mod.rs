@@ -7,7 +7,8 @@
 //!    (`--snapshot`) or the HEAD commit timestamp (default).
 //! 2. Picking up the compile-time allow-list seeded by
 //!    [`anodizer_core::DeterminismState::seed_from_commit`].
-//! 3. Choosing the report path (CLI override → `dist/run-<commit_short>/determinism.json`).
+//! 3. Choosing the report path (CLI override → `<dist>/run-<commit_short>/determinism.json`,
+//!    under the configured dist, `./dist` by default).
 //! 4. Invoking [`crate::determinism_harness::Harness::run`].
 //! 5. Writing the report JSON and exiting non-zero on drift.
 
@@ -128,14 +129,10 @@ pub(crate) fn run(
     };
     let targets = parse_targets(args.targets.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
 
-    let report_path = args.report.clone().unwrap_or_else(|| {
-        let dist = repo_config
-            .as_ref()
-            .map_or_else(|| std::path::PathBuf::from("./dist"), |c| c.dist.clone());
-        anodizer_core::path_util::join_under_root(&repo_root, &dist)
-            .join(format!("run-{}", commit_short(&commit)))
-            .join("determinism.json")
-    });
+    let report_path = args
+        .report
+        .clone()
+        .unwrap_or_else(|| default_report_path(&repo_root, repo_config.as_ref(), &commit));
 
     // `--preserve-dist=<path>` may be relative; resolve against the
     // repo root so the harness has an absolute target. The repo_root
@@ -465,6 +462,21 @@ fn refuse_a_config_the_rebuild_cannot_find(
             anodizer_core::config::CONFIG_CANDIDATES.join(", ")
         ),
     }
+}
+
+/// The report path when `--report` is not given:
+/// `<dist>/run-<commit_short>/determinism.json` under the configured dist
+/// (`./dist` when the config sets none or cannot be read), joined under the
+/// project root.
+pub(super) fn default_report_path(
+    repo_root: &std::path::Path,
+    config: Option<&anodizer_core::config::Config>,
+    commit: &str,
+) -> std::path::PathBuf {
+    let dist = config.map_or_else(|| std::path::PathBuf::from("./dist"), |c| c.dist.clone());
+    anodizer_core::path_util::join_under_root(repo_root, &dist)
+        .join(format!("run-{}", commit_short(commit)))
+        .join("determinism.json")
 }
 
 #[cfg(test)]

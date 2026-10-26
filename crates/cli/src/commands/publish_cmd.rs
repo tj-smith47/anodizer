@@ -25,7 +25,6 @@ pub(crate) struct PublishOpts {
     /// step into smaller pieces (one machine merges + signs, another
     /// publishes).
     pub merge: bool,
-    /// Force re-publish even when a prior `dist/run-<id>/report.json` exists.
     /// Show per-crate "no `<publisher>` config block" skip lines at default
     /// verbosity (`--show-skipped`); otherwise they route to debug.
     pub show_skipped: bool,

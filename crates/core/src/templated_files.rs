@@ -723,83 +723,8 @@ mod tests {
         ),
     ];
 
-    /// Functions that write the path their caller names, each as (path
-    /// suffix, impl owner, function, reason). A call of one is a write of the
-    /// body that makes it, so each caller is held to the gate instead.
-    const WRITE_PRIMITIVES: &[(&str, &str, &str, &str)] = &[
-        (
-            "core/src/git/tree_guard.rs",
-            "",
-            "write_recorded",
-            "records the path in the writeback guard, then writes the path its caller names; each caller decides whether the run writes",
-        ),
-        (
-            "core/src/fs_atomic.rs",
-            "",
-            "atomic_write",
-            "writes the path its caller names; each caller decides whether the run writes",
-        ),
-        (
-            "core/src/fs_atomic.rs",
-            "",
-            "atomic_write_str",
-            "writes the path its caller names; each caller decides whether the run writes",
-        ),
-        (
-            "core/src/util.rs",
-            "",
-            "copy_dir_tree",
-            "copies into the directory its caller names; each caller decides whether the run writes",
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "write_tar_archive",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "write_zip_archive",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "create_tar_gz",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "create_tar_xz",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "create_tar_zst",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "create_tar",
-            ARCHIVE_PRIMITIVE,
-        ),
-        (
-            "stage-archive/src/formats.rs",
-            "",
-            "create_zip",
-            ARCHIVE_PRIMITIVE,
-        ),
-    ];
-
     /// The reason for a body of `anodizer check determinism`.
     const DETERMINISM: &str = "`anodizer check determinism` builds in worktrees of its own and writes its report and preserved dist where the operator names; it has no dry run";
-
-    /// The reason for an archive format primitive.
-    const ARCHIVE_PRIMITIVE: &str = "an archive format writer: it writes the path its caller names, and the archive stage calls it only on a real run";
 
     /// The reason for a body of a queued AppImage job.
     const APPIMAGE_JOB: &str = "builds a queued AppImage job; the job builder `continue`s at `if dry_run` before it queues one";
@@ -1012,13 +937,7 @@ mod tests {
             body_impls, cached_regex, impl_blocks, without_comments_or_literals,
         };
         use std::collections::{BTreeMap, BTreeSet};
-        let write = cached_regex(
-            r"\b(?:fs::write|File::create(?:_new)?|create_dir(?:_all)?|fs::copy|fs::rename|fs::hard_link|symlink(?:_file|_dir)?|DirBuilder::new)\s*\(|\b(?:OpenOptions::new|File::options)\s*\(\s*\)[^;]*?\.(?:write|append|create|create_new|truncate)\s*\(\s*true",
-        );
         let call = cached_regex(r"\b([a-z_][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(");
-        let bound_open_options = cached_regex(
-            r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*(?:OpenOptions::new|File::options)\s*\(\s*\)",
-        );
         struct Body {
             path: String,
             owner: String,
@@ -1087,28 +1006,7 @@ mod tests {
                     path: path.clone(),
                     owner: owner.unwrap_or_default(),
                     name,
-                    writes: {
-                        let mut at: Vec<usize> = write
-                            .find_iter(&text[start..])
-                            .map(|m| start + m.start())
-                            .collect();
-                        // An `OpenOptions` builder bound to a name and set
-                        // for writing in a statement of its own
-                        // (`o.write(true);`) opens for writing too.
-                        for b in bound_open_options.captures_iter(&text[start..]) {
-                            let name = &b[1];
-                            at.extend(
-                                cached_regex(format!(
-                                    r"\b{name}\s*\.\s*(?:write|append|create|create_new|truncate)\s*\(\s*true"
-                                ))
-                                .find_iter(&text[start..])
-                                .map(|m| start + m.start()),
-                            );
-                        }
-                        at.sort_unstable();
-                        at.dedup();
-                        at
-                    },
+                    writes: crate::test_helpers::file_writes::file_write_offsets(&text, start),
                     text,
                     calls,
                     krate: krate.clone(),
@@ -1214,7 +1112,11 @@ mod tests {
                     .then(|| (rel, s.text.clone(), s.bodies.clone(), s.items.clone()))
             })
             .collect();
-        let (bare, stale) = ungated_writers(&sources, UNGATED_WRITERS, WRITE_PRIMITIVES);
+        let (bare, stale) = ungated_writers(
+            &sources,
+            UNGATED_WRITERS,
+            crate::test_helpers::file_writes::WRITE_PRIMITIVES,
+        );
         assert!(
             bare.is_empty(),
             "these bodies write a file a dry run reaches: no dry-run gate in them or in every \

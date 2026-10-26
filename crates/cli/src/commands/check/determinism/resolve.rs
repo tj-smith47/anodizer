@@ -1,7 +1,7 @@
 use super::*;
 
 /// Truncate a commit hash to the conventional 7-char "short" form, used
-/// in the default `dist/run-<short>/determinism.json` path.
+/// in the default `./dist/run-<short>/determinism.json` path.
 pub(super) fn commit_short(commit: &str) -> String {
     commit.get(..7).unwrap_or(commit).to_string()
 }

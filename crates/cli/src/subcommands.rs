@@ -36,7 +36,7 @@ pub enum TagSub {
     /// bump commit they point at.
     ///
     /// The publisher unwind reads the run state the release left under
-    /// `dist/run-<tag>/`, so the tags being rolled back name the run — there
+    /// `./dist/run-<tag>/`, so the tags being rolled back name the run — there
     /// is no run id to pass. A tag with no recorded state is a tag-only
     /// rollback.
     Rollback {
@@ -144,7 +144,7 @@ pub struct CheckDeterminismArgs {
         value_parser = crate::caller_path,
         long,
         value_name = "path",
-        help = "JSON report path; default ./dist/run-<id>/determinism.json"
+        help = "JSON report path; default <dist>/run-<id>/determinism.json under the configured dist (./dist by default)"
     )]
     pub report: Option<PathBuf>,
     #[arg(

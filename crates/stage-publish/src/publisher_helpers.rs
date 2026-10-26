@@ -2329,12 +2329,6 @@ mod tests {
                 "lists the tag prefixes of sibling families; its `continue` skips a template with no prefix",
             ),
             (
-                "crates/core/src/git/tree_guard.rs",
-                "read_index",
-                "a failure branch (`else {`) moves on without recording the target: continue;",
-                "reads the checkout's index for a version writeback's put-back; its `continue` skips an `ls-files -s` record with no tab",
-            ),
-            (
                 "crates/core/src/parallel.rs",
                 "lock_recover",
                 "a failure branch (`Err(poisoned) => {`) moves on without recording the target: log.warn(&format!(",

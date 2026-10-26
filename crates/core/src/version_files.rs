@@ -300,9 +300,10 @@ pub fn rewrite_version_in_files(
     if !dry_run {
         for (path, body) in pending {
             let target = root.join(&path);
-            crate::git::record_before_write(&target);
-            crate::fs_atomic::atomic_write_str(&target, &body)
-                .with_context(|| format!("failed to write version file {path}"))?;
+            crate::git::write_recorded_with(&target, |p| {
+                crate::fs_atomic::atomic_write_str(p, &body)
+            })
+            .with_context(|| format!("failed to write version file {path}"))?;
         }
     }
 

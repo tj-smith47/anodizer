@@ -18,6 +18,7 @@
 //! - [`create_config`] — writes `.anodizer.yaml`
 //! - [`make_git_info`] — creates a [`GitInfo`] with sensible defaults
 //! - [`create_fake_binary`] — creates a dummy binary file for archive/checksum tests
+//! - [`file_writes`] — the file writes a structural test finds in a production body
 //! - [`docs_pages`] — the docs pages and READMEs, and the fenced blocks on them
 //! - [`bool_spellings`] — the spellings and outcomes the docs list for each bool-or-template field
 //! - [`test_sources`] — what counts as a whole test source file, shared with
@@ -40,6 +41,7 @@ pub mod crate_gate;
 pub mod docs_pages;
 pub mod env;
 pub mod fake_tool;
+pub mod file_writes;
 pub mod git_forge;
 pub mod https_responder;
 pub mod network_guard;

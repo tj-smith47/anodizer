@@ -2102,6 +2102,7 @@ mod tests {
     #[serial(path_env)]
     fn a_pull_request_on_an_enterprise_host_is_opened_through_the_configured_api() {
         let (_tools, _guard) = gh_absent_path();
+        let _offline = anodizer_core::test_helpers::network_guard::offline_process();
         let (_origin_url, _bare, work) = init_origin_with_work();
         git_ok(work.path(), &["checkout", "-b", "release/v8.8.8"]);
         write_commit(work.path(), "manifest.rb", "formula\n", "add manifest");

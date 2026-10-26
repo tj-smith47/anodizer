@@ -17,7 +17,7 @@ use super::*;
 ///
 /// SECURITY NOTE: [`AurOurTarget`]'s SSH credentials (`private_key`,
 /// `git_ssh_command`) carry `#[serde(skip)]` so they never end up in
-/// persisted evidence (`dist/run-<id>/report.json`, the run-summary
+/// persisted evidence (`./dist/run-<id>/report.json`, the run-summary
 /// JSON, or the announce-time release-body summary). Rollback
 /// re-reads them from the live `ctx.config` at yank time so a
 /// rotated SSH key is correctly picked up; if the user rotated and

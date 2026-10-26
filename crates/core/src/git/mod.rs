@@ -99,7 +99,8 @@ pub use tags::{
     tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
 pub use tree_guard::{
-    PutBack, TreeGuard, put_back_open_writebacks, record_before_write, write_recorded,
+    PutBack, TreeGuard, put_back_open_writebacks, record_before_write,
+    recorded_over_uncommitted_edits, write_recorded, write_recorded_with,
 };
 pub use worktree::Worktree;
 
@@ -160,8 +161,34 @@ pub fn git_command() -> Command {
     cmd.args(COLUMN_UI_NEVER)
         .args(COLOR_UI_NEVER)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C");
+        .env("LC_ALL", "C")
+        // An inherited `GIT_LITERAL_PATHSPECS=1` would read the `:(literal)`
+        // prefix of every [`literal_pathspec`] as part of the file name.
+        .env_remove("GIT_LITERAL_PATHSPECS");
     cmd
+}
+
+/// `path` as a git pathspec naming exactly that path: `[`, `*` and `?` in a
+/// name (`app/[locale]/version.txt`) are read as themselves, never as a glob
+/// that also matches a sibling (`app/l/version.txt`). Every path anodizer
+/// hands to a command that reads pathspecs (`add`, `commit`, `diff`, `log`,
+/// `ls-files`, `rm`) goes through it, after `--`. `check-ignore` and
+/// `update-index` read paths, not pathspecs, and take the path as it is.
+///
+/// ```
+/// assert_eq!(
+///     anodizer_core::git::literal_pathspec("app/[locale]/version.txt"),
+///     ":(literal)app/[locale]/version.txt"
+/// );
+/// ```
+pub fn literal_pathspec(path: impl AsRef<str>) -> String {
+    let path = path.as_ref();
+    // An empty path stays empty so git refuses it as it always has; with
+    // the magic prefix it would name the whole tree.
+    if path.is_empty() {
+        return String::new();
+    }
+    format!(":(literal){path}")
 }
 
 /// [`git_command`] with its working directory set to `dir`.

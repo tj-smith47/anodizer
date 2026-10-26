@@ -2,7 +2,7 @@
 //!
 //! `DeterminismReport` is the canonical JSON shape emitted by
 //! `anodizer check determinism` at
-//! `dist/run-<commit>/determinism.json`. The shape is fixed by the
+//! `./dist/run-<commit>/determinism.json`. The shape is fixed by the
 //! release-resilience spec ([determinism harness report]) — every
 //! field is consumed by downstream CI parsers, so the serde contract is
 //! fixed:
@@ -29,7 +29,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Top-level determinism report shape.
 ///
-/// Emitted at `dist/run-<commit>/determinism.json` after every
+/// Emitted at `./dist/run-<commit>/determinism.json` after every
 /// `anodizer check determinism` run. Non-zero exit accompanies a non-empty
 /// `drift` list.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

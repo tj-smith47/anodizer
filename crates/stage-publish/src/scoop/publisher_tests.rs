@@ -631,6 +631,7 @@ fn every_request_of_a_bucket_publish_on_an_enterprise_host_reaches_that_host_in_
     let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
     tools.tool("gh").exit(1).install();
     let _path = tools.activate();
+    let _offline = anodizer_core::test_helpers::network_guard::offline_process();
     for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
         let forge = spawn_git_forge(
             &[

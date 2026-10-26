@@ -1545,7 +1545,7 @@ mod summary_tests {
     #[test]
     fn emit_summary_default_path_skipped_for_snapshot_and_dry_run() {
         // Snapshot / dry-run are not real releases; without an explicit
-        // --summary-json they must not pollute `dist/run-*/` (mirrors
+        // --summary-json they must not pollute `./dist/run-*/` (mirrors
         // write_report_to_run_dir's gating).
         for (snapshot, dry_run) in [(true, false), (false, true)] {
             let tmp = tempfile::tempdir().expect("tempdir");

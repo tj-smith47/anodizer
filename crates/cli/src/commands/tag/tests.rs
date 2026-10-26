@@ -2807,7 +2807,8 @@ fn commit_all_in_a_new_repo(dir: &Path) {
 /// The one gate every bump path shares: a repo that commits a `Cargo.lock`
 /// gets it refreshed and staged, a repo with none is left alone (the refresh
 /// must never CREATE a lockfile the release never asked for), and a lockfile
-/// git ignores or does not track is refreshed and left out of the commit.
+/// git ignores or does not track is refreshed, handed to the commit, and
+/// left out of it by `stage_and_commit_in`.
 #[test]
 fn refresh_cargo_lock_stages_the_lockfile_only_where_git_tracks_it() {
     let log = StageLogger::new("tag", Verbosity::Normal);
@@ -2853,11 +2854,32 @@ fn refresh_cargo_lock_stages_the_lockfile_only_where_git_tracks_it() {
         }
         commit_all_in_a_new_repo(repo.path());
         std::fs::write(repo.path().join("Cargo.lock"), stale_lock).unwrap();
+        let state = if ignored { "ignored" } else { "untracked" };
+        let refreshed = refresh_cargo_lock(repo.path(), repo.path(), &log).unwrap();
         assert_eq!(
-            refresh_cargo_lock(repo.path(), repo.path(), &log).unwrap(),
-            None,
-            "an {} lockfile is not staged",
-            if ignored { "ignored" } else { "untracked" }
+            refreshed.as_deref(),
+            Some("Cargo.lock"),
+            "an {state} lockfile is handed to the commit"
+        );
+        let lock = refreshed.unwrap();
+        assert!(
+            !anodizer_core::git::stage_and_commit_in(
+                repo.path(),
+                &[lock.as_str()],
+                "bump",
+                false,
+                &log
+            )
+            .unwrap(),
+            "an {state} lockfile alone makes no commit"
+        );
+        let tracked = anodizer_core::git::git_command_in(repo.path())
+            .args(["ls-files", "--", "Cargo.lock"])
+            .output()
+            .unwrap();
+        assert!(
+            tracked.stdout.is_empty(),
+            "an {state} lockfile stays out of the index"
         );
         assert!(
             std::fs::read_to_string(repo.path().join("Cargo.lock"))

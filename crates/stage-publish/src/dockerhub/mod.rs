@@ -27,7 +27,7 @@ use restore::{RestoreOutcome, restore_dockerhub_target_with_env};
 ///
 /// CREDENTIAL CONTRACT: this struct is the payload that ends up in
 /// [`anodizer_core::PublishEvidence::extra`], which is persisted to
-/// `dist/run-<id>/report.json` and may appear in the announce body.
+/// `./dist/run-<id>/report.json` and may appear in the announce body.
 /// `username` is operator-public (the DockerHub login appears on every
 /// pushed image) and is recorded verbatim; `secret_env_var` records only
 /// the NAME of the env var the rollback path re-resolves the password

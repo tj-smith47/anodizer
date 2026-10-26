@@ -20,7 +20,7 @@
 //! CREDENTIAL HANDLING: `HomebrewTarget` stores `token_env_var` —
 //! the NAME of the env var to consult at rollback time, and never the
 //! resolved token VALUE. The actual token is read from the live env
-//! at yank time so persisted evidence (`dist/run-<id>/report.json`,
+//! at yank time so persisted evidence (`./dist/run-<id>/report.json`,
 //! the announce-time release-body summary) carries no secret
 //! material. Same rule applies to the scoop / nix git-revert
 //! publishers and is documented at their module level.

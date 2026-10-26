@@ -89,7 +89,7 @@ fn failure_var_values(
         ("Group", group_label(result.group).to_string()),
         ("Required", bool_str(result.required)),
         ("RolledBack", bool_str(rollback_happened)),
-        // `dist/run-<id>/report.json` for THIS run — already written when
+        // `./dist/run-<id>/report.json` for THIS run — already written when
         // the hook fires; empty when the report was not persisted
         // (snapshot / dry-run / write failure) so hooks can gate on it.
         ("RunReport", run_report.to_string()),

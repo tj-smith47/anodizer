@@ -548,7 +548,7 @@ pub fn write_summary_json(summary: &RunSummary, path: &Path) -> Result<bool> {
 /// `report.json` for the same run; `<dist>` is the per-crate dist in
 /// per-crate workspace mode, so each published crate gets its own
 /// summary), suppressed only for snapshot / dry-run pipelines — those are
-/// not real releases and must not pollute `dist/run-*/`.
+/// not real releases and must not pollute `./dist/run-*/`.
 ///
 /// The default deliberately does NOT require `ctx.publish_report`: a real
 /// release that fails BEFORE the publish stage (tag resolution, build,

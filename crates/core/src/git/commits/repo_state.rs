@@ -235,7 +235,13 @@ pub fn get_head_commit_in(cwd: &Path) -> Result<String> {
 pub fn has_changes_since_in(cwd: &Path, tag: &str, path: &str) -> Result<bool> {
     let output = git_output_in(
         cwd,
-        &["diff", "--name-only", &format!("{}..HEAD", tag), "--", path],
+        &[
+            "diff",
+            "--name-only",
+            &format!("{}..HEAD", tag),
+            "--",
+            &crate::git::literal_pathspec(path),
+        ],
     )?;
     Ok(!output.is_empty())
 }
@@ -257,7 +263,7 @@ pub fn get_last_commit_messages_path_in(
             &format!("-{count}"),
             RELEASE_MESSAGE_FORMAT,
             "--",
-            path,
+            &crate::git::literal_pathspec(path),
         ],
     )?;
     Ok(release_messages(&output, expand_squash_merges))
@@ -281,7 +287,7 @@ pub fn get_commit_messages_between_path_in(
             RELEASE_MESSAGE_FORMAT,
             &format!("{from}..{to}"),
             "--",
-            path,
+            &crate::git::literal_pathspec(path),
         ],
     )?;
     Ok(release_messages(&output, expand_squash_merges))
@@ -296,14 +302,23 @@ pub enum PathState {
     Untracked,
 }
 
-/// Whether git tracks, ignores, or neither the path `rel` under `cwd`. A
-/// derived file a writeback rewrites is staged only when it is not ignored
-/// ([`stage_and_commit_in`]), and a `Cargo.lock` only when it is tracked.
+/// Whether git tracks, ignores, or neither the path `rel` under `cwd`. Read
+/// by [`stage_and_commit_in`] alone, which decides from it what the bump
+/// commit carries.
 pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
-    let tracked = crate::git::git_capture_in(cwd, &["ls-files", "--error-unmatch", "--", rel])?;
+    let tracked = crate::git::git_capture_in(
+        cwd,
+        &[
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            &crate::git::literal_pathspec(rel),
+        ],
+    )?;
     if tracked.status.success() {
         return Ok(PathState::Tracked);
     }
+    // `check-ignore` reads paths, not pathspecs, so `rel` is passed as is.
     let ignored = crate::git::git_capture_in(cwd, &["check-ignore", "-q", "--", rel])?;
     match ignored.status.code() {
         Some(0) => Ok(PathState::Ignored),
@@ -318,14 +333,34 @@ pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
     }
 }
 
+/// The derived file the bump commit carries only while git tracks it: the
+/// lockfile cargo writes. A version file, a changelog or a manifest the
+/// repository does not track yet is committed (a first `CHANGELOG.md`).
+const COMMITTED_ONLY_WHEN_TRACKED: &str = "Cargo.lock";
+
 /// Stage the files a version writeback wrote and commit exactly those
 /// files, optionally GPG-signed.
 ///
+/// What the commit carries is decided from git's view of each file
+/// ([`path_state_in`]), never from whether it exists:
+///
+/// | Git's state | Committed |
+/// |---|---|
+/// | tracked | yes |
+/// | ignored | no, a verbose line says git ignores it |
+/// | untracked, not ignored | yes, except a `Cargo.lock`, which a verbose line says the repository does not track |
+///
+/// A file that differed from `HEAD` when the writeback first wrote it
+/// ([`crate::git::recorded_over_uncommitted_edits`]) stops the commit before
+/// anything is staged: the commit would carry the operator's own edits.
+///
 /// Each file is recorded in the writeback guard before it is staged
 /// ([`crate::git::record_before_write`]), so a failed commit gives its index
-/// entry back. A file git ignores is left out of the commit, with a verbose
-/// line. The commit names its files (`git commit -- <files>`), so whatever
-/// else the operator had staged stays staged and out of the bump commit.
+/// entry back. Every path reaches git as a literal pathspec
+/// ([`crate::git::literal_pathspec`]), so `app/[locale]/version.txt` never
+/// stages a sibling. The commit names its files (`git commit -- <files>`),
+/// so whatever else the operator had staged stays staged and out of the
+/// bump commit.
 ///
 /// Returns `Ok(true)` when a commit was created, `Ok(false)` when staging
 /// produced no diff (e.g. files are already at the target state) — callers
@@ -341,21 +376,44 @@ pub fn stage_and_commit_in(
 ) -> Result<bool> {
     let mut kept: Vec<&str> = Vec::new();
     for &file in files {
-        crate::git::record_before_write(&cwd.join(file));
-        if path_state_in(cwd, file)? == PathState::Ignored {
-            log.verbose(&format!(
+        crate::git::record_before_write(&cwd.join(file))?;
+        let shown = || crate::path_util::display_resolved(&cwd.join(file));
+        match path_state_in(cwd, file)? {
+            PathState::Ignored => log.verbose(&format!(
                 "left {} out of the bump commit: git ignores it",
-                crate::path_util::display_resolved(&cwd.join(file))
-            ));
-        } else {
-            kept.push(file);
+                shown()
+            )),
+            PathState::Untracked
+                if Path::new(file).file_name()
+                    == Some(std::ffi::OsStr::new(COMMITTED_ONLY_WHEN_TRACKED)) =>
+            {
+                log.verbose(&format!(
+                    "left {} out of the bump commit: the repository does not track it",
+                    shown()
+                ))
+            }
+            _ => kept.push(file),
         }
     }
     if kept.is_empty() {
         return Ok(false);
     }
+    let kept_paths: Vec<std::path::PathBuf> = kept.iter().map(|f| cwd.join(f)).collect();
+    let edited = crate::git::recorded_over_uncommitted_edits(&kept_paths);
+    if !edited.is_empty() {
+        let mut names: Vec<String> = edited
+            .iter()
+            .map(|p| crate::path_util::display_resolved(p))
+            .collect();
+        names.sort();
+        return Err(crate::error_class::deterministic_msg(format!(
+            "the bump commit would carry edits the run did not make: {} held uncommitted changes before the version writeback; commit or stash them, then run again",
+            names.join(", ")
+        )));
+    }
+    let specs: Vec<String> = kept.iter().map(crate::git::literal_pathspec).collect();
     let mut args = vec!["add", "--"];
-    args.extend(kept.iter().copied());
+    args.extend(specs.iter().map(String::as_str));
     git_output_in(cwd, &args)?;
     // Idempotency guard: `git add` happily stages nothing when the working
     // tree already matches HEAD for the given paths. Running `git commit`
@@ -365,7 +423,7 @@ pub fn stage_and_commit_in(
     let diff = crate::git::git_command()
         .current_dir(cwd)
         .args(["diff", "--cached", "--quiet", "--"])
-        .args(&kept)
+        .args(&specs)
         .recorded_status()?;
     if diff.success() {
         return Ok(false);
@@ -375,7 +433,7 @@ pub fn stage_and_commit_in(
         args.push("-S");
     }
     args.extend(["-m", message, "--"]);
-    args.extend(kept.iter().copied());
+    args.extend(specs.iter().map(String::as_str));
     git_output_in(cwd, &args)?;
     Ok(true)
 }
@@ -410,7 +468,7 @@ pub fn log_subjects_for_range(
             "--pretty=format:%B%x00",
             range,
             "--",
-            rel_path,
+            &crate::git::literal_pathspec(rel_path),
         ])
         .recorded_output()?;
     if !out.status.success() {
@@ -452,7 +510,7 @@ pub fn paths_changed_since_tag_in(cwd: &Path, tag: &str, paths: &[&str]) -> Resu
         "--".to_string(),
     ];
     for p in paths {
-        args.push((*p).to_string());
+        args.push(crate::git::literal_pathspec(p));
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = crate::git::git_command()

@@ -385,7 +385,7 @@ impl PublishStage {
             ctx.publish_attempted = false;
         }
 
-        // Persist end-of-pipeline state to dist/run-<id>/report.json
+        // Persist end-of-pipeline state to ./dist/run-<id>/report.json
         //
         // Writer half of the `anodizer tag rollback` contract (`rollback::run`
         // is the reader). Runs BEFORE `fire_on_error_hooks`, so an operator
@@ -2192,7 +2192,7 @@ mod tests {
             let dir = tmp.path().join("run-v0.0.0-test");
             assert!(
                 !dir.exists(),
-                "snapshot mode must not pollute dist/run-*/; found {}",
+                "snapshot mode must not pollute ./dist/run-*/; found {}",
                 dir.display(),
             );
         }
@@ -2213,7 +2213,7 @@ mod tests {
             let dir = tmp.path().join("run-v0.0.0-test");
             assert!(
                 !dir.exists(),
-                "dry-run mode must not pollute dist/run-*/; found {}",
+                "dry-run mode must not pollute ./dist/run-*/; found {}",
                 dir.display(),
             );
         }
