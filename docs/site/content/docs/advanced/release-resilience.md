@@ -49,8 +49,8 @@ $ anodizer release
      • created GitHub Release 'v0.2.1' (id=178342119) on acme/widget
      • published release 'v0.2.1' (draft → live)
      • skipping cargo — gated by an earlier required failure (one-way-door protection)
-     • wrote run-report to dist/run-v0.2.1/report.json
-       Error 1 required publisher failed: homebrew. The release pipeline ran to completion, so rollback / announce-gating / summary all observed final state; this non-zero exit ensures CI and shell callers see the failure. Inspect dist/run-<id>/report.json for details; re-run the same release command to converge, or `anodizer tag rollback` to withdraw the release deliberately.
+     • wrote run-report to ./dist/run-v0.2.1/report.json
+       Error 1 required publisher failed: homebrew. The release pipeline ran to completion, so rollback / announce-gating / summary all observed final state; this non-zero exit ensures CI and shell callers see the failure. Inspect ./dist/run-<id>/report.json for details; re-run the same release command to converge, or `anodizer tag rollback` to withdraw the release deliberately.
 
 # fix the branch-protection rule, then run the EXACT SAME command:
 $ anodizer release
@@ -353,7 +353,7 @@ the hook process, and template variables rendered into `cmd`:
 | `ANODIZER_GROUP` | `{{ .Group }}` | Publisher group: `Assets`, `Manager`, or `Submitter` |
 | `ANODIZER_REQUIRED` | `{{ .Required }}` | `true` / `false` |
 | `ANODIZER_ROLLED_BACK` | `{{ .RolledBack }}` | Always `false` — a release run never withdraws anything on its own; withdrawal is `anodizer tag rollback` |
-| `ANODIZER_RUN_REPORT` | `{{ .RunReport }}` | Path of this run's already-written `dist/run-<id>/report.json` (per-publisher outcomes); empty in snapshot/dry-run or when the report could not be persisted |
+| `ANODIZER_RUN_REPORT` | `{{ .RunReport }}` | Path of this run's already-written `./dist/run-<id>/report.json` (per-publisher outcomes); empty in snapshot/dry-run or when the report could not be persisted |
 
 In workspace per-crate mode both channels carry the per-crate-scoped
 `Version` / `Tag` of the crate being published.
@@ -557,7 +557,7 @@ to inspect before anything destructive (like a tag rollback) fires.
 honored in every mode, including `--snapshot` / `--dry-run`):
 
 ```bash
-anodizer release --summary-json=dist/run-summary.json
+anodizer release --summary-json=./dist/run-summary.json
 ```
 
 Shape:
@@ -623,7 +623,7 @@ version slot. Reversible publishers (release assets, blobs, tap/bucket/index
 commits) never set it; their state is deletable and the same version can be
 re-cut, so rollback stays available after they succeed.
 
-`anodizer tag rollback` reads `dist/run-*/summary.json` itself and refuses
+`anodizer tag rollback` reads `./dist/run-*/summary.json` itself and refuses
 when the version is burned (override with `--force`):
 
 ```bash
@@ -790,7 +790,7 @@ the push because branch protection got tightened.
 Run:
 
 ```bash
-anodizer release --summary-json=dist/run-summary.json
+anodizer release --summary-json=./dist/run-summary.json
 ```
 
 Timeline:
@@ -807,7 +807,7 @@ Timeline:
 6. Announce step evaluates `announce.gate_on=required_publishers`. Every
    required publisher succeeded; announce runs.
 
-Resulting `dist/run-summary.json` (abbreviated):
+Resulting `./dist/run-summary.json` (abbreviated):
 
 ```json
 {
@@ -840,14 +840,14 @@ retries, and cargo dispatches for the first time once the gate opens.
 ### Recovery flow
 
 When a release fails partway, anodizer persists the end-of-pipeline
-state to `dist/run-<id>/report.json`, and re-running `release` against the
+state to `./dist/run-<id>/report.json`, and re-running `release` against the
 same tag is **safe by construction** — see
 [The recovery model](#the-recovery-model) for the command and the
 converging transcript.
 
 ```text
 # A failed release leaves its report on disk:
-$ ls dist/run-v0.2.1/
+$ ls ./dist/run-v0.2.1/
 report.json  summary.json
 
 # The re-run consults it before any network probe:
@@ -947,7 +947,7 @@ one-way-door publisher, by evidence strength:
    probe targets the github.com Releases API, which cannot host a release
    for such a remote, so run summaries are the only evidence layer there.
    A refusal here names the missing evidence and how to get it: the
-   Release workflow uploads every run's `dist/run-*/summary.json` as the
+   Release workflow uploads every run's `./dist/run-*/summary.json` as the
    artifact `run-summary-<sha>` (the commit the tag points at), so
    `gh run download <release-run-id> -n run-summary-<sha> -D dist` followed
    by the same `tag rollback` re-runs the guard on layer 1 evidence instead
@@ -1137,7 +1137,7 @@ published work stay:
 ```text
 $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • unwinding publishers recorded for crate core in the release run core-v1.0.0
-   • loading prior report (first pass) from dist/run-core-v1.0.0/report.json
+   • loading prior report (first pass) from ./dist/run-core-v1.0.0/report.json
    • dispatching rollback for 3 targets
    • invoking rollback for 'blob'
    • deleted s3://my-release-bucket/releases/core-v1.0.0/core.tar.gz
@@ -1149,7 +1149,7 @@ $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
    • invoking rollback for 'uploads'
    • uploads rollback deleted 2 artifacts, 0 artifacts already absent, 0 failures
    • rollback complete — 3 rolled back, 0 failed, 0 unproven, 0 left in place by design, 0 not found
-   • wrote dist/run-core-v1.0.0/rollback.json
+   • wrote ./dist/run-core-v1.0.0/rollback.json
 ```
 
 | Tags rolled back | What is unwound |
@@ -1163,7 +1163,7 @@ $ anodizer tag rollback --no-push          # only core-v1.0.0 at HEAD
 The refusal on an older record:
 
 ```text
-       Error refusing to roll back — the release run under dist/run-core-v1.0.0 also cut app-v2.0.0, which this rollback keeps, and its record names no crate for artifactory, blob, uploads, so one crate's published work cannot be told from another's. Roll back every tag of that run with `anodizer tag rollback --all-tags`, or keep app-v2.0.0 and leave artifactory, blob, uploads in place with `anodizer tag rollback --force`, which unwinds only the rows that name core.
+       Error refusing to roll back — the release run under ./dist/run-core-v1.0.0 also cut app-v2.0.0, which this rollback keeps, and its record names no crate for artifactory, blob, uploads, so one crate's published work cannot be told from another's. Roll back every tag of that run with `anodizer tag rollback --all-tags`, or keep app-v2.0.0 and leave artifactory, blob, uploads in place with `anodizer tag rollback --force`, which unwinds only the rows that name core.
 ```
 
 `--force` unwinds only the rows it can attribute to a crate whose tag it
@@ -1379,7 +1379,7 @@ a run directory is removed with the rest of `dist`. A run outside a git
 checkout has no tag or commit to name its directory after, writes to
 `run-local/`, and neither carries an earlier record nor survives `--clean`.
 On a runner that starts from a fresh checkout and does not restore
-`dist/run-<tag>/`, the re-run starts a new record and a later rollback
+`./dist/run-<tag>/`, the re-run starts a new record and a later rollback
 withdraws only what that run published.
 
 An earlier `report.json` that cannot be parsed is moved aside to

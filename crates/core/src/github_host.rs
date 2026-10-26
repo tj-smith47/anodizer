@@ -28,6 +28,10 @@ pub const GITHUB_API: &str = "https://api.github.com";
 pub const GITHUB_WEB: &str = "https://github.com";
 /// The release-asset upload base of github.com.
 pub const GITHUB_UPLOADS: &str = "https://uploads.github.com";
+/// The raw file content base of github.com: a public index's files and the
+/// `owner/repo/ref/path` include shorthand, which name github.com whatever
+/// host the run's `github_urls` names.
+pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 /// The host name of github.com, as `gh` names it.
 pub const GITHUB_HOST: &str = "github.com";
 
@@ -89,18 +93,38 @@ pub fn clone_url(urls: Option<&GitHubUrlsConfig>, owner: &str, name: &str) -> St
     format!("{}.git", repo_url(urls, owner, name))
 }
 
+/// `url` parsed as a URL, read as `https://<url>` when it names no scheme
+/// (a bare host, `host:port`, `user@host/path`). The host comes back
+/// lowercased, without userinfo; the port is the one written, if any.
+pub(crate) fn parse_address(url: &str) -> Option<reqwest::Url> {
+    let url = url.trim();
+    // `https:///x` parses as host `x` under the WHATWG rules reqwest follows;
+    // an address that writes no authority names no host.
+    if url
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.starts_with('/'))
+    {
+        return None;
+    }
+    let parsed = if url.contains("://") {
+        reqwest::Url::parse(url)
+    } else {
+        reqwest::Url::parse(&format!("https://{url}"))
+    };
+    parsed
+        .ok()
+        .filter(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+}
+
 /// Whether `url` is a github.com address (`github.com` or one of its
-/// subdomains), by its host.
+/// subdomains), by its host: a userinfo, a port, the case and a trailing
+/// dot do not change the answer.
 pub fn is_github_com(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let host = rest
-        .split(['/', '?', '#', ':'])
-        .next()
-        .unwrap_or("")
-        .rsplit('@')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let Some(parsed) = parse_address(url) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let host = host.strip_suffix('.').unwrap_or(host);
     host == GITHUB_HOST || host.ends_with(".github.com")
 }
 

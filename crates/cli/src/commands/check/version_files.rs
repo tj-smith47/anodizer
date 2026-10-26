@@ -179,7 +179,7 @@ fn unit_reference_version(
             .with_context(|| {
                 format!(
                     "lockstep workspace at {} has no [workspace.package].version",
-                    anodizer_core::path_util::display_in_project(repo_root, &unit_dir)
+                    anodizer_core::path_util::display_resolved(&repo_root.join(&unit_dir))
                 )
             });
     }

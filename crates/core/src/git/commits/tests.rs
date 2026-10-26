@@ -40,7 +40,7 @@ fn changelog_provenance_marker_binds_to_its_crate_and_version() {
         release_bump_subject("core → 0.12.0", ""),
         changelog_regenerated_marker("core", "0.12.0")
     );
-    stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg).unwrap();
+    stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg, false, &quiet_log()).unwrap();
     let probe = |name: &str, ver: &str| {
         changelog_regenerated_recorded_in(tmp.path(), name, ver, "CHANGELOG.md").unwrap()
     };
@@ -64,7 +64,14 @@ fn changelog_provenance_scopes_to_the_probed_changelog_path() {
         release_bump_subject("core → 0.2.0", ""),
         changelog_regenerated_marker("core", "0.2.0")
     );
-    stage_and_commit_in(tmp.path(), &["crates/core/CHANGELOG.md"], &msg).unwrap();
+    stage_and_commit_in(
+        tmp.path(),
+        &["crates/core/CHANGELOG.md"],
+        &msg,
+        false,
+        &quiet_log(),
+    )
+    .unwrap();
     assert!(
         changelog_regenerated_recorded_in(tmp.path(), "core", "0.2.0", "crates/core/CHANGELOG.md")
             .unwrap()
@@ -86,7 +93,7 @@ fn changelog_provenance_superseded_by_a_later_hand_edit() {
         release_bump_subject("core → 0.2.0", ""),
         changelog_regenerated_marker("core", "0.2.0")
     );
-    stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg).unwrap();
+    stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], &msg, false, &quiet_log()).unwrap();
     assert!(
         changelog_regenerated_recorded_in(tmp.path(), "core", "0.2.0", "CHANGELOG.md").unwrap()
     );
@@ -94,7 +101,14 @@ fn changelog_provenance_superseded_by_a_later_hand_edit() {
     // A later commit touching an UNRELATED file keeps the provenance: the
     // marker commit is still the changelog's last toucher.
     std::fs::write(tmp.path().join("other.txt"), "x").unwrap();
-    stage_and_commit_in(tmp.path(), &["other.txt"], "chore: unrelated").unwrap();
+    stage_and_commit_in(
+        tmp.path(),
+        &["other.txt"],
+        "chore: unrelated",
+        false,
+        &quiet_log(),
+    )
+    .unwrap();
     assert!(
         changelog_regenerated_recorded_in(tmp.path(), "core", "0.2.0", "CHANGELOG.md").unwrap()
     );
@@ -102,7 +116,14 @@ fn changelog_provenance_superseded_by_a_later_hand_edit() {
     // A later hand-edit to the changelog makes the operator's commit the
     // last toucher — no marker there, so the provenance no longer holds.
     std::fs::write(tmp.path().join("CHANGELOG.md"), "notes\nedited").unwrap();
-    stage_and_commit_in(tmp.path(), &["CHANGELOG.md"], "docs: tweak changelog").unwrap();
+    stage_and_commit_in(
+        tmp.path(),
+        &["CHANGELOG.md"],
+        "docs: tweak changelog",
+        false,
+        &quiet_log(),
+    )
+    .unwrap();
     assert!(
         !changelog_regenerated_recorded_in(tmp.path(), "core", "0.2.0", "CHANGELOG.md").unwrap()
     );
@@ -530,7 +551,8 @@ fn stage_and_commit_in_returns_false_when_no_diff() {
     // File is committed and unchanged — staging it should not produce
     // a diff, and stage_and_commit must report Ok(false) instead of
     // bailing on the "nothing to commit" path.
-    let created = stage_and_commit_in(dir, &["a"], "chore: should be a no-op").unwrap();
+    let created =
+        stage_and_commit_in(dir, &["a"], "chore: should be a no-op", false, &quiet_log()).unwrap();
     assert!(!created, "no diff → no commit should be created");
     let log = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
@@ -553,7 +575,8 @@ fn stage_and_commit_in_returns_true_when_file_changed() {
     let dir = tmp.path();
     init_repo_with_commits(dir, &["a"]);
     std::fs::write(dir.join("a"), "changed").unwrap();
-    let created = stage_and_commit_in(dir, &["a"], "chore: real change").unwrap();
+    let created =
+        stage_and_commit_in(dir, &["a"], "chore: real change", false, &quiet_log()).unwrap();
     assert!(created, "real change → commit must be created");
     let log = anodizer_core::test_helpers::output_with_spawn_retry(
         || {
@@ -1466,18 +1489,23 @@ fn log_subjects_for_range_propagates_pathspec_fatal() {
     assert!(err.contains("git log HEAD failed"), "{err}");
 }
 
-// add_path_in + commit_in
+// stage_and_commit_in
+
+fn quiet_log() -> crate::log::StageLogger {
+    crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet)
+}
 
 #[test]
-fn add_path_in_then_commit_in_creates_commit() {
+fn stage_and_commit_in_commits_the_named_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     init_bare_repo(dir);
     commit_file(dir, "seed", "0", "initial");
     std::fs::write(dir.join("new.txt"), "hello").unwrap();
 
-    add_path_in(dir, std::path::Path::new("new.txt")).unwrap();
-    commit_in(dir, "feat: add new.txt", false).unwrap();
+    assert!(
+        stage_and_commit_in(dir, &["new.txt"], "feat: add new.txt", false, &quiet_log()).unwrap()
+    );
 
     let subject = String::from_utf8(
         anodizer_core::test_helpers::output_with_spawn_retry(
@@ -1497,15 +1525,71 @@ fn add_path_in_then_commit_in_creates_commit() {
 }
 
 #[test]
-fn add_path_in_errors_on_missing_file() {
+fn stage_and_commit_in_errors_on_missing_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     init_bare_repo(dir);
-    let err = add_path_in(dir, std::path::Path::new("does-not-exist")).unwrap_err();
+    let err =
+        stage_and_commit_in(dir, &["does-not-exist"], "chore: x", false, &quiet_log()).unwrap_err();
     assert!(
         err.to_string().contains("git add"),
         "error must name the failing git add: {err}"
     );
+}
+
+#[test]
+fn an_ignored_file_is_left_out_of_the_commit_and_a_tracked_one_goes_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    init_bare_repo(dir);
+    std::fs::write(dir.join(".gitignore"), "Cargo.lock\n").unwrap();
+    commit_file(dir, "Cargo.toml", "v1", "initial");
+    std::fs::write(dir.join("Cargo.toml"), "v2").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "lock").unwrap();
+    assert_eq!(
+        path_state_in(dir, "Cargo.toml").unwrap(),
+        PathState::Tracked
+    );
+    assert_eq!(
+        path_state_in(dir, "Cargo.lock").unwrap(),
+        PathState::Ignored
+    );
+    std::fs::write(dir.join("loose.txt"), "x").unwrap();
+    assert_eq!(
+        path_state_in(dir, "loose.txt").unwrap(),
+        PathState::Untracked
+    );
+
+    assert!(
+        stage_and_commit_in(
+            dir,
+            &["Cargo.toml", "Cargo.lock"],
+            "chore: bump",
+            false,
+            &quiet_log()
+        )
+        .unwrap()
+    );
+    let files = git_output_in(dir, &["show", "--name-only", "--pretty=format:", "HEAD"]).unwrap();
+    assert_eq!(files.trim(), "Cargo.toml");
+}
+
+#[test]
+fn a_file_the_operator_staged_stays_staged_and_out_of_the_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    init_bare_repo(dir);
+    commit_file(dir, "Cargo.toml", "v1", "initial");
+    commit_file(dir, "notes.txt", "a", "notes");
+    std::fs::write(dir.join("notes.txt"), "operator work").unwrap();
+    git_output_in(dir, &["add", "notes.txt"]).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "v2").unwrap();
+
+    stage_and_commit_in(dir, &["Cargo.toml"], "chore: bump", false, &quiet_log()).unwrap();
+    let files = git_output_in(dir, &["show", "--name-only", "--pretty=format:", "HEAD"]).unwrap();
+    assert_eq!(files.trim(), "Cargo.toml");
+    let staged = git_output_in(dir, &["diff", "--cached", "--name-only"]).unwrap();
+    assert_eq!(staged.trim(), "notes.txt");
 }
 
 // reset_hard_in

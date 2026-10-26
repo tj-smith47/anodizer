@@ -1,6 +1,6 @@
 use super::*;
 use crate::run::RecordedCommand as _;
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use std::path::Path;
 
 /// Return `true` when `name` looks like a branch (NOT an anodizer-shaped
@@ -287,16 +287,75 @@ pub fn get_commit_messages_between_path_in(
     Ok(release_messages(&output, expand_squash_merges))
 }
 
-/// Stage specific files and create a commit.
+/// How git sees a path in the checkout: committed or staged, ignored by a
+/// `.gitignore` (or `.git/info/exclude`, `core.excludesFile`), or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathState {
+    Tracked,
+    Ignored,
+    Untracked,
+}
+
+/// Whether git tracks, ignores, or neither the path `rel` under `cwd`. A
+/// derived file a writeback rewrites is staged only when it is not ignored
+/// ([`stage_and_commit_in`]), and a `Cargo.lock` only when it is tracked.
+pub fn path_state_in(cwd: &Path, rel: &str) -> Result<PathState> {
+    let tracked = crate::git::git_capture_in(cwd, &["ls-files", "--error-unmatch", "--", rel])?;
+    if tracked.status.success() {
+        return Ok(PathState::Tracked);
+    }
+    let ignored = crate::git::git_capture_in(cwd, &["check-ignore", "-q", "--", rel])?;
+    match ignored.status.code() {
+        Some(0) => Ok(PathState::Ignored),
+        Some(1) => Ok(PathState::Untracked),
+        _ => bail!(
+            "{}",
+            crate::redact::redact_process_env(&format!(
+                "git check-ignore {rel} failed: {}",
+                String::from_utf8_lossy(&ignored.stderr).trim()
+            ))
+        ),
+    }
+}
+
+/// Stage the files a version writeback wrote and commit exactly those
+/// files, optionally GPG-signed.
+///
+/// Each file is recorded in the writeback guard before it is staged
+/// ([`crate::git::record_before_write`]), so a failed commit gives its index
+/// entry back. A file git ignores is left out of the commit, with a verbose
+/// line. The commit names its files (`git commit -- <files>`), so whatever
+/// else the operator had staged stays staged and out of the bump commit.
 ///
 /// Returns `Ok(true)` when a commit was created, `Ok(false)` when staging
 /// produced no diff (e.g. files are already at the target state) — callers
 /// that need idempotent bump-then-tag flows can use the boolean to decide
 /// whether to skip downstream commit-dependent work without inspecting git
 /// state separately.
-pub fn stage_and_commit_in(cwd: &Path, files: &[&str], message: &str) -> Result<bool> {
+pub fn stage_and_commit_in(
+    cwd: &Path,
+    files: &[&str],
+    message: &str,
+    sign: bool,
+    log: &crate::log::StageLogger,
+) -> Result<bool> {
+    let mut kept: Vec<&str> = Vec::new();
+    for &file in files {
+        crate::git::record_before_write(&cwd.join(file));
+        if path_state_in(cwd, file)? == PathState::Ignored {
+            log.verbose(&format!(
+                "left {} out of the bump commit: git ignores it",
+                crate::path_util::display_resolved(&cwd.join(file))
+            ));
+        } else {
+            kept.push(file);
+        }
+    }
+    if kept.is_empty() {
+        return Ok(false);
+    }
     let mut args = vec!["add", "--"];
-    args.extend(files.iter().copied());
+    args.extend(kept.iter().copied());
     git_output_in(cwd, &args)?;
     // Idempotency guard: `git add` happily stages nothing when the working
     // tree already matches HEAD for the given paths. Running `git commit`
@@ -306,12 +365,18 @@ pub fn stage_and_commit_in(cwd: &Path, files: &[&str], message: &str) -> Result<
     let diff = crate::git::git_command()
         .current_dir(cwd)
         .args(["diff", "--cached", "--quiet", "--"])
-        .args(files)
+        .args(&kept)
         .recorded_status()?;
     if diff.success() {
         return Ok(false);
     }
-    git_output_in(cwd, &["commit", "-m", message])?;
+    let mut args = vec!["commit"];
+    if sign {
+        args.push("-S");
+    }
+    args.extend(["-m", message, "--"]);
+    args.extend(kept.iter().copied());
+    git_output_in(cwd, &args)?;
     Ok(true)
 }
 
@@ -373,47 +438,6 @@ pub fn log_subjects_for_range(
             messages_with_squashed(subject.trim(), body.trim(), expand_squash_merges)
         })
         .collect())
-}
-
-/// `git -C <workspace_root> add <rel>` — stage a single relative path.
-pub fn add_path_in(workspace_root: &std::path::Path, rel: &std::path::Path) -> Result<()> {
-    let out = crate::git::git_command()
-        .arg("-C")
-        .arg(workspace_root)
-        .arg("add")
-        .arg(rel)
-        .recorded_output()
-        .context("failed to invoke git add")?;
-    if !out.status.success() {
-        let stderr_raw = String::from_utf8_lossy(&out.stderr);
-        let raw = format!(
-            "git add {} failed: {}",
-            crate::path_util::display_path(rel),
-            stderr_raw.trim()
-        );
-        bail!("{}", crate::redact::redact_process_env(&raw));
-    }
-    Ok(())
-}
-
-/// `git -C <workspace_root> commit [-S] -m <message>` — create a commit
-/// with the given message, optionally GPG-signed.
-pub fn commit_in(workspace_root: &std::path::Path, message: &str, sign: bool) -> Result<()> {
-    let mut cmd = crate::git::git_command();
-    cmd.arg("-C").arg(workspace_root).arg("commit");
-    if sign {
-        cmd.arg("-S");
-    }
-    cmd.arg("-m").arg(message);
-    let out = cmd
-        .recorded_output()
-        .context("failed to invoke git commit")?;
-    if !out.status.success() {
-        let stderr_raw = String::from_utf8_lossy(&out.stderr);
-        let raw = format!("git commit failed: {}", stderr_raw.trim());
-        bail!("{}", crate::redact::redact_process_env(&raw));
-    }
-    Ok(())
 }
 
 /// `git diff --name-only <tag>..HEAD -- <paths>...` — return `true` when

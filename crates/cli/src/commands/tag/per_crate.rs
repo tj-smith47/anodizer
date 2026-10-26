@@ -646,6 +646,8 @@ pub(crate) fn run_per_crate_tag(
                     git::release_bump_subject(&bump_summary, skip_ci_suffix(cfg.skip_ci_on_bump)),
                     &cl_markers,
                 ),
+                false,
+                log,
             )
         })?;
 

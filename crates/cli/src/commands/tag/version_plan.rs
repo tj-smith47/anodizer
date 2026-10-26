@@ -330,6 +330,8 @@ pub(crate) fn bump_repo_level(
                 &git::release_bump_summary([(bump.project_name, bump.new_version)]),
                 bump.skip_ci_suffix,
             ),
+            false,
+            log,
         )?;
         Ok(())
     })

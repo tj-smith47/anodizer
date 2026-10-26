@@ -148,6 +148,10 @@ Re-running a release is safe — the bump is a no-op when it has already happene
 - **Open PR already exists** — if a bump branch from this run's head already has an open PR, anodizer logs `open PR already bumps … — skipping (idempotent)` and opens no duplicate.
 - **Branch re-created** — a stale bump branch from a prior failed run is force-moved to the fresh upstream base, so the retried bump starts clean.
 
+## GitHub host
+
+`Homebrew/homebrew-core` lives on github.com, so this publisher sends every request (the fork, the branch, the commit and the pull request) to github.com whatever `github_urls` names. A `github_urls` that points the release at GitHub Enterprise Server leaves this publisher on github.com, and its token must be a github.com token.
+
 ## Authentication
 
 The bump needs a GitHub token that can fork the formula repository and open pull requests.

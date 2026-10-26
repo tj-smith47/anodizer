@@ -299,7 +299,9 @@ pub fn rewrite_version_in_files(
 
     if !dry_run {
         for (path, body) in pending {
-            crate::fs_atomic::atomic_write_str(&root.join(&path), &body)
+            let target = root.join(&path);
+            crate::git::record_before_write(&target);
+            crate::fs_atomic::atomic_write_str(&target, &body)
                 .with_context(|| format!("failed to write version file {path}"))?;
         }
     }

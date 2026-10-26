@@ -225,16 +225,15 @@ pub fn detect_origin_remote_host_in(cwd: &Path) -> Option<String> {
 pub(crate) fn parse_github_remote(url: &str) -> Option<(String, String)> {
     let url = normalize_remote_url(url)?;
 
-    // HTTPS / ssh://: scheme, github.com, owner/repo
-    let path = match split_scheme_url(url) {
-        Some(("github.com", path)) => Some(path),
-        Some(_) => None,
-        // scp-like SSH: git@github.com:owner/repo
-        None => url
-            .strip_prefix("git@github.com:")
-            .or_else(|| url.strip_prefix("git@ssh.github.com:")),
-    };
-    let parts: Vec<&str> = path?.splitn(3, '/').collect();
+    // HTTPS, ssh:// and scp-like SSH, the host read whatever its case
+    let (host, path) = split_scheme_url(url).or_else(|| split_scp_url(url))?;
+    let host = strip_port(host);
+    if !(host.eq_ignore_ascii_case(crate::github_host::GITHUB_HOST)
+        || host.eq_ignore_ascii_case("ssh.github.com"))
+    {
+        return None;
+    }
+    let parts: Vec<&str> = path.splitn(3, '/').collect();
     if parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() {
         return Some((parts[0].to_string(), parts[1].to_string()));
     }

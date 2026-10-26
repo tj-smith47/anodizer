@@ -97,26 +97,69 @@ pub fn cargo_metadata_command(manifest: &Path) -> String {
 /// `Err(_)` is a run that could not finish (an OS error other than a missing
 /// binary, or the time limit).
 pub fn cargo_metadata_no_deps(manifest: &Path) -> anyhow::Result<CargoMetadata> {
+    remembered_or_asked(manifest, spawn_cargo_metadata)
+}
+
+/// [`cargo_metadata_no_deps`] with the cargo run handed in as `ask`.
+fn remembered_or_asked(
+    manifest: &Path,
+    ask: impl Fn(&Path) -> anyhow::Result<CargoMetadata>,
+) -> anyhow::Result<CargoMetadata> {
     let key = memo_key(manifest)?;
     if let Some(answer) = remembered(&key) {
         return Ok(answer);
     }
-    let answer = spawn_cargo_metadata(manifest)
-        .with_context(|| format!("run `{}`", cargo_metadata_command(manifest)))?;
-    // cargo gives every member of a workspace the same document, so one
-    // answer serves each member's manifest too.
-    let mut keys = vec![key];
-    keys.extend(member_manifests(&answer));
-    keys.sort();
-    keys.dedup();
-    if let Ok(mut memo) = METADATA_MEMO.lock() {
-        for key in keys {
-            let inputs = manifest_inputs(&key, &answer);
-            memo.insert(key, (answer.clone(), inputs));
+    // Every byte the memo pairs with an answer is read before the cargo run
+    // that gave it, so a manifest rewritten while cargo reads it fails the
+    // next comparison instead of passing with the new bytes. The members are
+    // known only from an answer: when one names a manifest not read before
+    // its run, cargo is asked again with that manifest read first (once per
+    // workspace, on its first read).
+    let mut paths = input_paths(&key, &earlier_members(&key));
+    for _ in 0..MEMO_ATTEMPTS {
+        let inputs = read_inputs(&paths);
+        let answer =
+            ask(manifest).with_context(|| format!("run `{}`", cargo_metadata_command(manifest)))?;
+        let members = member_manifests(&answer);
+        let unread: Vec<_> = members.iter().filter(|m| !paths.contains(m)).collect();
+        if !unread.is_empty() {
+            paths = input_paths(&key, &members);
+            continue;
         }
+        // cargo gives every member of a workspace, and its root, the same
+        // document, so one answer serves each of their manifests too. The
+        // root's manifest is among the inputs: it is an ancestor of every
+        // member's.
+        let mut keys = vec![key];
+        keys.extend(members);
+        keys.extend(workspace_root_manifest(&answer));
+        keys.sort();
+        keys.dedup();
+        if let Ok(mut memo) = METADATA_MEMO.lock() {
+            for key in keys {
+                memo.insert(key, (answer.clone(), inputs.clone()));
+            }
+        }
+        return Ok(answer);
     }
-    Ok(answer)
+    // The member list kept changing between runs: answer without remembering.
+    ask(manifest).with_context(|| format!("run `{}`", cargo_metadata_command(manifest)))
 }
+
+/// The members the memo's earlier answer for `key` listed, read first when
+/// that answer is asked again after a manifest changed.
+fn earlier_members(key: &Path) -> Vec<std::path::PathBuf> {
+    METADATA_MEMO
+        .lock()
+        .ok()
+        .and_then(|memo| memo.get(key).map(|(answer, _)| member_manifests(answer)))
+        .unwrap_or_default()
+}
+
+/// How many cargo runs [`cargo_metadata_no_deps`] makes to pair an answer
+/// with bytes read before it: one, and one more when the first names a
+/// member not read before it.
+const MEMO_ATTEMPTS: usize = 2;
 
 /// The memo's key for `manifest`: its canonical path, which is how cargo
 /// names each member's manifest, else its absolute path with `.` and `..`
@@ -146,6 +189,16 @@ fn member_manifests(answer: &CargoMetadata) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// The root manifest of the workspace a `Read` answer describes.
+fn workspace_root_manifest(answer: &CargoMetadata) -> Option<std::path::PathBuf> {
+    let CargoMetadata::Read(json) = answer else {
+        return None;
+    };
+    let doc = serde_json::from_slice::<serde_json::Value>(json).ok()?;
+    let root = doc.get("workspace_root")?.as_str()?;
+    Some(Path::new(root).join("Cargo.toml"))
+}
+
 /// Every answer [`cargo_metadata_no_deps`] got, by manifest, beside the
 /// bytes of each manifest it was read from. A command asks for the same
 /// workspace once per crate and once per check, and a cargo that hangs costs
@@ -172,27 +225,29 @@ fn remembered(key: &Path) -> Option<CargoMetadata> {
         .then(|| answer.clone())
 }
 
-/// The manifests cargo read to answer for `manifest`: a `Cargo.toml` in its
+/// The manifests cargo reads to answer for `manifest`: a `Cargo.toml` in its
 /// directory and in each one above it (a workspace there may claim the
-/// package), and every package the answer lists. A member directory a glob
-/// would match that is created after the read is not among them; anodizer
-/// writes no new package during a run.
-fn manifest_inputs(manifest: &Path, answer: &CargoMetadata) -> Vec<ManifestBytes> {
+/// package), and `members`, the manifests an earlier answer listed. A member
+/// directory a glob would match that is created after the read is not among
+/// them; anodizer writes no new package during a run.
+fn input_paths(manifest: &Path, members: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     let mut paths: Vec<std::path::PathBuf> = manifest
         .parent()
         .into_iter()
         .flat_map(Path::ancestors)
         .map(|dir| dir.join("Cargo.toml"))
         .collect();
-    paths.extend(member_manifests(answer));
+    paths.extend(members.iter().cloned());
     paths.sort();
     paths.dedup();
     paths
-        .into_iter()
-        .map(|path| {
-            let bytes = std::fs::read(&path).ok();
-            (path, bytes)
-        })
+}
+
+/// Each of `paths` with its bytes now (`None`: it does not exist).
+fn read_inputs(paths: &[std::path::PathBuf]) -> Vec<ManifestBytes> {
+    paths
+        .iter()
+        .map(|path| (path.clone(), std::fs::read(path).ok()))
         .collect()
 }
 
@@ -235,3 +290,6 @@ fn spawn_cargo_metadata(manifest: &Path) -> anyhow::Result<CargoMetadata> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests;

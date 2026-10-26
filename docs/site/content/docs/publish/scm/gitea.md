@@ -75,7 +75,7 @@ Control how release notes are handled when a release already exists:
 
 ## Rollback
 
-The run records each Gitea release it creates in `dist/run-<tag>/report.json`,
+The run records each Gitea release it creates in `./dist/run-<tag>/report.json`,
 under the `github-release` row, so `anodizer tag rollback` deletes it with
 `DELETE /api/v1/repos/{owner}/{repo}/releases/tags/{tag}` before it deletes the tag. The token is the one the release took:
 the crate's `release.gitea.token`, then another crate's token for the

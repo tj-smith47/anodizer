@@ -106,7 +106,7 @@ release:
 
 ## Rollback
 
-The run records each GitLab release it creates in `dist/run-<tag>/report.json`,
+The run records each GitLab release it creates in `./dist/run-<tag>/report.json`,
 under the `github-release` row, so `anodizer tag rollback` deletes it with
 `DELETE /projects/{id}/releases/{tag}` before it deletes the tag. The token is the one the release took:
 the crate's `release.gitlab.token`, then another crate's token for the

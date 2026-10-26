@@ -112,7 +112,7 @@ folded per-publisher summary.
 |---|---|---|
 | Newest | *(default)* | The newest artifact currently on the `--from` track. |
 | Explicit version | `--version 1.4.0` | Promote exactly this version/tag. |
-| Prior run | `--from-run <id>` | Promote what a recorded run published (reads `dist/run-<id>/report.json`). `--from-run` is the most precise: it moves exactly the revisions that run uploaded, per its recorded evidence. |
+| Prior run | `--from-run <id>` | Promote what a recorded run published (reads `./dist/run-<id>/report.json`). `--from-run` is the most precise: it moves exactly the revisions that run uploaded, per its recorded evidence. |
 
 An explicit `--version` or `--from-run` that matches **no** revision on any
 configured snap is a hard failure with a non-zero exit — you asserted a

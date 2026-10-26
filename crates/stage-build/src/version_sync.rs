@@ -85,7 +85,7 @@ pub fn sync_version(
     // Update the version
     doc["package"]["version"] = toml_edit::value(version);
 
-    std::fs::write(&cargo_toml_path, doc.to_string())
+    anodizer_core::git::write_recorded(&cargo_toml_path, doc.to_string())
         .with_context(|| format!("failed to write {shown}"))?;
 
     log.status(&format!(
@@ -207,7 +207,7 @@ pub fn sync_workspace_deps(
                 // crate; skipping it silently would ship a stale version pin.
                 log.warn(&format!(
                     "version sync: skipping unreadable manifest {}: {e}",
-                    display_in_project(repo_root, path)
+                    anodizer_core::path_util::display_resolved(&repo_root.join(path))
                 ));
                 continue;
             }
@@ -217,7 +217,7 @@ pub fn sync_workspace_deps(
             Err(e) => {
                 log.warn(&format!(
                     "version sync: skipping unparseable manifest {}: {e}",
-                    display_in_project(repo_root, path)
+                    anodizer_core::path_util::display_resolved(&repo_root.join(path))
                 ));
                 continue;
             }
@@ -253,16 +253,19 @@ pub fn sync_workspace_deps(
                 log.status(&format!(
                     "(dry-run) would sync {} dep version in {}",
                     crate_name,
-                    display_in_project(repo_root, path)
+                    anodizer_core::path_util::display_resolved(&repo_root.join(path))
                 ));
             } else {
-                std::fs::write(path, doc.to_string()).with_context(|| {
-                    format!("failed to write {}", display_in_project(repo_root, path))
+                anodizer_core::git::write_recorded(path, doc.to_string()).with_context(|| {
+                    format!(
+                        "failed to write {}",
+                        anodizer_core::path_util::display_resolved(&repo_root.join(path))
+                    )
                 })?;
                 log.status(&format!(
                     "updated {} dep in {}",
                     crate_name,
-                    display_in_project(repo_root, path)
+                    anodizer_core::path_util::display_resolved(&repo_root.join(path))
                 ));
             }
             modified.push(path_str);
@@ -465,7 +468,7 @@ edition = "2024"
             let messages: Vec<String> =
                 capture.all_messages().into_iter().map(|(_, m)| m).collect();
             assert!(
-                messages.iter().any(|m| m == expected),
+                messages.iter().any(|m| *m == expected),
                 "expected {expected:?}, got {messages:?}"
             );
             assert!(
@@ -480,7 +483,7 @@ edition = "2024"
     /// The dep-propagation half of the family prints repo-relative manifests
     /// too — it already knew the repo root, and printed the absolute path anyway.
     #[test]
-    fn sync_workspace_deps_messages_are_repo_relative() {
+    fn sync_workspace_deps_messages_name_the_manifest_as_display_resolved_does() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write_toml(
@@ -496,12 +499,15 @@ edition = "2024"
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncore = { path = \"../core\", version = \"0.1.0\" }\n",
         );
 
+        // The workspace root is no run root here, so the manifest prints as
+        // `display_resolved` names it.
+        let shown = anodizer_core::path_util::display_resolved(&root.join("app/Cargo.toml"));
         for (dry_run, expected) in [
             (
                 true,
-                "(dry-run) would sync core dep version in app/Cargo.toml",
+                format!("(dry-run) would sync core dep version in {shown}"),
             ),
-            (false, "updated core dep in app/Cargo.toml"),
+            (false, format!("updated core dep in {shown}")),
         ] {
             let (log, capture) =
                 StageLogger::with_capture("build", anodizer_core::log::Verbosity::Verbose);
@@ -509,14 +515,8 @@ edition = "2024"
             let messages: Vec<String> =
                 capture.all_messages().into_iter().map(|(_, m)| m).collect();
             assert!(
-                messages.iter().any(|m| m == expected),
+                messages.contains(&expected),
                 "expected {expected:?}, got {messages:?}"
-            );
-            assert!(
-                !messages
-                    .iter()
-                    .any(|m| m.contains(&root.display().to_string())),
-                "an absolute path leaked: {messages:?}"
             );
         }
     }

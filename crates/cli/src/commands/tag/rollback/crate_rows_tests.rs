@@ -237,7 +237,7 @@ fn a_record_whose_rows_name_no_crate_is_refused_unless_forced() {
             let quoted = format!("{err:#}")
                 .replace(
                     &dist.join("run-core-v1.0.0").display().to_string(),
-                    "dist/run-core-v1.0.0",
+                    "./dist/run-core-v1.0.0",
                 )
                 .replace("orphan-app, orphan-core", "artifactory, blob, uploads");
             let page = anodizer_core::test_helpers::docs_pages::read_docs_page(

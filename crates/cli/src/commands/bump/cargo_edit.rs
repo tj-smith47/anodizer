@@ -314,7 +314,7 @@ fn rewrite_package_version(manifest_path: &Path, new_version: &str) -> Result<()
             )
         })?;
     pkg["version"] = toml_edit::value(new_version);
-    std::fs::write(manifest_path, doc.to_string()).with_context(|| {
+    anodizer_core::git::write_recorded(manifest_path, doc.to_string()).with_context(|| {
         format!(
             "failed to write {}",
             anodizer_core::path_util::display_path(manifest_path)
@@ -349,7 +349,7 @@ pub(crate) fn rewrite_workspace_package_version(
         .and_then(|p| p.as_table_mut())
         .context("root Cargo.toml has no [workspace.package] table")?;
     pkg["version"] = toml_edit::value(new_version);
-    std::fs::write(root_manifest, doc.to_string()).with_context(|| {
+    anodizer_core::git::write_recorded(root_manifest, doc.to_string()).with_context(|| {
         format!(
             "failed to write {}",
             anodizer_core::path_util::display_path(root_manifest)
@@ -420,7 +420,7 @@ fn rewrite_member_dependencies(
         }
     }
     if changed {
-        std::fs::write(manifest_path, doc.to_string()).with_context(|| {
+        anodizer_core::git::write_recorded(manifest_path, doc.to_string()).with_context(|| {
             format!(
                 "failed to write {}",
                 anodizer_core::path_util::display_path(manifest_path)
@@ -470,7 +470,7 @@ fn rewrite_workspace_dependencies(
         }
     }
     if changed {
-        std::fs::write(root_manifest, doc.to_string()).with_context(|| {
+        anodizer_core::git::write_recorded(root_manifest, doc.to_string()).with_context(|| {
             format!(
                 "failed to write {}",
                 anodizer_core::path_util::display_path(root_manifest)
@@ -835,7 +835,7 @@ pub(crate) fn heal_dep_minimums(
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| scope_root.to_path_buf()),
-            manifest_shown: anodizer_core::path_util::display_in_project(scope_root, &manifest),
+            manifest_shown: anodizer_core::path_util::display_resolved(&scope_root.join(&manifest)),
             dry_run,
         };
 
@@ -871,7 +871,7 @@ pub(crate) fn heal_dep_minimums(
             continue;
         }
         if !dry_run {
-            std::fs::write(&manifest, doc.to_string()).with_context(|| {
+            anodizer_core::git::write_recorded(&manifest, doc.to_string()).with_context(|| {
                 format!(
                     "failed to write {}",
                     anodizer_core::path_util::display_path(&manifest)
@@ -1489,11 +1489,15 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+        // The manifest lies under the Cargo workspace root, which is no run
+        // root here, so it prints as `display_resolved` names it.
+        let shown =
+            anodizer_core::path_util::display_resolved(&dir.path().join("crates/c/Cargo.toml"));
         assert_eq!(
             capture.warn_messages(),
-            vec![
-                "multi-comparator version requirement b = \">=0.6, <0.8\" in crates/c/Cargo.toml; dependency minimum left unchanged"
-            ]
+            vec![format!(
+                "multi-comparator version requirement b = \">=0.6, <0.8\" in {shown}; dependency minimum left unchanged"
+            )]
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("crates/c/Cargo.toml")).unwrap(),

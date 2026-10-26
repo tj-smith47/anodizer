@@ -127,28 +127,34 @@ impl GhProgram for GhCli {
 /// Enterprise Server base (`https://ghe.example.com/api/v3`) is its host,
 /// with its port when it names one. `None` for a base with no host.
 pub fn gh_host_for_api(api: &str) -> Option<String> {
-    let rest = api.trim().split_once("://").map_or(api.trim(), |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit('@').next()?.to_ascii_lowercase();
-    if authority.is_empty() {
-        return None;
+    let parsed = crate::github_host::parse_address(api)?;
+    let host = parsed.host_str()?;
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if crate::github_host::is_github_com(host) {
+        return Some(crate::github_host::GITHUB_HOST.to_string());
     }
-    if authority == "api.github.com" || authority.ends_with(".github.com") {
-        return Some("github.com".to_string());
-    }
-    if let Some(tenant) = authority.strip_prefix("api.")
+    if let Some(tenant) = host.strip_prefix("api.")
         && tenant.ends_with(".ghe.com")
     {
         return Some(tenant.to_string());
     }
-    Some(authority)
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 /// Whether gh reads the enterprise variables for `host`: any host but
-/// github.com, `github.localhost` and a `*.ghe.com` tenancy.
+/// github.com, `github.localhost` and a `*.ghe.com` tenancy, read by its
+/// host whatever its case or port.
 pub fn gh_host_is_enterprise(host: &str) -> bool {
-    let host = host.split(':').next().unwrap_or(host);
-    !(host == "github.com" || host == "github.localhost" || host.ends_with(".ghe.com"))
+    let Some(parsed) = crate::github_host::parse_address(host) else {
+        return true;
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    !(host == crate::github_host::GITHUB_HOST
+        || host == "github.localhost"
+        || host.ends_with(".ghe.com"))
 }
 
 /// The variables gh reads its token from for `host`, in its order; `None`
@@ -190,10 +196,26 @@ mod tests {
             ),
             ("https://api.acme.ghe.com", "acme.ghe.com"),
             ("ghe.example.com/api/v3", "ghe.example.com"),
+            (
+                "https://x-access-token:t@ghe.example.com/api/v3",
+                "ghe.example.com",
+            ),
+            ("https://API.GitHub.com:443", "github.com"),
+            ("https://api.github.com./", "github.com"),
+            (
+                "https://github.com@ghe.example.com/api/v3",
+                "ghe.example.com",
+            ),
+            ("https://API.Acme.GHE.com", "acme.ghe.com"),
         ] {
             assert_eq!(gh_host_for_api(api).as_deref(), Some(host), "{api}");
         }
         assert_eq!(gh_host_for_api("https:///api"), None);
+        assert_eq!(gh_host_for_api(""), None);
+        assert!(!gh_host_is_enterprise("GitHub.com"));
+        assert!(!gh_host_is_enterprise("github.com:443"));
+        assert!(!gh_host_is_enterprise("Acme.GHE.com"));
+        assert!(gh_host_is_enterprise("ghe.example.com:8443"));
         assert_eq!(GhCli::for_api(None).host_name(), "github.com");
     }
 

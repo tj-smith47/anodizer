@@ -632,7 +632,9 @@ impl Stage for NsisStage {
                             exe_path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| exe_path.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| anodizer_core::path_util::display_path(
+                                    &exe_path
+                                ))
                         ));
 
                         new_artifacts.push(Artifact {

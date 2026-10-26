@@ -90,7 +90,8 @@ fn probe_remote_all_noop_inner(
     effective: &[(&SchemaEntry, String)],
 ) -> anyhow::Result<bool> {
     let raw_base = format!(
-        "https://raw.githubusercontent.com/{UPSTREAM_OWNER}/{UPSTREAM_REPO}/{UPSTREAM_DEFAULT_BRANCH}"
+        "{}/{UPSTREAM_OWNER}/{UPSTREAM_REPO}/{UPSTREAM_DEFAULT_BRANCH}",
+        anodizer_core::github_host::GITHUB_RAW
     );
     probe_remote_all_noop_from(ctx, cfg, effective, &raw_base)
 }

@@ -50,7 +50,7 @@ impl DuplicateExtras {
         self.count += 1;
         log.verbose(&format!(
             "skipped extra file '{}' — already in the archive",
-            anodizer_core::path_util::display_in_project(repo_root, src)
+            anodizer_core::path_util::display_resolved(&repo_root.join(src))
         ));
     }
 

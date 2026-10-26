@@ -610,7 +610,7 @@ fn normalize_include_url(url: &str) -> String {
     if url.starts_with("http://") || url.starts_with("https://") {
         url.to_string()
     } else {
-        format!("https://raw.githubusercontent.com/{}", url)
+        format!("{}/{url}", anodizer_core::github_host::GITHUB_RAW)
     }
 }
 

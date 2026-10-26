@@ -147,6 +147,10 @@ crates:
         skip_upload: false               # bool | "auto"
 ```
 
+## GitHub host
+
+`kubernetes-sigs/krew-index` lives on github.com, so this publisher sends every request (the fork, the branch, the commit and the pull request) to github.com whatever `github_urls` names. A `github_urls` that points the release at GitHub Enterprise Server leaves this publisher on github.com, and its token must be a github.com token.
+
 ## Authentication
 
 {{ token_order(target="your krew-index fork", publisher_vars=["KREW_INDEX_TOKEN"]) }}

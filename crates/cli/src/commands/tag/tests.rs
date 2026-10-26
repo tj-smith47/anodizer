@@ -2794,21 +2794,34 @@ fn top_level_version_files_cover_a_single_declared_crate() {
     );
 }
 
-/// The one gate every bump path now shares: a repo that commits a `Cargo.lock`
-/// gets it refreshed and staged, a repo that commits none is left alone — the
-/// refresh must never CREATE a lockfile the release never asked for.
+/// Commit everything under `dir` in a new repository.
+fn commit_all_in_a_new_repo(dir: &Path) {
+    use anodizer_core::test_helpers::spawn::git_test_ok;
+    git_test_ok(dir, &["init", "-q", "-b", "master"]);
+    git_test_ok(dir, &["config", "user.email", "ada@x.com"]);
+    git_test_ok(dir, &["config", "user.name", "Ada"]);
+    git_test_ok(dir, &["add", "."]);
+    git_test_ok(dir, &["commit", "-q", "-m", "initial"]);
+}
+
+/// The one gate every bump path shares: a repo that commits a `Cargo.lock`
+/// gets it refreshed and staged, a repo with none is left alone (the refresh
+/// must never CREATE a lockfile the release never asked for), and a lockfile
+/// git ignores or does not track is refreshed and left out of the commit.
 #[test]
-fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
+fn refresh_cargo_lock_stages_the_lockfile_only_where_git_tracks_it() {
     let log = StageLogger::new("tag", Verbosity::Normal);
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let stale_lock = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.0.1\"\n";
+    let package = |dir: &Path| {
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    };
 
     let bare = tempfile::tempdir().unwrap();
-    std::fs::write(
-        bare.path().join("Cargo.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(bare.path().join("src")).unwrap();
-    std::fs::write(bare.path().join("src/lib.rs"), "").unwrap();
+    package(bare.path());
+    commit_all_in_a_new_repo(bare.path());
     assert!(
         refresh_cargo_lock(bare.path(), bare.path(), &log)
             .unwrap()
@@ -2821,18 +2834,9 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
     );
 
     let locked = tempfile::tempdir().unwrap();
-    std::fs::write(
-        locked.path().join("Cargo.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(locked.path().join("src")).unwrap();
-    std::fs::write(locked.path().join("src/lib.rs"), "").unwrap();
-    std::fs::write(
-        locked.path().join("Cargo.lock"),
-        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.0.1\"\n",
-    )
-    .unwrap();
+    package(locked.path());
+    std::fs::write(locked.path().join("Cargo.lock"), stale_lock).unwrap();
+    commit_all_in_a_new_repo(locked.path());
     assert!(
         refresh_cargo_lock(locked.path(), locked.path(), &log)
             .unwrap()
@@ -2841,10 +2845,31 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
         "a committed lockfile must be refreshed and staged"
     );
 
+    for ignored in [true, false] {
+        let repo = tempfile::tempdir().unwrap();
+        package(repo.path());
+        if ignored {
+            std::fs::write(repo.path().join(".gitignore"), "Cargo.lock\n").unwrap();
+        }
+        commit_all_in_a_new_repo(repo.path());
+        std::fs::write(repo.path().join("Cargo.lock"), stale_lock).unwrap();
+        assert_eq!(
+            refresh_cargo_lock(repo.path(), repo.path(), &log).unwrap(),
+            None,
+            "an {} lockfile is not staged",
+            if ignored { "ignored" } else { "untracked" }
+        );
+        assert!(
+            std::fs::read_to_string(repo.path().join("Cargo.lock"))
+                .unwrap()
+                .contains("name = \"app\"\nversion = \"0.1.0\""),
+            "the lockfile is still refreshed"
+        );
+    }
+
     // A crate that belongs to no Cargo workspace refreshes the lockfile
     // beside its own manifest, named under the project root.
     let repo = tempfile::tempdir().unwrap();
-    std::fs::create_dir(repo.path().join(".git")).unwrap();
     let a = repo.path().join("a");
     std::fs::create_dir_all(a.join("src")).unwrap();
     std::fs::write(
@@ -2858,6 +2883,7 @@ fn refresh_cargo_lock_runs_only_where_a_lockfile_is_committed() {
         "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n",
     )
     .unwrap();
+    commit_all_in_a_new_repo(repo.path());
     assert_eq!(
         refresh_cargo_lock(repo.path(), &a, &log)
             .unwrap()
@@ -2892,6 +2918,7 @@ fn a_lock_refresh_cargo_refuses_stops_the_bump_with_cargos_message() {
         "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    commit_all_in_a_new_repo(repo.path());
     let err = refresh_cargo_lock(repo.path(), repo.path(), &log)
         .expect_err("a refused refresh must stop the bump");
     let text = format!("{err:#}");

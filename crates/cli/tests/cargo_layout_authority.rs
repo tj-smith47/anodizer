@@ -448,9 +448,7 @@ fn a_refused_lock_refresh_puts_back_every_rewritten_file_in_every_config_mode() 
         };
         assert!(
             text.contains("the lock refresh was refused")
-                && text.contains(
-                    "the run put back what it rewrote, leaving the tree as it found it: "
-                )
+                && text.contains("the run put back each file it wrote as it found it: ")
                 && text.contains(rewritten),
             "{mode}: {text}"
         );

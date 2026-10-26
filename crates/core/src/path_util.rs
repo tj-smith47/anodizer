@@ -111,8 +111,9 @@ pub fn absolute_from_caller(path: &Path) -> PathBuf {
 /// `written`, a path the config wrote, joined under the project root `root`
 /// with its `.` components dropped. When `root` is the directory the run
 /// reads its config from and the run was started there, the joined path is
-/// remembered with its relative spelling, so a message prints `dist/run-x`
-/// rather than the absolute path; from any other directory it prints whole.
+/// remembered with the spelling the config wrote, so a message prints
+/// `./dist/run-x` for `dist: ./dist`, as every other line of the run does;
+/// from any other directory it prints whole.
 /// An absolute `written` is returned unchanged and prints whole.
 ///
 /// ```
@@ -130,8 +131,8 @@ pub fn join_under_root(root: &Path, written: &Path) -> PathBuf {
         run == root || matches!((canonicalize(run), canonicalize(root)), (Ok(a), Ok(b)) if a == b)
     });
     if written.is_relative() && is_run_root && entered_elsewhere().is_none() {
-        let shown = without_dots(written);
-        if !shown.as_os_str().is_empty()
+        let shown = written.to_path_buf();
+        if !without_dots(written).as_os_str().is_empty()
             && let Ok(mut typed) = TYPED.lock()
         {
             typed.push((joined.clone(), shown.into_os_string()));
@@ -442,7 +443,12 @@ mod tests {
         let in_literal = |i: usize| literals.iter().any(|r| r.contains(&i));
         let mut found = std::collections::BTreeMap::new();
         for span in message_spans(&code, &literals) {
-            for needle in [".display()", "display_under_root("] {
+            for needle in [
+                ".display()",
+                "display_under_root(",
+                ".to_string_lossy()",
+                ".to_str()",
+            ] {
                 for (at, _) in code[span.clone()].match_indices(needle) {
                     let at = span.start + at;
                     if in_literal(at) {
@@ -450,12 +456,96 @@ mod tests {
                     }
                     found.entry(at).or_insert_with(|| match needle {
                         ".display()" => receiver(&code, at),
-                        _ => "display_under_root(..)".to_string(),
+                        "display_under_root(" => "display_under_root(..)".to_string(),
+                        other => format!("{}{other}", receiver(&code, at)),
                     });
                 }
             }
+            for (at, arg) in debug_path_args(&code, span.clone(), &literals) {
+                found.entry(at).or_insert(format!("{{{arg}:?}}"));
+            }
         }
         found.into_values().collect()
+    }
+
+    /// Whether an expression names a path by its last name (`path`,
+    /// `self.dist_dir`, `cfg.output_file`, `manifests`).
+    fn names_a_path(expr: &str) -> bool {
+        use crate::test_helpers::test_sources::cached_regex;
+        let expr = expr.trim().trim_start_matches('&');
+        cached_regex(r"(?i)(?:^|[._])(?:path|dir|file|manifest|root|dest|dst|src|folder)s?$")
+            .is_match(expr)
+    }
+
+    /// Each argument of the message at `span` that its format literal prints
+    /// with `{:?}` / `{:#?}` (captured, positional or indexed) and that names
+    /// a path ([`names_a_path`]): a `Path` printed through `Debug` quotes and
+    /// escapes it.
+    fn debug_path_args(
+        code: &str,
+        span: std::ops::Range<usize>,
+        literals: &[std::ops::Range<usize>],
+    ) -> Vec<(usize, String)> {
+        use crate::test_helpers::test_sources::cached_regex;
+        let Some(lit) = literals
+            .iter()
+            .find(|r| r.start > span.start && r.end <= span.end)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        // The arguments after the literal, split at top-level commas.
+        let bytes = code.as_bytes();
+        let (mut args, mut depth, mut from) = (Vec::new(), 0isize, lit.end);
+        let mut i = lit.end;
+        while i < span.end.saturating_sub(1) {
+            if let Some(l) = literals.iter().find(|r| r.contains(&i)) {
+                i = l.end;
+                continue;
+            }
+            match bytes[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => {
+                    args.push(code[from..i].trim().to_string());
+                    from = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        args.push(code[from..span.end.saturating_sub(1)].trim().to_string());
+        let args: Vec<String> = args.into_iter().filter(|a| !a.is_empty()).collect();
+        let mut found = Vec::new();
+        let mut next = 0usize;
+        let text = &code[lit.clone()];
+        for cap in cached_regex(r"\{([A-Za-z_0-9]*)(?::([^}]*))?\}").captures_iter(text) {
+            let whole = cap.get(0).unwrap();
+            if text[..whole.start()].ends_with('{') {
+                continue;
+            }
+            let name = cap.get(1).map_or("", |m| m.as_str());
+            let spec = cap.get(2).map_or("", |m| m.as_str());
+            let expr = if name.is_empty() {
+                next += 1;
+                args.get(next - 1).cloned()
+            } else if let Ok(index) = name.parse::<usize>() {
+                args.get(index).cloned()
+            } else {
+                Some(
+                    args.iter()
+                        .find_map(|a| a.strip_prefix(&format!("{name} =")).map(str::trim))
+                        .map_or_else(|| name.to_string(), str::to_string),
+                )
+            };
+            if spec.ends_with('?')
+                && let Some(expr) = expr
+                && names_a_path(&expr)
+            {
+                found.push((lit.start + whole.start(), expr));
+            }
+        }
+        found
     }
 
     /// Each name a function body binds from a `.display()` (`let s =
@@ -565,6 +655,36 @@ mod tests {
     /// entry the scan no longer finds fails, so a `Path` printed raw beside
     /// them is reported.
     const NOT_A_PATH: &[(&str, &str, usize, &str)] = &[
+        (
+            "crates/stage-dmg/src/lib.rs",
+            "n.to_string_lossy()",
+            1,
+            "the DMG's file name in its result line, which names no directory",
+        ),
+        (
+            "crates/stage-msi/src/build.rs",
+            "n.to_string_lossy()",
+            1,
+            "the MSI's file name in its result line, which names no directory",
+        ),
+        (
+            "crates/stage-nsis/src/lib.rs",
+            "n.to_string_lossy()",
+            1,
+            "the installer's file name in its result line, which names no directory",
+        ),
+        (
+            "crates/stage-pkg/src/stage.rs",
+            "n.to_string_lossy()",
+            1,
+            "the pkg's file name in its result line, which names no directory",
+        ),
+        (
+            "crates/stage-publish/src/npm/platform_render.rs",
+            "{bin_path:?}",
+            1,
+            "a string literal of the generated JavaScript shim, quoted for JavaScript, not a message",
+        ),
         (
             "crates/core/src/content_source.rs",
             "shown (from rendered_url)",
@@ -820,6 +940,36 @@ mod tests {
     }
 
     #[test]
+    fn a_path_printed_through_lossy_text_or_debug_is_found() {
+        assert_eq!(
+            raw_path_prints(
+                "fn f(p: &Path) { log.warn(&format!(\"skip {}\", p.to_string_lossy())); \
+                 bail!(\"no {}\", cfg.dir.to_str().unwrap()); \
+                 x.with_context(|| format!(\"read prompt file {path:?}\")); \
+                 log.status(&format!(\"wrote {:?} and {}\", out_file, n)); \
+                 bail!(\"missing {0:?}\", manifests); \
+                 log.warn(&format!(\"bad {shown:?}\", shown = self.root)); }"
+            ),
+            [
+                "p.to_string_lossy()",
+                "cfg.dir.to_str()",
+                "{path:?}",
+                "{out_file:?}",
+                "{manifests:?}",
+                "{self.root:?}",
+            ]
+        );
+        assert!(
+            raw_path_prints(
+                "fn f(p: &Path) { log.warn(&format!(\"bad {name:?} {count:?}\")); \
+                 let arg = p.to_string_lossy(); cmd.arg(&*arg); \
+                 log.status(&format!(\"literal {{path:?}}\")); }"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn a_path_bound_from_a_display_call_and_printed_later_is_found() {
         assert_eq!(
             bound_path_prints(
@@ -915,14 +1065,114 @@ mod tests {
         );
     }
 
+    /// The roots a `display_in_project(` call may name: the run's root, the
+    /// directory of its config (`ctx.project_dir()`, the commands'
+    /// `config_root`, the tag commands' `workspace_root`, which is
+    /// `project_root_for` of the config), and the `root` parameter of a
+    /// library function whose every caller hands it that root. Any other
+    /// root (a git top level, a Cargo workspace root, a unit directory)
+    /// prints a path relative to a directory the operator did not type, so
+    /// such a call spells the path through [`display_resolved`].
+    const RUN_ROOT_SPELLINGS: &[&str] = &[
+        "root",
+        "workspace_root",
+        "ctx.project_dir()",
+        "config_root",
+        "project_root",
+    ];
+
+    /// The first argument of each `display_in_project(` call in `text`
+    /// that is not one of [`RUN_ROOT_SPELLINGS`] (a `&` before it dropped).
+    fn display_in_project_off_the_run_root(text: &str) -> Vec<String> {
+        use crate::test_helpers::test_sources::{cached_regex, without_comments_or_literals};
+        let code = without_comments_or_literals(text);
+        let mut found = Vec::new();
+        for m in cached_regex(r"\bdisplay_in_project\s*\(").find_iter(&code) {
+            if code[..m.start()].trim_end().ends_with("fn") {
+                continue;
+            }
+            let rest = &code[m.end()..];
+            let (mut depth, mut end) = (0isize, rest.len());
+            for (i, c) in rest.char_indices() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' if depth == 0 => {
+                        end = i;
+                        break;
+                    }
+                    ')' | ']' | '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let first: String = rest[..end].split_whitespace().collect();
+            let first = first.trim_start_matches('&').to_string();
+            if !RUN_ROOT_SPELLINGS.contains(&first.as_str()) {
+                found.push(first);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_display_in_project_off_the_run_root_is_found() {
+        assert_eq!(
+            display_in_project_off_the_run_root(
+                "fn f() { a(display_in_project(repo_root, p)); \
+                 b(display_in_project(&scope_root, &m)); \
+                 c(crate::path_util::display_in_project(self.top(), p)); }"
+            ),
+            ["repo_root", "scope_root", "self.top()"]
+        );
+        assert!(
+            display_in_project_off_the_run_root(
+                "pub fn display_in_project(root: &Path, path: &Path) -> String { x } \
+                 fn g() { a(display_in_project(root, p)); b(display_in_project(&workspace_root, m)); \
+                 c(display_in_project(&ctx.project_dir(), p)); // display_in_project(top, p)\n }"
+            )
+            .is_empty()
+        );
+    }
+
+    /// A message names a path under the run's root only through
+    /// `display_in_project(<the run root>, …)`; a path under any other root
+    /// goes through [`display_resolved`].
+    #[test]
+    fn every_display_in_project_names_the_run_root() {
+        let mut found = Vec::new();
+        let mut read = 0;
+        for source in crate::test_helpers::test_sources::production_corpus() {
+            let path = source.path.to_string_lossy().replace('\\', "/");
+            if path.contains("/test_helpers/") || path.contains("crates/xtask/") {
+                continue;
+            }
+            read += source.text.matches("display_in_project(").count();
+            for first in display_in_project_off_the_run_root(&source.text) {
+                found.push(format!("{path}: display_in_project({first}, …)"));
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "these calls name a path under a root the operator did not type; print it through display_resolved:\n{}",
+            found.join("\n")
+        );
+        assert!(read >= 8, "the scan read {read} calls");
+    }
+
     /// The spellings of a canonicalize other than [`canonicalize`] in `text`
-    /// (comments and literals left out): `std::fs::canonicalize(`,
-    /// `fs::canonicalize(`, `.canonicalize()` and `dunce::canonicalize(`,
-    /// any path before them.
+    /// (comments and literals left out): `std::fs::canonicalize`,
+    /// `fs::canonicalize`, `dunce::canonicalize` (a call, or a `use` that
+    /// imports it bare, grouped or not), `Path::canonicalize(p)`,
+    /// `PathBuf::canonicalize` and `.canonicalize()`, any path before them.
     fn other_canonicalize_calls(text: &str) -> Vec<String> {
         use crate::test_helpers::test_sources::{cached_regex, without_comments_or_literals};
         let code = without_comments_or_literals(text);
-        cached_regex(r"\b(?:fs|dunce)::canonicalize\s*\(|\.canonicalize\s*\(\s*\)")
+        cached_regex(
+            r"\b(?:fs|dunce)::canonicalize\b|\b(?:fs|dunce)::\{[^}]*\bcanonicalize\b|\b(?:Path|PathBuf)\s*::\s*canonicalize\b|\.canonicalize\s*\(\s*\)",
+        )
             .find_iter(&code)
             .map(|m| m.as_str().split_whitespace().collect())
             .collect()
@@ -936,10 +1186,24 @@ mod tests {
                  let c = dunce::canonicalize(p); let d = fs::canonicalize ( p ); }"
             ),
             [
-                "fs::canonicalize(",
+                "fs::canonicalize",
                 ".canonicalize()",
-                "dunce::canonicalize(",
-                "fs::canonicalize(",
+                "dunce::canonicalize",
+                "fs::canonicalize",
+            ]
+        );
+        assert_eq!(
+            other_canonicalize_calls(
+                "use std::fs::canonicalize; use dunce::canonicalize as real; \
+                 use std::fs::{read, canonicalize}; \
+                 fn f(p: &Path) { let a = Path::canonicalize(p); let b = PathBuf::canonicalize(&q); }"
+            ),
+            [
+                "fs::canonicalize",
+                "dunce::canonicalize",
+                "fs::{read,canonicalize",
+                "Path::canonicalize",
+                "PathBuf::canonicalize",
             ]
         );
         assert!(

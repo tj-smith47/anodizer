@@ -70,6 +70,7 @@ declare -A HOST_CONST_ENTRY=(
     [GITHUB_OIDC_ISSUER]='-'
     [GITHUB_UPLOADS]='build_octocrab_client run_github_backend'
     [GITHUB_WEB]='clone_repo maybe_submit_pr_with_env sync_to_upstream'
+    [GITHUB_RAW]='fetch_url_as_yaml probe_remote_all_noop_inner'
     [GRAPHQL_URL]='do_mutation'
     [MINT_URL]='mint_trusted_publishing_token revoke_trusted_publishing_token'
     [PUSH_BASE]='publish_to_gemfury'

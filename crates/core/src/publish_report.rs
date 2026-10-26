@@ -457,12 +457,13 @@ pub fn gate_required_failures(
     let failed = report.required_failure_names();
     if !failed.is_empty() {
         anyhow::bail!(
-            "{} failed: {}. {} Inspect dist/run-<id>/report.json \
+            "{} failed: {}. {} Inspect {}/run-<id>/report.json \
              for details; re-run the same release command to converge, or \
              `anodizer tag rollback` to withdraw the release deliberately.",
             crate::text::count_noun(failed.len(), "required publisher", "required publishers"),
             failed.join(", "),
-            ran_context
+            ran_context,
+            crate::path_util::display_path(&ctx.config.dist)
         );
     }
     // A required publisher can also be missing not because it FAILED but

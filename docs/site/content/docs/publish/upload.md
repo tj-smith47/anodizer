@@ -142,7 +142,7 @@ An entry is one config over every crate's artifacts, so each artifact renders un
 
 When `custom_artifact_name` is `false` (default), the artifact filename is automatically appended to the target URL.
 
-A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `dist/run-<tag>/report.json` holds the value:
+A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `./dist/run-<tag>/report.json` holds the value:
 
 ```text
      Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)

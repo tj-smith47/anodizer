@@ -136,3 +136,55 @@ fn a_nix_repository_on_an_enterprise_host_is_searched_through_the_configured_api
         assert_eq!(t.api_base, ENTERPRISE_API, "mode {mode}");
     }
 }
+
+/// A nix on an Enterprise host is cloned, pushed to and asked for its
+/// pull request on that host: every request of the publish names it, and
+/// the `ANODIZER_GITHUB_API_BASE` host gets none.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial(path_env)]
+fn every_request_of_a_nix_repository_publish_on_an_enterprise_host_reaches_that_host_in_every_config_mode()
+ {
+    use crate::enterprise_host_tests::{
+        assert_every_request_reached_the_forge, forge_ctx, pull_request_routes,
+    };
+    use anodizer_core::test_helpers::git_forge::spawn_git_forge;
+    let tools = anodizer_core::test_helpers::fake_tool::FakeToolDir::new();
+    tools.tool("gh").exit(1).install();
+    let _path = tools.activate();
+    for mode in anodizer_core::test_helpers::tag_families::SCOPE_MODES {
+        let forge = spawn_git_forge(
+            &[
+                ("acme/nur-packages", "main"),
+                ("upstream/nur-packages", "main"),
+            ],
+            pull_request_routes,
+        );
+        let (hook, hook_log) =
+            anodizer_core::test_helpers::scripted_responder::spawn_scripted_responder(vec![]);
+        let (_repo, mut ctx) = forge_ctx(mode, &forge, hook, |c| {
+            let repo = anodizer_core::config::RepositoryConfig {
+                owner: Some("acme".to_string()),
+                name: Some("nur-packages".to_string()),
+                branch: Some("main".to_string()),
+                token: Some("ghp_test".to_string()),
+                pull_request: Some(anodizer_core::config::PullRequestConfig {
+                    enabled: Some(true),
+                    base: Some(anodizer_core::config::PullRequestBaseConfig {
+                        owner: Some("upstream".to_string()),
+                        name: Some("nur-packages".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            c.publish = nix_crate(&c.name, Some(repo), None).publish;
+        });
+        let log = anodizer_core::log::StageLogger::new("nix", anodizer_core::log::Verbosity::Quiet);
+        let pushed = super::publish_to_nix(&mut ctx, "app", &log)
+            .unwrap_or_else(|e| panic!("mode {mode}: {e:#}"));
+        assert!(pushed, "mode {mode}");
+        assert_every_request_reached_the_forge(&forge, &hook_log, mode);
+    }
+}

@@ -260,12 +260,13 @@ fn persist_update(
                     )
                 })?;
             }
-            std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
-                format!(
-                    "failed to write changelog at {}",
-                    anodizer_core::path_util::display_path(&update.file_path)
-                )
-            })?;
+            anodizer_core::git::write_recorded(&update.file_path, &update.rendered_text)
+                .with_context(|| {
+                    format!(
+                        "failed to write changelog at {}",
+                        anodizer_core::path_util::display_path(&update.file_path)
+                    )
+                })?;
         }
     }
     log.verbose(&format!(
@@ -398,12 +399,14 @@ fn collect_refresh(
                 )
             })?;
         }
-        std::fs::write(&update.file_path, &update.rendered_text).with_context(|| {
-            format!(
-                "failed to write changelog at {}",
-                anodizer_core::path_util::display_path(&update.file_path)
-            )
-        })?;
+        anodizer_core::git::write_recorded(&update.file_path, &update.rendered_text).with_context(
+            || {
+                format!(
+                    "failed to write changelog at {}",
+                    anodizer_core::path_util::display_path(&update.file_path)
+                )
+            },
+        )?;
         log.status(&format!("refreshed {}", rel));
     }
     if let Some(existing) = outputs.iter_mut().find(|o| o.file_path == update.file_path) {

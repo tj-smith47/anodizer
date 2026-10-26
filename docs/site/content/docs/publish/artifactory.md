@@ -155,7 +155,7 @@ The `target` URL and `custom_headers` values support artifact-specific template 
 
 An entry is one config over every crate's artifacts, so each artifact renders under its own crate's tag: `core-v1.0.0` and `app-v2.0.0` released together upload under their own paths, and the dry-run summary line renders in the scope of the crate whose artifacts the entry matched, one line per crate when it matched several separately tagged crates.
 
-A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `dist/run-<tag>/report.json` holds the value:
+A target that reads an environment or custom variable (`{{ .Env.TOKEN }}`) is printed and recorded in the run report as written, with the blocks that read no variable rendered, so neither a log line nor `./dist/run-<tag>/report.json` holds the value:
 
 ```text
      Warning DELETE https://uploads.example.com/{{ .Env.TOKEN }}/1.0.0/app.tar.gz?key=<redacted> returned HTTP 500 Internal Server Error (manual cleanup may be required)

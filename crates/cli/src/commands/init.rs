@@ -797,7 +797,10 @@ fn validate_enrolled_yaml(config_path: &Path, new_text: &str, added: &[String]) 
     let enrolled = config.version_files.unwrap_or_default();
     for path in added {
         if !enrolled.iter().any(|e| e.path() == path) {
-            anyhow::bail!("enrolled path {path:?} is missing from version_files after the edit");
+            anyhow::bail!(
+                "enrolled path {} is missing from version_files after the edit",
+                anodizer_core::path_util::display_path(Path::new(path))
+            );
         }
     }
     Ok(())

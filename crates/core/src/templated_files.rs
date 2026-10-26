@@ -483,9 +483,9 @@ mod tests {
     const UNGATED_WRITERS: &[(&str, &str, &str, &str)] = &[
         (
             "core/src/git/tree_guard.rs",
-            "TreeGuard",
-            "put_back",
-            "puts back checkout files a version writeback rewrote, never a path under dist; a dry run rewrites none, so every path still holds the bytes taken before and nothing is written",
+            "",
+            "put_back_journal",
+            "puts back only the checkout files a version writeback recorded before writing them, never a path under dist; a dry run writes and records none, so its put-back writes nothing",
         ),
         (
             "cli/src/commands/init.rs",
@@ -727,6 +727,12 @@ mod tests {
     /// suffix, impl owner, function, reason). A call of one is a write of the
     /// body that makes it, so each caller is held to the gate instead.
     const WRITE_PRIMITIVES: &[(&str, &str, &str, &str)] = &[
+        (
+            "core/src/git/tree_guard.rs",
+            "",
+            "write_recorded",
+            "records the path in the writeback guard, then writes the path its caller names; each caller decides whether the run writes",
+        ),
         (
             "core/src/fs_atomic.rs",
             "",

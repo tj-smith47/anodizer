@@ -526,18 +526,6 @@ mod tests {
             ),
             (
                 "core/src/git/commits/repo_state.rs",
-                "add_path_in",
-                1,
-                "a git command over the checkout, which takes seconds",
-            ),
-            (
-                "core/src/git/commits/repo_state.rs",
-                "commit_in",
-                1,
-                "a git command over the checkout, which takes seconds",
-            ),
-            (
-                "core/src/git/commits/repo_state.rs",
                 "paths_changed_since_tag_in",
                 1,
                 "a git command over the checkout, which takes seconds",

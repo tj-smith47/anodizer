@@ -225,6 +225,10 @@ crates:
           email: ""
 ```
 
+## GitHub host
+
+`microsoft/winget-pkgs` lives on github.com, so this publisher sends every request (the fork, the branch, the commit and the pull request) to github.com whatever `github_urls` names. A `github_urls` that points the release at GitHub Enterprise Server leaves this publisher on github.com, and its token must be a github.com token.
+
 ## Authentication
 
 {{ token_order(target="your winget-pkgs fork", publisher_vars=["WINGET_PKGS_TOKEN"]) }}

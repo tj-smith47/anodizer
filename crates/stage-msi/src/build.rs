@@ -782,7 +782,7 @@ fn execute_msi_build(
         msi_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| msi_path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| anodizer_core::path_util::display_path(msi_path))
     ));
 
     Ok(())

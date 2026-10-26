@@ -216,6 +216,8 @@ pub(crate) fn commit_single_crate_bump(
                 ),
                 &cl_markers,
             ),
+            false,
+            log,
         )?;
         Ok(())
     })

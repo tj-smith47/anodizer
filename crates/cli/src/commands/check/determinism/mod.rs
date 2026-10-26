@@ -129,10 +129,12 @@ pub(crate) fn run(
     let targets = parse_targets(args.targets.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
 
     let report_path = args.report.clone().unwrap_or_else(|| {
-        repo_root.join(format!(
-            "dist/run-{}/determinism.json",
-            commit_short(&commit)
-        ))
+        let dist = repo_config
+            .as_ref()
+            .map_or_else(|| std::path::PathBuf::from("./dist"), |c| c.dist.clone());
+        anodizer_core::path_util::join_under_root(&repo_root, &dist)
+            .join(format!("run-{}", commit_short(&commit)))
+            .join("determinism.json")
     });
 
     // `--preserve-dist=<path>` may be relative; resolve against the

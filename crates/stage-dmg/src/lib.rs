@@ -816,7 +816,9 @@ impl Stage for DmgStage {
                             dmg_path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| dmg_path.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| anodizer_core::path_util::display_path(
+                                    &dmg_path
+                                ))
                         ));
 
                         new_artifacts.push(Artifact {

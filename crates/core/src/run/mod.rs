@@ -73,4 +73,4 @@ pub use process_tree::{
     end_children_and_restore_console, exit_ending_children, install_termination_handler,
 };
 pub use tool_limit::{ToolLimit, ToolTimedOut, is_tool_timeout};
-pub use untimed::{RecordedChild, RecordedCommand};
+pub use untimed::{RecordedChild, RecordedCommand, ending_tool_output};

@@ -339,15 +339,13 @@ fn commit_plan(
         &changelog_paths,
     );
 
-    // Cargo.lock update if present.
+    // A lockfile rides in the commit only when the repository commits it.
     let lockfile = workspace_root.join("Cargo.lock");
-    if lockfile.is_file() {
+    if lockfile.is_file()
+        && anodizer_core::git::path_state_in(workspace_root, "Cargo.lock")?
+            == anodizer_core::git::PathState::Tracked
+    {
         staged.push(lockfile);
-    }
-
-    for path in &staged {
-        let rel = path.strip_prefix(workspace_root).unwrap_or(path.as_path());
-        anodizer_core::git::add_path_in(workspace_root, rel)?;
     }
 
     // Markers append to a user-supplied `--message` too: provenance must
@@ -359,7 +357,12 @@ fn commit_plan(
         &cl_markers,
     );
 
-    anodizer_core::git::commit_in(workspace_root, &message, opts.sign)?;
+    let rels: Vec<String> = staged
+        .iter()
+        .map(|path| anodizer_core::path_util::display_under_root(workspace_root, path))
+        .collect();
+    let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
+    anodizer_core::git::stage_and_commit_in(workspace_root, &rels, &message, opts.sign, log)?;
     log.verbose(&format!("created commit \"{}\"", message));
     Ok(())
 }

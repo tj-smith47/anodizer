@@ -75,16 +75,37 @@ fn a_github_com_address_is_told_by_its_host() {
     assert!(is_github_com("https://api.github.com"));
     assert!(!is_github_com("https://ghe.example.com/o/r"));
     assert!(!is_github_com("https://notgithub.com/o"));
+    assert!(is_github_com("https://GitHub.COM/o/r"));
+    assert!(is_github_com("https://api.github.com:443/repos"));
+    assert!(is_github_com(
+        "https://x-access-token:secret@github.com/o/r.git"
+    ));
+    assert!(is_github_com("github.com"));
+    assert!(is_github_com("github.com."));
+    assert!(is_github_com("API.GitHub.com:8443"));
+    assert!(!is_github_com("https://user:pass@ghe.example.com/o/r"));
+    assert!(!is_github_com("https://github.com@ghe.example.com/o/r"));
+    assert!(!is_github_com("https://github.com.evil.example/o"));
+    assert!(!is_github_com("ghe.example.com:8443"));
+    assert!(!is_github_com(""));
 }
 
-/// The github.com literals of one production source, each as written.
+/// The GitHub host names a literal can hold: github.com and its
+/// subdomains (`api.`, `uploads.`, `codeload.`), and GitHub's content hosts
+/// (`raw.`, `objects.`, `gist.`, `token.actions.githubusercontent.com`).
+const GITHUB_HOST_NAMES: &[&str] = &["github.com", "githubusercontent.com"];
+
+/// The GitHub literals of one production source, each as written.
 /// A mention in a comment is no literal and is not read.
 fn github_literals(text: &str) -> Vec<String> {
     use crate::test_helpers::test_sources::literal_spans;
     literal_spans(text)
         .into_iter()
         .map(|span| text[span].to_string())
-        .filter(|literal| literal.contains("github.com"))
+        .filter(|literal| {
+            let lower = literal.to_ascii_lowercase();
+            GITHUB_HOST_NAMES.iter().any(|host| lower.contains(host))
+        })
         .collect()
 }
 
@@ -118,14 +139,14 @@ const NOT_A_HOST_ADDRESS: &[(&str, &str, &str)] = &[
         "the remote parser reads github.com's ssh spellings out of a remote URL",
     ),
     (
-        "crates/core/src/git/gh_cli.rs",
-        "github.com",
-        "the gh host mapping: api.github.com and *.github.com are the host gh calls github.com",
-    ),
-    (
         "crates/stage-publish/src/krew/manifest.rs",
         "krew.googlecontainertools.github.com/v1alpha2",
         "the krew manifest's apiVersion, a name and no address",
+    ),
+    (
+        "crates/stage-sign/src/verify.rs",
+        "https://token.actions.githubusercontent.com",
+        "the OIDC issuer public Fulcio records for an Actions job, compared against a certificate and never requested; another issuer is set with sign verify's certificate_oidc_issuer",
     ),
     (
         "crates/stage-publish/src/schema_validation/acceptance.rs",
@@ -188,10 +209,18 @@ fn the_github_literal_scan_reads_every_spelling_of_a_literal_and_no_comment() {
         "    let b = r#\"https://github.com/raw\"#;\n",
         "    let c = \"first line \\\n             https://github.com/continued\";\n",
         "    let d = \"https://ghe.example.com/x\";\n",
+        "    let e = \"https://raw.githubusercontent.com/o/r/main/x\";\n",
+        "    let f = \"https://codeload.github.com/o/r/tar.gz/v1\";\n",
+        "    let g = \"https://objects.githubusercontent.com/x\";\n",
+        "    let h = \"https://GitHub.com/upper\";\n",
         "}\n",
     );
     let found = github_literals(text);
-    assert_eq!(found.len(), 3, "{found:#?}");
+    assert_eq!(found.len(), 7, "{found:#?}");
+    assert!(found[3].contains("raw.githubusercontent"));
+    assert!(found[4].contains("codeload"));
+    assert!(found[5].contains("objects.githubusercontent"));
+    assert!(found[6].contains("/upper"));
     assert!(found[0].contains("/plain"));
     assert!(found[1].contains("/raw"));
     assert!(found[2].contains("/continued"));
@@ -301,4 +330,126 @@ fn the_const_scan_reads_a_use_and_no_comment() {
         "fn g() { let b = GITHUB_API_BASE; }\n",
     );
     assert_eq!(github_api_const_reads(text).len(), 1);
+}
+
+/// The section a publisher page carries for the host its requests reach.
+fn github_host_section(page: &str) -> Option<String> {
+    let start = page.find("\n## GitHub host\n")?;
+    let rest = &page[start + 1..];
+    let end = rest[3..].find("\n## ").map_or(rest.len(), |i| i + 3);
+    Some(rest[..end].to_string())
+}
+
+/// A publisher directory's page: `homebrew_core` is `homebrew-core.md`.
+/// The homebrew publisher also writes casks, documented on their own page.
+fn publisher_pages(dir: &str) -> Vec<String> {
+    let page = format!("publish/{}.md", dir.replace('_', "-"));
+    if dir == "homebrew" {
+        vec![page, "publish/homebrew-casks.md".to_string()]
+    } else {
+        vec![page]
+    }
+}
+
+#[test]
+fn every_github_publisher_page_states_the_host_its_requests_reach() {
+    use crate::test_helpers::docs_pages::{docs_pages, read_docs_page};
+    use crate::test_helpers::test_sources::production_corpus;
+    use std::collections::BTreeSet;
+    let mut configured = BTreeSet::new();
+    let mut public = BTreeSet::new();
+    let mut publishers = BTreeSet::new();
+    for source in production_corpus() {
+        let path = source.path.display().to_string().replace('\\', "/");
+        let Some(start) = path.find("crates/stage-publish/src/") else {
+            continue;
+        };
+        let rel = &path[start + "crates/stage-publish/src/".len()..];
+        let Some((dir, _)) = rel.split_once('/') else {
+            continue;
+        };
+        if dir == "util" {
+            continue;
+        }
+        if source.text.contains("Publisher for ") {
+            publishers.insert(dir.to_string());
+        }
+        if source.text.contains("RepoHome::configured(") {
+            configured.insert(dir.to_string());
+        }
+        if source.text.contains("RepoHome::PublicIndex")
+            || source.text.contains("public_index_api_base(")
+        {
+            public.insert(dir.to_string());
+        }
+    }
+    // A directory that holds no publisher (the shared preflight checkers)
+    // has no page of its own; the publisher it serves states the host.
+    configured.retain(|d| publishers.contains(d));
+    public.retain(|d| publishers.contains(d) && !configured.contains(d));
+    assert!(
+        configured.len() >= 3 && public.len() >= 4,
+        "the scan read the GitHub publishers: configured {configured:?}, public {public:?}"
+    );
+    let mut stated = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (dirs, needles) in [
+        (
+            &configured,
+            [
+                "goes to the GitHub host `github_urls` names",
+                "`github_urls.api`",
+                "`github_urls.download`",
+            ],
+        ),
+        (
+            &public,
+            [
+                "lives on github.com",
+                "to github.com",
+                "whatever `github_urls` names",
+            ],
+        ),
+    ] {
+        for dir in dirs {
+            for page in publisher_pages(dir) {
+                stated.insert(page.clone());
+                match github_host_section(&read_docs_page(&page)) {
+                    None => problems.push(format!("{page}: no `## GitHub host` section ({dir})")),
+                    Some(section) => {
+                        for needle in needles {
+                            if !section.contains(needle) {
+                                problems.push(format!(
+                                    "{page}: the GitHub host section does not say {needle:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for page in docs_pages() {
+        let page = page.display().to_string();
+        if !stated.contains(&page) && github_host_section(&read_docs_page(&page)).is_some() {
+            problems.push(format!(
+                "{page}: a `## GitHub host` section on a page of no GitHub publisher"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_github_host_section_is_read_up_to_the_next_heading() {
+    let page = "# T\n\n## GitHub host\n\nto github.com\n\n## Authentication\n\nx\n";
+    assert_eq!(
+        github_host_section(page).as_deref(),
+        Some("## GitHub host\n\nto github.com\n")
+    );
+    assert_eq!(github_host_section("# T\n\n## Other\n"), None);
+    assert_eq!(
+        github_host_section("x\n## GitHub host\n\nlast").as_deref(),
+        Some("## GitHub host\n\nlast")
+    );
 }

@@ -274,7 +274,7 @@ pub struct PublishConfig {
     /// withdraws anything on its own; withdrawal is `anodizer tag rollback`
     /// — and
     /// `{{ .RunReport }}`, the path of this run's already-written
-    /// `dist/run-<id>/report.json` (per-publisher outcomes including
+    /// `./dist/run-<id>/report.json` (per-publisher outcomes including
     /// rollback results; empty in snapshot/dry-run or when the report
     /// could not be persisted). The same values
     /// are also exported to the hook process as environment variables:

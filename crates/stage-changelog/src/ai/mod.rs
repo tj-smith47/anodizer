@@ -161,8 +161,12 @@ fn resolve_raw_prompt(cfg: &ChangelogAiConfig, env: &dyn EnvSource) -> Result<St
             if let Some(ref file_cfg) = src.from_file
                 && let Some(ref path) = file_cfg.path
             {
-                let content = std::fs::read_to_string(path)
-                    .with_context(|| format!("changelog.ai: read prompt file {path:?}"))?;
+                let content = std::fs::read_to_string(path).with_context(|| {
+                    format!(
+                        "changelog.ai: read prompt file {}",
+                        anodizer_core::path_util::display_path(std::path::Path::new(path))
+                    )
+                })?;
                 return Ok(content);
             }
 

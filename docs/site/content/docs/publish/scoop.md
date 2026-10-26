@@ -84,6 +84,16 @@ crates:
         skip_upload: false          # true | false | "auto" (skip prereleases)
 ```
 
+## GitHub host
+
+Every request this publisher makes goes to the GitHub host `github_urls` names, so a bucket on GitHub Enterprise Server works with no other setting: the API calls (the pull request search and the pull request) go to `github_urls.api`, and the clone and the push go to `github_urls.download` (else the host `github_urls.api` names). With neither set they go to github.com.
+
+```yaml
+github_urls:
+  api: https://ghe.example.com/api/v3
+  download: https://ghe.example.com
+```
+
 ## Authentication
 
 {{ token_order(target="the bucket repository", publisher_vars=["SCOOP_BUCKET_TOKEN"]) }}

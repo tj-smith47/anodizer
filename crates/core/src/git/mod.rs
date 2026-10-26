@@ -24,8 +24,8 @@ mod tests;
 
 pub use commits::{
     CHANGELOG_PROVENANCE_PREFIX, COMMIT_RECORD_FORMAT, Commit, CommitWithFiles, CommitterIdentity,
-    RELEASE_COMMIT_PREFIX, SHORT_COMMIT_LEN, add_path_in, branches_containing_sha_in,
-    changelog_regenerated_marker, changelog_regenerated_recorded_in, commit_in, commit_subject_in,
+    PathState, RELEASE_COMMIT_PREFIX, SHORT_COMMIT_LEN, branches_containing_sha_in,
+    changelog_regenerated_marker, changelog_regenerated_recorded_in, commit_subject_in,
     commits_between_in, commits_with_subjects_in, count_commits_since_last_tag_in,
     get_all_commits_in, get_all_commits_paths_in, get_all_commits_paths_with_files_in,
     get_commit_messages_between_in, get_commit_messages_between_path_in, get_commits_between_in,
@@ -35,7 +35,7 @@ pub use commits::{
     get_last_commit_messages_in, get_last_commit_messages_path_in, get_short_commit_in,
     has_changes_since_in, has_commits_since_tag_in, head_commit_hash_in, is_branchlike,
     log_subjects_for_range, messages_with_squashed, parse_commit_output,
-    parse_commit_output_with_files, paths_changed_since_tag_in, push_branch_in,
+    parse_commit_output_with_files, path_state_in, paths_changed_since_tag_in, push_branch_in,
     release_bump_subject, release_bump_subject_prefix, release_bump_summary, reset_hard_in,
     resolve_rollback_identity, rev_parse_in, rev_verify_commit_in, revert_commit_in,
     short_commit_str, squashed_subjects, stage_and_commit_in,
@@ -98,7 +98,9 @@ pub use tags::{
     render_ignore_patterns, strip_monorepo_prefix, tag_family_glob, tag_family_prefix,
     tag_in_family, tag_in_family_excluding_siblings, tag_points_at_head_in, tag_position_in,
 };
-pub use tree_guard::TreeGuard;
+pub use tree_guard::{
+    PutBack, TreeGuard, put_back_open_writebacks, record_before_write, write_recorded,
+};
 pub use worktree::Worktree;
 
 /// Config override that keeps a listing subcommand's stdout one record per

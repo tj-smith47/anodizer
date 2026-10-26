@@ -144,7 +144,7 @@ pub struct CheckDeterminismArgs {
         value_parser = crate::caller_path,
         long,
         value_name = "path",
-        help = "JSON report path; default dist/run-<id>/determinism.json"
+        help = "JSON report path; default ./dist/run-<id>/determinism.json"
     )]
     pub report: Option<PathBuf>,
     #[arg(

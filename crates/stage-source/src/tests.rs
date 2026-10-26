@@ -2008,11 +2008,12 @@ fn duplicate_extras_are_reported_once_per_archive() {
             .collect();
         for tracked in ["Cargo.toml", "src/main.rs"] {
             assert!(
-                verbose
-                    .iter()
-                    .any(|m| m
-                        == &format!("skipped extra file '{tracked}' — already in the archive")),
-                "{format}: verbose lines should name '{tracked}' relative to the root, got {verbose:?}"
+                verbose.iter().any(|m| m
+                    == &format!(
+                        "skipped extra file '{}' — already in the archive",
+                        anodizer_core::path_util::display_resolved(&tmp.path().join(tracked))
+                    )),
+                "{format}: verbose lines should name '{tracked}' as display_resolved spells it, got {verbose:?}"
             );
         }
     }

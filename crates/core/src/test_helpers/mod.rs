@@ -40,6 +40,7 @@ pub mod crate_gate;
 pub mod docs_pages;
 pub mod env;
 pub mod fake_tool;
+pub mod git_forge;
 pub mod https_responder;
 pub mod network_guard;
 pub mod refusing_addr;

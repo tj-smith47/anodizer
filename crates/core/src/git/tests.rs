@@ -1906,20 +1906,21 @@ fn test_find_latest_tag_with_monorepo_prefix_and_prerelease() {
 
 // bail!()-site redaction in git/ submodules.
 //
-// `git_output_in`, `add_path_in`, and `commit_in` interpolate raw `git`
-// stderr into anyhow errors. The redact wrapper inserted at each call
-// site must scrub any secret value reachable through the process env
-// (e.g. GITHUB_TOKEN) before the message reaches user-visible logs.
+// `git_output_in` interpolates raw `git` stderr into anyhow errors, and the
+// bump commit (`stage_and_commit_in`) reaches it for both `git add` and
+// `git commit`. The redact wrapper must scrub any secret value reachable
+// through the process env (e.g. GITHUB_TOKEN) before the message reaches
+// user-visible logs.
 
-use super::commits::{add_path_in, commit_in};
+use super::commits::stage_and_commit_in;
+
+fn quiet_log() -> crate::log::StageLogger {
+    crate::log::StageLogger::new("test", crate::log::Verbosity::Quiet)
+}
 
 #[test]
 #[serial(token_env)]
-fn test_add_path_in_bail_redacts_token_in_stderr() {
-    // SAFETY: `serial_test` serializes env-var-mutating tests so the
-    // process env is single-writer; this test sets GITHUB_TOKEN to a
-    // sentinel value, triggers a non-existent path bail, then asserts
-    // the sentinel does not appear in the error.
+fn test_stage_bail_redacts_token_in_stderr() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     init_repo_with_tags(dir, &[]);
@@ -1927,21 +1928,16 @@ fn test_add_path_in_bail_redacts_token_in_stderr() {
     let secret = "ghp_addpathintestSentinel_123456789";
     let _token = EnvGuard::set("GITHUB_TOKEN", secret);
 
-    // Engineer stderr that mentions the token: pre-write a file
-    // named with the token, then `git add <nonexistent>` to trigger a
-    // bail. The token does not enter stderr naturally, so the
-    // redaction wiring is exercised by ensuring that any stderr text matching the
-    // token would be scrubbed — by adding a path that
-    // git CANNOT add (the secret as a non-existent file name) so that
-    // the git error itself names the secret.
-    let nonexistent = dir.join(format!("missing-{secret}.txt"));
-    let rel = nonexistent.strip_prefix(dir).unwrap();
-    let err = add_path_in(dir, rel).expect_err("git add must fail on a non-existent path");
+    // git cannot add a path that does not exist, and its error names the
+    // path, so the secret reaches stderr through the file name.
+    let rel = format!("missing-{secret}.txt");
+    let err = stage_and_commit_in(dir, &[&rel], "chore: x", false, &quiet_log())
+        .expect_err("git add must fail on a non-existent path");
     let msg = format!("{err:#}");
 
     assert!(
         !msg.contains(secret),
-        "add_path_in bail leaked GITHUB_TOKEN: {msg}"
+        "git add bail leaked GITHUB_TOKEN: {msg}"
     );
     assert!(
         msg.contains("$GITHUB_TOKEN"),
@@ -1951,13 +1947,7 @@ fn test_add_path_in_bail_redacts_token_in_stderr() {
 
 #[test]
 #[serial(token_env)]
-fn test_commit_in_bail_redacts_token_in_stderr() {
-    // Same shape as the add_path_in test, but for the `commit_in`
-    // bail site. Set GITHUB_TOKEN, trigger a commit failure by
-    // running in a directory with no staged changes AND a commit
-    // message that embeds the secret (so git's stderr could echo it
-    // back if a future git version ever did), then assert it was
-    // redacted.
+fn test_commit_bail_redacts_token_in_stderr() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     init_repo_with_tags(dir, &[]);
@@ -1965,18 +1955,27 @@ fn test_commit_in_bail_redacts_token_in_stderr() {
     let secret = "ghp_commitintestSentinel_987654321";
     let _token = EnvGuard::set("GITHUB_TOKEN", secret);
 
-    // With nothing staged, `git commit -m <msg>` exits 1 and prints
-    // "nothing to commit" to stderr. The message itself contains the
-    // secret; if a future git version prints commit-message text in
-    // stderr the redact wrapper still scrubs the token.
-    let msg_with_secret = format!("release {secret}");
-    let err = commit_in(dir, &msg_with_secret, false)
-        .expect_err("commit must fail when nothing is staged");
+    // A pre-commit hook that prints the token and refuses puts the secret
+    // into git commit's stderr.
+    let hooks = dir.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = "#!/bin/sh\necho \"refused: $GITHUB_TOKEN\" >&2\nexit 1\n";
+    #[cfg(unix)]
+    crate::test_helpers::fake_tool::write_executable_script(&hooks.join("pre-commit"), hook);
+    #[cfg(not(unix))]
+    std::fs::write(hooks.join("pre-commit"), hook).unwrap();
+    std::fs::write(dir.join("bump.txt"), "x").unwrap();
+    let err = stage_and_commit_in(dir, &["bump.txt"], "chore: bump", false, &quiet_log())
+        .expect_err("the hook refuses the commit");
     let msg = format!("{err:#}");
 
     assert!(
+        msg.contains("refused:"),
+        "the hook's stderr is quoted: {msg}"
+    );
+    assert!(
         !msg.contains(secret),
-        "commit_in bail leaked GITHUB_TOKEN: {msg}"
+        "git commit bail leaked GITHUB_TOKEN: {msg}"
     );
 }
 
@@ -9094,5 +9093,28 @@ mod git_reads_take_the_root {
             1,
             "a closure's `||` is no alternation"
         );
+    }
+}
+
+/// A GitHub remote is told by its host whatever its case, userinfo or port,
+/// and a host that only starts or ends like github.com is another forge.
+#[test]
+fn a_github_remote_is_told_by_its_host_in_every_spelling() {
+    let want = Some(("owner".to_string(), "repo".to_string()));
+    for url in [
+        "https://GitHub.com/owner/repo.git",
+        "https://x-access-token:secret@github.com/owner/repo.git",
+        "https://github.com:443/owner/repo",
+        "git@GITHUB.COM:owner/repo.git",
+        "ssh://git@SSH.GitHub.com:443/owner/repo.git",
+    ] {
+        assert_eq!(parse_github_remote(url), want, "github: {url}");
+    }
+    for url in [
+        "https://github.com.evil.example/owner/repo",
+        "https://notgithub.com/owner/repo",
+        "https://github.com@ghe.example.com/owner/repo",
+    ] {
+        assert_eq!(parse_github_remote(url), None, "not github: {url}");
     }
 }

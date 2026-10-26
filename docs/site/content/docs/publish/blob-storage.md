@@ -203,7 +203,7 @@ Before uploading, anodizer compares the file with the object at its key, 10 MiB 
 
 With `directory: "releases/{{ Tag }}"`, `core-v1.0.0` and `app-v2.0.0` released together upload under `releases/core-v1.0.0/` and `releases/app-v2.0.0/`.
 
-The run report is written once per run, to `dist/run-<tag>/` named after the first tag at HEAD, and records every crate's objects. `anodizer tag rollback` deletes every tag at the release commit together and reads that one report, so each crate's objects are withdrawn by the same rollback.
+The run report is written once per run, to `./dist/run-<tag>/` named after the first tag at HEAD, and records every crate's objects. `anodizer tag rollback` deletes every tag at the release commit together and reads that one report, so each crate's objects are withdrawn by the same rollback.
 
 ### Partial failure
 
@@ -222,7 +222,7 @@ Two ways forward, both safe:
 | the same `anodizer release` again | skipped as identical; only the missing file is uploaded |
 | `anodizer tag rollback` | deleted, because the failed row names them |
 
-A rollback after a successful re-run deletes all three: the re-run's report takes over the objects the failed run recorded, as long as `dist/run-<tag>/` is still there for the second run (`--clean` keeps it; a fresh checkout does not have it). See [What a failed publisher leaves on record](../advanced/release-resilience.md#record-of-a-failed-publisher).
+A rollback after a successful re-run deletes all three: the re-run's report takes over the objects the failed run recorded, as long as `./dist/run-<tag>/` is still there for the second run (`--clean` keeps it; a fresh checkout does not have it). See [What a failed publisher leaves on record](../advanced/release-resilience.md#record-of-a-failed-publisher).
 
 ### Rollback scope
 

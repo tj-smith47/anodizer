@@ -253,6 +253,8 @@ pub(crate) fn apply_workspace_bump(
                 ),
                 &cl_markers,
             ),
+            false,
+            log,
         )
     })?;
 
